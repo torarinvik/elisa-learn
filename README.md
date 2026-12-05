@@ -1,6 +1,8 @@
 <p align="center">
-  <img src="docs/assets/logo.png" alt="The Elisa Learn logo" width="480">
+  <img src="docs/assets/logo.png" alt="The Elisa Learn logo" width="780">
 </p>
+
+
 
 # Elisa Learn
 
