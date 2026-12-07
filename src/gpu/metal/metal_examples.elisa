@@ -13,10 +13,10 @@ include "../blocks/block_examples.elisa"
 module SequenceExamples:
     public:
         # What is wrong with the kept examples a call over the chunk `shape` describes gathers its sequences of `length` steps from on this trainer; empty where nothing is.
-        def misfit(trainer: Host::Trainer&, shape: Shape::ChunkShape, length: u32, kept: Sequences::Kept) -> sview:
+        def misfit(trainer: Host::Trainer&, shape: Shape::ChunkShape, length: u32, kept: Sequences::Kept, features: u32) -> sview:
             requires shape.batch > 0
             return "the Metal block kernels have no gather of kept examples" if trainer.pipelines.blocks.examples.state == 0
-            return "a kept copy holds fewer values than its examples" if not Kept::holds(kept.inputs, kept.examples.usize() * length.usize() * (shape.input_stride / shape.batch).usize()) or not Kept::holds(kept.targets, kept.examples.usize() * length.usize() * (shape.signal_stride / shape.batch).usize())
+            return "a kept copy holds fewer values than its examples" if not Kept::holds(kept.inputs, kept.examples.usize() * length.usize() * (shape.input_stride / shape.batch).usize()) or not Kept::holds(kept.targets, SequenceChecks::target_values(kept, length, shape.signal_stride / shape.batch, features).usize())
             ""
 
         """
@@ -25,7 +25,7 @@ module SequenceExamples:
         command buffer of its own and waits for it. One where it ran, else
         zero with `message` saying why.
         """
-        def gathered(trainer: mutable Host::Trainer&, shape: Shape::ChunkShape, length: u32, kept: Sequences::Kept, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Unsafe.IndirectCall]:
+        def gathered(trainer: mutable Host::Trainer&, shape: Shape::ChunkShape, length: u32, kept: Sequences::Kept, features: u32, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Unsafe.IndirectCall]:
             requires kept.batches.len != 0 and length > 0
             trainer.sequences.batches <- SharedBuffers::with_room(trainer.device, trainer.sequences.batches, kept.batches.len * size_of(u32), 0)
             return Message::fail(message, "unable to allocate the Metal sequences' workspace") if Objc::call(trainer.sequences.batches, "length") < kept.batches.len * size_of(u32)
@@ -33,7 +33,7 @@ module SequenceExamples:
             completed: Commands::Buffer[Completed] =
                 committed: Commands::Buffer[Committed] =
                     recording: Commands::Buffer[Recording] = Commands::begin(trainer)
-                    launched(trainer, &recording, shape, length, kept)
+                    launched(trainer, &recording, shape, length, kept, features)
                     Commands::commit(move recording)
                 Commands::wait(move committed)
             status: i32 = NewtonLaunch::outcome(&completed, "the Metal gather of kept examples failed", message)
@@ -49,9 +49,9 @@ module SequenceExamples:
             GATHER: u32 = 4
 
         # Launches a thread for each value of the chunk's frames and targets, in whole threadgroups; the kernel leaves the threads past the last value idle.
-        def launched(trainer: Host::Trainer&, recording: Commands::Buffer[Recording]&, shape: Shape::ChunkShape, length: u32, kept: Sequences::Kept) -> void can[Unsafe.PointerCast, Unsafe.IndirectCall]:
+        def launched(trainer: Host::Trainer&, recording: Commands::Buffer[Recording]&, shape: Shape::ChunkShape, length: u32, kept: Sequences::Kept, features: u32) -> void can[Unsafe.PointerCast, Unsafe.IndirectCall]:
             requires trainer.pipelines.blocks.examples.width > 0
-            gather: mutable ExampleGather::Gather = ExampleGather::Gather{steps: length, batch: shape.batch, inputs: shape.input_stride / shape.batch, outputs: shape.signal_stride / shape.batch, frame_count: shape.signal_offset, target_count: Shape::signal_count(shape), signal_offset: shape.signal_offset}
+            gather: mutable ExampleGather::Gather = ExampleGather::Gather{steps: length, batch: shape.batch, inputs: shape.input_stride / shape.batch, outputs: shape.signal_stride / shape.batch, frame_count: shape.signal_offset, target_count: Shape::signal_count(shape), signal_offset: shape.signal_offset, features: features}
             # Compiler gap AH: a fixed-size array cannot yet be built from a comprehension, so each position is named.
             places: Commands::Place[Commands::ARGUMENTS] = [argument(trainer, kept, 0), argument(trainer, kept, 1), argument(trainer, kept, 2), argument(trainer, kept, 3), argument(trainer, kept, 4)]
             width: u32 = trainer.pipelines.blocks.examples.width

@@ -189,12 +189,19 @@ module Session:
         success, else zero with `message` describing the failure.
         """
         def train_sequences(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, batch: u32, steps: u32, time: Sequences::Time&, plan: BlockHost::Plan&, given: Sequences::Given&, schedule: Sequences::Schedule&, found: mutable Sequences::Found&, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Unsafe.IndirectCall]:
+            sequence_source(handle, layers, layer_count, network_count, batch, steps, time, plan, given, schedule, found, 0, message)
+
+        def train_prediction_replay(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, batch: u32, steps: u32, time: Sequences::Time&, plan: BlockHost::Plan&, given: Sequences::Given&, schedule: Sequences::Schedule&, found: mutable Sequences::Found&, features: u32, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Message::fail(message, "predictive replay needs a positive feature width") if features == 0
+            sequence_source(handle, layers, layer_count, network_count, batch, steps, time, plan, given, schedule, found, features, message)
+
+        def sequence_source(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, batch: u32, steps: u32, time: Sequences::Time&, plan: BlockHost::Plan&, given: Sequences::Given&, schedule: Sequences::Schedule&, found: mutable Sequences::Found&, features: u32, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Unsafe.IndirectCall]:
             trainer: mutable Host::Trainer& = handle.cast[mutable Host::Trainer&] can Unsafe.PointerCast
             return Message::fail(message, "a sequence needs at least one step, and the sequences must fill the chunk") if plan[0].length == 0 or steps == 0 or steps % plan[0].length != 0
             return Message::fail(message, "block learning needs the block kernels, which were not compiled") if trainer.pipelines.blocks.per_sample.forward.state == 0
             shape: Shape::ChunkShape = Shape::build(layers, layer_count, network_count, trainer.state_count, batch, steps, plan[0].record_layer, plan[0].supervised, Shape::Integration{dt: time[0].dt, tau_m: time[0].tau_m, tau_r: time[0].tau_r, eta: time[0].eta, eta_backward: 0.0, weight_keep: time[0].weight_keep, alignment: Layout::AlignmentPlan{deviation: 0.0, rate: 0.0, decay: 0.0, seed: 0, first_step: 0}})
-            misfit: sview = SequenceRun::misfit(trainer, given[0], schedule[0], found[0].losses.len, shape, plan[0].length)
-            Message::fail(message, misfit) if misfit.len != 0 else Objc::drained[i32](objc_autoreleasePoolPush(), SequenceRun::run(trainer, layers, shape, BlockRun::settled(trainer, layers, shape, plan[0]), given[0], schedule[0], found, message))
+            misfit: sview = SequenceRun::misfit(trainer, given[0], schedule[0], found[0].losses.len, shape, plan[0].length, features)
+            Message::fail(message, misfit) if misfit.len != 0 else Objc::drained[i32](objc_autoreleasePoolPush(), SequenceRun::run(trainer, layers, shape, BlockRun::settled(trainer, layers, shape, plan[0]), given[0], schedule[0], found, features, message))
 
         """
         Runs the phases `plan` asks of every block of one chunk of each of
@@ -509,6 +516,7 @@ export fn elisa_gpu_write_curvature(handle: uintptr, source: view[f32], first: u
 export fn elisa_gpu_newton(handle: uintptr, action: u32, layer_count: u32, network_count: u32, amount: f32, block: u32, message: mutable view[u8]) -> i32 = Session::newton
 export fn elisa_gpu_keeps_curvature(handle: uintptr) -> i32 = Session::keeps_curvature
 export fn elisa_gpu_train_sequences(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, batch: u32, steps: u32, time: Sequences::Time&, plan: BlockHost::Plan&, given: Sequences::Given&, schedule: Sequences::Schedule&, found: mutable Sequences::Found&, message: mutable view[u8]) -> i32 = Session::train_sequences
+export fn elisa_gpu_train_prediction_replay(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, batch: u32, steps: u32, time: Sequences::Time&, plan: BlockHost::Plan&, given: Sequences::Given&, schedule: Sequences::Schedule&, found: mutable Sequences::Found&, features: u32, message: mutable view[u8]) -> i32 = Session::train_prediction_replay
 export fn elisa_gpu_invert_curvature(handle: uintptr, layer_count: u32, network_count: u32, network: u32, damping: f32, correction: f32, block: u32, message: mutable view[u8]) -> i32 = Session::invert_curvature
 export fn elisa_gpu_keep(values: view[f32], kept: mutable Kept::KeptMemory&, message: mutable view[u8]) -> i32 = Session::keep
 export fn elisa_gpu_release_kept(kept: mutable Kept::KeptMemory&) -> void = Session::release_kept

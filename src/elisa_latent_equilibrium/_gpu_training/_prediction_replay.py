@@ -1,0 +1,139 @@
+"""GPU-resident history replay with one action index and feature row per transition."""
+
+from array import array
+from math import isfinite
+from operator import index
+
+from .._arguments import _step_parameters
+from .._descent import _descent, _wanted_moments
+from ._blocks import _MASKED_TARGETS, _STEP, _check_learns_blocks, _credit_phases, _plan, _settings
+from ._examples import _Gathered, _UINT_MAX, _examples_of, _numbers
+from ._sequences import _Schedule, _Time, _device_call
+
+
+class SuccessorReplay:
+    """Device-resident episodes, made by SuccessorPredictor.keep_replay().
+
+    Shape is (examples, steps, observation width, successor feature width).
+    Kept buffers own their device memory independently of the predictor.
+    """
+
+    def __init__(self, device, shape, actions, kept, observed):
+        self.device, self.shape = device, shape
+        self._actions, self._kept, self._observed = actions, kept, observed
+
+    def __len__(self):
+        return self.shape[0]
+
+    @property
+    def device_bytes(self):
+        """Bytes of the packed observations and compact target data."""
+        return 4 * sum(map(len, self._kept))
+
+
+def _trainer(predictor):
+    gpu = predictor.network._gpu
+    _check_learns_blocks(gpu)
+    if not gpu.keeps_frames() or not hasattr(gpu._library, "elisa_gpu_train_prediction_replay"):
+        raise RuntimeError("rebuild the GPU backend and its kernels for predictive replay")
+    if predictor.action_descriptors is not None:
+        raise ValueError("predictive replay currently uses independent action heads")
+    return gpu
+
+
+def _compact_targets(actions, features, count, steps, width, choices):
+    # The gather kernel copies this exact NaN for all unobserved output rows.
+    packed = array("f", [0.0]) * (1 + count * steps * (width + 1))
+    packed[0] = float("nan")
+    observed = array("I", [0]) * count
+    view, source = memoryview(packed), memoryview(features)
+    episodes = iter(actions)
+    for example in range(count):
+        row = next(episodes, None)
+        values = () if row is None else tuple(row)
+        if len(values) != steps:
+            raise ValueError("actions must hold one executed action or None per example and step")
+        for step, action in enumerate(values):
+            if action is None:
+                continue
+            action = index(action)
+            if not 0 <= action < choices:
+                raise ValueError("actions contains an index outside the predictor")
+            position = example * steps + step
+            target = source[position * width:(position + 1) * width]
+            if not all(map(isfinite, target)):
+                raise ValueError("observed successor features must be finite")
+            first = 1 + position * (width + 1)
+            packed[first] = float(action + 1)
+            view[first + 1:first + 1 + width] = target
+            observed[example] += 1
+    for _ in episodes:
+        raise ValueError("actions must hold one executed action or None per example and step")
+    if not any(observed):
+        raise ValueError("predictive replay must contain an observed successor")
+    return packed, observed
+
+
+def keep_replay(predictor, observations, actions, next_features):
+    gpu = _trainer(predictor)
+    inputs = predictor.network._layers[0].inputs
+    width = predictor._feature_width
+    choices = predictor._actions
+    frames, (count, steps) = _examples_of(observations, inputs, "observations")
+    features, shape = _examples_of(next_features, width, "next_features")
+    if shape != (count, steps):
+        raise ValueError("observations and next_features must hold the same examples and steps")
+    if choices > 2**24 or max(len(frames), 1 + count * steps * (width + 1)) > _UINT_MAX:
+        raise ValueError("predictive replay exceeds the GPU indexing limit")
+    packed, observed = _compact_targets(actions, features, count, steps, width, choices)
+    kept = gpu.keep_frames(frames), gpu.keep_frames(packed)
+    return SuccessorReplay(predictor.network.device, (count, steps, inputs, width), choices, kept, observed)
+
+
+def train_replay(predictor, replay, batches, eta, optimizer, matrix_precision, max_batches):
+    if not isinstance(replay, SuccessorReplay):
+        raise TypeError("replay must be the SuccessorReplay returned by keep_replay()")
+    model = predictor.network
+    _trainer(predictor)
+    first = model._layers[0]
+    if (replay.device != model.device or replay.shape[2:] != (first.inputs, predictor._feature_width)
+            or replay._actions != predictor._actions):
+        raise ValueError("replay must match the predictor's device, observation width, actions and features")
+    if optimizer not in ("adam", "sgd"):
+        raise ValueError("optimizer must be 'adam' or 'sgd'")
+    _, dt, tau_m, tau_r, eta = _step_parameters(1, **predictor._timing, eta=eta)
+    batch, steps = first.batch, replay.shape[1]
+    numbers = _numbers(batches, len(replay), batch)
+    counts = [sum(replay._observed[numbers[at]] for at in range(offset, offset + batch))
+              for offset in range(0, len(numbers), batch)]
+    if not all(counts):
+        raise ValueError("each replay batch must contain an observed successor")
+    limit = index(max_batches)
+    if limit < 1:
+        raise ValueError("max_batches must be positive")
+    dense_stride = batch * steps * (first.inputs + 2 * model._layers[-1].outputs)
+    limit = min(limit, _UINT_MAX // dense_stride)
+    if limit == 0:
+        raise ValueError("one replay batch exceeds the GPU indexing limit")
+    settings = _settings(steps, "zero", 1.0, 0.0, None, 0.0, dt, matrix_precision)
+    plan = _plan(settings, _credit_phases(settings) | _STEP, False, supervised=_MASKED_TARGETS)
+    timing = _Time(dt, tau_m, tau_r, eta, 1.0)
+    descent = _descent(optimizer, 0.0, False, None, None, model._adam_steps)
+    model._start_moments(_wanted_moments(descent[0], descent[2]))
+    losses = []
+    for start in range(0, len(counts), limit):
+        stop = min(start + limit, len(counts))
+        source = _Gathered(replay, numbers[start * batch:stop * batch], batch)
+        shares = array("f", [1.0]) * source.count
+        chunk = source, batch, steps * source.count, timing
+        found, _ = _device_call(model._gpu, chunk, plan, (shares, _Schedule(), array("f", [0.0])),
+                                descent, replay_width=predictor._feature_width)
+        losses.extend(loss * steps * batch * predictor._actions / observed
+                      for loss, observed in zip(found, counts[start:stop]))
+        model._steps += steps * source.count
+        if descent[2]["stepping"]:
+            model._adam_steps += source.count
+            descent = _descent(optimizer, 0.0, False, None, None, model._adam_steps)
+        model._block_learner.continues = True
+    predictor._head = None
+    return tuple(losses)

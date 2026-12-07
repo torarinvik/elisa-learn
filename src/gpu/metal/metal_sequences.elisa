@@ -269,12 +269,12 @@ module SequenceRun:
         back what `found` holds. `plan` is settled for the trainer. Returns
         one on success, else zero with `message` describing the failure.
         """
-        def run(trainer: mutable Host::Trainer&, layers: Layout::LayerLayout&, shape: Shape::ChunkShape, plan: BlockHost::Plan, given: Sequences::Given, schedule: Sequences::Schedule, found: mutable Sequences::Found&, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Unsafe.IndirectCall]:
+        def run(trainer: mutable Host::Trainer&, layers: Layout::LayerLayout&, shape: Shape::ChunkShape, plan: BlockHost::Plan, given: Sequences::Given, schedule: Sequences::Schedule, found: mutable Sequences::Found&, features: u32, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Unsafe.IndirectCall]:
             requires plan.length > 0 and shape.steps % plan.length == 0
             turn: Sequences::Turn = Sequences::Turn{chunk: Blocks::plan_of(shape), plan: plan, sizes: BlockBuffer::sizes(layers, Blocks::plan_of(shape), plan), block: 0}
             return Message::fail(message, "this Metal device cannot run the Gauss-Newton step's kernels") if schedule.probe_every != 0 and not NewtonLaunch::built(trainer)
             return Message::fail(message, "unable to allocate the Metal sequences' workspace") if not prepared(trainer, layers, shape, turn, given, schedule)
-            return 0 if given.kept.batches.len != 0 and SequenceExamples::gathered(trainer, shape, plan.length, given.kept, message) == 0
+            return 0 if given.kept.batches.len != 0 and SequenceExamples::gathered(trainer, shape, plan.length, given.kept, features, message) == 0
             taken: SequenceSegments::Progress = |message|
                 count: u32 = BlockTable::count(turn.chunk, plan)
                 while SequenceSegments::going(progress, count) |progress: SequenceSegments::Progress = SequenceSegments::start(schedule), message| -> progress:
@@ -283,10 +283,12 @@ module SequenceRun:
             read_losses(trainer, shape, turn, found) if taken.status != 0 else 0
 
         # What is wrong with the buffers and the schedule of a call over the chunk `shape` describes, as every host checks them, and with the kept examples it gathers its sequences of `length` steps from on this trainer; empty where nothing is.
-        def misfit(trainer: Host::Trainer&, given: Sequences::Given, schedule: Sequences::Schedule, loss_count: usize, shape: Shape::ChunkShape, length: u32) -> sview:
+        def misfit(trainer: Host::Trainer&, given: Sequences::Given, schedule: Sequences::Schedule, loss_count: usize, shape: Shape::ChunkShape, length: u32, features: u32) -> sview:
             requires length > 0
-            shared: sview = SequenceChecks::misfit(given, schedule, loss_count, Blocks::plan_of(shape), length, trainer.state_count)
-            shared if shared.len != 0 or given.kept.batches.len == 0 else SequenceExamples::misfit(trainer, shape, length, given.kept)
+            compact: sview =
+                shared: sview = SequenceChecks::misfit(given, schedule, loss_count, Blocks::plan_of(shape), length, trainer.state_count)
+                SequenceChecks::prediction_misfit(given, Blocks::plan_of(shape), length, features) if shared.len == 0 else shared
+            compact if compact.len != 0 or given.kept.batches.len == 0 else SequenceExamples::misfit(trainer, shape, length, given.kept, features)
 
     private:
         """

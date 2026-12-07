@@ -202,6 +202,18 @@ class SuccessorPredictor:
         self._head = None
         return loss * (len(targets) / (self._feature_width * count))
 
+    def keep_replay(self, observations, actions, next_features):
+        """Upload equal-length logged histories as compact GPU replay examples."""
+        from ._gpu_training._prediction_replay import keep_replay
+
+        return keep_replay(self, observations, actions, next_features)
+
+    def train_replay(self, replay, batches, *, eta, optimizer="adam", matrix_precision="single", max_batches=32):
+        """Replay indexed GPU histories, with one update per batch and a loss per batch."""
+        from ._gpu_training._prediction_replay import train_replay
+
+        return train_replay(self, replay, batches, eta, optimizer, matrix_precision, max_batches)
+
     def _check_forward_credit(self, checkpoint_steps):
         layers = self._network._layers
         if self._network.device != "cpu" or len(layers) != 2 or checkpoint_steps is not None:

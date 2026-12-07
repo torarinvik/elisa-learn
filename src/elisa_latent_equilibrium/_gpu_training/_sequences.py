@@ -302,7 +302,7 @@ def _from(values, first, sequences, networks):
     return parts
 
 
-def _device_call(gpu, chunk, plan, newton, descent):
+def _device_call(gpu, chunk, plan, newton, descent, *, replay_width=None):
     """One call of the device's sequence entry. Returns every block's losses, network by network within a block,
     and what the call came to."""
     source, batch, steps, time = chunk
@@ -318,9 +318,11 @@ def _device_call(gpu, chunk, plan, newton, descent):
         gpu._check_state()
         gpu._hold_blocks()
         gpu._set_descent(*descent)
-        if not gpu._library.elisa_gpu_train_sequences(gpu._handle, gpu._layout, gpu._layer_count, gpu.networks, batch,
-                                                      steps, byref(time), byref(plan), byref(given), byref(schedule),
-                                                      byref(found), error, len(error)):
+        run = (gpu._library.elisa_gpu_train_sequences if replay_width is None
+               else gpu._library.elisa_gpu_train_prediction_replay)
+        extra = () if replay_width is None else (replay_width,)
+        if not run(gpu._handle, gpu._layout, gpu._layer_count, gpu.networks, batch, steps,
+                   byref(time), byref(plan), byref(given), byref(schedule), byref(found), *extra, error, len(error)):
             gpu._failed = True
             raise RuntimeError(error.value.decode(errors="replace"))
     return list(losses), found.outcome

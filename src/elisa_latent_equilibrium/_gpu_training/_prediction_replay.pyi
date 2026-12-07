@@ -1,0 +1,6 @@
+class SuccessorReplay:
+    device: str
+    shape: tuple[int, int, int, int]
+    def __len__(self) -> int: ...
+    @property
+    def device_bytes(self) -> int: ...

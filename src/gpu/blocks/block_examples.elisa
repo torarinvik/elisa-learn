@@ -23,6 +23,7 @@ module ExampleGather:
             frame_count: u32
             target_count: u32
             signal_offset: u32
+            features: u32
 
         """
         Places one value of the chunk. Element `element` counts through the
@@ -34,9 +35,20 @@ module ExampleGather:
             if element < gather.frame_count:
                 chunk[element] <- examples[source(batches, gather, element, gather.inputs)]
             if element >= gather.frame_count and element < gather.frame_count + gather.target_count:
-                chunk[gather.signal_offset + element - gather.frame_count] <- targets[source(batches, gather, element - gather.frame_count, gather.outputs)]
+                place: u32 = element - gather.frame_count
+                chunk[gather.signal_offset + place] <- target_of(targets, batches, gather, place)
 
     private:
+        # The compact tape begins with a NaN mask, then one action and its successor features per observation.
+        def target_of(targets: f32&, batches: u32&, gather: Gather, place: u32) -> f32:
+            first: u32 =
+                stored: u32 = source(batches, gather, place, gather.outputs)
+                return targets[stored] if gather.features == 0
+                1 + (stored / gather.outputs) * (gather.features + 1)
+            output: u32 = place % gather.outputs
+            action: f32 = (output / gather.features + 1).f32()
+            targets[first + 1 + output % gather.features] if targets[first] == action else targets[0]
+
         """
         Where value `place` of a chunk laid out step by step and sample by
         sample, `width` values to a sample, lies among the kept examples,

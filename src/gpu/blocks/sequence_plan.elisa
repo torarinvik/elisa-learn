@@ -225,6 +225,24 @@ module SequenceChecks:
             return "a schedule with probes must name a known curvature" if schedule.probe_every != 0 and not known(schedule.curvature)
             misfit_of(given, loss_count, chunk, (chunk.steps / length).usize(), state_count)
 
+        # Zero denotes the ordinary full target rows. A positive width stores a NaN plus one action and feature row per example step.
+        def target_values(kept: Sequences::Kept, length: u32, outputs: u32, features: u32) -> u64:
+            rows: u64 = kept.examples.u64() * length.u64()
+            rows * outputs.u64() if features == 0 else 1 + rows * (features.u64() + 1)
+
+        def prediction_misfit(given: Sequences::Given, chunk: Layout::ChunkPlan, length: u32, features: u32) -> sview:
+            return "" if features == 0
+            return "predictive replay needs kept examples and masked targets" if given.kept.batches.len == 0 or chunk.supervised != 2
+            return "predictive replay needs at least one sample" if chunk.batch == 0
+            grouped: bool =
+                outputs: u32 = chunk.signal_stride / chunk.batch
+                features <= outputs and outputs % features == 0 and outputs / features <= 16777216
+            if grouped:
+                rows: u64 = given.kept.examples.u64() * length.u64()
+                "kept targets exceed the GPU indexing limit" if rows > 4294967294 / (features.u64() + 1) else ""
+            else:
+                "readout width must contain whole action groups"
+
     private:
         # Whether `curvature` is one of the curvatures a schedule names.
         def known(curvature: Sequences::Curvature) -> bool:

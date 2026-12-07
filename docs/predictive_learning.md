@@ -243,3 +243,6 @@ rewarded actor training for either temporal credit method.
 
 For few-shot changes in a learned model's controls or context, see
 [online successor adaptation](continual_adaptation.md).
+
+For repeated training on logged histories, see
+[GPU-resident predictive replay](device_prediction_replay.md).
