@@ -3,6 +3,7 @@ from array import array
 from ctypes import (Structure, addressof, byref, c_double, c_float, c_int, c_uint, c_uint64, c_ulonglong, c_void_p,
                     create_string_buffer)
 import os
+from struct import Struct
 import sys
 from threading import Lock
 from time import perf_counter
@@ -29,7 +30,8 @@ _BACKWARD_PART = 9
 _MOMENT_PARTS = {"velocity": 17, "second_moment": 18}
 # Where a layer's layout keeps, counted back from its end, the momentum, whether it looks ahead by
 # Nesterov's rule, Adam's settings and the learning-rate scale, which follow the offsets of its parts.
-_MOMENTUM_FIELD, _NESTEROV_FIELD, _ADAM_FIELDS, _ETA_SCALE_FIELD = 7, 6, (5, 4, 3, 2), 1
+# Momentum, Nesterov's flag and the four Adam settings, counted back from the end of a layer's fields.
+_DESCENT_FIELDS, _ETA_SCALE_FIELD = (7, 6, 5, 4, 3, 2), 1
 
 
 # Steps per block when a chunk that leaves the weights still runs forward in blocks.
@@ -63,9 +65,9 @@ def device_state(layer, state):
             layer.velocity or None, layer.second_moment or None)
 
 
-def _float_bits(value):
+def _float_bits(value, _pack=Struct("f").pack, _unpack=Struct("I").unpack):
     """The 32 bits of an FP32 number, as a layout field holds them."""
-    return array("I", array("f", [value]).tobytes())[0]
+    return _unpack(_pack(value))[0]
 
 
 class _KeptMemory(Structure):
@@ -215,14 +217,12 @@ class GPUTraining:
 
     def _set_descent(self, momentum, nesterov, adam):
         """Give every layer `momentum`, Nesterov's flag and the Adam settings `adam` for the chunks that follow."""
-        width = len(self._layout) // self._layer_count
-        fields = (adam["stepping"], adam["first_step"], _float_bits(adam["second_decay"]), _float_bits(adam["epsilon"]))
-        for position in range(self._layer_count):
-            end = (position + 1) * width
-            self._layout[end - _MOMENTUM_FIELD] = _float_bits(momentum)
-            self._layout[end - _NESTEROV_FIELD] = nesterov
-            for back, value in zip(_ADAM_FIELDS, fields):
-                self._layout[end - back] = value
+        layout, count = self._layout, self._layer_count
+        width = len(layout) // count
+        fields = (_float_bits(momentum), nesterov, adam["stepping"], adam["first_step"],
+                  _float_bits(adam["second_decay"]), _float_bits(adam["epsilon"]))
+        for back, value in zip(_DESCENT_FIELDS, fields):
+            layout[width - back::width] = (value,) * count
 
     def set_eta_scale(self, position, scale):
         """Give layer `position` a new learning-rate scale for the chunks that follow."""

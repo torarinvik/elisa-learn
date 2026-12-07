@@ -5,7 +5,7 @@ from math import isfinite
 from operator import index, mul
 
 from .._arguments import _step_parameters
-from .._descent import _descent, _wanted_moments
+from .._descent import _ADAM_STEP_LIMIT, _descent, _wanted_moments
 from ._blocks import _STEP, _check_learns_blocks, _credit_phases, _plan, _settings
 from ._examples import _Gathered, _UINT_MAX, _examples_of, _numbers
 from ._prediction import prediction_mode
@@ -208,10 +208,12 @@ def train_replay(predictor, replay, batches, eta, optimizer, matrix_precision, m
     chunks = batches._chunks(_submission_limit(max_batches, batch * steps * (first.inputs + 2 * signal_width)))
     scales = batches._loss_scales(steps * batch * signal_width, features)
     losses = []
+    momentum, nesterov, adam = _descent(optimizer, 0.0, False, None, None, model._adam_steps)
+    model._start_moments(_wanted_moments(momentum, adam))
     for start, source, shares, lent in chunks:
-        descent = _descent(optimizer, 0.0, False, None, None, model._adam_steps)
-        if not losses:
-            model._start_moments(_wanted_moments(descent[0], descent[2]))
+        if adam["stepping"]:
+            adam = dict(adam, first_step=min(model._adam_steps, _ADAM_STEP_LIMIT))
+        descent = momentum, nesterov, adam
         chunk = source, batch, steps * source.count, timing
         found, _ = _device_call(model._gpu, chunk, plan, (shares, _SCHEDULE, _NO_DAMPING),
                                 descent, replay_width=None if composed else features, lent=lent)

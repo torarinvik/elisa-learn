@@ -308,18 +308,20 @@ def _device_call(gpu, chunk, plan, newton, descent, *, replay_width=None, lent=N
     which keeps what the call hands the device between calls."""
     source, batch, steps, time = chunk
     shares, schedule, dampings = newton
-    if lent is not None and lent.get("gpu") is gpu:
-        given = lent["given"]
+    count = steps // plan.length * gpu.networks
+    if lent is not None and lent.get("gpu") is gpu and len(lent["losses"]) == count:
+        given, losses, found, error = lent["given"], lent["losses"], lent["found"], lent["error"]
     else:
         (frames, wanted), kept = source.given()
         # Each view with the ctypes object that owns its memory, which stays alive through the call.
         views = [_view(values) for values in (frames, wanted, shares, gpu._dynamic, dampings)]
         given = _Given(*(view for view, _owner in views),
                        _Kept() if kept is None else _Kept(*kept[:3], _View(addressof(kept[3]), len(kept[3]))))
+        losses = (c_float * count)()
+        found, error = _Found(_View(addressof(losses), count)), create_string_buffer(1024)
         if lent is not None:
-            lent.update(gpu=gpu, given=given, owners=(views, kept, shares, dampings))
-    losses = (c_float * (steps // plan.length * gpu.networks))()
-    found, error = _Found(_View(addressof(losses), len(losses))), create_string_buffer(1024)
+            lent.update(gpu=gpu, given=given, losses=losses, found=found, error=error,
+                        owners=(views, kept, shares, dampings))
     with gpu._lock:
         gpu._check_state()
         gpu._hold_blocks()
