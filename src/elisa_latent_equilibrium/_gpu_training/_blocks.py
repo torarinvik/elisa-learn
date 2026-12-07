@@ -17,6 +17,7 @@ from ._pause import paused
 
 # The phases a block may run, as the backend numbers them.
 _TAPE, _REVERSE, _CALIBRATE, _WHITEN, _GRADIENT, _STEP = 1, 2, 4, 8, 16, 32
+_MASKED_TARGETS = 2
 _BOUNDARIES = {"zero": 0, "calibrated": 1}
 # How a span's matrix products take their terms, as the backend numbers the choices.
 _MATRIX_PRECISIONS = {"single": 0, "half": 1, "plain_half": 2}
@@ -137,11 +138,11 @@ _INPUT_HALVES = _FASTEST_INPUT_HALVES
 _DEVICE_STEP = True
 
 
-def _plan(settings, phases, continues, probing=0, seed=0):
+def _plan(settings, phases, continues, probing=0, seed=0, *, supervised=1):
     """A plan for training blocks: the targets are the signals, nothing is recorded, and the hidden layers'
     error neurons hear from above where the calibrated boundary reads them."""
     return BlockPlan(phases=phases, continues=int(continues), probing=probing, seed=seed % _COUNTER_RANGE,
-                     feeds_back=int(settings["boundary"] == _BOUNDARIES["calibrated"]), supervised=1,
+                     feeds_back=int(settings["boundary"] == _BOUNDARIES["calibrated"]), supervised=supervised,
                      record_layer=_NOTHING_RECORDED, passes=_PASSES, input_halves=_INPUT_HALVES, **settings)
 
 
@@ -165,7 +166,7 @@ class BlockLearner:
         self._blocks = self._probes = 0
         self.accepted = self.rejected = 0
 
-    def train(self, frames, targets, batch, steps, integration, settings, descents, before_step=None):
+    def train(self, frames, targets, batch, steps, integration, settings, descents, before_step=None, *, supervised=1):
         """Every block tapes, reverses and steps. Returns each network's mean squared failure.
 
         `descents(block)` gives the descent settings of the call's block
@@ -176,7 +177,7 @@ class BlockLearner:
         gpu = self._model._gpu
         if before_step is not None:
             return self._train_paused(frames, targets, batch, steps, integration, settings, descents, before_step)
-        plan = _plan(settings, _credit_phases(settings) | _STEP, self.continues)
+        plan = _plan(settings, _credit_phases(settings) | _STEP, self.continues, supervised=supervised)
         loss = gpu.run_blocks(frames, targets, batch, steps, integration, plan, descents(0))
         self.continues = True
         return loss

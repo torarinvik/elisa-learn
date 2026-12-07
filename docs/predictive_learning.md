@@ -1,0 +1,112 @@
+# Predict action consequences with EVLE
+
+`SuccessorPredictor` learns to predict fixed features of a future observation
+from the current hidden activity and an executed discrete action. A compact
+linear readout has one group of output rows per action. The squared error for
+the observed action trains the readout and EVLE's hidden layers using the
+existing exact block reverse. Targets can be sensor features, a fixed encoder's
+outputs, or other features available after a transition.
+
+## Train a batch of transitions
+
+Build the CPU extension with `make`, or build the Metal, CUDA, or ROCm backend and its block kernels. Each observation
+frame has shape `(batch, observation_width)`. At each frame, supply the batch
+of actions taken at that observation and the fixed features observed after
+those actions. Use `None` for a row with no eligible target. The example has a
+cue, a final decision, and a successor observation whose fixed feature is 1. The CPU backend uses the exact block reverse in single precision.
+
+```python
+from elisa_latent_equilibrium import SuccessorPredictor
+
+predictor = SuccessorPredictor(
+    1, 2, (8,), 2, 1, dt=0.125, tau_m=0.5, tau_r=0.125, device="cpu",
+)
+observations = [[(1.0, 0.0)], [(0.0, 0.0)]]
+loss = predictor.train_blocks(
+    observations,
+    [(None,), (1,)],
+    [[(0.0,)], [(1.0,)]],
+    block=2, eta=0.01, start=True,
+)
+```
+
+`start=True` starts a batch of fresh episodes. Otherwise the next call keeps
+each row's EVLE state. Use the actual final observation when it is available
+and belongs to the ending episode. Mark the target missing if the only
+observation available is an auto-reset frame. With independently timed
+episodes, pad finished rows with `None` targets until the next batch, or form
+batches of trajectories of similar lengths. The loss is mean squared error
+over the feature coordinates whose actions were supplied. Updates use the
+existing EVLE convention of a batch-mean gradient summed over the block.
+
+The same alignment can train a longer horizon. Put the fixed feature at that
+horizon in the target for the earlier action, and mark it missing where the
+episode ended first. To learn two horizons together, concatenate their fixed
+features. Both should describe the consequence of the annotated action under
+the observed continuation. The API does not roll out imagined observations.
+
+## Run or share a forward pass
+
+`with_batch(1, device="cpu")` copies learned parameters to an independent
+inference network at rest. For each live observation, call `encode` once to
+record its hidden rates. `predict(hidden, actions=(0, 1))` scores any requested
+actions from those rates without advancing the network. When using an
+`ActorCritic` on the predictor's `network`, read its pending decision with
+`decision_features()` and pass the vector to `predict` so the two readouts
+share the same hidden state.
+
+
+To train a policy that values predicted effects, pass `action_features=-1`
+to `ActorCritic` on the predictor's CPU network. It uses the final layer
+that the same forward pass already computed. Each available action gets
+a score from the **same** trainable linear weights applied to that
+action's predicted successor features. These weights learn from the task
+reward. The critic still reads the hidden layer. This lets the policy
+reuse a preference when a different action has the preferred effect.
+
+```python
+from elisa_latent_equilibrium import ActorCritic
+
+policy = ActorCritic(
+    predictor.network, 2, dt=0.125, tau_m=0.5, tau_r=0.125,
+    actor_learning_rate=0.1, critic_learning_rate=0.02,
+    lambda_actor=0.9, action_features=-1,
+)
+decision = policy.select_action(observations)
+policy.report_reward(1.0, terminated=True)
+```
+
+A custom action-feature function can be used on either backend, for example
+`action_features=predictor.action_features, action_feature_width=1`.
+It receives the decision's hidden activity and the available action IDs, and
+returns one feature vector per ID in the same order. The policy saves the
+gradient computed from the features at decision time for delayed credit.
+
+The training path is for transitions with known successors. Live acting can
+keep its own state on CPU or GPU and train on batches of already collected
+experience. The current readout stores one group of rows per discrete action,
+so its parameter count and training output buffer grow with the action set.
+
+`build_fingerprint(device)` identifies the installed Python code and matching
+native backend artifacts by SHA-256. A consumer can record the fingerprint
+at build time and check it before training.
+
+## Reproduce the delayed-cue comparison
+
+```sh
+PYTHONPATH=src python3 -m benchmarks.prediction.delayed_cue \
+  --device cpu --seed 21 --seeds 10 --evaluation-seed 88019 --replay-passes 12
+```
+
+The benchmark runs each arm in a separate process for peak RSS measurement.
+Prediction arms collect the same 128 reward-free episodes, counted in total
+interactions, and optionally replay them without collecting more. Evaluation
+uses a fixed held-out panel and greedy choices without reward updates. The
+run records the first 80% checkpoint, the first checkpoint after which
+success stays at or above 80% through the last evaluation, decision latency,
+peak RSS, and EVLE-owned device bytes. It compares a direct actor with a
+shared actor that scores predicted effects. The success curves are indexed
+by both interactions and training time.
+Evaluation time is excluded from training time. Transfer trains a fresh actor
+with the representation fixed and the two controls reversed. The cue-removal
+control checks whether the agent can solve the task from later screens alone.

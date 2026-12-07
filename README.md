@@ -380,6 +380,21 @@ choice where the training gradient says little about the curvature, as
 [choosing a curvature](docs/block_learning.md#choosing-a-curvature)
 explains.
 
+## Learn actions from delayed rewards
+
+`ActorCritic` can learn a discrete policy and a value estimate from EVLE's
+hidden activity while the network's weights stay fixed. Its eligibility
+traces carry credit across agent decisions and EVLE block boundaries.
+See [delayed rewards](docs/delayed_rewards.md) for the action and reward
+API and a runnable comparison with traces turned off and on.
+
+## Learn what actions change
+
+`SuccessorPredictor` predicts fixed future-observation features from hidden
+activity and an executed action. Its loss trains the readout and hidden layers
+through the GPU block pass. See [predictive learning](docs/predictive_learning.md)
+for the API, shared inference with `ActorCritic`, and a delayed-cue benchmark.
+
 ## Learn from exact credit over blocks
 
 `train_blocks()` holds the weights still for `block` steps, runs the

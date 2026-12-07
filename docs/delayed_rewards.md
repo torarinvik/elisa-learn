@@ -1,0 +1,86 @@
+# Learn actions from delayed rewards
+
+`ActorCritic` adds two linear heads to a `MultilayerGLE` network. The actor
+samples a discrete action from a softmax, and the critic estimates the
+discounted future reward. Both heads read the final rates of a hidden
+layer for each observation. The network's activity evolves as usual, and
+reward updates change only the heads. You can supply a network trained
+with the existing supervised API or use fixed initial weights.
+
+## Select an action and report its reward
+
+Use a batch-one network with at least one hidden layer. An observation
+is a sequence of one or more input frames, as in `run()` and
+`run_blocks()`. Each frame contains the input for one environment.
+
+```python
+from elisa_latent_equilibrium import ActorCritic, MultilayerGLE
+
+model = MultilayerGLE.from_widths(1, (2, 8, 1))
+agent = ActorCritic(model, 2, dt=0.05, tau_m=0.1, tau_r=0.05,
+                    actor_learning_rate=0.1, critic_learning_rate=0.05,
+                    gamma=0.99, lambda_actor=0.9, lambda_critic=0.8, seed=0)
+
+decision = agent.select_action([(1.0, 0.0)])  # First observation
+# Execute decision.action in the environment, then report its result.
+agent.report_reward(0.0, [(0.0, 1.0)])        # Next observation, zero immediate reward
+wait = agent.select_action(available_actions=(0,))
+# Execute the forced wait. In this episode it ends with a positive reward.
+agent.report_reward(1.0, terminated=True)
+```
+
+`select_action()` returns the sampled action index and the probabilities
+for all actions. Pass `available_actions` to restrict the policy to legal
+actions. A single legal action has probability one and contributes a
+zero actor gradient, while earlier gradients can still receive credit.
+Call `report_reward()` after every decision, including forced actions and
+transitions whose immediate reward is zero.
+
+For a continuing transition, pass the next observation to
+`report_reward()`. It advances the network once, uses those hidden rates
+to estimate the next value, and caches the rates for the next action.
+Call `select_action()` without input frames for that action. At a true
+terminal transition, set `terminated=True`. The next value is zero and
+any supplied next frames are skipped. At a time limit, set
+`truncated=True` and supply the final observation from the ending episode
+for bootstrapping. If both flags are true, termination takes precedence.
+Both endings apply the update before clearing that environment's traces
+and resetting its network activity. Supply fresh frames to start the
+next episode.
+
+Set `environments` and pass a zero-based `environment` index to both methods
+to interleave independent episodes. Environment zero uses the model you
+passed. The others start at rest with copies of its parameters. Each
+environment keeps its own activity, pending action, and traces. The heads
+are shared and receive updates in the order you report rewards.
+
+By default the learner runs the ordinary frozen forward pass. Set
+`block` on a GPU model to use the existing block forward pass, and use
+`record_layer` to choose which hidden layer supplies the rates. The
+default is the last hidden layer. Neither internal steps nor block
+boundaries trigger their own eligibility updates.
+
+## How the heads update
+
+```text
+delta        = reward + gamma * next_value - value
+actor_trace  = gamma * lambda_actor  * actor_trace  + grad(log P(chosen_action))
+critic_trace = gamma * lambda_critic * critic_trace + grad(value)
+```
+
+Both values use the critic's weights before the update. The actor
+gradient uses the hidden rates and action probabilities saved when the
+action was sampled. Each head adds its own learning rate times
+`delta * trace` to its weights. Each lambda defaults to zero, which
+keeps that head's current gradient and gives earlier decisions no direct
+credit from this transition. `report_reward()` returns the TD error.
+`actor_weights` and `critic_weights` give read-only snapshots of the
+head parameters, with each bias in the final position.
+
+Run the delayed-choice example on the same five seeds for both trace settings.
+
+```sh
+PYTHONPATH=src python3 -m examples.delayed_reward
+# With a built CUDA block backend
+PYTHONPATH=src python3 -m examples.delayed_reward --device cuda
+```

@@ -277,7 +277,7 @@ module SpanFinish:
                 normalise(tape, rates, precision, first, top.call.layer.outputs)
             return 0.0 if top.call.supervised == 0
             for output in 0..<top.call.layer.outputs |total: f32 = 0.0| -> total:
-                failure: f32 = chunk[target + output] - TapedRates::read(tape, rates, precision, first + output)
+                failure: f32 = Targets::residual(top.call.supervised, chunk[target + output], TapedRates::read(tape, rates, precision, first + output))
                 total <- total + failure * failure
 
         # Turns `count` taped potentials from `first` on into rates that sum to one, as `Training::normalise` does in the model state.

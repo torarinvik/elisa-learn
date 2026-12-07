@@ -205,7 +205,7 @@ module Layout:
                 capture: plan.capture_offset + step * plan.capture_stride,
                 external_input: flag(first),
                 external_signal: flag(last),
-                supervised: flag(last and plan.supervised != 0),
+                supervised: plan.supervised if last else 0,
                 recording: flag(index == plan.record_layer),
                 dt: plan.dt,
                 tau_m: plan.tau_m,

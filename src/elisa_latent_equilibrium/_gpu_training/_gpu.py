@@ -314,6 +314,10 @@ class GPUTraining:
         built = self._holds_blocks or self._block_kernels is not None
         return built and hasattr(self._library, "elisa_gpu_run_blocks")
 
+    @property
+    def supports_masked_targets(self):
+        return hasattr(self._library, "elisa_gpu_supports_masked_targets")
+
     def _hold_blocks(self):
         """Load the block kernels into the trainer, where its backend loads them apart and it does not hold them yet."""
         if not self._holds_blocks:

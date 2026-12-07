@@ -26,6 +26,9 @@ include "./block_layout.elisa"
 
 module BlockHost:
     public:
+        def supports_masked_targets() -> i32:
+            1
+
         # How a plan's passes run: as the host finds fastest, always a layer at a time, as spans where the host has them, or as wavefronts where the network fits them and else a layer at a time.
         const enum Passes of u32:
             Fastest = 0
@@ -451,3 +454,5 @@ module BlockTable:
 
         def flag(condition: bool) -> u32:
             1 if condition else 0
+
+export fn elisa_gpu_supports_masked_targets() -> i32 = BlockHost::supports_masked_targets

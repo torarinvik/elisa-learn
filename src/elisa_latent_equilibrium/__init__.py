@@ -8,10 +8,12 @@ from ._gpu_training._blocks import BlockLearner
 from ._gpu_training._block_methods import BlockMethods
 from ._gpu_training._examples import DeviceExamples
 from ._gpu_training._pause import BlockMemory, BlockPause
+from ._actor_critic import ActionDecision, ActorCritic
 from ._arguments import (_alignment, _buffer, _check_time_constants, _eta_scale, _finite_fp32, _matrix,
                          _step_parameters, _thread_count, _time_constants, _weight_keep)
 from ._descent import (_check_moments, _descent, _restore_moments, _start_entry_moments, _start_layer_moments,
                        _wanted_moments)
+from ._build import build_fingerprint
 from ._devices import _check_device, available_devices, device_count
 from ._datasets import (final_rates, folds, mean_rates, present, rescale, sequence_batches, split, standardize,
                         unstandardize)
@@ -23,6 +25,7 @@ from ._tables import encode_labels, read_csv
 from ._toy_datasets import spirals, two_moons
 from ._schedules import (cosine_decay, cosine_restarts, exponential_decay, linear_decay, reduce_on_plateau,
                          step_decay, warmup)
+from ._successor import SuccessorPredictor
 from ._workflow import FitHistory, NetworkWorkflow
 
 _STATE_FIELDS = ("weights", "bias", "soma", "error_state", "rates", "errors", "feedback")
@@ -186,6 +189,21 @@ def _sequence_buffer(values, rows, columns, name):
             matrix = _matrix(frame, rows, columns, f"{name}[{position}]", borrow=True)
             packed.frombytes(memoryview(matrix).cast("B"))
     return packed
+
+
+def _frozen_rates(model, inputs, record_layer, **timing):
+    """Record a layer with silent signals and bulk-packed inputs."""
+    first, last = model._layers[0], model._layers[-1]
+    frames = _sequence_buffer(inputs, first.batch, first.inputs, "inputs")
+    steps = len(frames) // (first.batch * first.inputs)
+    if not steps:
+        raise ValueError("inputs must contain at least one frame")
+    # Immutable backing lets run borrow both packed buffers without revisiting
+    # their frames in Python.
+    frames = memoryview(frames.tobytes()).cast("f", (steps, first.batch, first.inputs))
+    silence = memoryview(bytes(4 * steps * first.batch * last.outputs)).cast(
+        "f", (steps, first.batch, last.outputs))
+    return model.run(frames, silence, eta=0.0, record_layer=record_layer, **timing)
 
 
 _MODEL_FIELDS = ("activation", "tau_m", "tau_r", "backward_weights", "aligned_weights", "eta_scale")
@@ -505,8 +523,9 @@ from ._population import DeviceChunk, GLEPopulation  # noqa: E402  (imports name
 from ._population_fit import PopulationFitting  # noqa: E402  (imports names defined above)
 from ._two_layer import TwoLayerGLE  # noqa: E402  (imports names defined above)
 
-__all__ = ["BlockMemory", "BlockPause", "DenseGLE", "DeviceChunk", "DeviceExamples", "FitHistory", "GLEPopulation",
-           "MultilayerGLE", "PopulationFitting", "TwoLayerGLE", "accuracy", "available_devices", "balanced_accuracy", "class_scores", "confusion_matrix", "cosine_decay", "cosine_restarts",
+__all__ = ["ActionDecision", "ActorCritic", "BlockMemory", "BlockPause", "DenseGLE", "DeviceChunk", "DeviceExamples", "FitHistory", "GLEPopulation",
+           "MultilayerGLE", "PopulationFitting", "SuccessorPredictor", "TwoLayerGLE", "accuracy", "available_devices", "balanced_accuracy", "build_fingerprint",
+           "class_scores", "confusion_matrix", "cosine_decay", "cosine_restarts",
            "cross_entropy", "device_count", "encode_labels", "exponential_decay", "final_rates", "folds", "linear_decay",
            "mean_absolute_error", "mean_rates", "mean_squared_error", "one_hot", "predicted_labels", "present",
            "r2_score", "read_csv", "reduce_on_plateau", "rescale", "roc_auc", "sequence_batches", "spirals", "split",

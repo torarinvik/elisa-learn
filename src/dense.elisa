@@ -15,6 +15,7 @@ include "./dense_blocked.elisa"
 include "./dense_transposed.elisa"
 include "./dense_bands.elisa"
 include "./dense_population.elisa"
+include "./dense_prediction.elisa"
 
 module DenseLayer:
     private:
@@ -541,3 +542,4 @@ export pymodule _cpu:
     fn advance_sequence = DenseLayer::advance_sequence
     fn train_sequence = DenseLayer::train_sequence
     fn train_population = DenseLayer::train_population
+    fn train_prediction_block = DenseLayer::train_prediction_block

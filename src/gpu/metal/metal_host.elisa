@@ -410,7 +410,7 @@ module Shape:
                     capture: shape.capture_offset + step * shape.capture_stride,
                     external_input: flag(first),
                     external_signal: flag(last),
-                    supervised: flag(last and shape.supervised != 0),
+                    supervised: shape.supervised if last else 0,
                     recording: flag(index == shape.record_layer),
                     dt: shape.rule.dt,
                     tau_m: shape.rule.tau_m,

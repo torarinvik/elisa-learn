@@ -42,6 +42,14 @@ module Products:
                 left_position <- left_position + left_walk.step
                 right_position <- right_position + right_walk.step
 
+# Supervision mode two uses NaN entries to omit output targets from squared loss.
+module Targets:
+    public:
+        def residual(mode: u32, target: f32, rate: f32) -> f32:
+            return target if mode == 0
+            return 0.0 if mode == 2 and target != target
+            target - rate
+
 # How a neuron's prospective potential becomes its rate.
 module Rates:
     public:
@@ -233,7 +241,7 @@ module Training:
         # layer, else the feedback from the layer above.
         def error_signal(state: mutable f32&, chunk: mutable f32&, call: Layout::Dispatch, index: u32, rate: f32) -> f32:
             incoming: f32 = chunk[call.signal + index] if call.external_signal != 0 else state[call.signal + index]
-            incoming - rate if call.supervised != 0 else incoming
+            Targets::residual(call.supervised, incoming, rate)
 
         # Moves the error trace toward `instantaneous` and stores the prospective error.
         def advance_error(state: mutable f32&, call: Layout::Dispatch, index: u32, instantaneous: f32) -> void:

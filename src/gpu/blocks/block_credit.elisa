@@ -35,7 +35,7 @@ module BlockCredit:
         # As `output_signal`, for a rate the caller has read already, as a span does from a tape that may keep its rates in half precision.
         def output_signal_at_rate(chunk: mutable f32&, call: Layout::Dispatch, block: BlockLayout::Call, rate: f32, index: u32, taped: u32) -> f32:
             return Noise::value(block.key, probe_place(call, block.population, taped, index), Noise::scale_for(1.0)) if block.probing != 0
-            chunk[call.signal + index] - rate if call.supervised != 0 else chunk[call.signal + index]
+            Targets::residual(call.supervised, chunk[call.signal + index], rate)
 
         # Joins what one neuron is shown at one step with what its membrane is owed, into its credit, which it returns, and what it owes the step before.
         def credit_neuron(state: mutable f32&, layer: BlockLayout::Layer, call: Layout::Dispatch, tape: mutable f32&, neuron: Neuron, signal: f32) -> f32:
