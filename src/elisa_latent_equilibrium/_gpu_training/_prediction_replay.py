@@ -3,6 +3,7 @@
 from array import array
 from math import isfinite
 from operator import index, mul
+from weakref import proxy, ref
 
 from .._arguments import _step_parameters
 from .._descent import _ADAM_STEP_LIMIT, _descent, _wanted_moments
@@ -29,6 +30,7 @@ class SuccessorReplay:
         self.device, self.shape = device, shape
         self._actions, self._catalog = actions, catalog
         self._kept, self._observed = kept, observed
+        self._checked = None
 
     def __len__(self):
         return self.shape[0]
@@ -42,19 +44,20 @@ class SuccessorReplay:
 class ReplayBatches:
     """Replay batches checked once against one kept history, made by SuccessorPredictor.replay_batches().
 
-    Training on them repeats no work for each example.
+    Training on them repeats no work for each example. They hold neither
+    the history nor a network alive.
     """
 
     def __init__(self, replay, batch, numbers, counts):
-        self._replay, self._batch, self._numbers, self._counts = replay, batch, numbers, counts
+        self._replay, self._batch, self._numbers, self._counts = ref(replay), batch, numbers, counts
         self._scales = self._shared = None
         self._gathered = {}
 
     def _call(self, model, eta, matrix_precision, make):
         """The plan, timing and signal width of a call, made again only for another network, rate or precision."""
         shared = self._shared
-        if shared is None or shared[0] is not model or shared[1] != (eta, matrix_precision):
-            shared = self._shared = model, (eta, matrix_precision), make()
+        if shared is None or shared[0]() is not model or shared[1] != (eta, matrix_precision):
+            shared = self._shared = ref(model), (eta, matrix_precision), make()
         return shared[2]
 
     def _chunks(self, limit):
@@ -64,7 +67,7 @@ class ReplayBatches:
         if chunks is None:
             batch, numbers = self._batch, self._numbers
             chunks = self._gathered[limit] = [
-                (start, _Gathered(self._replay, numbers[start * batch:(start + limit) * batch], batch),
+                (start, _Gathered(proxy(self._replay()), numbers[start * batch:(start + limit) * batch], batch),
                  array("f", [1.0]) * min(limit, len(self._counts) - start), {})
                 for start in range(0, len(self._counts), limit)]
         return chunks
@@ -83,12 +86,20 @@ def replay_batches(predictor, replay, batches):
     if not isinstance(replay, SuccessorReplay):
         raise TypeError("replay must be the SuccessorReplay returned by keep_replay()")
     batch = predictor.network._layers[0].batch
-    numbers = _numbers(batches, len(replay), batch)
-    taken = list(map(replay._observed.__getitem__, numbers))
+    numbers = _numbers(batches, None, batch)
+    # The schedule last checked returns with its setup when the same numbers come again.
+    key, last = (batch, numbers.tobytes()), replay._checked
+    if last is not None and last[0] == key:
+        return last[1]
+    try:
+        taken = list(map(replay._observed.__getitem__, numbers))
+    except IndexError:
+        raise ValueError(f"batches must name examples from 0 to {len(replay) - 1}") from None
     counts = array("I", map(sum, zip(*[iter(taken)] * batch)))
     if not all(counts):
         raise ValueError("each replay batch must contain an observed successor")
-    return ReplayBatches(replay, batch, numbers, counts)
+    replay._checked = key, ReplayBatches(replay, batch, numbers, counts)
+    return replay._checked[1]
 
 
 def _trainer(predictor):
@@ -199,7 +210,7 @@ def train_replay(predictor, replay, batches, eta, optimizer, matrix_precision, m
     batch, steps = first.batch, replay.shape[1]
     if type(batches) is not ReplayBatches:
         batches = replay_batches(predictor, replay, batches)
-    elif batches._replay is not replay or batches._batch != batch:
+    elif batches._replay() is not replay or batches._batch != batch:
         raise ValueError("replay batches must be checked against this replay and the predictor's batch")
     features = predictor._feature_width
     composed = replay._catalog is not None

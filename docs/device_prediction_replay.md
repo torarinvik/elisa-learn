@@ -54,6 +54,11 @@ each example. To train on the same schedule more than once, check it once
 with `predictor.replay_batches(replay, batches)` and pass the result to
 `train_replay` in place of the batches. The checked schedule belongs to
 that replay and batch size, and trains exactly as the batches would.
+It keeps neither the replay nor a network alive. A replay also remembers
+the schedule it checked last, so repeating the same batches costs one
+conversion and comparison; a contiguous buffer of unsigned 32-bit
+integers of shape (sequences, batch) is compared without visiting each
+number in Python.
 Each device submission also has a fixed cost in Python, so list several
 passes in one checked schedule instead of calling once per pass.
 

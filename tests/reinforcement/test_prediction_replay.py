@@ -1,8 +1,10 @@
 """GPU replay keeps compact targets while preserving masked predictive updates."""
 
+from gc import collect
 from math import sin
 import unittest
 from unittest.mock import patch
+from weakref import ref
 
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
 from elisa_latent_equilibrium import SuccessorReplay, SuccessorPredictor
@@ -56,7 +58,7 @@ class PredictiveReplay(unittest.TestCase):
                         for call in run.call_args_list:
                             source = call.args[1][0]
                             self.assertEqual(source.given()[0], (None, None))
-                            self.assertIs(source.examples, replay)
+                            self.assertIs(source.examples._kept, replay._kept)
                         self.assertEqual(len(actual), len(expected))
                         for found, wanted in zip(actual, expected):
                             self.assertAlmostEqual(found, wanted, places=6)
@@ -68,6 +70,21 @@ class PredictiveReplay(unittest.TestCase):
                                           "velocity", "second_moment"):
                                 for value, expected_value in zip(current.get(field, ()), reference.get(field, ())):
                                     self.assertAlmostEqual(value, expected_value, places=6, msg=field)
+
+    def test_a_repeated_schedule_is_checked_once_and_holds_nothing_alive(self):
+        model = predictor()
+        replay = model.keep_replay(*data(5))
+        checked = model.replay_batches(replay, BATCHES)
+        self.assertIs(model.replay_batches(replay, [list(row) for row in BATCHES]), checked)
+        self.assertIsNot(model.replay_batches(replay, BATCHES[:2]), checked)
+        model.train_replay(replay, checked, eta=0.02)
+        model.train_replay(replay, BATCHES[:2], eta=0.02)
+        history, network = ref(replay), ref(model.network)
+        del replay, model
+        self.assertIsNone(history())
+        collect()  # the network and its block learner name each other
+        self.assertIsNone(network())
+        self.assertEqual(len(checked), len(BATCHES))
 
     def test_empty_batch_rejected_before_any_gpu_update(self):
         model = predictor()

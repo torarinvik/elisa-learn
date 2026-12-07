@@ -10,6 +10,7 @@ its own copy.
 """
 from array import array
 from ctypes import c_uint
+from itertools import chain
 
 from ._blocks import _check_learns_blocks
 from ._sequences import Packed, train_source
@@ -127,27 +128,45 @@ def _examples_of(values, width, name):
 
 def _numbers(batches, examples, batch):
     """The example numbers `batches` lists, of shape (sequences, batch), as native 32-bit unsigned integers, each
-    checked to name one of `examples` examples."""
+    checked to name one of `examples` examples. Without `examples` the caller checks the upper end."""
     try:
         view = memoryview(batches)
     except TypeError:
         view = None
+    packed = array("I")
     if view is None:
-        rows = [list(row) for row in batches]
-        if any(len(row) != batch for row in rows):
+        rows = batches if type(batches) in (list, tuple) else list(batches)
+        try:
+            widths = set(map(len, rows))
+        except TypeError:
+            rows = list(map(tuple, rows))
+            widths = set(map(len, rows))
+        if widths - {batch}:
             raise ValueError(f"batches expects shape (sequences, {batch})")
-        flat = [number for row in rows for number in row]
+        flat = chain.from_iterable(rows)
     else:
         if view.ndim != 2 or view.shape[1] != batch:
             raise ValueError(f"batches expects shape (sequences, {batch}), received {view.shape}")
         if view.format not in _INTEGER_FORMATS:
             raise TypeError(f"batches expects integers, received format {view.format!r}")
-        flat = view.cast("B").cast(view.format) if view.c_contiguous else [n for row in view.tolist() for n in row]
-    if not len(flat):
+        if view.c_contiguous and view.format == "I":
+            packed.frombytes(view.cast("B"))
+            flat = ()
+        else:
+            flat = chain.from_iterable(view.tolist())
+    try:
+        packed.extend(flat)
+    except OverflowError:
+        raise ValueError(_outside(examples)) from None
+    if not packed:
         raise ValueError("batches must name the examples of at least one sequence")
-    if min(flat) < 0 or max(flat) >= examples:
-        raise ValueError(f"batches must name examples from 0 to {examples - 1}")
-    return array("I", flat)
+    if examples is not None and max(packed) >= examples:
+        raise ValueError(_outside(examples))
+    return packed
+
+
+def _outside(examples):
+    return "batches must name examples from 0" + ("" if examples is None else f" to {examples - 1}")
 
 
 def _host_gathered(values, numbers, shape):
