@@ -1,0 +1,336 @@
+"""
+The Metal kernels of training, compiled to Metal Shading Language with
+`-emit msl`. Each runs one slot of a chunk's schedule, whose segments
+`metal_segments.elisa` describes, with the work `Training` defines. A thread
+of a segment counts through the first network's elements, then the second's,
+and so on. The host launches whole threadgroups, so a slot's last threads
+may have no element to take.
+
+A thread of a forward or feedback segment takes a group of samples, and one
+of a learning segment a group of outputs, as Segments::group_size sizes them,
+so each weight or input it loads serves every item of its group. Each sum
+still adds its terms in the order a lone element's would, so a group's
+results are its elements' own.
+"""
+include "std:gpu.elisa"
+include "../training.elisa"
+include "./metal_segments.elisa"
+
+module Grouped:
+    public:
+        """
+        Element `index` is one output of the layer for one group of SIZE
+        samples. A round loads FEATURES inputs of each sample, and the weights
+        they meet, before it adds any, so the loads wait on memory together.
+        A sample's inputs lie side by side, so the round loads and adds them
+        a sample at a time, reading neighbouring values in turn. Each drive
+        adds its products in input order. FEATURES times SIZE is at most HELD.
+        """
+        def forward_samples[SIZE: usize, FEATURES: usize](state: mutable f32&, chunk: mutable f32&, call: Layout::Dispatch, index: u32) -> void:
+            output: u32 = index % call.layer.outputs
+            first: u32 = index / call.layer.outputs * SIZE.u32()
+            length: u32 = group_length(first, SIZE.u32(), call.batch)
+            drives: f32[SIZE] =
+                rows: mutable u32[SIZE] = []
+                for item in 0..<SIZE |rows|:
+                    rows[item] <- call.input + within_group(first, item.u32(), length) * call.layer.inputs
+                weights: u32 = call.layer.weights + output * call.layer.inputs
+                inputs: f32& = chunk if call.external_input != 0 else state
+                rounds: u32 = call.layer.inputs / FEATURES.u32()
+                ahead: f32[SIZE] =
+                    biased: f32[SIZE] = for item in 0..<SIZE |held: f32[SIZE] = []| -> held:
+                        held[item] <- state[call.layer.bias + output]
+                    for round in 0..<rounds |sums: f32[SIZE] = biased, feature: u32 = 0| -> sums:
+                        sums <-
+                            weight: f32[FEATURES] = for step in 0..<FEATURES |held: f32[FEATURES] = []| -> held:
+                                held[step] <- state[weights + feature + step.u32()]
+                            loaded: f32[HELD] = for item in 0..<SIZE |held: f32[HELD] = []| -> held:
+                                for step in 0..<FEATURES |held|:
+                                    held[item * FEATURES + step] <- inputs[rows[item] + feature + step.u32()]
+                            for item in 0..<SIZE |added: f32[SIZE] = sums| -> added:
+                                for step in 0..<FEATURES |added|:
+                                    added[item] <- added[item] + weight[step] * loaded[item * FEATURES + step]
+                        feature <- feature + FEATURES.u32()
+                for feature in rounds * FEATURES.u32()..<call.layer.inputs |sums: f32[SIZE] = ahead| -> sums:
+                    for item in 0..<SIZE |sums|:
+                        sums[item] <- sums[item] + state[weights + feature] * inputs[rows[item] + feature]
+            for item in 0..<length |state, chunk|:
+                element: u32 = (first + item) * call.layer.outputs + output
+                square: f32 = Training::advance_neuron(state, chunk, call, element, drives[item])
+                if call.supervised != 0 and call.layer.activation != Layout::Activation.Softmax:
+                    chunk[call.squares + element] <- square
+
+        """
+        Element `index` is one input of the layer for one group of SIZE
+        samples. A round loads the weights from OUTPUTS_PER_ROUND outputs to
+        the input, and each sample's errors at those outputs, before it adds
+        any, a sample at a time, as its errors lie side by side. Each total
+        adds its products in output order.
+        """
+        def feedback_samples[SIZE: usize](state: mutable f32&, call: Layout::Dispatch, index: u32) -> void:
+            feature: u32 = index % call.layer.inputs
+            first: u32 = index / call.layer.inputs * SIZE.u32()
+            length: u32 = group_length(first, SIZE.u32(), call.batch)
+            totals: f32[SIZE] =
+                rows: mutable u32[SIZE] = []
+                for item in 0..<SIZE |rows|:
+                    rows[item] <- call.layer.errors + within_group(first, item.u32(), length) * call.layer.outputs
+                # The weight from output `output` to this input lies at `start + output * stride`.
+                start: u32 = call.layer.backward + feature * call.layer.outputs if call.layer.backward != Layout::ABSENT else call.layer.weights + feature
+                stride: u32 = 1 if call.layer.backward != Layout::ABSENT else call.layer.inputs
+                rounds: u32 = call.layer.outputs / OUTPUTS_PER_ROUND.u32()
+                ahead: f32[SIZE] = for round in 0..<rounds |sums: f32[SIZE] = [], output: u32 = 0| -> sums:
+                    sums <-
+                        weight: f32[OUTPUTS_PER_ROUND] = for step in 0..<OUTPUTS_PER_ROUND |held: f32[OUTPUTS_PER_ROUND] = []| -> held:
+                            held[step] <- state[start + (output + step.u32()) * stride]
+                        loaded: f32[HELD] = for item in 0..<SIZE |held: f32[HELD] = []| -> held:
+                            for step in 0..<OUTPUTS_PER_ROUND |held|:
+                                held[item * OUTPUTS_PER_ROUND + step] <- state[rows[item] + output + step.u32()]
+                        for item in 0..<SIZE |added: f32[SIZE] = sums| -> added:
+                            for step in 0..<OUTPUTS_PER_ROUND |added|:
+                                added[item] <- added[item] + weight[step] * loaded[item * OUTPUTS_PER_ROUND + step]
+                    output <- output + OUTPUTS_PER_ROUND.u32()
+                for output in rounds * OUTPUTS_PER_ROUND.u32()..<call.layer.outputs |sums: f32[SIZE] = ahead| -> sums:
+                    for item in 0..<SIZE |sums|:
+                        sums[item] <- sums[item] + state[start + output * stride] * state[rows[item] + output]
+            for item in 0..<length |state|:
+                Training::settle_feedback(state, call, (first + item) * call.layer.inputs + feature, totals[item])
+
+        """
+        Elements below the weight threads each take one input for a group of
+        SIZE outputs; the rest are biases, which `Training::learn_element`
+        moves. A group's errors lie side by side in each sample's row, so a
+        step reads them together. A round loads LOADS_AHEAD / SIZE samples'
+        inputs and errors before it adds any. Each gradient adds its samples
+        in order. A layer's last group, where it is short, takes each of its
+        outputs alone.
+        """
+        def learn_outputs[SIZE: usize](state: mutable f32&, chunk: mutable f32&, call: Layout::Dispatch, index: u32) -> void:
+            weight_threads: u32 = Segments::groups_of(call.layer.outputs, SIZE.u32()) * call.layer.inputs
+            feature: u32 = index % call.layer.inputs
+            first: u32 = index / call.layer.inputs * SIZE.u32()
+            if index >= weight_threads:
+                Training::learn_element(state, chunk, call, call.layer.inputs * call.layer.outputs + index - weight_threads)
+            elif first + SIZE.u32() > call.layer.outputs:
+                for output in first..<call.layer.outputs |state, chunk|:
+                    Training::learn_element(state, chunk, call, output * call.layer.inputs + feature)
+            else:
+                gradients: f32[SIZE] =
+                    inputs: f32& = chunk if call.external_input != 0 else state
+                    rounds: u32 = call.batch / (Products::LOADS_AHEAD / SIZE).u32()
+                    ahead: f32[SIZE] = for round in 0..<rounds |sums: f32[SIZE] = [], sample: u32 = 0| -> sums:
+                        sums <-
+                            input: f32[Products::LOADS_AHEAD] = for step in 0..<(Products::LOADS_AHEAD / SIZE) |held: f32[Products::LOADS_AHEAD] = []| -> held:
+                                held[step] <- inputs[call.input + (sample + step.u32()) * call.layer.inputs + feature]
+                            errors: f32[Products::LOADS_AHEAD] = for step in 0..<(Products::LOADS_AHEAD / SIZE) |held: f32[Products::LOADS_AHEAD] = []| -> held:
+                                for item in 0..<SIZE |held|:
+                                    held[step * SIZE + item] <- state[call.layer.errors + (sample + step.u32()) * call.layer.outputs + first + item.u32()]
+                            for step in 0..<(Products::LOADS_AHEAD / SIZE) |added: f32[SIZE] = sums| -> added:
+                                for item in 0..<SIZE |added|:
+                                    added[item] <- added[item] + errors[step * SIZE + item] * input[step]
+                        sample <- sample + (Products::LOADS_AHEAD / SIZE).u32()
+                    for sample in rounds * (Products::LOADS_AHEAD / SIZE).u32()..<call.batch |sums: f32[SIZE] = ahead| -> sums:
+                        for item in 0..<SIZE |sums|:
+                            sums[item] <- sums[item] + state[call.layer.errors + sample * call.layer.outputs + first + item.u32()] * inputs[call.input + sample * call.layer.inputs + feature]
+                for item in 0..<SIZE |state|:
+                    position: u32 = (first + item.u32()) * call.layer.inputs + feature
+                    state[call.layer.weights + position] <- state[call.layer.weights + position] * call.weight_keep + Training::step_along(state, call, position, gradients[item])
+
+    private:
+        # The most values a round holds: four of each of a largest group's items.
+        const HELD: usize = 64
+
+        # The outputs a round of feedback takes.
+        const OUTPUTS_PER_ROUND: usize = 4
+
+        # How many of a group of `size` items starting at `first` lie below `count`.
+        def group_length(first: u32, size: u32, count: u32) -> u32:
+            size if count - first > size else count - first
+
+        # Item `item` of a group of `length` starting at `first`, where an item past the end stands in for the first. A stand-in's sum is never stored.
+        def within_group(first: u32, item: u32, length: u32) -> u32:
+            first + (item if item < length else 0)
+
+module SegmentWork:
+    public:
+        # Runs thread `index` of a segment of `kind`, other than a reducing one, whose networks `every` describes.
+        def run(state: mutable f32&, chunk: mutable f32&, kind: Segments::Work, every: Segments::PopulationDispatch, index: u32) -> void:
+            count: u32 = Segments::threads_of(kind, every)
+            call: Layout::Dispatch = for_network(every, index / count)
+            match kind:
+                Segments::Work.Forward: forward(state, chunk, every, call, index % count)
+                Segments::Work.Feedback: feedback(state, every, call, index % count)
+                Segments::Work.Learn: learn(state, chunk, every, call, index % count)
+                Segments::Work.Settle: settle(state, chunk, call, index % count)
+                Segments::Work.LearnBackward: Training::learn_backward_element(state, call, index % count)
+                Segments::Work.LearnTime: Training::learn_time_element(state, call, index % count)
+                _: pass
+
+        # Runs thread `index` of a slot with one segment, of `kind`, whose settings reach it as `every`, where the segment has that thread.
+        def single(state: mutable f32&, chunk: mutable f32&, kind: Segments::Work, every: Segments::PopulationDispatch, index: u32) -> void:
+            if index < every.strides.count * Segments::threads_of(kind, every):
+                run(state, chunk, kind, every, index)
+
+        # Runs thread `index` of a slot whose segments share no memory one of them writes. The slot's threads are dealt to its segments in turn.
+        def mixed(state: mutable f32&, chunk: mutable f32&, slot: Segments::Slot, segments: Segments::Segment&, index: u32) -> void:
+            for position in slot.first..<slot.first + slot.count |remaining: u32 = index, state, chunk|:
+                if remaining < segments[position].threads:
+                    if segments[position].kind == Segments::Work.Reduce:
+                        reduce(chunk, segments[position].reduction, remaining)
+                    else:
+                        run(state, chunk, segments[position].kind, segments[position].every, remaining)
+                    return
+                remaining <- remaining - segments[position].threads
+
+        # Thread `network` of a reducing segment sums that network's values into its loss, where the segment has that network.
+        def reduce(chunk: mutable f32&, call: Segments::LossReduction, network: u32) -> void:
+            if network < call.networks:
+                total: f32 = Products::total(chunk, Products::Walk{first: call.squares + network * call.square_stride, step: 1}, call.count, 0.0)
+                chunk[call.loss + network * call.loss_stride] <- total / (call.count.f32() * call.steps.f32())
+
+        """
+        Runs threadgroup `group` of a sweep, whose `width` threads include
+        `lane`. The slot's segments are one step's layers in order. The
+        threadgroup advances a few samples of one network through every
+        layer, its lanes sharing out each layer's outputs and then its inputs,
+        and meets at a barrier before the next piece reads what the last
+        wrote. A sample's neurons need nothing of another sample's, so the
+        threadgroups never wait on each other, and every sum is the one a
+        layer's own segment adds.
+        """
+        def sweep(state: mutable f32&, chunk: mutable f32&, slot: Segments::Slot, segments: Segments::Segment&, group: u32, lane: u32, width: u32) -> void:
+            place: SweepPlace =
+                batch: u32 = segments[slot.first].every.call.batch
+                samples: u32 = Segments::sweep_samples(widest(slot, segments))
+                first: u32 = group % Segments::groups_of(batch, samples) * samples
+                SweepPlace{network: group / Segments::groups_of(batch, samples), first: first, length: samples if batch - first > samples else batch - first}
+            for position in slot.first..<slot.first + slot.count |state, chunk|:
+                call: Layout::Dispatch = for_network(segments[position].every, place.network)
+                while element < place.length * call.layer.outputs |element: u32 = lane|:
+                    Grouped::forward_samples[1, 16](state, chunk, call, place.first * call.layer.outputs + element)
+                    element <- element + width
+                Gpu::block_barrier()
+                if call.layer.activation == Layout::Activation.Softmax:
+                    while item < place.length |item: u32 = lane|:
+                        settle(state, chunk, call, place.first + item)
+                        item <- item + width
+                    Gpu::block_barrier()
+                if segments[position].kind == Segments::Work.Sweep:
+                    while element < place.length * call.layer.inputs |element: u32 = lane|:
+                        Grouped::feedback_samples[1](state, call, place.first * call.layer.inputs + element)
+                        element <- element + width
+                    Gpu::block_barrier()
+
+    private:
+        # Where a sweep's threadgroup works: on network `network`, the `length` samples from `first` on.
+        struct SweepPlace:
+            network: u32
+            first: u32
+            length: u32
+
+        # `every`'s call, which describes the first network, moved to network `network`.
+        def for_network(every: Segments::PopulationDispatch, network: u32) -> Layout::Dispatch:
+            Layout::Dispatch{..every.call, layer: Layout::shifted(every.call.layer, network * every.strides.state), input: every.call.input + network * every.strides.input, signal: every.call.signal + network * every.strides.signal, squares: every.call.squares + network * every.strides.squares, capture: every.call.capture + network * every.strides.capture}
+
+        # Element `index` of one network's forward pass, in the groups of samples the segment takes.
+        def forward(state: mutable f32&, chunk: mutable f32&, every: Segments::PopulationDispatch, call: Layout::Dispatch, index: u32) -> void:
+            size: u32 = Segments::group_size(every, call.batch, call.layer.outputs)
+            if size == 16:
+                Grouped::forward_samples[16, 4](state, chunk, call, index)
+            elif size == 8:
+                Grouped::forward_samples[8, 4](state, chunk, call, index)
+            elif size == 4:
+                Grouped::forward_samples[4, 4](state, chunk, call, index)
+            else:
+                Grouped::forward_samples[1, 16](state, chunk, call, index)
+
+        # Element `index` of one network's feedback, in the groups of samples the segment takes.
+        def feedback(state: mutable f32&, every: Segments::PopulationDispatch, call: Layout::Dispatch, index: u32) -> void:
+            size: u32 = Segments::group_size(every, call.batch, call.layer.inputs)
+            if size == 16:
+                Grouped::feedback_samples[16](state, call, index)
+            elif size == 8:
+                Grouped::feedback_samples[8](state, call, index)
+            elif size == 4:
+                Grouped::feedback_samples[4](state, call, index)
+            else:
+                Grouped::feedback_samples[1](state, call, index)
+
+        # Element `index` of one network's learning, in the groups of outputs the segment takes.
+        def learn(state: mutable f32&, chunk: mutable f32&, every: Segments::PopulationDispatch, call: Layout::Dispatch, index: u32) -> void:
+            size: u32 = Segments::group_size(every, call.layer.outputs, call.layer.inputs)
+            if size == 16:
+                Grouped::learn_outputs[16](state, chunk, call, index)
+            elif size == 8:
+                Grouped::learn_outputs[8](state, chunk, call, index)
+            elif size == 4:
+                Grouped::learn_outputs[4](state, chunk, call, index)
+            else:
+                Grouped::learn_outputs[1](state, chunk, call, index)
+
+        # Settles sample `sample` of a softmax layer: its rates, which depend on all its potentials, then its errors.
+        def settle(state: mutable f32&, chunk: mutable f32&, call: Layout::Dispatch, sample: u32) -> void:
+            Training::normalise(state, call, sample)
+            for output in 0..<call.layer.outputs |state, chunk|:
+                index: u32 = sample * call.layer.outputs + output
+                square: f32 = Training::settle_element(state, chunk, call, index)
+                if call.supervised != 0:
+                    chunk[call.squares + index] <- square
+
+        # The most inputs or outputs any layer of the slot has, and at least one.
+        def widest(slot: Segments::Slot, segments: Segments::Segment&) -> u32:
+            for position in slot.first..<slot.first + slot.count |most: u32 = 1| -> most:
+                inputs: u32 = segments[position].every.call.layer.inputs
+                outputs: u32 = segments[position].every.call.layer.outputs
+                most <- larger(most, larger(inputs, outputs))
+
+        def larger(first: u32, second: u32) -> u32:
+            first if first > second else second
+
+# Kernel entry points. Each exported name is what the host looks up in the compiled kernels.
+@callconv(gpu_kernel)
+def forward_entry(state: mutable f32&, chunk: mutable f32&, every: Segments::PopulationDispatch) -> void:
+    SegmentWork::single(state, chunk, Segments::Work.Forward, every, Gpu::thread_in_grid())
+
+@callconv(gpu_kernel)
+def feedback_entry(state: mutable f32&, chunk: mutable f32&, every: Segments::PopulationDispatch) -> void:
+    SegmentWork::single(state, chunk, Segments::Work.Feedback, every, Gpu::thread_in_grid())
+
+@callconv(gpu_kernel)
+def learn_entry(state: mutable f32&, chunk: mutable f32&, every: Segments::PopulationDispatch) -> void:
+    SegmentWork::single(state, chunk, Segments::Work.Learn, every, Gpu::thread_in_grid())
+
+@callconv(gpu_kernel)
+def settle_entry(state: mutable f32&, chunk: mutable f32&, every: Segments::PopulationDispatch) -> void:
+    SegmentWork::single(state, chunk, Segments::Work.Settle, every, Gpu::thread_in_grid())
+
+@callconv(gpu_kernel)
+def learn_backward_entry(state: mutable f32&, chunk: mutable f32&, every: Segments::PopulationDispatch) -> void:
+    SegmentWork::single(state, chunk, Segments::Work.LearnBackward, every, Gpu::thread_in_grid())
+
+@callconv(gpu_kernel)
+def learn_time_entry(state: mutable f32&, chunk: mutable f32&, every: Segments::PopulationDispatch) -> void:
+    SegmentWork::single(state, chunk, Segments::Work.LearnTime, every, Gpu::thread_in_grid())
+
+# The kernel for a slot whose one segment sums. It reads no state, but finds its buffers where every other kernel does.
+@callconv(gpu_kernel)
+def reduce_loss_entry(state: f32&, chunk: mutable f32&, call: Segments::LossReduction) -> void:
+    SegmentWork::reduce(chunk, call, Gpu::thread_in_grid())
+
+@callconv(gpu_kernel)
+def mixed_entry(state: mutable f32&, chunk: mutable f32&, slot: Segments::Slot, segments: Segments::Segment&) -> void:
+    SegmentWork::mixed(state, chunk, slot, segments, Gpu::thread_in_grid())
+
+@callconv(gpu_kernel)
+def sweep_entry(state: mutable f32&, chunk: mutable f32&, slot: Segments::Slot, segments: Segments::Segment&) -> void:
+    SegmentWork::sweep(state, chunk, slot, segments, Gpu::block_in_grid(), Gpu::thread_in_block(), Gpu::threads_per_block())
+
+export fn forward(state: mutable f32&, chunk: mutable f32&, every: Segments::PopulationDispatch) -> void = forward_entry
+export fn feedback(state: mutable f32&, chunk: mutable f32&, every: Segments::PopulationDispatch) -> void = feedback_entry
+export fn learn(state: mutable f32&, chunk: mutable f32&, every: Segments::PopulationDispatch) -> void = learn_entry
+export fn settle(state: mutable f32&, chunk: mutable f32&, every: Segments::PopulationDispatch) -> void = settle_entry
+export fn learn_backward(state: mutable f32&, chunk: mutable f32&, every: Segments::PopulationDispatch) -> void = learn_backward_entry
+export fn learn_time(state: mutable f32&, chunk: mutable f32&, every: Segments::PopulationDispatch) -> void = learn_time_entry
+export fn reduce_loss(state: f32&, chunk: mutable f32&, call: Segments::LossReduction) -> void = reduce_loss_entry
+export fn mixed(state: mutable f32&, chunk: mutable f32&, slot: Segments::Slot, segments: Segments::Segment&) -> void = mixed_entry
+export fn sweep(state: mutable f32&, chunk: mutable f32&, slot: Segments::Slot, segments: Segments::Segment&) -> void = sweep_entry

@@ -1,8 +1,8 @@
 """
 Data layouts shared by the GPU hosts and their kernels. The hosts pass these
 structs to kernels by value, and Python fills `Layout::LayerLayout` through the C
-interface, so every field is 32 bits wide and the order matches `layout.h`,
-which the Metal kernels read.
+interface, so every field is 32 bits wide and a kernel compiled for any GPU
+reads them as the host wrote them.
 """
 include "../noise.elisa"
 include "../adam.elisa"
@@ -205,19 +205,6 @@ module Layout:
             features: u32 = supervised - 2
             features + outputs / features
 
-        """
-        One sum per network over `count` values, written to that network's `loss`.
-        Network `n` keeps its values `n * square_stride` after the first network's
-        and its loss `n * loss_stride` after the first network's.
-        """
-        struct LossReduction:
-            squares: u32
-            loss: u32
-            count: u32
-            steps: u32
-            square_stride: u32
-            loss_stride: u32
-
         # One layer's work for one step of a chunk.
         def dispatch_for(layers: LayerLayout&, plan: ChunkPlan, index: u32, step: u32) -> Dispatch:
             requires index < plan.layer_count
@@ -323,7 +310,7 @@ module Layout:
                 adam: call.adam
             }
 
-    private:
+        # The layer's parts `offset` values on, as network `n` of a population keeps them `n` state strides after the first network's.
         def shifted(layer: LayerLayout, offset: u32) -> LayerLayout:
             LayerLayout{
                 inputs: layer.inputs,
@@ -346,6 +333,7 @@ module Layout:
                 descent: DescentLayout{velocity: moved(layer.descent.velocity, offset), second_moment: moved(layer.descent.second_moment, offset), momentum: layer.descent.momentum, nesterov: layer.descent.nesterov, adam: layer.descent.adam, eta_scale: layer.descent.eta_scale}
             }
 
+    private:
         # A part's offset `offset` values on, or ABSENT where the layer has no such part.
         def moved(part: u32, offset: u32) -> u32:
             part + offset if part != ABSENT else ABSENT

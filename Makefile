@@ -29,7 +29,9 @@ sanitize-cuda: cuda
 .PHONY: metal
 metal: src/elisa_latent_equilibrium/_metal.dylib
 
-METAL_HOST_SOURCES := src/gpu/metal/metal.elisa src/gpu/metal/metal_host.elisa src/gpu/metal/metal_kernels.elisa src/gpu/metal/metal_schedule.elisa src/gpu/metal/metal_commands.elisa src/gpu/metal/metal_matrices.elisa src/gpu/metal/metal_spans.elisa src/gpu/metal/metal_halves.elisa src/gpu/metal/metal_blocks.elisa src/gpu/metal/metal_newton.elisa src/gpu/metal/metal_newton_halves.elisa src/gpu/metal/metal_newton_covers.elisa src/gpu/metal/metal_newton_inverse.elisa src/gpu/metal/metal_newton_lapack.elisa src/gpu/metal/metal_kept.elisa src/gpu/metal/metal_examples.elisa src/gpu/metal/metal_sequences.elisa src/gpu/newton/newton_layout.elisa src/gpu/blocks/sequence_plan.elisa src/gpu/blocks/block_examples.elisa src/gpu/blocks/span_plan.elisa src/gpu/blocks/half_places.elisa src/gpu/blocks/half_narrowings.elisa src/gpu/blocks/half_layout.elisa src/gpu/blocks/block_host.elisa src/gpu/blocks/block_layout.elisa src/gpu/metal/objc_runtime.elisa src/gpu/host_views.elisa src/gpu/layout.elisa src/noise.elisa src/adam.elisa
+METAL_HOST_SOURCES := src/gpu/metal/metal.elisa src/gpu/metal/metal_host.elisa src/gpu/metal/metal_kernels.elisa src/gpu/metal/metal_schedule.elisa src/gpu/metal/metal_commands.elisa src/gpu/metal/metal_matrices.elisa src/gpu/metal/metal_spans.elisa src/gpu/metal/metal_halves.elisa src/gpu/metal/metal_blocks.elisa src/gpu/metal/metal_newton.elisa src/gpu/metal/metal_newton_halves.elisa src/gpu/metal/metal_newton_covers.elisa src/gpu/metal/metal_newton_inverse.elisa src/gpu/metal/metal_newton_lapack.elisa src/gpu/metal/metal_kept.elisa src/gpu/metal/metal_examples.elisa src/gpu/metal/metal_sequences.elisa src/gpu/metal/metal_segments.elisa src/gpu/newton/newton_layout.elisa src/gpu/blocks/sequence_plan.elisa src/gpu/blocks/block_examples.elisa src/gpu/blocks/span_plan.elisa src/gpu/blocks/half_places.elisa src/gpu/blocks/half_narrowings.elisa src/gpu/blocks/half_layout.elisa src/gpu/blocks/block_host.elisa src/gpu/blocks/block_layout.elisa src/gpu/metal/objc_runtime.elisa src/gpu/host_views.elisa src/gpu/layout.elisa src/noise.elisa src/adam.elisa
+# The Metal kernels of training, which share the work of training with the CUDA and ROCm kernels.
+METAL_KERNEL_SOURCES := src/gpu/metal/metal_training_kernels.elisa src/gpu/metal/metal_segments.elisa src/gpu/training.elisa src/gpu/layout.elisa src/noise.elisa src/adam.elisa
 # The kernels of block learning, which every GPU backend compiles from the same source.
 BLOCK_KERNEL_SOURCES := src/gpu/blocks/block_kernels.elisa src/gpu/blocks/block_examples.elisa src/gpu/blocks/block_halves.elisa src/gpu/blocks/half_layout.elisa src/gpu/blocks/block_tape.elisa src/gpu/blocks/block_wavefront.elisa src/gpu/blocks/block_span.elisa src/gpu/newton/newton_kernels.elisa src/gpu/newton/newton_inverse.elisa src/gpu/newton/newton_layout.elisa src/gpu/blocks/block_credit.elisa src/gpu/blocks/block_activity.elisa src/gpu/blocks/block_gradient.elisa src/gpu/blocks/block_scratch.elisa src/gpu/blocks/block_layout.elisa src/gpu/training.elisa src/gpu/layout.elisa src/noise.elisa src/adam.elisa
 
@@ -37,13 +39,16 @@ build/metal_host.o: $(METAL_HOST_SOURCES)
 	mkdir -p build
 	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
 
-# The kernels stay in Metal Shading Language and are compiled on the device from these files.
-src/elisa_latent_equilibrium/_metal.dylib: build/metal_host.o src/gpu/layout.h src/gpu/training.h src/gpu/kernels.h build/block_kernels.metal
+# The kernels are written in Elisa and compiled to Metal Shading Language, which the device compiles from these files.
+src/elisa_latent_equilibrium/_metal.dylib: build/metal_host.o build/training_kernels.metal build/block_kernels.metal
 	$(CC) -dynamiclib -o "$@" "$<" -framework Foundation -framework Metal -framework MetalPerformanceShaders -framework Accelerate
 	mkdir -p src/elisa_latent_equilibrium/_metal_sources
-	cp src/gpu/layout.h src/gpu/training.h src/gpu/kernels.h build/block_kernels.metal src/elisa_latent_equilibrium/_metal_sources/
+	cp build/training_kernels.metal build/block_kernels.metal src/elisa_latent_equilibrium/_metal_sources/
 
-# The block kernels are written in Elisa and compiled to Metal Shading Language, which the device compiles like the rest.
+build/training_kernels.metal: $(METAL_KERNEL_SOURCES)
+	mkdir -p build
+	"$(ELISAC)" -Wnever-leak=strict -emit msl -o "$@" "$<"
+
 build/block_kernels.metal: $(BLOCK_KERNEL_SOURCES)
 	mkdir -p build
 	"$(ELISAC)" -Wnever-leak=strict -emit msl -o "$@" "$<"

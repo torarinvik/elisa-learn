@@ -436,9 +436,11 @@ module Chunk:
                     pipeline: Host::Pipeline = Kernels::for_slot(trainer.pipelines, first.kind, slots[slot].count)
                     submit(trainer, recording, pipeline, settings_of(table, segments, slot, slots[slot]), settings_length(slots[slot], first.kind), threads_of(segments, slots[slot], pipeline), first.timed_slot, timed)
 
-        # The threads of a slot's dispatch. Each of a sweep's threadgroups is as wide as its pipeline's.
+        # The threads of a slot's dispatch, in whole threadgroups as wide as its pipeline's, since a kernel finds its threads' places from those widths.
         def threads_of(segments: Schedule::Segment&, slot: Schedule::Slot, pipeline: Host::Pipeline) -> u32:
-            segments[slot.first].threads * pipeline.width if Schedule::sweeps(segments[slot.first].kind) else Schedule::threads_in(segments, slot)
+            requires pipeline.width > 0
+            return segments[slot.first].threads * pipeline.width if Schedule::sweeps(segments[slot.first].kind)
+            Segments::groups_of(Schedule::threads_in(segments, slot), pipeline.width) * pipeline.width
 
         """
         Where the kernel of slot number `slot` finds its settings: its
@@ -451,12 +453,12 @@ module Chunk:
 
         def settings_length(slot: Schedule::Slot, kind: Schedule::Work) -> usize:
             return size_of(Schedule::Slot) if slot.count != 1 or Schedule::sweeps(kind)
-            size_of(Layout::LossReduction) if kind == Schedule::Work.Reduce else size_of(Shape::PopulationDispatch)
+            size_of(Segments::LossReduction) if kind == Schedule::Work.Reduce else size_of(Segments::PopulationDispatch)
 
-        def address_of_dispatch(every: Shape::PopulationDispatch&) -> uintptr can[Unsafe.PointerCast]:
+        def address_of_dispatch(every: Segments::PopulationDispatch&) -> uintptr can[Unsafe.PointerCast]:
             every.cast[uintptr]
 
-        def address_of_reduction(reduction: Layout::LossReduction&) -> uintptr can[Unsafe.PointerCast]:
+        def address_of_reduction(reduction: Segments::LossReduction&) -> uintptr can[Unsafe.PointerCast]:
             reduction.cast[uintptr]
 
         """

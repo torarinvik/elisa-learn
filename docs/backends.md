@@ -84,11 +84,13 @@ The Metal host is written in Elisa
 ([`src/gpu/metal/metal.elisa`](../src/gpu/metal/metal.elisa)). It calls Metal through the
 Objective-C runtime
 ([`src/gpu/metal/objc_runtime.elisa`](../src/gpu/metal/objc_runtime.elisa)). The kernels
-([`src/gpu/kernels.h`](../src/gpu/kernels.h)) and the work they share
-([`src/gpu/training.h`](../src/gpu/training.h)) are Metal Shading Language,
-which the device compiles when the first Metal model of a process is
-created. Every later model, copy and population reuses those compiled
-kernels, and each holds its own reference to them, so a model stays
+([`src/gpu/metal/metal_training_kernels.elisa`](../src/gpu/metal/metal_training_kernels.elisa))
+are Elisa too, and run the work the CUDA and ROCm kernels share
+([`src/gpu/training.elisa`](../src/gpu/training.elisa)). They are compiled
+to Metal Shading Language with `-emit msl`, which the device compiles when
+the first Metal model of a process is created. Every later model, copy and
+population reuses those compiled kernels, and each holds its own reference
+to them, so a model stays
 usable however long it outlives the others. `"metal"` opens the system's
 default GPU; `"metal:1"` opens the second GPU `MTLCopyAllDevices` lists, and
 each numbered device compiles the kernels once for its own models.
@@ -121,10 +123,11 @@ weight or input it loads serves the whole group. A segment takes the
 largest groups that still leave it enough threads to keep the GPU busy, and
 a small one takes one item per thread. A thread loads the values it sums
 four at a time, and a small group loads several fours before adding any,
-so its loads wait on memory together. A thread that sums alone, such as
-the one that adds up a network's squared errors each step or one that
-learns a bias or a small layer's weights, loads sixteen values before
-adding any. Each sum still adds its terms in order, so the bits match
+so its loads wait on memory together. Where a layer's outputs leave its last
+group short, that group's weights learn one at a time. A thread that sums
+alone, such as the one that adds up a network's squared errors each step or
+one that learns a bias or a small layer's weights, loads sixteen values
+before adding any. Each sum still adds its terms in order, so the bits match
 taking the items one at a time.
 
 What a population's `to_device()` or a network's `keep_examples()` keeps

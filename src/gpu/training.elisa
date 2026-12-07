@@ -23,6 +23,25 @@ module Products:
         def sum(left: f32&, left_walk: Walk, right: f32&, right_walk: Walk, count: u32, start: f32) -> f32:
             rest(left, skip(left_walk, count / 4 * 4), right, skip(right_walk, count / 4 * 4), count % 4, fours(left, left_walk, right, right_walk, count / 4, start))
 
+        # How many values a lone sum loads before it adds any.
+        const LOADS_AHEAD: usize = 16
+
+        """
+        Adds the `count` values of `values` that `walk` steps through to
+        `start`, in order. A sum alone in its thread would wait on memory one
+        read after another, so it loads LOADS_AHEAD values before it adds
+        any, and their reads wait together.
+        """
+        def total(values: f32&, walk: Walk, count: u32, start: f32) -> f32:
+            rounds: u32 = count / LOADS_AHEAD.u32()
+            ahead: f32 = for round in 0..<rounds |running: f32 = start| -> running:
+                loaded: f32[LOADS_AHEAD] = for step in 0..<LOADS_AHEAD |held: f32[LOADS_AHEAD] = []| -> held:
+                    held[step] <- values[walk.first + (round * LOADS_AHEAD.u32() + step.u32()) * walk.step]
+                for step in 0..<LOADS_AHEAD |running|:
+                    running <- running + loaded[step]
+            for index in rounds * LOADS_AHEAD.u32()..<count |running: f32 = ahead| -> running:
+                running <- running + values[walk.first + index * walk.step]
+
     private:
         def skip(walk: Walk, count: u32) -> Walk:
             Walk{first: walk.first + count * walk.step, step: walk.step}
@@ -176,16 +195,20 @@ module Training:
         def forward_element(state: mutable f32&, chunk: mutable f32&, call: Layout::Dispatch, index: u32) -> f32:
             advance_neuron(state, chunk, call, index, weighted_input(state, chunk, call, index))
 
-        """
-        Element `index` is one (sample, input) pair of the layer. Where the
-        backward weights learn, it also notes the pull on them: the error
-        the forward weights imply less the error the backward weights carry.
-        With Phaseless Alignment Learning the aligned weights say what the
-        forward weights imply, and the noise the input's neuron received is
-        drawn again for the aligned weights to learn from.
-        """
+        # Element `index` is one (sample, input) pair of the layer.
         def feedback_element(state: mutable f32&, call: Layout::Dispatch, index: u32) -> void:
-            state[call.layer.feedback + index] <- carried_errors(state, call, index, call.layer.backward, call.layer.errors) if call.layer.backward != Layout::ABSENT else weighted_errors(state, call, index, call.layer.errors)
+            settle_feedback(state, call, index, carried_errors(state, call, index, call.layer.backward, call.layer.errors) if call.layer.backward != Layout::ABSENT else weighted_errors(state, call, index, call.layer.errors))
+
+        """
+        Stores `total`, the error that (sample, input) pair `index` carries
+        back. Where the backward weights learn, it also notes the pull on
+        them: the error the forward weights imply less the error the backward
+        weights carry. With Phaseless Alignment Learning the aligned weights
+        say what the forward weights imply, and the noise the input's neuron
+        received is drawn again for the aligned weights to learn from.
+        """
+        def settle_feedback(state: mutable f32&, call: Layout::Dispatch, index: u32, total: f32) -> void:
+            state[call.layer.feedback + index] <- total
             if Layout::learns_aligned(call):
                 state[call.layer.alignment.input_noise + index] <- Noise::value(call.alignment.input_key, index, call.alignment.scale)
             if learns_backward(call):
@@ -315,10 +338,7 @@ module Training:
 
         # The mean over the batch of the values `outputs` apart from `first`.
         def batch_mean(state: f32&, call: Layout::Dispatch, first: u32) -> f32:
-            total: f32 = for sample in 0..<call.batch |sum: f32 = 0.0, position: u32 = first| -> sum:
-                sum <- sum + state[position]
-                position <- position + call.layer.outputs
-            total / call.batch.f32()
+            Products::total(state, Products::Walk{first: first, step: call.layer.outputs}, call.batch, 0.0) / call.batch.f32()
 
         """
         A time constant after Adam moves its logarithm by the layer's rate along
@@ -425,6 +445,4 @@ module Training:
 
         # The batch sum of one output's errors.
         def bias_gradient(state: mutable f32&, call: Layout::Dispatch, output: u32) -> f32:
-            for sample in 0..<call.batch |total: f32 = 0.0, output_error: u32 = call.layer.errors + output| -> total:
-                total <- total + state[output_error]
-                output_error <- output_error + call.layer.outputs
+            Products::total(state, Products::Walk{first: call.layer.errors + output, step: call.layer.outputs}, call.batch, 0.0)

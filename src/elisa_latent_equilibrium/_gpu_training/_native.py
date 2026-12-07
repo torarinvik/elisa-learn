@@ -24,8 +24,7 @@ def _kernel_source(kind, library):
     """The kernels shipped beside the backend library: source Metal compiles, PTX the CUDA driver
     compiles, or a code object HIP loads as it is."""
     if kind == "metal":
-        folder = library.with_name("_metal_sources")
-        return b"\n".join((folder / name).read_bytes() for name in ("layout.h", "training.h", "kernels.h"))
+        return (library.with_name("_metal_sources") / "training_kernels.metal").read_bytes()
     if kind == "rocm":
         return library.with_name("_rocm_kernels.hsaco").read_bytes()
     return library.with_name("_cuda_kernels.ptx").read_bytes()

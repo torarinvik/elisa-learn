@@ -245,10 +245,10 @@ module Kernels:
         def absent() -> Host::Pipeline:
             Host::Pipeline{state: 0, width: 0}
 
-        # The pipeline of a kernel whose threadgroups work together: they take Schedule::SWEEP_THREADS threads where the device allows that many, else one SIMD group.
+        # The pipeline of a kernel whose threadgroups work together: they take Segments::SWEEP_THREADS threads where the device allows that many, else one SIMD group.
         def grouped_pipeline(device: uintptr, library: uintptr, name: cstr, failure: mutable uintptr&) -> Host::Pipeline can[Unsafe.PointerCast, Unsafe.IndirectCall]:
             built: Host::Pipeline = pipeline(device, library, name, failure)
-            Host::Pipeline{state: built.state, width: Schedule::SWEEP_THREADS if Objc::call(built.state, "maxTotalThreadsPerThreadgroup").u32() >= Schedule::SWEEP_THREADS else built.width}
+            Host::Pipeline{state: built.state, width: Segments::SWEEP_THREADS if Objc::call(built.state, "maxTotalThreadsPerThreadgroup").u32() >= Segments::SWEEP_THREADS else built.width}
 
         # The pipeline of a kernel whose threadgroups may be as wide as the device allows for it; `width` is that most.
         def widest_pipeline(device: uintptr, library: uintptr, name: cstr, failure: mutable uintptr&) -> Host::Pipeline can[Unsafe.PointerCast, Unsafe.IndirectCall]:

@@ -1,0 +1,137 @@
+"""
+A Metal chunk's work as the host lays it out and the kernels read it: what
+each segment of the schedule does, for which layer and networks, the runs of
+segments that one dispatch covers, and how many threads each segment takes.
+The host writes these structs into Metal buffers and the kernels of
+`metal_training_kernels.elisa` read them there, so both compile them, and
+the thread counts, from this one source.
+"""
+include "../layout.elisa"
+
+module Segments:
+    public:
+        """
+        What a segment's threads do. The first six are numbered as a layer's
+        timing slots are. Sweep and SweepSilent are one layer of a sweep, with
+        its feedback or without.
+        """
+        const enum Work of u32:
+            Forward = 0
+            Feedback = 1
+            Learn = 2
+            Settle = 3
+            LearnBackward = 4
+            LearnTime = 5
+            Reduce = 6
+            Sweep = 7
+            SweepSilent = 8
+
+        # The threads of a sweep's threadgroup, where the device allows that many.
+        const SWEEP_THREADS: u32 = 64
+
+        """
+        A thread of a forward or feedback segment takes a group of samples,
+        and one of a learning segment a group of outputs, so every weight or
+        input it loads serves each item of its group. A segment takes the
+        largest groups, of sixteen, eight or four items, that leave it at least
+        THREADS_TO_KEEP threads in all its networks, so it keeps threads enough
+        to hide the latency of its loads. A smaller segment takes one item per
+        thread.
+        """
+        const LARGEST_GROUP: u32 = 16
+        const THREADS_TO_KEEP: u64 = 1024
+
+        """
+        How far apart the networks of a population lie. Network `n` keeps each
+        part `n` strides after the first network's. `input` and `signal` are
+        strides in whichever buffer the layer reads them from.
+        """
+        struct NetworkStrides:
+            count: u32
+            state: u32
+            input: u32
+            signal: u32
+            squares: u32
+            capture: u32
+
+        # One layer's work for one step of every network. `call` describes the first network.
+        struct PopulationDispatch:
+            call: Layout::Dispatch
+            strides: NetworkStrides
+
+        """
+        One sum for each of `networks` networks over `count` values, written to
+        that network's `loss` divided by `count` times `steps`. Network `n`
+        keeps its values `n * square_stride` after the first network's and its
+        loss `n * loss_stride` after the first network's.
+        """
+        struct LossReduction:
+            networks: u32
+            squares: u32
+            loss: u32
+            count: u32
+            steps: u32
+            square_stride: u32
+            loss_stride: u32
+
+        """
+        One piece of work for `threads` threads, or for `threads` threadgroups in a
+        sweep. A reducing segment reads `reduction` and the others read `every`.
+        `timed_slot` names the timing slot of a segment that runs in a command
+        buffer of its own, else it is Layout::ABSENT.
+        """
+        struct Segment:
+            kind: Work
+            threads: u32
+            timed_slot: u32
+            every: PopulationDispatch
+            reduction: LossReduction
+
+        # A run of segments that one dispatch covers.
+        struct Slot:
+            first: mutable u32
+            count: mutable u32
+
+        """
+        The threads each network of a layer's segment of `kind` takes. A
+        forward pass takes one per output for each group of samples, feedback
+        one per input for each group of samples, and learning one per input
+        for each group of outputs, then one per bias. Settling a softmax layer
+        takes one per sample, learning the backward weights one per backward
+        weight, and learning time constants one per neuron. A reducing
+        segment takes one thread per network. A sweep counts threadgroups
+        instead, as `sweep_samples` says, so it has none here.
+        """
+        def threads_of(kind: Work, every: PopulationDispatch) -> u32:
+            match kind:
+                Work.Forward: grouped(every, every.call.batch, every.call.layer.outputs)
+                Work.Feedback: grouped(every, every.call.batch, every.call.layer.inputs)
+                Work.Learn: grouped(every, every.call.layer.outputs, every.call.layer.inputs) + every.call.layer.outputs
+                Work.Settle: every.call.batch
+                Work.LearnBackward: every.call.layer.inputs * every.call.layer.outputs
+                Work.LearnTime: every.call.layer.outputs
+                Work.Reduce: 1
+                _: 0
+
+        # The size of the groups a segment's threads take, where each of its networks has `items` to group and `others` threads for each group.
+        def group_size(every: PopulationDispatch, items: u32, others: u32) -> u32:
+            size: u32 =
+                elements: u64 = every.strides.count.u64() * items.u64() * others.u64()
+                while size > 1 and elements < size.u64() * THREADS_TO_KEEP |size: u32 = LARGEST_GROUP| -> size:
+                    size <- size / 2
+            1 if size < 4 else size
+
+        # How many groups of `size` cover `count` items, the last perhaps short.
+        def groups_of(count: u32, size: u32) -> u32:
+            requires size > 0
+            (count + size - 1) / size
+
+        # The samples each threadgroup of a sweep takes: as many as give each of the `widest` layer's neurons a thread of SWEEP_THREADS, and at least one.
+        def sweep_samples(widest: u32) -> u32:
+            requires widest > 0
+            SWEEP_THREADS / widest if widest < SWEEP_THREADS else 1
+
+    private:
+        # The threads per network of a segment that groups `items`, with `others` threads for each group.
+        def grouped(every: PopulationDispatch, items: u32, others: u32) -> u32:
+            groups_of(items, group_size(every, items, others)) * others
