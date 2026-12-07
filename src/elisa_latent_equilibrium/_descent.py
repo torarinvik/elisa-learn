@@ -40,10 +40,13 @@ def _descent(optimizer, momentum, nesterov, betas, epsilon, adam_steps):
     if momentum != 0.0 or nesterov:
         raise ValueError("momentum and nesterov belong to optimizer='sgd'; under Adam the first moments decay by "
                          "betas[0]")
-    first_decay, second_decay = _betas(_DEFAULT_BETAS if betas is None else betas)
-    epsilon = _finite_fp32(_DEFAULT_EPSILON if epsilon is None else epsilon, "epsilon")
-    if not epsilon > 0:
-        raise ValueError("epsilon must be positive")
+    if betas is None and epsilon is None:
+        first_decay, second_decay, epsilon = _DEFAULT_ADAM
+    else:
+        first_decay, second_decay = _betas(_DEFAULT_BETAS if betas is None else betas)
+        epsilon = _finite_fp32(_DEFAULT_EPSILON if epsilon is None else epsilon, "epsilon")
+        if not epsilon > 0:
+            raise ValueError("epsilon must be positive")
     return first_decay, False, {"stepping": True, "second_decay": second_decay, "epsilon": epsilon,
                                 "first_step": min(adam_steps, _ADAM_STEP_LIMIT)}
 
@@ -60,6 +63,10 @@ def _betas(betas):
     if not all(0 <= decay < 1 for decay in decays):
         raise ValueError("betas must each be at least zero and less than one")
     return decays
+
+
+# Adam's default decays and epsilon in FP32, converted once.
+_DEFAULT_ADAM = (*_betas(_DEFAULT_BETAS), _finite_fp32(_DEFAULT_EPSILON, "epsilon"))
 
 
 def _wanted_moments(momentum, adam):

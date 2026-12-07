@@ -6,7 +6,7 @@ from operator import index
 
 from ._arguments import _matrix, _step_parameters
 from ._gpu_training._prediction import train_prediction
-from ._indexed_training import train_indexed
+from ._indexed_training import _package, train_indexed
 
 
 class SuccessorPredictor:
@@ -169,8 +169,6 @@ class SuccessorPredictor:
 
     def _train_blocks(self, observations, actions, next_features, events, *, block, eta, optimizer,
                       matrix_precision, start, checkpoint_steps, temporal_credit, reset_each_block, passes):
-        from . import _sequence_buffer
-
         if temporal_credit not in ("reverse", "forward"):
             raise ValueError("temporal_credit must be 'reverse' or 'forward'")
         forward = temporal_credit == "forward"
@@ -181,9 +179,9 @@ class SuccessorPredictor:
             if checkpoint_steps < 1 or self._network.device != "cpu":
                 raise ValueError("checkpoint_steps must be positive and requires the CPU backend")
         first = self._network._layers[0]
-        frames = _sequence_buffer(observations, first.batch, first.inputs, "observations")
+        frames = _package._sequence_buffer(observations, first.batch, first.inputs, "observations")
         features = (array("f") if events is not None else
-                    _sequence_buffer(next_features, first.batch, self._feature_width, "next_features"))
+                    _package._sequence_buffer(next_features, first.batch, self._feature_width, "next_features"))
         steps = len(frames) // (first.batch * first.inputs)
         if not steps or (len(events) != steps * first.batch if events is not None
                          else len(features) != steps * first.batch * self._feature_width):

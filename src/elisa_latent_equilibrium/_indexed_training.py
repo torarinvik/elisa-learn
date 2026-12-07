@@ -1,5 +1,6 @@
 """Bind packed successor inputs to the CPU's native training loop."""
 
+import sys
 from array import array
 from operator import index
 
@@ -13,6 +14,10 @@ _FAILURE = {
     -4.0: "a training chunk must contain an observed successor",
     -5.0: "action and event indices must match the predictor's event schema",
 }
+
+
+# The package imports this module before it defines the CPU backend, so training looks the backend up when it runs.
+_package = sys.modules[__package__]
 
 
 def _executed_actions(actions, steps, batch, choices):
@@ -40,9 +45,7 @@ def _executed_actions(actions, steps, batch, choices):
 
 def train_indexed(predictor, frames, actions, features, events, *, block, eta, optimizer,
                   start, checkpoint_steps, forward, reset_each_block, passes):
-    from . import _cpu_backend, _record
-
-    backend = _cpu_backend()
+    backend = _package._cpu_backend()
     entry = getattr(backend, "train_indexed_prediction", None)
     if entry is None:
         raise RuntimeError("rebuild the CPU extension for indexed prediction training")
@@ -53,10 +56,9 @@ def train_indexed(predictor, frames, actions, features, events, *, block, eta, o
     executed = _executed_actions(actions, steps, first.batch, choices) if events is None else actions
     _, dt, tau_m, tau_r, eta = _step_parameters(1, **predictor._timing, eta=eta)
     momentum, _, adam = _descent(optimizer, 0.0, False, None, None, model._adam_steps)
-    # Check types and nonaliasing before lending the model's buffers to one
-    # native call. That call checks shapes and histories before applying updates.
-    states = model._validated_state()
-    layers = [_record(layer, state) for layer, state in zip(model._layers, states)]
+    # Python checks types and nonaliasing when the model's buffers change. The
+    # native call checks shapes and histories before applying updates.
+    layers, models = model._cpu_bindings(dt)
     pending = []
     for layer, record in zip(model._layers, layers):
         for name in _wanted_moments(momentum, adam):
@@ -69,7 +71,7 @@ def train_indexed(predictor, frames, actions, features, events, *, block, eta, o
                  reset_each_block=bool(reset_each_block), forward=forward, passes=passes)
     targets = dict(actions=executed, events=array("I") if events is None else events,
                    features=features, catalog=predictor._catalog)
-    loss = entry(layers, model._models(dt), frames, targets, shape, dt, tau_m, tau_r, eta, momentum, adam)
+    loss = entry(layers, models, frames, targets, shape, dt, tau_m, tau_r, eta, momentum, adam)
     if loss < 0:
         raise ValueError(_FAILURE.get(loss, _FAILURE[-1.0]))
     for layer, name, part in pending:

@@ -27,7 +27,6 @@ class _Environment:
     pending: tuple | None = None
     next_activity: tuple | None = None
     heads: dict | None = None
-    layout: tuple | None = None
 
 
 def _unit_interval(value, name):

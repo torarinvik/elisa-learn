@@ -22,6 +22,14 @@ class SuccessorEvent(NamedTuple):
     terminal: bool = False
 
 
+class EncodedOutcomes(NamedTuple):
+    """Executed actions and events stored as compact indices for repeated CPU training."""
+
+    actions: memoryview
+    events: memoryview
+    action_events: tuple[tuple[SuccessorEvent, ...], ...]
+
+
 class OutcomeReplay(NamedTuple):
     """A kept GPU history and the event schema that its targets represent."""
 
@@ -118,8 +126,15 @@ class OutcomeSuccessor:
         """Copy the learned representation to a different batch or backend."""
         return OutcomeSuccessor(self._predictor.with_batch(batch, device=device), self._events)
 
-    def train_blocks(self, observations, actions: Iterable[Iterable[SupportsIndex | None]],
-                     events: Iterable[Iterable[SuccessorEvent | None]], *, block: SupportsIndex,
+    def encode(self, actions: Iterable[Iterable[SupportsIndex | None]],
+               events: Iterable[Iterable[SuccessorEvent | None]]) -> EncodedOutcomes:
+        """Check and index step-major transitions once, so CPU training reads them without Python work."""
+        executed, codes = self._encode(actions, events, self._predictor.network._layers[0].batch, coded=True)
+        return EncodedOutcomes(memoryview(executed.tobytes()).cast("I"), memoryview(codes.tobytes()).cast("I"),
+                               self._events)
+
+    def train_blocks(self, observations, actions: Iterable[Iterable[SupportsIndex | None]] | EncodedOutcomes,
+                     events: Iterable[Iterable[SuccessorEvent | None]] | None = None, *, block: SupportsIndex,
                      eta: float, optimizer: str = "adam", matrix_precision: str = "single", start: bool = False,
                      checkpoint_steps: SupportsIndex | None = None, temporal_credit: str = "reverse",
                      reset_each_block: bool = False, passes: SupportsIndex = 1) -> float:
@@ -128,6 +143,13 @@ class OutcomeSuccessor:
         options = dict(block=block, eta=eta, optimizer=optimizer, matrix_precision=matrix_precision, start=start,
                        checkpoint_steps=checkpoint_steps, temporal_credit=temporal_credit,
                        reset_each_block=reset_each_block, passes=passes)
+        if type(actions) is EncodedOutcomes:
+            if events is not None or (actions.action_events is not self._events
+                                      and actions.action_events != self._events):
+                raise ValueError("encoded transitions carry their own events and must match the event schema")
+            if self._predictor.network.device != "cpu":
+                raise ValueError("encoded transitions train on CPU; keep a replay to train on a GPU")
+            return self._predictor._train_blocks(observations, actions.actions, (), actions.events, **options)
         if self._predictor.network.device == "cpu":
             executed, codes = self._encode(actions, events, batch, coded=True)
             return self._predictor._train_blocks(observations, executed, (), codes, **options)

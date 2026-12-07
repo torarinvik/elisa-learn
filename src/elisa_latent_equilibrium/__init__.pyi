@@ -15,7 +15,7 @@ else:
 
 from ._context_recognition import ContextBelief as ContextBelief, SuccessorContextFilter as SuccessorContextFilter
 from ._gpu_training._prediction_replay import SuccessorReplay as SuccessorReplay
-from ._outcome_successor import OutcomeReplay as OutcomeReplay, OutcomeSuccessor as OutcomeSuccessor, SuccessorEvent as SuccessorEvent
+from ._outcome_successor import EncodedOutcomes as EncodedOutcomes, OutcomeReplay as OutcomeReplay, OutcomeSuccessor as OutcomeSuccessor, SuccessorEvent as SuccessorEvent
 _Matrix = Iterable[float] | Sequence[Sequence[float]] | Buffer
 _Initialization = Literal["glorot", "he", "uniform"]
 _Activation = Literal["linear", "tanh", "logistic", "relu", "softmax", "leaky_relu", "elu", "softplus"]

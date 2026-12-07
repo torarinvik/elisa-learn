@@ -2,7 +2,6 @@
 
 from array import array
 from math import isnan
-from operator import attrgetter
 
 from ._arguments import _thread_count
 
@@ -20,8 +19,6 @@ def _zero(size):
 
 class NativeActor:
     def __init__(self, backend, actions, hidden, actor_width, shared, layer, timing, rates):
-        from . import _MODEL_FIELDS, _MODEL_PARTS, _STATE_FIELDS
-
         self._backend = backend
         self._shared = shared
         self._width = actor_width
@@ -34,9 +31,6 @@ class NativeActor:
         self._observation = dict(layer=layer, threads=_thread_count(None), **timing)
         self._dt = timing["dt"]
         self._rates = rates
-        self._layout_values = attrgetter("batch", "inputs", "outputs", "activation", "eta_scale")
-        self._buffers = attrgetter(*dict.fromkeys(_STATE_FIELDS + tuple(
-            name for name in _MODEL_FIELDS + _MODEL_PARTS if name not in ("activation", "eta_scale"))))
 
     @classmethod
     def built(cls, *configuration):
@@ -121,14 +115,7 @@ class NativeActor:
                     terminated=bool(terminated), clear=bool(terminated or truncated))
 
     def _bindings(self, state):
-        from . import _record
-
-        model = state.model
-        signature = tuple((self._layout_values(layer), tuple(map(id, self._buffers(layer)))) for layer in model._layers)
-        if state.layout is None or state.layout[0] != signature:
-            records = [_record(layer, buffers) for layer, buffers in zip(model._layers, model._validated_state())]
-            state.layout = signature, records, model._models(self._dt)
-        return state.layout[1:]
+        return state.model._cpu_bindings(self._dt)
 
     def _frames(self, state, inputs):
         from . import _sequence_buffer

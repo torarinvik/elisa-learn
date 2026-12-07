@@ -1,7 +1,7 @@
 """Dense FP32 latent-equilibrium reference operations."""
 
 from array import array
-from operator import index
+from operator import attrgetter, index
 from types import SimpleNamespace
 
 from ._gpu_training._blocks import BlockLearner
@@ -22,7 +22,7 @@ from ._initialization import InitializedLayer
 from ._planning import PlannedSuccessor, SuccessorPlanner
 from ._planning._contingent import (ContingentDecision, ContingentPlan, ContingentSuccessorPlanner,
                                     ObservationBranch, ObservationOutcome)
-from ._outcome_successor import OutcomeReplay, OutcomeSuccessor, SuccessorEvent
+from ._outcome_successor import EncodedOutcomes, OutcomeReplay, OutcomeSuccessor, SuccessorEvent
 from ._metrics import (accuracy, balanced_accuracy, class_scores, confusion_matrix, cross_entropy, one_hot,
                        predicted_labels, roc_auc, top_k_accuracy)
 from ._regression_metrics import mean_absolute_error, mean_squared_error, r2_score
@@ -41,11 +41,14 @@ _ACTIVATIONS = ("linear", "tanh", "logistic", "relu", "softmax", "leaky_relu", "
 
 
 def _cpu_backend():
-    try:
-        from . import _cpu
-    except ImportError as error:
-        raise RuntimeError("unable to load the CPU backend; build it with make") from error
-    return _cpu
+    # Importing the extension binds it in this module, so later calls only look it up.
+    backend = globals().get("_cpu")
+    if backend is None:
+        try:
+            from . import _cpu as backend
+        except ImportError as error:
+            raise RuntimeError("unable to load the CPU backend; build it with make") from error
+    return backend
 
 
 
@@ -216,6 +219,9 @@ def _frozen_rates(model, inputs, record_layer, **timing):
 _MODEL_FIELDS = ("activation", "tau_m", "tau_r", "backward_weights", "aligned_weights", "eta_scale")
 # The parts of a layer's state that only some layers have, in the order checkpoints list them.
 _MODEL_PARTS = ("tau_m", "tau_r", "backward_weights", "error_slope", "aligned_weights", "velocity", "second_moment")
+# What a CPU layer lends a native call. Any change to these names a different binding.
+_LAYOUT = attrgetter("batch", "inputs", "outputs", "activation", "eta_scale")
+_BOUND = attrgetter(*_STATE_FIELDS, *_MODEL_PARTS)
 
 
 def _borrowed(buffer):
@@ -411,6 +417,19 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         """One model per layer for the CPU backend, or none when every layer is plain."""
         return [] if all(layer.is_plain for layer in self._layers) else [layer._model(dt) for layer in self._layers]
 
+    def _cpu_bindings(self, dt):
+        """The layer records and models a native call borrows, checked again only when a buffer or setting changes.
+
+        The cache holds the buffers themselves, so their identities stay unique while it lives. The native call
+        still checks every shape, including buffers resized in place.
+        """
+        signature = dt, tuple((_LAYOUT(layer), tuple(map(id, _BOUND(layer)))) for layer in self._layers)
+        cached = self.__dict__.get("_bound")
+        if cached is None or cached[0] != signature:
+            records = [_record(layer, state) for layer, state in zip(self._layers, self._validated_state())]
+            cached = self._bound = signature, records, self._models(dt)
+        return cached[1], cached[2]
+
     def _run(self, inputs, values, values_name, dt, tau_m, tau_r, eta, record_layer, *, vectorized=False,
              threads=None, eta_backward=0.0, weight_decay=0.0, descent=("sgd", 0.0, False, None, None),
              alignment=(0.0, 0.0, None, 0)):
@@ -532,7 +551,7 @@ from ._two_layer import TwoLayerGLE  # noqa: E402  (imports names defined above)
 
 __all__ = ["ActionDecision", "ActorCritic", "ContingentDecision", "ContingentPlan", "ContingentSuccessorPlanner", "BlockMemory", "BlockPause", "DenseGLE", "DeviceChunk", "DeviceExamples", "FitHistory", "GLEPopulation",
            "MultilayerGLE", "ObservationBranch", "ObservationOutcome", "PlannedSuccessor", "PopulationFitting", "SuccessorPlanner", "SuccessorPredictor", "SuccessorReplay", "SuccessorSnapshot", "SuccessorAdapter", "AdaptiveForecast", "ContextBelief", "SuccessorContextFilter", "TwoLayerGLE", "accuracy", "available_devices", "balanced_accuracy", "build_fingerprint",
-           "OutcomeReplay", "OutcomeSuccessor", "SuccessorEvent", "class_scores", "confusion_matrix", "cosine_decay", "cosine_restarts",
+           "EncodedOutcomes", "OutcomeReplay", "OutcomeSuccessor", "SuccessorEvent", "class_scores", "confusion_matrix", "cosine_decay", "cosine_restarts",
            "cross_entropy", "device_count", "encode_labels", "exponential_decay", "final_rates", "folds", "linear_decay",
            "mean_absolute_error", "mean_rates", "mean_squared_error", "one_hot", "predicted_labels", "present",
            "r2_score", "read_csv", "reduce_on_plateau", "rescale", "roc_auc", "sequence_batches", "spirals", "split",

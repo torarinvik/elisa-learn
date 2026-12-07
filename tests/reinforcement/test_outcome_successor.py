@@ -93,6 +93,30 @@ class OutcomeLearning(unittest.TestCase):
                         separate.train_blocks([frame], [chosen], [observed], block=1, eta=0.015, start=True)
                 self.assertEqual(combined.predictor.network.state_dict(), separate.predictor.network.state_dict())
 
+    def test_encoded_transitions_train_like_events_and_keep_their_schema(self):
+        frames = [[(0.6,), (-0.4,)], [(0.0,), (0.0,)], [(-0.1,), (0.2,)]]
+        actions = [(0, None), (1, 1), (1, 0)]
+        events = [(DOWN, None), (OPEN, UP), (UP, DOWN)]
+        direct, encoded = make(), make()
+        codes = encoded.encode(actions, events)
+        for _ in range(2):
+            expected = direct.train_blocks(frames, actions, events, block=1, eta=0.015, reset_each_block=True)
+            self.assertEqual(encoded.train_blocks(frames, codes, block=1, eta=0.015, reset_each_block=True), expected)
+        self.assertEqual(encoded.predictor.network.state_dict(), direct.predictor.network.state_dict())
+        with self.assertRaisesRegex(ValueError, "event schema"):
+            make(events=((UP, DOWN), (OPEN, UP))).train_blocks(frames, codes, block=1, eta=0.015)
+        with self.assertRaisesRegex(ValueError, "event schema"):
+            encoded.train_blocks(frames, codes, events, block=1, eta=0.015)
+
+    def test_replaced_state_buffers_are_checked_again(self):
+        model = make()
+        frames, actions, events = [[(0.0,), (0.1,)]], [(0, 1)], [(DOWN, UP)]
+        model.train_blocks(frames, actions, events, block=1, eta=0.03, start=True)
+        layer = model.predictor.network._layers[0]
+        layer.rates = layer.soma
+        with self.assertRaisesRegex(ValueError, "independent FP32 arrays"):
+            model.train_blocks(frames, actions, events, block=1, eta=0.03, start=True)
+
     @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
     def test_gpu_replay_matches_direct_and_preserves_event_schema(self):
         observations = [[(0.0,), (0.1,)], [(0.2,), (0.3,)]]

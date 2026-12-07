@@ -46,6 +46,22 @@ On CPU, Elisa builds the one-hot targets from compact action and event
 indices. Supply several independent histories in one call with
 `reset_each_block=True`, and set `passes` to repeat the same ordered
 histories. See [CPU block training](predictive_learning.md#train-several-cpu-blocks-in-one-call).
+
+Matching each logged event against the schema is Python work, about as
+costly per row as the training itself on a small model. When the same log
+trains more than once, encode it once and pass the result in place of the
+actions and events:
+
+```python
+log = model.encode(actions, events)
+for _ in range(epochs):
+    model.train_blocks(observations, log, block=1, eta=0.03, reset_each_block=True)
+```
+
+Encoded logs keep their event schema, train on CPU, and train exactly as
+the original actions and events would. Pack the observations into one
+FP32 buffer of shape (steps, batch, width) as well, so a call does no
+per-row Python work at all.
 The decoder projects the selected action's scores to probabilities on its
 allowed events. Its output estimates likelihoods from the log and can
 benefit from calibration on independently collected transitions.
