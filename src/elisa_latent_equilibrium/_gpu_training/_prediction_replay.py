@@ -1,8 +1,9 @@
 """GPU-resident history replay with compact action targets."""
 
 from array import array
+from itertools import repeat
 from math import isfinite
-from operator import index
+from operator import index, mul, truediv
 
 from .._arguments import _step_parameters
 from .._descent import _descent, _wanted_moments
@@ -31,6 +32,31 @@ class SuccessorReplay:
     def device_bytes(self):
         """Bytes of the packed observations and compact target data."""
         return 4 * sum(map(len, self._kept))
+
+
+class ReplayBatches:
+    """Replay batches checked once against one kept history, made by SuccessorPredictor.replay_batches().
+
+    Training on them repeats no work for each example.
+    """
+
+    def __init__(self, replay, batch, numbers, counts):
+        self._replay, self._batch, self._numbers, self._counts = replay, batch, numbers, counts
+
+    def __len__(self):
+        return len(self._counts)
+
+
+def replay_batches(predictor, replay, batches):
+    if not isinstance(replay, SuccessorReplay):
+        raise TypeError("replay must be the SuccessorReplay returned by keep_replay()")
+    batch = predictor.network._layers[0].batch
+    numbers = _numbers(batches, len(replay), batch)
+    taken = list(map(replay._observed.__getitem__, numbers))
+    counts = array("I", map(sum, zip(*[iter(taken)] * batch)))
+    if not all(counts):
+        raise ValueError("each replay batch must contain an observed successor")
+    return ReplayBatches(replay, batch, numbers, counts)
 
 
 def _trainer(predictor):
@@ -118,11 +144,11 @@ def train_replay(predictor, replay, batches, eta, optimizer, matrix_precision, m
         raise ValueError("optimizer must be 'adam' or 'sgd'")
     _, dt, tau_m, tau_r, eta = _step_parameters(1, **predictor._timing, eta=eta)
     batch, steps = first.batch, replay.shape[1]
-    numbers = _numbers(batches, len(replay), batch)
-    counts = [sum(replay._observed[numbers[at]] for at in range(offset, offset + batch))
-              for offset in range(0, len(numbers), batch)]
-    if not all(counts):
-        raise ValueError("each replay batch must contain an observed successor")
+    if type(batches) is not ReplayBatches:
+        batches = replay_batches(predictor, replay, batches)
+    elif batches._replay is not replay or batches._batch != batch:
+        raise ValueError("replay batches must be checked against this replay and the predictor's batch")
+    numbers, counts = batches._numbers, batches._counts
     limit = index(max_batches)
     if limit < 1:
         raise ValueError("max_batches must be positive")
@@ -147,8 +173,8 @@ def train_replay(predictor, replay, batches, eta, optimizer, matrix_precision, m
         chunk = source, batch, steps * source.count, timing
         found, _ = _device_call(model._gpu, chunk, plan, (shares, _Schedule(), array("f", [0.0])),
                                 descent, replay_width=None if composed else features)
-        losses.extend(loss * (steps * batch * signal_width) / (observed * features)
-                      for loss, observed in zip(found, counts[start:stop]))
+        losses.extend(map(truediv, map(mul, found, repeat(steps * batch * signal_width)),
+                          map(mul, counts[start:stop], repeat(features))))
         model._steps += steps * source.count
         if descent[2]["stepping"]:
             model._adam_steps += source.count

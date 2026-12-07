@@ -48,6 +48,12 @@ order of the updates and the returned losses intact. Reported losses
 are mean squared error over the observed coordinates in each batch,
 using the same gradient normalization as ordinary predictive training.
 
+Checking a schedule names every example in it, which is Python work for
+each example. To train on the same schedule more than once, check it once
+with `predictor.replay_batches(replay, batches)` and pass the result to
+`train_replay` in place of the batches. The checked schedule belongs to
+that replay and batch size, and trains exactly as the batches would.
+
 ```sh
 PYTHONPATH=src python3 -m benchmarks.prediction.device_replay --device cuda --seeds 3
 PYTHONPATH=src python3 -m benchmarks.prediction.device_replay --device cuda --seeds 3 --max-batches 1

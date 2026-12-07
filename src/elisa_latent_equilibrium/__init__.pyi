@@ -14,7 +14,7 @@ else:
     from typing_extensions import NotRequired
 
 from ._context_recognition import ContextBelief as ContextBelief, SuccessorContextFilter as SuccessorContextFilter
-from ._gpu_training._prediction_replay import SuccessorReplay as SuccessorReplay
+from ._gpu_training._prediction_replay import ReplayBatches as ReplayBatches, SuccessorReplay as SuccessorReplay
 from ._outcome_successor import EncodedOutcomes as EncodedOutcomes, OutcomeReplay as OutcomeReplay, OutcomeSuccessor as OutcomeSuccessor, SuccessorEvent as SuccessorEvent
 _Matrix = Iterable[float] | Sequence[Sequence[float]] | Buffer
 _Initialization = Literal["glorot", "he", "uniform"]
@@ -503,7 +503,10 @@ class SuccessorPredictor:
     def action_features(self, hidden: _Matrix, actions: Iterable[SupportsIndex]) -> tuple[tuple[float, ...], ...]: ...
     def keep_replay(self, observations: Iterable[_Matrix] | Buffer, actions: Iterable[Iterable[SupportsIndex | None]],
                     next_features: Iterable[_Matrix] | Buffer) -> SuccessorReplay: ...
-    def train_replay(self, replay: SuccessorReplay, batches: Iterable[Iterable[SupportsIndex]] | Buffer, *, eta: float,
+    def replay_batches(self, replay: SuccessorReplay,
+                       batches: Iterable[Iterable[SupportsIndex]] | Buffer) -> ReplayBatches: ...
+    def train_replay(self, replay: SuccessorReplay, batches: Iterable[Iterable[SupportsIndex]] | Buffer | ReplayBatches,
+                     *, eta: float,
                      optimizer: Literal["adam", "sgd"] = "adam", matrix_precision: str = "single",
                      max_batches: SupportsIndex = 32) -> tuple[float, ...]: ...
     def train_blocks(self, observations: Iterable[_Matrix] | Buffer,

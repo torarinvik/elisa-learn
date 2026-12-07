@@ -8,7 +8,7 @@ from ._gpu_training._blocks import BlockLearner
 from ._gpu_training._block_methods import BlockMethods
 from ._gpu_training._examples import DeviceExamples
 from ._gpu_training._pause import BlockMemory, BlockPause
-from ._gpu_training._prediction_replay import SuccessorReplay
+from ._gpu_training._prediction_replay import ReplayBatches, SuccessorReplay
 from ._actor_critic import ActionDecision, ActorCritic
 from ._arguments import (_alignment, _buffer, _check_time_constants, _eta_scale, _finite_fp32, _matrix,
                          _step_parameters, _thread_count, _time_constants, _weight_keep)
@@ -550,7 +550,7 @@ from ._population_fit import PopulationFitting  # noqa: E402  (imports names def
 from ._two_layer import TwoLayerGLE  # noqa: E402  (imports names defined above)
 
 __all__ = ["ActionDecision", "ActorCritic", "ContingentDecision", "ContingentPlan", "ContingentSuccessorPlanner", "BlockMemory", "BlockPause", "DenseGLE", "DeviceChunk", "DeviceExamples", "FitHistory", "GLEPopulation",
-           "MultilayerGLE", "ObservationBranch", "ObservationOutcome", "PlannedSuccessor", "PopulationFitting", "SuccessorPlanner", "SuccessorPredictor", "SuccessorReplay", "SuccessorSnapshot", "SuccessorAdapter", "AdaptiveForecast", "ContextBelief", "SuccessorContextFilter", "TwoLayerGLE", "accuracy", "available_devices", "balanced_accuracy", "build_fingerprint",
+           "MultilayerGLE", "ObservationBranch", "ObservationOutcome", "PlannedSuccessor", "PopulationFitting", "ReplayBatches", "SuccessorPlanner", "SuccessorPredictor", "SuccessorReplay", "SuccessorSnapshot", "SuccessorAdapter", "AdaptiveForecast", "ContextBelief", "SuccessorContextFilter", "TwoLayerGLE", "accuracy", "available_devices", "balanced_accuracy", "build_fingerprint",
            "EncodedOutcomes", "OutcomeReplay", "OutcomeSuccessor", "SuccessorEvent", "class_scores", "confusion_matrix", "cosine_decay", "cosine_restarts",
            "cross_entropy", "device_count", "encode_labels", "exponential_decay", "final_rates", "folds", "linear_decay",
            "mean_absolute_error", "mean_rates", "mean_squared_error", "one_hot", "predicted_labels", "present",

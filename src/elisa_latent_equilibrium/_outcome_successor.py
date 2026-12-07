@@ -9,7 +9,7 @@ from math import fsum, isfinite
 from operator import index
 from typing import NamedTuple, SupportsIndex
 
-from ._gpu_training._prediction_replay import SuccessorReplay
+from ._gpu_training._prediction_replay import ReplayBatches, SuccessorReplay
 from ._planning._contingent import ObservationOutcome
 from ._successor import SuccessorPredictor
 
@@ -169,7 +169,13 @@ class OutcomeSuccessor:
         grouped = memoryview(packed).cast("B").cast("f", shape)
         return OutcomeReplay(self._predictor.keep_replay(observations, executed, grouped), self._events)
 
-    def train_replay(self, replay: OutcomeReplay, batches: Iterable[Iterable[SupportsIndex]], *,
+    def replay_batches(self, replay: OutcomeReplay, batches: Iterable[Iterable[SupportsIndex]]) -> ReplayBatches:
+        """Check replay batches once, so repeated training on them does no per-example Python work."""
+        if replay.action_events != self._events:
+            raise ValueError("replay must match the predictor's ordered event schema")
+        return self._predictor.replay_batches(replay.replay, batches)
+
+    def train_replay(self, replay: OutcomeReplay, batches: Iterable[Iterable[SupportsIndex]] | ReplayBatches, *,
                      eta: float, optimizer: str = "adam", matrix_precision: str = "single",
                      max_batches: SupportsIndex = 32) -> tuple[float, ...]:
         """Train indexed replay batches using the history's original event schema."""

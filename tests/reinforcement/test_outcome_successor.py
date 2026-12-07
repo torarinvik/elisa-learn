@@ -131,6 +131,13 @@ class OutcomeLearning(unittest.TestCase):
                 self.assertGreater(replay.device_bytes, 0)
                 self.assertAlmostEqual(actual, expected, places=6)
                 self.assertEqual(kept.predictor.network.state_dict(), direct.predictor.network.state_dict())
+                again, plain = (make(device=BLOCK_DEVICE, descriptors=descriptors) for _ in range(2))
+                kept_again = again.keep_replay(*(tuple(zip(*data)) for data in (observations, actions, outcomes)))
+                prepared = again.replay_batches(kept_again, ((0, 1),))
+                self.assertEqual(again.train_replay(kept_again, prepared, eta=0.03),
+                                 plain.train_replay(kept_again, ((0, 1),), eta=0.03))
+                with self.assertRaisesRegex(ValueError, "this replay"):
+                    again.train_replay(replay, prepared, eta=0.03)
                 changed = make(device=BLOCK_DEVICE, events=((UP, DOWN), (OPEN, UP)), descriptors=descriptors)
                 with self.assertRaisesRegex(ValueError, "ordered event schema"):
                     changed.train_replay(replay, ((0, 1),), eta=0.03)
