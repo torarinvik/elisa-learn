@@ -1,0 +1,160 @@
+"""
+Forward temporal credit for a shallow successor model.
+A membrane's derivative with respect to its incoming weights follows a
+linear recurrence. All hidden units share its input trace when they use
+the same timings, even though their activations and weights differ.
+"""
+
+extend DenseLayer:
+    public:
+        def train_forward_prediction_block(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], targets: view[f32], actions: view[u32], catalog: view[f32], batch: usize, steps: usize, dt: f32, tau_m: f32, tau_r: f32, eta: f32, momentum: f32, adam: AdamRule) -> f64:
+            return -1.0 if layers.count != 2 or batch == 0 or steps == 0
+            rule: Rule = block_rule(dt, tau_m, tau_r, eta, momentum, adam)
+            return -1.0 if not forward_credit_valid(layers, models, inputs, targets, actions, catalog, batch, steps, rule)
+            chunk: Chunk = Chunk{inputs: inputs, signals: targets, trajectory: layers[0].rates[0:0], record_layer: layers.count, batch: batch, steps: steps, rule: rule}
+            run_forward_credit(layers, models, chunk, actions, catalog) / targets.len.f64()
+
+    private:
+        def forward_credit_valid(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], targets: view[f32], actions: view[u32], catalog: view[f32], batch: Dimension, steps: Dimension, rule: Rule) -> bool:
+            return false if not models_valid(layers, models) or not predictive_models(models) or not prediction_moments_valid(layers, rule)
+            return false if inputs.len % steps != 0 or actions.len % batch != 0 or actions.len / batch != steps
+            return false if targets.len == 0 or targets.len % actions.len != 0
+            action_count: usize =
+                groups: usize =
+                    head: LayerBuffers = layers[1]
+                    return false if not sequence_shape_valid(layers, inputs[0:inputs.len / steps], head.rates, batch)
+                    return false if not forward_credit_timing(model_of(models, layers, 0), model_of(models, layers, 1), head.bias.len, rule)
+                    features: usize = targets.len / actions.len
+                    return false if head.bias.len % features != 0
+                    head.bias.len / features
+                return false if catalog.len % groups != 0
+                groups if catalog.len == 0 else catalog.len / groups
+            for position in 0..<actions.len |valid: bool = true| -> valid:
+                valid <- valid and actions[position].usize() <= action_count
+
+        def forward_credit_timing(hidden: LayerModel, head: LayerModel, outputs: usize, rule: Rule) -> bool:
+            return false if hidden.tau_m.len != 0 or hidden.tau_r.len != 0 or head.activation != Activation::Kind.Linear
+            for output in 0..<outputs:
+                return false if time_of(head.tau_m, output, rule.tau_m) != rule.dt
+                return false if time_of(head.tau_r, output, rule.tau_r) != rule.dt
+            true
+
+        struct ForwardCredit:
+            membrane: mutable view[f64]
+            prospective: mutable view[f64]
+            gradients: mutable view[f32]
+            readout: mutable view[f32]
+            residuals: mutable view[f32]
+            actions: view[u32]
+            catalog: view[f32]
+
+        def run_forward_credit(layers: darray[LayerBuffers], models: darray[LayerModel], chunk: Chunk, actions: view[u32], catalog: view[f32]) -> f64:
+            traces: mutable darray[f64] = []
+            workspace: mutable darray[f32] = []
+            memory: ForwardCredit = |traces, workspace|
+                trace_count: usize = chunk.inputs.len / chunk.steps + chunk.batch
+                parameters: usize = layers[0].weights.len + layers[0].bias.len + layers[1].weights.len + layers[1].bias.len
+                traces <- traces.resize(2 * trace_count)
+                end_readout: usize = parameters + layers[1].bias.len
+                workspace <- workspace.resize(end_readout + chunk.signals.len / actions.len)
+                ForwardCredit{membrane: traces[0:trace_count], prospective: traces[trace_count:traces.count], gradients: workspace[0:parameters], readout: workspace[parameters:end_readout], residuals: workspace[end_readout:workspace.count], actions: actions, catalog: catalog}
+            loss: f64 = forward_credit_sequence(layers, models, chunk, memory)
+            step_prediction(layers, memory.gradients, chunk.rule, chunk.batch, loss)
+
+        def forward_credit_sequence(layers: darray[LayerBuffers], models: darray[LayerModel], chunk: Chunk, memory: ForwardCredit) -> f64:
+            hidden: LayerModel = model_of(models, layers, 0)
+            head: LayerModel = model_of(models, layers, 1)
+            for step in 0..<chunk.steps |loss: f64 = 0.0| -> loss:
+                frame: Frame = frame_at(chunk, step)
+                advance_prediction_rates(layers[0], hidden, frame.inputs, chunk.batch, chunk.rule)
+                advance_prediction_rates(layers[1], head, layers[0].rates, chunk.batch, chunk.rule)
+                follow_prediction_error(layers[0], hidden, frame.signals, chunk, false, memory.catalog[0:0], memory.readout)
+                loss <- loss + forward_credit_frame(layers, hidden, frame, chunk, memory)
+
+        def forward_credit_frame(layers: darray[LayerBuffers], model: LayerModel, frame: Frame, chunk: Chunk, memory: ForwardCredit) -> f64:
+            features: usize = frame.signals.len / chunk.batch
+            width: usize = frame.inputs.len / chunk.batch
+            for sample in 0..<chunk.batch |loss: f64 = 0.0| -> loss:
+                choice: usize = memory.actions[frame.step * chunk.batch + sample].usize()
+                observe_trace(memory, frame_of(frame.inputs, sample, width), sample * (width + 1), chunk.rule, choice != 0)
+                offset: usize = sample * layers[1].bias.len
+                if choice == 0:
+                    for output in 0..<layers[1].bias.len:
+                        advance_trace(layers[1].error_state, layers[1].errors, offset + output, 0.0, chunk.rule.dt, chunk.rule.dt, chunk.rule.dt)
+                else:
+                    loss <- loss + supervised_forward_credit(layers, model, chunk.rule, memory, frame_of(frame.signals, sample, features), sample, choice - 1)
+
+        # The last coordinate is the bias derivative, whose input is always one.
+        def observe_trace(memory: ForwardCredit, inputs: view[f32], first: usize, rule: Rule, observed: bool) -> void:
+            integration: f64 = rule.dt.f64() / rule.tau_m.f64()
+            lookahead: f64 = rule.tau_r.f64() / rule.tau_m.f64()
+            for feature in 0..<inputs.len + 1:
+                position: usize = first + feature
+                drive: f64 = 1.0 if feature == inputs.len else inputs[feature].f64()
+                previous: f64 = memory.membrane[position]
+                if observed:
+                    memory.prospective[position] <- previous + lookahead * (drive - previous)
+                memory.membrane[position] <- previous + integration * (drive - previous)
+
+        struct ForwardObservation:
+            sample: usize
+            first_output: usize
+            outputs: usize
+            target: view[f32]
+            coefficients: view[f32]
+
+        def supervised_forward_credit(layers: darray[LayerBuffers], model: LayerModel, rule: Rule, memory: ForwardCredit, target: view[f32], sample: usize, action: usize) -> f64:
+            observation: ForwardObservation =
+                groups: usize = layers[1].bias.len / target.len
+                if memory.catalog.len == 0:
+                    ForwardObservation{sample: sample, first_output: action * target.len, outputs: target.len, target: target, coefficients: memory.catalog}
+                else:
+                    ForwardObservation{sample: sample, first_output: 0, outputs: layers[1].bias.len, target: target, coefficients: frame_of(memory.catalog, action, groups)}
+            loss: f64 = readout_residuals(layers[1], memory.residuals, observation)
+            _ =
+                hidden_parameters: usize = layers[0].weights.len + layers[0].bias.len
+                teach_readout(layers[1], layers[0].rates, memory, observation, memory.gradients[hidden_parameters:memory.gradients.len], rule.dt)
+                teach_hidden(layers[0], layers[1], model, memory, observation, memory.gradients[0:hidden_parameters])
+            loss
+
+        def readout_residuals(head: LayerBuffers, residuals: mutable view[f32], observation: ForwardObservation) -> f64:
+            rates: view[f32] = frame_of(head.rates, observation.sample, head.bias.len)
+            for feature in 0..<observation.target.len |loss: f64 = 0.0, residuals| -> loss:
+                difference: f32 =
+                    if observation.coefficients.len == 0:
+                        observation.target[feature] - rates[observation.first_output + feature]
+                    else:
+                        projected_residual(rates, observation.coefficients, observation.target[feature], 0, feature, observation.target.len, observation.coefficients.len)
+                residuals[feature] <- difference
+                loss <- loss + difference.f64() * difference.f64()
+
+        def teach_readout(head: LayerBuffers, rates: view[f32], memory: ForwardCredit, observation: ForwardObservation, gradients: mutable view[f32], dt: f32) -> void:
+            width: usize = head.weights.len / head.bias.len
+            offset: usize = observation.sample * head.bias.len
+            for output in 0..<head.bias.len:
+                shown: f32 =
+                    if observation.coefficients.len != 0:
+                        observation.coefficients[output / observation.target.len] * memory.residuals[output % observation.target.len]
+                    elif output >= observation.first_output and output < observation.first_output + observation.outputs:
+                        memory.residuals[output - observation.first_output]
+                    else:
+                        0.0
+                memory.readout[output] <- shown
+                advance_trace(head.error_state, head.errors, offset + output, shown, dt, dt, dt)
+                if output >= observation.first_output and output < observation.first_output + observation.outputs:
+                    add_prediction_gradient(gradients, rates, width, output, observation.sample, head.weights.len, shown)
+
+        def teach_hidden(hidden: LayerBuffers, head: LayerBuffers, model: LayerModel, memory: ForwardCredit, observation: ForwardObservation, gradients: mutable view[f32]) -> void:
+            outputs: usize = hidden.bias.len
+            width: usize = hidden.weights.len / outputs
+            trace: view[f64] = memory.prospective[observation.sample * (width + 1):(observation.sample + 1) * (width + 1)]
+            for neuron in 0..<outputs:
+                credit: f64 =
+                    shown: f32 = for output in observation.first_output..<observation.first_output + observation.outputs |total: f32 = 0.0| -> total:
+                        total <- total + head.weights[output * outputs + neuron] * memory.readout[output]
+                    (Activation::slope(model.activation, hidden.rates[observation.sample * outputs + neuron]) * shown).f64()
+                for feature in 0..<width:
+                    weight: usize = neuron * width + feature
+                    gradients[weight] <- gradients[weight] + (credit * trace[feature]).f32()
+                bias: usize = hidden.weights.len + neuron
+                gradients[bias] <- gradients[bias] + (credit * trace[width]).f32()

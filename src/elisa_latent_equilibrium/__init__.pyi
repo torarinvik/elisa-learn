@@ -502,7 +502,8 @@ class SuccessorPredictor:
                      actions: Iterable[Iterable[SupportsIndex | None]], next_features: Iterable[_Matrix] | Buffer,
                      *, block: SupportsIndex, eta: float, optimizer: Literal["adam", "sgd"] = "adam",
                      matrix_precision: str = "single", start: bool = False,
-                     checkpoint_steps: SupportsIndex | None = None) -> float: ...
+                     checkpoint_steps: SupportsIndex | None = None,
+                     temporal_credit: Literal["reverse", "forward"] = "reverse") -> float: ...
 
 def build_fingerprint(device: str) -> str: ...
 

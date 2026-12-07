@@ -24,10 +24,7 @@ extend DenseLayer:
         def prediction_block(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], targets: view[f32], mix: view[f32], rule: Rule, batch: usize, steps: usize, checkpoint_steps: usize) -> f64:
             return -1.0 if layers.count == 0 or batch == 0 or steps == 0 or checkpoint_steps == 0
             return -1.0 if not prediction_shape_valid(layers, models, inputs, targets, mix, batch, steps)
-            for position in 0..<layers.count:
-                layer: LayerBuffers = layers[position]
-                return -1.0 if rule.adam.stepping and layer.velocity.len != layer.weights.len + layer.bias.len
-                return -1.0 if rule.adam.stepping and layer.second_moment.len != layer.velocity.len
+            return -1.0 if not prediction_moments_valid(layers, rule)
             squared_error: f64 =
                 neurons: usize = for layer in 0..<layers.count |count: usize = 0| -> count:
                     count <- count + layers[layer].rates.len
@@ -39,6 +36,14 @@ extend DenseLayer:
                 else:
                     run_prediction_block(layers, models, chunk, mix, neurons, parameters)
             squared_error / targets.len.f64()
+
+        def prediction_moments_valid(layers: darray[LayerBuffers], rule: Rule) -> bool:
+            if rule.adam.stepping:
+                for position in 0..<layers.count:
+                    layer: LayerBuffers = layers[position]
+                    return false if layer.velocity.len != layer.weights.len + layer.bias.len
+                    return false if layer.second_moment.len != layer.velocity.len
+            true
 
         def prediction_shape_valid(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], targets: view[f32], mix: view[f32], batch: Dimension, steps: Dimension) -> bool:
             return false if not predictive_models(models) or targets.len == 0
@@ -184,15 +189,17 @@ extend DenseLayer:
                     offset <- offset + layer.rates.len
 
         def forward_prediction_layer(layer: LayerBuffers, model: LayerModel, inputs: view[f32], targets: view[f32], chunk: Chunk, terminal: bool, mix: view[f32], residuals: mutable view[f32], update_errors: bool) -> f64:
-            _ =
-                outputs: usize = layer.bias.len
-                for sample in 0..<chunk.batch |width: usize = inputs.len / chunk.batch|:
-                    project_each(layer.weights, layer.bias, inputs, layer.rates, sample, width, outputs, false)
-                    settle_sample(layer, model, sample, outputs, chunk.rule)
+            advance_prediction_rates(layer, model, inputs, chunk.batch, chunk.rule)
             loss: f64 = measure_projection(layer.rates, targets, mix, residuals, chunk.batch) if terminal and mix.len != 0 else 0.0
             if update_errors:
                 follow_prediction_error(layer, model, targets, chunk, terminal, mix, residuals)
             loss
+
+        def advance_prediction_rates(layer: LayerBuffers, model: LayerModel, inputs: view[f32], batch: Dimension, rule: Rule) -> void:
+            outputs: usize = layer.bias.len
+            for sample in 0..<batch |width: usize = inputs.len / batch|:
+                project_each(layer.weights, layer.bias, inputs, layer.rates, sample, width, outputs, false)
+                settle_sample(layer, model, sample, outputs, rule)
 
         def follow_prediction_error(layer: LayerBuffers, model: LayerModel, targets: view[f32], chunk: Chunk, terminal: bool, mix: view[f32], residuals: view[f32]) -> void:
             outputs: usize = layer.bias.len

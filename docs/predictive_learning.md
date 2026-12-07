@@ -197,3 +197,46 @@ Each arm runs in its own process so peak host RSS can be compared. The
 benchmark also reports native workspace size and training time, and
 requires the loss and the complete post-training state to match across
 the two arms before reporting a result.
+
+## Train a shallow predictor with forward temporal credit
+
+On CPU, a predictor with one hidden layer can use
+`temporal_credit="forward"` in `train_blocks`. The ordinary forward
+pass still advances the live activities and error potentials. In the
+same pass, EVLE tracks how each observation and the bias influence the
+hidden membrane. Hidden units with shared timing can reuse this trace.
+At each observed successor, EVLE applies the activation slope and
+action readout to turn the trace into a parameter gradient. Earlier
+inputs can therefore receive credit even when their action was marked
+`None`.
+
+For each sample and input coordinate, let `s` be the derivative of the
+previous membrane potential with respect to the incoming weight. The
+current input is `x`, with `x = 1` for the bias. The activity derivative
+before the activation is `s + (tau_r / tau_m) * (x - s)`. Then the
+trace advances to `s + (dt / tau_m) * (x - s)`. The trace starts at
+zero at the start of each optimizer block, with any incoming membrane
+state held fixed, just as in reverse credit. The model updates its
+weights once per block.
+
+This path supports independent and composed action readouts, shared
+hidden time constants, and an instantaneous linear readout. Its
+training workspace is independent of the number of frames. The input
+and target buffers still grow with the batch length. Forward and
+reverse credit compute the same derivative with different
+floating-point accumulation orders. Keep the default reverse path for
+deeper or differently timed predictors. Checkpointing is a reverse
+path option.
+
+```sh
+PYTHONPATH=src python3 -m benchmarks.prediction.checkpointed_reverse \
+  --arm all --seed 73 --seeds 5 --steps 65536
+
+PYTHONPATH=src python3 -m benchmarks.prediction.delayed_cue \
+  --arm effect_policy_two_horizons --device cpu --seed 21 \
+  --evaluation-seed 88019 --replay-passes 12 --temporal-credit forward
+```
+
+The first command compares full-tape reverse, checkpointed reverse,
+and forward credit. The second uses the same delayed-cue task and
+rewarded actor training for either temporal credit method.

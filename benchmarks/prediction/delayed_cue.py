@@ -44,7 +44,7 @@ def predictor(actions, batch, seed, device, horizons=1):
     return SuccessorPredictor(batch, WIDTH, (8,), actions, horizons, seed=seed, device=device, **TIMING)
 
 
-def pretrain(model, seed, conditioned, horizons, replay_passes):
+def pretrain(model, seed, conditioned, horizons, replay_passes, temporal_credit):
     generator, explorer = Random(seed), Random(seed + 10000)
     interactions = peak_device = 0
     batches = []
@@ -64,10 +64,11 @@ def pretrain(model, seed, conditioned, horizons, replay_passes):
                                   if horizon < horizons)
                             for (_, correct), port in zip(cases, ports)])
         batches.append((observations, actions, targets))
+    credit = {} if temporal_credit == "reverse" else {"temporal_credit": temporal_credit}
     for _ in range(replay_passes):
         explorer.shuffle(batches)
         for observations, actions, targets in batches:
-            model.train_blocks(observations, actions, targets, block=len(observations), eta=0.025, start=True)
+            model.train_blocks(observations, actions, targets, block=len(observations), eta=0.025, start=True, **credit)
             metrics = model.network.device_metrics
             if metrics is not None:
                 peak_device = max(peak_device, metrics["allocated_bytes"])
@@ -145,7 +146,7 @@ def train_actor(model, agent, seed, count, *, transfer=False, first_steps=0, eff
     return first_hit, milestones, times, perf_counter() - started - evaluation_seconds
 
 
-def run(arm, seed, device, count, replay_passes, evaluation_seed):
+def run(arm, seed, device, count, replay_passes, evaluation_seed, temporal_credit="reverse"):
     started = perf_counter()
     trained = None
     if arm == "frozen":
@@ -155,7 +156,7 @@ def run(arm, seed, device, count, replay_passes, evaluation_seed):
         conditioned = arm != "unconditioned"
         horizons = 2 if arm.endswith("two_horizons") else 1
         trained = predictor(2 if conditioned else 1, BATCH, seed, device, horizons)
-        initial_steps, peak_device = pretrain(trained, seed, conditioned, horizons, replay_passes)
+        initial_steps, peak_device = pretrain(trained, seed, conditioned, horizons, replay_passes, temporal_credit)
         fixed = trained.with_batch(1, device="cpu")
     del trained
     preparation = perf_counter() - started
@@ -176,6 +177,7 @@ def run(arm, seed, device, count, replay_passes, evaluation_seed):
         "arm": arm, "seed": seed, "evaluation_seed": evaluation_seed, "training_device": device if arm != "frozen" else None,
         "reward_free_episodes": PRETRAIN if arm != "frozen" else 0,
         "replay_passes": replay_passes if arm != "frozen" else 0,
+        "temporal_credit": temporal_credit if arm != "frozen" else None,
         "steps_to_80": None if hit is None else hit[0],
         "rewarded_episodes_to_80": None if hit is None else hit[1],
         "seconds_to_80": None if hit is None else preparation + hit[2],
@@ -203,18 +205,22 @@ def main():
     parser.add_argument("--seeds", type=int, default=3)
     parser.add_argument("--episodes", type=int, default=1536)
     parser.add_argument("--replay-passes", type=int, default=1)
+    parser.add_argument("--temporal-credit", choices=("reverse", "forward"), default="reverse")
     args = parser.parse_args()
     if min(args.seeds, args.episodes, args.replay_passes) < 1:
         parser.error("seeds, episodes and replay-passes must be positive")
+    if args.temporal_credit == "forward" and args.device != "cpu" and args.arm != "frozen":
+        parser.error("forward temporal credit runs on the CPU backend")
     if args.arm != "all":
         print(json.dumps(run(args.arm, args.seed, args.device, args.episodes, args.replay_passes,
-                             args.evaluation_seed)))
+                             args.evaluation_seed, args.temporal_credit)))
         return
     for seed in range(args.seed, args.seed + args.seeds):
         for arm in ARMS:
             subprocess.run([sys.executable, str(Path(__file__)), "--device", args.device,
                             "--episodes", str(args.episodes), "--replay-passes", str(args.replay_passes),
-                            "--evaluation-seed", str(args.evaluation_seed), "--seed", str(seed), "--arm", arm], check=True)
+                            "--evaluation-seed", str(args.evaluation_seed), "--seed", str(seed), "--arm", arm,
+                            "--temporal-credit", args.temporal_credit], check=True)
 
 
 if __name__ == "__main__":

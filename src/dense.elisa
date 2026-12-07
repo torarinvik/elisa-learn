@@ -16,6 +16,7 @@ include "./dense_transposed.elisa"
 include "./dense_bands.elisa"
 include "./dense_population.elisa"
 include "./dense_prediction.elisa"
+include "./dense_forward_credit.elisa"
 
 module DenseLayer:
     private:
@@ -544,4 +545,5 @@ export pymodule _cpu:
     fn train_population = DenseLayer::train_population
     fn train_prediction_block = DenseLayer::train_prediction_block
     fn train_checkpointed_prediction_block = DenseLayer::train_checkpointed_prediction_block
+    fn train_forward_prediction_block = DenseLayer::train_forward_prediction_block
     fn train_composed_prediction_block = DenseLayer::train_composed_prediction_block
