@@ -1,67 +1,43 @@
-<p align="center">
-  <img src="docs/assets/logo.png" alt="The Elisa Learn logo" width="780">
-</p>
-
-
-
 # Elisa Learn
+
+<img align="right" src="docs/assets/logo.png" alt="The Elisa Learn logo" width="164">
 
 **Learning beyond backpropagation.**
 
-Elisa Learn trains neural networks with learning rules other than
-backpropagation. Today it supports the latent-equilibrium family: Latent
-Equilibrium, Generalized Latent Equilibrium, Variational Latent
-Equilibrium, Phaseless Alignment Learning and Enhanced Variational Latent
-Equilibrium, as well as feedback alignment. See
-[Supported methods](#supported-methods).
+Train, predict, and plan with latent-equilibrium networks from Python.
+Run on CPU or use a Metal, CUDA, or ROCm GPU.
 
-Train dense latent-equilibrium networks from Python on a CPU, an Apple
-Silicon GPU with Metal, an NVIDIA GPU with CUDA, or an AMD GPU with ROCm.
-Train against targets or supply your own error signals. You can record
-layer rates and resume training from a checkpoint on any supported device.
+[Try the recorded playground](docs/assets/delayed-reward-playground.html) · [Install and run a live experiment](docs/quickstart.md)
 
 ## Get started
 
-Run these commands from the repository root. Set `PYTHONPATH` once in the
-shell you use to run the examples.
+**Can a reward teach a choice made several steps earlier?** Try two
+learners on the same task. Change the delay and watch how an eligibility
+trace changes what the learner remembers about its choice.
+
+The recorded playground opens offline in a browser. After installing
+Elisa Learn, launch the live version to train on your own machine.
 
 ```sh
-export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
+elisa-learn playground
 ```
 
-| Device | Requirements | Build | Run the regression example |
-| --- | --- | --- | --- |
-| CPU | Elisa Stage1 with Python module support and CPython development headers | `make` | `python3 -m examples.regression --device cpu` |
-| Metal | Apple Silicon Mac on macOS 13.3 or later, whose Accelerate framework has the LAPACK the backend calls, with Xcode Command Line Tools and an Elisa Stage1 that supports `-emit msl`, the `f16` type, statements before a protocol `transition`, a linear value moved in every arm of a `match`, and a final bare `move x` that gives its value back | `make metal` | `python3 -m examples.regression --device metal` |
-| CUDA | Linux with an NVIDIA GPU, the CUDA toolkit's cuBLAS and cuSOLVER, a C compiler to link, and an Elisa Stage1 that supports `-emit ptx`, the `f16` type, and a protocol `transition` of a local | `make cuda` | `python3 -m examples.regression --device cuda` |
-| ROCm | Linux with an AMD GPU ROCm supports, ROCm's HIP, hipBLAS and rocSOLVER, a C compiler to link, and an Elisa Stage1 that supports `-emit hsaco`, the `f16` type, and a protocol `transition` of a local | `make rocm` | `python3 -m examples.regression --device rocm` |
+For a result you can reuse in a script, run
+`elisa-learn demo --delay 6 --json`. The [quickstart](docs/quickstart.md)
+covers installing a prebuilt CPU wheel and running from a checkout.
 
-On Windows, run `make` in an MSYS2 CLANGARM64 or CLANG64 shell, as the
-compiler's Windows guide describes; it builds the extension as `_cpu.pyd`,
-the name Python loads there, and `PYTHON` should name a Windows CPython
-such as `PYTHON=C:/Python313/python.exe`.
+| What do you want to do? | Start here |
+| --- | --- |
+| Fit a model to observations and targets | [Train a model](#train-a-model) |
+| Teach a policy with rewards | [Delayed rewards](docs/delayed_rewards.md) |
+| Learn what actions change | [Predictive learning](docs/predictive_learning.md) |
+| Plan with learned effects | [Successor planning](docs/successor_planning.md) |
+| Use a GPU or build from source | [Installation and backends](docs/quickstart.md#build-from-source) |
 
-Set `ELISAC=/path/to/elisac-stage1` on the build command if the compiler is
-outside your `PATH`, `CUDA_LIBRARIES=/path/to/cuda/lib64` if cuBLAS and
-cuSOLVER are not under `/usr/local/cuda/lib64`, and `ROCM_PATH=/path/to/rocm`
-if ROCm is not under `/opt/rocm`. Use the same interpreter to build and
-import the CPU extension, for example `make -B PYTHON=python3.14` when
-switching to Python 3.14. `make cross` builds the CUDA and ROCm backends for
-Linux on x86-64 and ARM64 on any machine with zig, to check that they
-compile where they cannot run.
-
-The regression example trains a two-layer network, saves and reloads a
-checkpoint, and reports held-out loss alongside a frozen-weight control.
-
-`available_devices()` returns the devices that can train here, `"cpu"`
-first. A GPU is listed when its backend is built and it accepts a small
-network, so `available_devices()[-1]` picks a GPU when there is one.
-
-A GPU backend's name alone picks its default device. On a machine with
-several GPUs, add a colon and a number to pick one of them, such as
-`device="cuda:1"`: CUDA and ROCm number their GPUs as their drivers do, and
-Metal in the order macOS lists a Mac's GPUs. `device_count("cuda")` says
-how many devices a backend sees, and a number past the last is refused.
+Elisa Learn supports the latent-equilibrium family, phaseless alignment
+learning, and feedback alignment. Train against targets or supply your
+own error signals, record layer rates, and resume training from a
+checkpoint on any supported device. [Supported methods](#supported-methods)
 
 ## Train a model
 

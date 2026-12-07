@@ -1,0 +1,6 @@
+include Makefile src/*.elisa
+recursive-include src/gpu *.elisa *.h
+recursive-include docs *.md *.html *.png
+recursive-include examples *.py
+recursive-include tests *.py
+recursive-include benchmarks *.py *.md

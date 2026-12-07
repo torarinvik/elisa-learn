@@ -1,12 +1,13 @@
 """Fingerprint a distribution of the Python API and a selected native backend."""
 
 from hashlib import sha256
+from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
 
 from ._devices import _check_device, _device_kind
 
 _ARTIFACTS = {
-    "cpu": ("_cpu.so", "_cpu.pyd"),
+    "cpu": tuple(f"_cpu{suffix}" for suffix in EXTENSION_SUFFIXES),
     "cuda": ("_cuda.so", "_cuda_kernels.ptx", "_cuda_block_kernels.ptx"),
     "rocm": ("_rocm.so", "_rocm_kernels.hsaco", "_rocm_block_kernels.hsaco"),
     "metal": ("_metal.dylib", "_metal_sources/*.h", "_metal_sources/block_kernels.metal"),

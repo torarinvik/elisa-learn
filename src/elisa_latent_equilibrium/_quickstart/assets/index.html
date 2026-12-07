@@ -1,0 +1,81 @@
+<!doctype html>
+<!-- Elisa Learn assembles this playground from the _quickstart assets. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Delayed Reward Playground · Elisa Learn</title>
+  <link rel="icon" href="data:,">
+  <style>/* STYLES */</style>
+</head>
+<body>
+  <header class="top">
+    <div class="shell top-row">
+      <a class="brand" href="https://github.com/torarinvik/elisa-learn">Elisa Learn</a>
+      <a class="repo" href="https://github.com/torarinvik/elisa-learn/blob/main/docs/quickstart.md">Python quickstart <span aria-hidden="true">↗</span></a>
+    </div>
+  </header>
+  <main class="shell">
+    <section class="intro" aria-labelledby="title">
+      <div class="mode" id="mode"></div>
+      <h1 id="title">A choice now.<br> A reward later.</h1>
+      <p>Two doors, one reward. The learner picks a door and waits to find out if it worked. See what changes when it keeps a fading record of its choices.</p>
+    </section>
+
+    <div class="lab">
+      <section class="card controls" aria-labelledby="controls-title">
+        <h2 id="controls-title">Set the experiment</h2>
+        <ol class="sequence" aria-label="One trial">
+          <li>Pick a door</li><li id="wait-step">Wait 3 steps</li><li>Get the reward</li>
+        </ol>
+        <form id="experiment">
+          <label for="delay">Wait before reward <output id="delay-value" for="delay">3</output></label>
+          <input id="delay" name="delay" type="range" min="0" max="12" value="3">
+          <label for="episodes">Training trials <output id="episodes-value" for="episodes">24</output></label>
+          <input id="episodes" name="episodes" type="range" min="1" max="100" value="24">
+          <button class="run" type="submit" id="run">Run comparison <span aria-hidden="true">→</span></button>
+          <details id="advanced">
+            <summary>Experiment settings</summary>
+            <label for="trace-decay">Trace decay (λ)</label>
+            <input id="trace-decay" name="trace_decay" type="number" min="0" max="1" step="any" value="0.9" required>
+            <label for="seed">First seed</label>
+            <input id="seed" name="seed" type="number" min="0" max="999999" step="1" value="0" required>
+          </details>
+        </form>
+        <p id="mode-detail" class="mode-detail"></p>
+      </section>
+
+      <section class="card results" aria-labelledby="results-title" id="results">
+        <div class="result-heading">
+          <div>
+            <h2 id="results-title">Chance of choosing the rewarding door</h2>
+            <p id="run-detail">Average across five matched seeds</p>
+          </div>
+          <button class="download" id="download" type="button" disabled>Save JSON</button>
+        </div>
+        <div class="scores" aria-live="polite">
+          <div class="score with"><span>With a trace <span id="trace-label"></span></span><strong id="trace-score">—</strong></div>
+          <div class="score without"><span>Without a trace</span><strong id="zero-score">—</strong></div>
+        </div>
+        <canvas id="chart" role="img" aria-label="The experiment has not run yet."></canvas>
+        <p id="status" role="status"></p>
+      </section>
+    </div>
+
+    <section class="explanation" aria-labelledby="explanation-title">
+      <div>
+        <h2 id="explanation-title">How does the earlier choice learn?</h2>
+        <p>While the learner waits, there is only one legal action. A trace carries credit from the door choice forward, so the reward can still change how likely the learner is to pick that door next time.</p>
+      </div>
+      <div>
+        <h2>Use your own environment</h2>
+        <p>Pass an observation to <code>select_action()</code>, execute the action, then call <code>report_reward()</code>. The same loop works with your own observations and rewards.</p>
+        <a href="https://github.com/torarinvik/elisa-learn/blob/main/docs/delayed_rewards.md">Read the actor–critic guide <span aria-hidden="true">↗</span></a>
+      </div>
+    </section>
+  </main>
+  <script id="recordings" type="application/json">/* RECORDINGS */</script>
+  <script>/* SCRIPT */</script>
+</body>
+</html>
