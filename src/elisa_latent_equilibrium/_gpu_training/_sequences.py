@@ -302,16 +302,22 @@ def _from(values, first, sequences, networks):
     return parts
 
 
-def _device_call(gpu, chunk, plan, newton, descent, *, replay_width=None):
+def _device_call(gpu, chunk, plan, newton, descent, *, replay_width=None, lent=None):
     """One call of the device's sequence entry. Returns every block's losses, network by network within a block,
-    and what the call came to."""
+    and what the call came to. A caller that repeats the same chunk and shares passes the same `lent` dictionary,
+    which keeps what the call hands the device between calls."""
     source, batch, steps, time = chunk
     shares, schedule, dampings = newton
-    (frames, wanted), kept = source.given()
-    # Each view with the ctypes object that owns its memory, which stays alive through the call.
-    lent = [_view(values) for values in (frames, wanted, shares, gpu._dynamic, dampings)]
-    given = _Given(*(view for view, _owner in lent),
-                   _Kept() if kept is None else _Kept(*kept[:3], _View(addressof(kept[3]), len(kept[3]))))
+    if lent is not None and lent.get("gpu") is gpu:
+        given = lent["given"]
+    else:
+        (frames, wanted), kept = source.given()
+        # Each view with the ctypes object that owns its memory, which stays alive through the call.
+        views = [_view(values) for values in (frames, wanted, shares, gpu._dynamic, dampings)]
+        given = _Given(*(view for view, _owner in views),
+                       _Kept() if kept is None else _Kept(*kept[:3], _View(addressof(kept[3]), len(kept[3]))))
+        if lent is not None:
+            lent.update(gpu=gpu, given=given, owners=(views, kept, shares, dampings))
     losses = (c_float * (steps // plan.length * gpu.networks))()
     found, error = _Found(_View(addressof(losses), len(losses))), create_string_buffer(1024)
     with gpu._lock:

@@ -180,7 +180,7 @@ class OutcomeSuccessor:
 
     def train_replay(self, replay: OutcomeReplay, batches: Iterable[Iterable[SupportsIndex]] | ReplayBatches, *,
                      eta: float, optimizer: str = "adam", matrix_precision: str = "single",
-                     max_batches: SupportsIndex = 32) -> tuple[float, ...]:
+                     max_batches: SupportsIndex | None = None) -> tuple[float, ...]:
         """Train indexed replay batches using the history's original event schema."""
         if replay.action_events != self._events:
             raise ValueError("replay must match the predictor's ordered event schema")

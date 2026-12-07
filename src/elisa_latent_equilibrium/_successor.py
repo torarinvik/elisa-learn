@@ -223,7 +223,7 @@ class SuccessorPredictor:
 
         return replay_batches(self, replay, batches)
 
-    def train_replay(self, replay, batches, *, eta, optimizer="adam", matrix_precision="single", max_batches=32):
+    def train_replay(self, replay, batches, *, eta, optimizer="adam", matrix_precision="single", max_batches=None):
         """Replay indexed GPU histories, with one update per batch and a loss per batch."""
         from ._gpu_training._prediction_replay import train_replay
 

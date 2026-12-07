@@ -12,6 +12,12 @@ from ._prediction import prediction_mode
 from ._sequences import _Schedule, _Time, _device_call
 
 
+# The dense values one submission may gather by default: 64 MiB of FP32 scratch.
+_SCRATCH_VALUES = 2**24
+_NO_DAMPING = array("f", [0.0])
+_SCHEDULE = _Schedule()
+
+
 class SuccessorReplay:
     """Device-resident episodes, made by SuccessorPredictor.keep_replay().
 
@@ -41,7 +47,27 @@ class ReplayBatches:
 
     def __init__(self, replay, batch, numbers, counts):
         self._replay, self._batch, self._numbers, self._counts = replay, batch, numbers, counts
-        self._scales = None
+        self._scales = self._shared = None
+        self._gathered = {}
+
+    def _call(self, model, eta, matrix_precision, make):
+        """The plan, timing and signal width of a call, made again only for another network, rate or precision."""
+        shared = self._shared
+        if shared is None or shared[0] is not model or shared[1] != (eta, matrix_precision):
+            shared = self._shared = model, (eta, matrix_precision), make()
+        return shared[2]
+
+    def _chunks(self, limit):
+        """Each submission's first batch, gathered examples, shares and what it lends the device, when a
+        submission holds `limit` batches."""
+        chunks = self._gathered.get(limit)
+        if chunks is None:
+            batch, numbers = self._batch, self._numbers
+            chunks = self._gathered[limit] = [
+                (start, _Gathered(self._replay, numbers[start * batch:(start + limit) * batch], batch),
+                 array("f", [1.0]) * min(limit, len(self._counts) - start), {})
+                for start in range(0, len(self._counts), limit)]
+        return chunks
 
     def _loss_scales(self, coordinates, features):
         """What turns each batch's device loss over `coordinates` values into a mean over its observed features."""
@@ -137,54 +163,62 @@ def keep_replay(predictor, observations, actions, next_features):
     return SuccessorReplay(predictor.network.device, (count, steps, inputs, width), choices, catalog, kept, observed)
 
 
+def _constants(predictor, replay, eta, matrix_precision, steps, features, composed):
+    """What every submission of one schedule shares while the learning rate and precision stay the same."""
+    model = predictor.network
+    _trainer(predictor)
+    _, dt, tau_m, tau_r, eta = _step_parameters(1, **predictor._timing, eta=eta)
+    settings = _settings(steps, "zero", 1.0, 0.0, None, 0.0, dt, matrix_precision)
+    plan = _plan(settings, _credit_phases(settings) | _STEP, False,
+                 supervised=prediction_mode(model, features, composed))
+    signal_width = features + len(replay._catalog[0]) if composed else model._layers[-1].outputs
+    return plan, _Time(dt, tau_m, tau_r, eta, 1.0), signal_width
+
+
+def _submission_limit(max_batches, dense_stride):
+    """How many batches one submission gathers: the caller's bound, or as many as fit the default scratch."""
+    limit = _SCRATCH_VALUES // dense_stride or 1 if max_batches is None else index(max_batches)
+    if limit < 1:
+        raise ValueError("max_batches must be positive")
+    limit = min(limit, _UINT_MAX // dense_stride)
+    if limit == 0:
+        raise ValueError("one replay batch exceeds the GPU indexing limit")
+    return limit
+
+
 def train_replay(predictor, replay, batches, eta, optimizer, matrix_precision, max_batches):
     if not isinstance(replay, SuccessorReplay):
         raise TypeError("replay must be the SuccessorReplay returned by keep_replay()")
     model = predictor.network
-    _trainer(predictor)
     first = model._layers[0]
     if (replay.device != model.device or replay.shape[2:] != (first.inputs, predictor._feature_width)
             or replay._actions != predictor._actions or replay._catalog != predictor._coefficients):
         raise ValueError("replay must match the predictor's device, observation width, action catalog and features")
     if optimizer not in ("adam", "sgd"):
         raise ValueError("optimizer must be 'adam' or 'sgd'")
-    _, dt, tau_m, tau_r, eta = _step_parameters(1, **predictor._timing, eta=eta)
     batch, steps = first.batch, replay.shape[1]
     if type(batches) is not ReplayBatches:
         batches = replay_batches(predictor, replay, batches)
     elif batches._replay is not replay or batches._batch != batch:
         raise ValueError("replay batches must be checked against this replay and the predictor's batch")
-    numbers, counts = batches._numbers, batches._counts
-    limit = index(max_batches)
-    if limit < 1:
-        raise ValueError("max_batches must be positive")
     features = predictor._feature_width
     composed = replay._catalog is not None
-    signal_width = features + len(replay._catalog[0]) if composed else model._layers[-1].outputs
-    dense_stride = batch * steps * (first.inputs + 2 * signal_width)
-    limit = min(limit, _UINT_MAX // dense_stride)
-    if limit == 0:
-        raise ValueError("one replay batch exceeds the GPU indexing limit")
-    settings = _settings(steps, "zero", 1.0, 0.0, None, 0.0, dt, matrix_precision)
-    plan = _plan(settings, _credit_phases(settings) | _STEP, False,
-                 supervised=prediction_mode(model, features, composed))
-    timing = _Time(dt, tau_m, tau_r, eta, 1.0)
-    descent = _descent(optimizer, 0.0, False, None, None, model._adam_steps)
-    model._start_moments(_wanted_moments(descent[0], descent[2]))
+    plan, timing, signal_width = batches._call(model, eta, matrix_precision, lambda: _constants(
+        predictor, replay, eta, matrix_precision, steps, features, composed))
+    chunks = batches._chunks(_submission_limit(max_batches, batch * steps * (first.inputs + 2 * signal_width)))
     scales = batches._loss_scales(steps * batch * signal_width, features)
     losses = []
-    for start in range(0, len(counts), limit):
-        stop = min(start + limit, len(counts))
-        source = _Gathered(replay, numbers[start * batch:stop * batch], batch)
-        shares = array("f", [1.0]) * source.count
+    for start, source, shares, lent in chunks:
+        descent = _descent(optimizer, 0.0, False, None, None, model._adam_steps)
+        if not losses:
+            model._start_moments(_wanted_moments(descent[0], descent[2]))
         chunk = source, batch, steps * source.count, timing
-        found, _ = _device_call(model._gpu, chunk, plan, (shares, _Schedule(), array("f", [0.0])),
-                                descent, replay_width=None if composed else features)
-        losses.extend(map(mul, found, scales[start:stop]))
+        found, _ = _device_call(model._gpu, chunk, plan, (shares, _SCHEDULE, _NO_DAMPING),
+                                descent, replay_width=None if composed else features, lent=lent)
+        losses.extend(map(mul, found, scales[start:start + source.count]))
         model._steps += steps * source.count
         if descent[2]["stepping"]:
             model._adam_steps += source.count
-            descent = _descent(optimizer, 0.0, False, None, None, model._adam_steps)
         model._block_learner.continues = True
     predictor._head = None
     return tuple(losses)

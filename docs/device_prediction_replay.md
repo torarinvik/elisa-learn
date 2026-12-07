@@ -41,9 +41,10 @@ same device at a different batch size. A composed replay requires the
 same action descriptor catalog because its coefficients are packed
 during upload.
 
-Set `max_batches` to bound how many training batches a device submission
-gathers. Small values use less scratch memory. Larger values combine
-more optimizer steps in each submission. The setting leaves the
+A device submission gathers as many training batches as fit in 64 MiB
+of scratch memory. Set `max_batches` to bound that number. Small values
+use less scratch memory. Larger values combine more optimizer steps in
+each submission. The setting leaves the
 order of the updates and the returned losses intact. Reported losses
 are mean squared error over the observed coordinates in each batch,
 using the same gradient normalization as ordinary predictive training.
@@ -54,8 +55,7 @@ with `predictor.replay_batches(replay, batches)` and pass the result to
 `train_replay` in place of the batches. The checked schedule belongs to
 that replay and batch size, and trains exactly as the batches would.
 Each device submission also has a fixed cost in Python, so list several
-passes in one checked schedule and raise `max_batches` to cover it when
-scratch memory allows.
+passes in one checked schedule instead of calling once per pass.
 
 ```sh
 PYTHONPATH=src python3 -m benchmarks.prediction.device_replay --device cuda --seeds 3
