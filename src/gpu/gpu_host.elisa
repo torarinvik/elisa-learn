@@ -328,9 +328,11 @@ module Message:
 
 module Plan:
     public:
-        # The chunk buffer holds every network's frames, then their signals, then their recorded rates.
+        # The chunk buffer holds every network's frames, then their signals, each as wide as a target, then their recorded rates.
         def build(layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, state_count: u32, batch: u32, steps: u32, record_layer: u32, supervised: u32, dt: f32, tau_m: f32, tau_r: f32, eta: f32, eta_backward: f32, weight_keep: f32, alignment: Layout::AlignmentPlan) -> Layout::ChunkPlan:
             requires layer_count > 0 and network_count > 0
+            signal_offset: u32 = network_count * steps * batch * layers[0].inputs
+            signal_stride: u32 = batch * Layout::target_width(layers[layer_count - 1].outputs, supervised)
             Layout::ChunkPlan{
                 network_count: network_count,
                 state_stride: state_count / network_count,
@@ -338,9 +340,9 @@ module Plan:
                 batch: batch,
                 steps: steps,
                 input_stride: batch * layers[0].inputs,
-                signal_offset: network_count * steps * batch * layers[0].inputs,
-                signal_stride: batch * Layout::target_width(layers[layer_count - 1].outputs, supervised),
-                capture_offset: network_count * steps * batch * (layers[0].inputs + layers[layer_count - 1].outputs),
+                signal_offset: signal_offset,
+                signal_stride: signal_stride,
+                capture_offset: signal_offset + network_count * steps * signal_stride,
                 capture_stride: batch * layers[record_layer].outputs if record_layer < layer_count else 0,
                 record_layer: record_layer,
                 supervised: supervised,
