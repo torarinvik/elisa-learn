@@ -221,6 +221,7 @@ module SequenceChecks:
         # What is wrong with the buffers and the schedule of a call over `chunk`, sequences of `length` steps, with room for `loss_count` losses; empty where nothing is.
         def misfit(given: Sequences::Given, schedule: Sequences::Schedule, loss_count: usize, chunk: Layout::ChunkPlan, length: u32, state_count: u32) -> sview:
             requires length > 0
+            return "composed targets do not support curvature probes" if schedule.probe_every != 0 and Layout::is_projected(chunk.supervised)
             return "a schedule with probes must invert the factors after a positive number of them" if schedule.probe_every != 0 and schedule.invert_every == 0
             return "a schedule with probes must name a known curvature" if schedule.probe_every != 0 and not known(schedule.curvature)
             misfit_of(given, loss_count, chunk, (chunk.steps / length).usize(), state_count)

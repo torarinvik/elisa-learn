@@ -45,6 +45,28 @@ module Products:
 # Supervision mode two uses NaN entries to omit output targets from squared loss.
 module Targets:
     public:
+        struct Projection:
+            target: u32
+            first_rate: u32
+            features: u32
+            groups: u32
+
+        def projection(call: Layout::Dispatch, sample: u32, first_rate: u32) -> Projection:
+            requires call.supervised > 2
+            features: u32 = call.supervised - 2
+            groups: u32 = call.layer.outputs / features
+            Projection{target: call.signal + sample * (features + groups), first_rate: first_rate, features: features, groups: groups}
+
+        def coefficient(chunk: f32&, row: Projection, group: u32) -> f32:
+            chunk[row.target + row.features + group]
+
+        # The block's forward pass replaces each target with the composed residual once.
+        def projected_credit(chunk: f32&, call: Layout::Dispatch, index: u32) -> f32:
+            requires call.supervised > 2
+            row: Projection = projection(call, index / call.layer.outputs, 0)
+            output: u32 = index % call.layer.outputs
+            coefficient(chunk, row, output / row.features) * chunk[row.target + output % row.features]
+
         def residual(mode: u32, target: f32, rate: f32) -> f32:
             return target if mode == 0
             return 0.0 if mode == 2 and target != target
@@ -102,8 +124,30 @@ module Training:
             if Layout::learns_aligned(call):
                 # A softmax layer keeps its earlier rate here until `settle_element` has its new one.
                 state[call.layer.alignment.rate_change + index] <- earlier_rate if call.layer.activation == Layout::Activation.Softmax else rate - earlier_rate
-            return 0.0 if call.layer.activation == Layout::Activation.Softmax
+            return 0.0 if call.layer.activation == Layout::Activation.Softmax or Layout::is_projected(call.supervised)
             advance_signal(state, chunk, call, index, rate, rate if call.supervised != 0 else earlier_rate)
+
+        # Once all this sample's rates are ready, project the basis and propagate its errors.
+        def settle_projection(state: mutable f32&, chunk: mutable f32&, call: Layout::Dispatch, sample: u32) -> f32:
+            requires call.supervised > 2
+            first: u32 = sample * call.layer.outputs
+            row: Targets::Projection = Targets::projection(call, sample, call.layer.rates + first)
+            for feature in 0..<row.features |loss: f32 = 0.0, state, chunk| -> loss:
+                difference: f32 =
+                    wanted: f32 = chunk[row.target + feature]
+                    if wanted != wanted:
+                        0.0
+                    else:
+                        estimate: f32 = for group in 0..<row.groups |total: f32 = 0.0| -> total:
+                            total <- total + Targets::coefficient(chunk, row, group) * state[row.first_rate + group * row.features + feature]
+                        wanted - estimate
+                chunk[row.target + feature] <- difference
+                loss <- loss + difference * difference
+                for group in 0..<row.groups:
+                    output: u32 = group * row.features + feature
+                    rate: f32 = state[row.first_rate + output]
+                    incoming: f32 = Targets::coefficient(chunk, row, group) * difference
+                    advance_error(state, call, first + output, Rates::slope(call.layer.activation, rate) * incoming)
 
         # Turns one sample's stored potentials into rates that sum to one.
         def normalise(state: mutable f32&, call: Layout::Dispatch, sample: u32) -> void:

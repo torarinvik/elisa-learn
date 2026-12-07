@@ -7,6 +7,7 @@ import json
 import math
 from random import Random
 import resource
+from statistics import median
 import subprocess
 import sys
 from time import perf_counter
@@ -17,6 +18,7 @@ COMPONENTS = 5
 INPUTS = COMPONENTS + 2
 TRAIN_BATCH = 16
 TRAIN_GROUPS = 24
+TRAIN_STEPS = 5
 BLANK = (0.0,) * INPUTS
 TIMING = dict(dt=0.125, tau_m=0.5, tau_r=0.125)
 ARMS = ("direct", "sum_observed_predictions", "learn_composition")
@@ -81,28 +83,44 @@ def learning_batches(seed, space, groups):
         observations = [cue(generator, held_out=False) for _ in range(TRAIN_BATCH)]
         actions = [((group * TRAIN_BATCH + row) % len(space.observed)) for row in range(TRAIN_BATCH)]
         generator.shuffle(actions)
-        steps = max(len(frames) for frames, _ in observations)
         frames = [[trajectory[step] if step < len(trajectory) else BLANK for trajectory, _ in observations]
-                  for step in range(steps)]
+                  for step in range(TRAIN_STEPS)]
         executed = [[action if step == len(trajectory) - 1 else None
-                     for action, (trajectory, _) in zip(actions, observations)] for step in range(steps)]
+                     for action, (trajectory, _) in zip(actions, observations)] for step in range(TRAIN_STEPS)]
         results = [outcome(context, space.observed[action], space.interactions)
                    for action, (_, context) in zip(actions, observations)]
-        yield frames, executed, [results] * steps
+        yield frames, executed, [results] * TRAIN_STEPS
 
 
-def fitted(arm, seed, passes, space, groups):
+def fitted(arm, seed, passes, space, groups, device, replay, max_batches):
     catalog_size = len(space.all_ids) if arm == "direct" else len(space.observed)
     descriptors = tuple(map(space.describe, space.observed)) if arm == "learn_composition" else None
     predictor = SuccessorPredictor(TRAIN_BATCH, INPUTS, (10,), catalog_size, COMPONENTS, seed=seed,
-                                   action_descriptors=descriptors, **TIMING)
+                                   action_descriptors=descriptors, device=device, **TIMING)
     batches = list(learning_batches(seed + 100, space, groups))
     random = Random(seed + 200)
+    order = list(range(groups))
+    kept = None
+    payload = None
+    if replay:
+        examples = tuple([history for batch in batches for history in zip(*batch[field])] for field in range(3))
+        kept = predictor.keep_replay(*examples)
+        payload = kept.device_bytes + 4 * passes * groups * TRAIN_BATCH
     for _ in range(passes):
-        random.shuffle(batches)
-        for observations, actions, targets in batches:
-            predictor.train_blocks(observations, actions, targets, block=len(observations), eta=0.022, start=True)
-    return predictor.with_batch(1), groups * TRAIN_BATCH
+        random.shuffle(order)
+        if kept is None:
+            for group in order:
+                observations, actions, targets = batches[group]
+                predictor.train_blocks(observations, actions, targets, block=TRAIN_STEPS, eta=0.022, start=True)
+        else:
+            schedule = [range(group * TRAIN_BATCH, (group + 1) * TRAIN_BATCH) for group in order]
+            predictor.train_replay(kept, schedule, eta=0.022, max_batches=max_batches)
+    metrics = predictor.network.device_metrics
+    if metrics is not None and payload is None:
+        targets = catalog_size * COMPONENTS if descriptors is None else COMPONENTS + len(descriptors[0]) + 1
+        payload = 4 * passes * groups * TRAIN_BATCH * TRAIN_STEPS * (INPUTS + targets)
+    memory = None if metrics is None else metrics["allocated_bytes"] + (0 if kept is None else kept.device_bytes)
+    return predictor.with_batch(1), payload, memory
 
 
 def alternatives(correct):
@@ -177,6 +195,7 @@ def evaluate(predictor, arm, space, seed, cases, *, visible=True, group=None):
         errors.extend(math.dist(effect, outcome(context, action, space.interactions)) ** 2 / COMPONENTS
                       for action, effect in zip(options, estimates))
     return {"success": sum(decisions) / cases, "effect_mse": sum(errors) / len(errors),
+            "median_us": median(latencies) * 1e6,
             "p95_us": sorted(latencies)[int(0.95 * cases)] * 1e6}
 
 
@@ -228,25 +247,36 @@ def main():
     parser.add_argument("--cases", type=int, default=128)
     parser.add_argument("--groups", type=int, default=TRAIN_GROUPS)
     parser.add_argument("--interactions", action="store_true")
+    parser.add_argument("--device", choices=("cpu", "metal", "cuda", "rocm"), default="cpu")
+    parser.add_argument("--replay", action="store_true")
+    parser.add_argument("--max-batches", type=int, default=32)
     args = parser.parse_args()
-    if min(args.seeds, args.passes, args.cases, args.groups) < 1:
-        parser.error("seeds, passes, cases and groups must be positive")
+    if min(args.seeds, args.passes, args.cases, args.groups, args.max_batches) < 1:
+        parser.error("seeds, passes, cases, groups and max-batches must be positive")
+    if args.replay and args.device == "cpu":
+        parser.error("--replay requires a GPU device")
     if args.arm == "all":
         for seed in range(args.seed, args.seed + args.seeds):
             for arm in ARMS:
                 subprocess.run([sys.executable, "-m", "benchmarks.prediction.action_composition",
                                 "--arm", arm, "--seed", str(seed), "--passes", str(args.passes),
                                 "--cases", str(args.cases), "--groups", str(args.groups),
+                                "--device", args.device, "--max-batches", str(args.max_batches),
+                                *(["--replay"] if args.replay else []),
                                 *(["--interactions"] if args.interactions else [])], check=True)
         return
     started = perf_counter()
     space = ActionSpace.from_order(args.interactions)
-    model, count = fitted(args.arm, args.seed, args.passes, space, args.groups)
+    model, payload, device_bytes = fitted(args.arm, args.seed, args.passes, space, args.groups,
+                                         args.device, args.replay, args.max_batches)
     seconds = perf_counter() - started
     layers = model.network.layers
     seed = args.seed + 90100
     results = {"arm": args.arm, "seed": args.seed, "interactions": args.interactions,
-               "training_transitions": count, "training_seconds": seconds,
+               "device": args.device, "replay": args.replay, "input_payload_bytes": payload,
+               "max_batches": args.max_batches if args.replay else None,
+               "training_device_bytes": device_bytes, "training_seconds": seconds,
+               "training_transitions": args.groups * TRAIN_BATCH,
                "parameters": sum(len(layer.weights) + len(layer.bias) for layer in layers),
                "held_out": {str(group + (3 if args.interactions else 2)):
                             evaluate(model, args.arm, space, seed, args.cases, group=group) for group in (0, 1)},

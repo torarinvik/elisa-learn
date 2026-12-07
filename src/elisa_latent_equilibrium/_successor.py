@@ -195,10 +195,9 @@ class SuccessorPredictor:
             loss = _train_cpu(self._network, frames, targets, block, eta, optimizer, start, self._timing,
                               mix, checkpoint_steps, compact)
         else:
-            if mix is not None:
-                raise ValueError("training with action_descriptors requires the CPU backend")
             loss = train_prediction(self._network, frames, targets, block=block, eta=eta, optimizer=optimizer,
-                                    matrix_precision=matrix_precision, start=start, **self._timing)
+                                    matrix_precision=matrix_precision, start=start, mix=mix,
+                                    features=self._feature_width, **self._timing)
         self._head = None
         return loss * (len(targets) / (self._feature_width * count))
 

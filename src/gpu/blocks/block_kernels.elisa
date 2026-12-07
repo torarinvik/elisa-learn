@@ -61,7 +61,7 @@ module BlockForward:
             can Global.Write:
                 tape_rates(state, call, tape, lane, Taping{taped: BlockTape::taped(layer.parts.rates, call, moment.step, lane.sample), half: BlockActivity::written_half(moment.place)})
             if call.supervised != 0 and lane.index == 0:
-                BlockTape::add_loss(chunk, call, tape, block.losses + lane.sample, lane.sample * call.layer.outputs)
+                BlockTape::add_loss(state, chunk, call, tape, block.losses + lane.sample, lane.sample)
             if block.feeds_back != 0 and Layout::feeds_back(call, moment.step + 1 == block.steps):
                 feed_back(state, call, lane)
 

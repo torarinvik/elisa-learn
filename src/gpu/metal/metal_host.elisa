@@ -362,7 +362,7 @@ module Shape:
         def build(layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, state_count: u32, batch: u32, steps: u32, record_layer: u32, supervised: u32, rule: Integration) -> ChunkShape:
             requires layer_count > 0 and network_count > 0
             input_stride: u32 = batch * layers[0].inputs
-            signal_stride: u32 = batch * layers[layer_count - 1].outputs
+            signal_stride: u32 = batch * Layout::target_width(layers[layer_count - 1].outputs, supervised)
             signal_offset: u32 = network_count * steps * input_stride
             square_offset: u32 = signal_offset + network_count * steps * signal_stride
             loss_offset: u32 = square_offset + (network_count * signal_stride if supervised != 0 else 0)

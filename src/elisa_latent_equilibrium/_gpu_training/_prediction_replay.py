@@ -1,4 +1,4 @@
-"""GPU-resident history replay with one action index and feature row per transition."""
+"""GPU-resident history replay with compact action targets."""
 
 from array import array
 from math import isfinite
@@ -6,8 +6,9 @@ from operator import index
 
 from .._arguments import _step_parameters
 from .._descent import _descent, _wanted_moments
-from ._blocks import _MASKED_TARGETS, _STEP, _check_learns_blocks, _credit_phases, _plan, _settings
+from ._blocks import _STEP, _check_learns_blocks, _credit_phases, _plan, _settings
 from ._examples import _Gathered, _UINT_MAX, _examples_of, _numbers
+from ._prediction import prediction_mode
 from ._sequences import _Schedule, _Time, _device_call
 
 
@@ -18,9 +19,10 @@ class SuccessorReplay:
     Kept buffers own their device memory independently of the predictor.
     """
 
-    def __init__(self, device, shape, actions, kept, observed):
+    def __init__(self, device, shape, actions, catalog, kept, observed):
         self.device, self.shape = device, shape
-        self._actions, self._kept, self._observed = actions, kept, observed
+        self._actions, self._catalog = actions, catalog
+        self._kept, self._observed = kept, observed
 
     def __len__(self):
         return self.shape[0]
@@ -34,17 +36,25 @@ class SuccessorReplay:
 def _trainer(predictor):
     gpu = predictor.network._gpu
     _check_learns_blocks(gpu)
-    if not gpu.keeps_frames() or not hasattr(gpu._library, "elisa_gpu_train_prediction_replay"):
+    composed = predictor._coefficients is not None
+    if not gpu.keeps_frames() or not gpu.trains_sequences or (
+            not composed and not hasattr(gpu._library, "elisa_gpu_train_prediction_replay")):
         raise RuntimeError("rebuild the GPU backend and its kernels for predictive replay")
-    if predictor.action_descriptors is not None:
-        raise ValueError("predictive replay currently uses independent action heads")
+    prediction_mode(predictor.network, predictor._feature_width, composed)
     return gpu
 
 
-def _compact_targets(actions, features, count, steps, width, choices):
-    # The gather kernel copies this exact NaN for all unobserved output rows.
-    packed = array("f", [0.0]) * (1 + count * steps * (width + 1))
-    packed[0] = float("nan")
+def _compact_targets(actions, features, count, steps, width, choices, catalog):
+    coefficients = None if catalog is None else tuple(array("f", row) for row in catalog)
+    if coefficients is None:
+        # The gather kernel copies the leading NaN for every unobserved output.
+        stride = width + 1
+        packed = array("f", [0.0]) * (1 + count * steps * stride)
+        packed[0] = float("nan")
+    else:
+        groups = len(catalog[0])
+        stride = width + groups
+        packed = array("f", [float("nan")] * width + [0.0] * groups) * (count * steps)
     observed = array("I", [0]) * count
     view, source = memoryview(packed), memoryview(features)
     episodes = iter(actions)
@@ -63,9 +73,13 @@ def _compact_targets(actions, features, count, steps, width, choices):
             target = source[position * width:(position + 1) * width]
             if not all(map(isfinite, target)):
                 raise ValueError("observed successor features must be finite")
-            first = 1 + position * (width + 1)
-            packed[first] = float(action + 1)
-            view[first + 1:first + 1 + width] = target
+            first = position * stride
+            if coefficients is None:
+                packed[first + 1] = float(action + 1)
+                view[first + 2:first + 2 + width] = target
+            else:
+                view[first:first + width] = target
+                view[first + width:first + stride] = coefficients[action]
             observed[example] += 1
     for _ in episodes:
         raise ValueError("actions must hold one executed action or None per example and step")
@@ -78,16 +92,17 @@ def keep_replay(predictor, observations, actions, next_features):
     gpu = _trainer(predictor)
     inputs = predictor.network._layers[0].inputs
     width = predictor._feature_width
-    choices = predictor._actions
+    choices, catalog = predictor._actions, predictor._coefficients
     frames, (count, steps) = _examples_of(observations, inputs, "observations")
     features, shape = _examples_of(next_features, width, "next_features")
     if shape != (count, steps):
         raise ValueError("observations and next_features must hold the same examples and steps")
-    if choices > 2**24 or max(len(frames), 1 + count * steps * (width + 1)) > _UINT_MAX:
+    stored = (1 + count * steps * (width + 1) if catalog is None else count * steps * (width + len(catalog[0])))
+    if (catalog is None and choices > 2**24) or max(len(frames), stored) > _UINT_MAX:
         raise ValueError("predictive replay exceeds the GPU indexing limit")
-    packed, observed = _compact_targets(actions, features, count, steps, width, choices)
+    packed, observed = _compact_targets(actions, features, count, steps, width, choices, catalog)
     kept = gpu.keep_frames(frames), gpu.keep_frames(packed)
-    return SuccessorReplay(predictor.network.device, (count, steps, inputs, width), choices, kept, observed)
+    return SuccessorReplay(predictor.network.device, (count, steps, inputs, width), choices, catalog, kept, observed)
 
 
 def train_replay(predictor, replay, batches, eta, optimizer, matrix_precision, max_batches):
@@ -97,8 +112,8 @@ def train_replay(predictor, replay, batches, eta, optimizer, matrix_precision, m
     _trainer(predictor)
     first = model._layers[0]
     if (replay.device != model.device or replay.shape[2:] != (first.inputs, predictor._feature_width)
-            or replay._actions != predictor._actions):
-        raise ValueError("replay must match the predictor's device, observation width, actions and features")
+            or replay._actions != predictor._actions or replay._catalog != predictor._coefficients):
+        raise ValueError("replay must match the predictor's device, observation width, action catalog and features")
     if optimizer not in ("adam", "sgd"):
         raise ValueError("optimizer must be 'adam' or 'sgd'")
     _, dt, tau_m, tau_r, eta = _step_parameters(1, **predictor._timing, eta=eta)
@@ -111,12 +126,16 @@ def train_replay(predictor, replay, batches, eta, optimizer, matrix_precision, m
     limit = index(max_batches)
     if limit < 1:
         raise ValueError("max_batches must be positive")
-    dense_stride = batch * steps * (first.inputs + 2 * model._layers[-1].outputs)
+    features = predictor._feature_width
+    composed = replay._catalog is not None
+    signal_width = features + len(replay._catalog[0]) if composed else model._layers[-1].outputs
+    dense_stride = batch * steps * (first.inputs + 2 * signal_width)
     limit = min(limit, _UINT_MAX // dense_stride)
     if limit == 0:
         raise ValueError("one replay batch exceeds the GPU indexing limit")
     settings = _settings(steps, "zero", 1.0, 0.0, None, 0.0, dt, matrix_precision)
-    plan = _plan(settings, _credit_phases(settings) | _STEP, False, supervised=_MASKED_TARGETS)
+    plan = _plan(settings, _credit_phases(settings) | _STEP, False,
+                 supervised=prediction_mode(model, features, composed))
     timing = _Time(dt, tau_m, tau_r, eta, 1.0)
     descent = _descent(optimizer, 0.0, False, None, None, model._adam_steps)
     model._start_moments(_wanted_moments(descent[0], descent[2]))
@@ -127,8 +146,8 @@ def train_replay(predictor, replay, batches, eta, optimizer, matrix_precision, m
         shares = array("f", [1.0]) * source.count
         chunk = source, batch, steps * source.count, timing
         found, _ = _device_call(model._gpu, chunk, plan, (shares, _Schedule(), array("f", [0.0])),
-                                descent, replay_width=predictor._feature_width)
-        losses.extend(loss * steps * batch * predictor._actions / observed
+                                descent, replay_width=None if composed else features)
+        losses.extend(loss * (steps * batch * signal_width) / (observed * features)
                       for loss, observed in zip(found, counts[start:stop]))
         model._steps += steps * source.count
         if descent[2]["stepping"]:

@@ -264,7 +264,12 @@ module SpanFinish:
             top: BlockLayout::Layer = layers[block.first_layer + block.layer_count - 1]
             step: u32 = index / top.call.batch
             sample: u32 = index % top.call.batch
-            tape[failures_at(top, step, sample)] <- finish_step(chunk, top, tape, rates, block.span.rates, BlockTape::taped(top.parts.rates, top.call, step, sample), BlockTape::at_step(top, block, step).signal + sample * top.call.layer.outputs)
+            call: Layout::Dispatch = BlockTape::at_step(top, block, step)
+            first: u32 = BlockTape::taped(top.parts.rates, call, step, sample)
+            if Layout::is_projected(call.supervised):
+                tape[failures_at(top, step, sample)] <- finish_projection(chunk, tape, rates, block.span.rates, Targets::projection(call, sample, first))
+            else:
+                tape[failures_at(top, step, sample)] <- finish_step(chunk, top, tape, rates, block.span.rates, first, call.signal + sample * call.layer.outputs)
 
         # Where one step's squared failures of one sample wait on the output layer's tape of credits.
         def failures_at(top: BlockLayout::Layer, step: u32, sample: u32) -> u32:
@@ -279,6 +284,19 @@ module SpanFinish:
             for output in 0..<top.call.layer.outputs |total: f32 = 0.0| -> total:
                 failure: f32 = Targets::residual(top.call.supervised, chunk[target + output], TapedRates::read(tape, rates, precision, first + output))
                 total <- total + failure * failure
+
+        def finish_projection(chunk: mutable f32&, tape: f32&, rates: f16&, precision: ScanGroups::Rates, row: Targets::Projection) -> f32:
+            for feature in 0..<row.features |loss: f32 = 0.0, chunk| -> loss:
+                difference: f32 =
+                    wanted: f32 = chunk[row.target + feature]
+                    if wanted != wanted:
+                        0.0
+                    else:
+                        estimate: f32 = for group in 0..<row.groups |total: f32 = 0.0| -> total:
+                            total <- total + Targets::coefficient(chunk, row, group) * TapedRates::read(tape, rates, precision, row.first_rate + group * row.features + feature)
+                        wanted - estimate
+                chunk[row.target + feature] <- difference
+                loss <- loss + difference * difference
 
         # Turns `count` taped potentials from `first` on into rates that sum to one, as `Training::normalise` does in the model state.
         def normalise(tape: mutable f32&, rates: mutable f16&, precision: ScanGroups::Rates, first: u32, count: u32) -> void:

@@ -7,11 +7,11 @@ masked successor objective, and takes one optimizer step per batch.
 Earlier observations still receive credit from targets later in the
 same history.
 
-Use a GPU predictor with independent action heads. Each kept history
-contains an observation, an executed action or `None`, and the
-actual successor features at every step. Histories can be padded after
-their final transition with `None` actions. Each requested batch needs
-at least one observed successor.
+Use a GPU predictor with independent action heads or with
+`action_descriptors`. Each kept history contains an observation, an
+executed action or `None`, and the actual successor features at every
+step. Histories can be padded after their final transition with `None`
+actions. Each requested batch needs at least one observed successor.
 
 ```python
 from elisa_latent_equilibrium import SuccessorPredictor
@@ -24,25 +24,29 @@ replay = predictor.keep_replay(observations, executed_actions, successor_feature
 batch_losses = predictor.train_replay(replay, [(0, 1), (1, 0), (0, 0)], eta=0.003)
 ```
 
-The saved target rows have one action index and one feature vector,
-with no replicated output rows for unexecuted actions. The device
-gathers indexed histories and expands the masked target rows into the
-existing GPU block buffer. For (N) examples with (T) steps, input width
-(I), feature width (F), and (A) actions, resident data occupies
-`4 * (1 + N*T*(I+F+1))` bytes. Keeping dense masked examples would
-occupy `4 * N*T*(I+A*F)` bytes. The device owns the buffers after
-upload. A replay object can outlive its original predictor and train
-another compatible predictor on the same device at a different batch
-size.
+For `N` examples with `T` steps, input width `I` and feature width `F`,
+independent heads store one action index and one feature vector per
+step. The device expands the targets for each gathered batch. The
+resident data occupies `4 * (1 + N*T*(I+F+1))` bytes.
+
+A composed readout stores the successor features and `B` coefficients,
+where `B` includes the intercept. The resident data occupies
+`4 * N*T*(I+F+B)` bytes. The active GPU block also uses the compact
+rows. It reduces all basis contributions into a single residual per
+feature, then shares that residual with the reverse pass.
+
+The device owns the buffers after upload. A replay object can outlive
+its original predictor and train another compatible predictor on the
+same device at a different batch size. A composed replay requires the
+same action descriptor catalog because its coefficients are packed
+during upload.
 
 Set `max_batches` to bound how many training batches a device submission
 gathers. Small values use less scratch memory. Larger values combine
 more optimizer steps in each submission. The setting leaves the
-order of the updates and the returned losses intact. The GPU workspace
-still holds the active submission's dense training targets. Reported
-losses are mean squared error over the observed coordinates in each
-batch, using the same gradient normalization as ordinary predictive
-training.
+order of the updates and the returned losses intact. Reported losses
+are mean squared error over the observed coordinates in each batch,
+using the same gradient normalization as ordinary predictive training.
 
 ```sh
 PYTHONPATH=src python3 -m benchmarks.prediction.device_replay --device cuda --seeds 3

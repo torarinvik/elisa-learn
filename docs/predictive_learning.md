@@ -107,12 +107,14 @@ hidden = tuple(rates[-1, 0, feature] for feature in range(rates.shape[-1]))
 combined, = predictor.predict_descriptors(hidden, ((1.0, 1.0),))
 ```
 
-For descriptor-conditioned training, pass the same executed action indices
-and observed successor features to `train_blocks` on CPU. Only the composed
-prediction is compared to the observation. The exact reverse sends that
-error through the shared readout and EVLE's hidden layers; each real
-observation advances the trajectory once. Independent action heads still
-support both CPU and GPU block training.
+For descriptor-conditioned training, pass the executed action indices and
+observed successor features to `train_blocks` on CPU, Metal, CUDA, or ROCm.
+EVLE compares the composed prediction with the observed features once.
+Each readout group receives that residual scaled by its descriptor
+coefficient. Reverse credit carries the error through the shared readout
+and EVLE's hidden layers. Each real observation advances the trajectory
+once. On GPU, the composed objective supports a linear readout and
+[device-resident replay](device_prediction_replay.md).
 
 If actions interact, include meaningful interaction features in the
 descriptor and collect transitions that identify those features. For
@@ -126,6 +128,8 @@ callback for a menu outside the training catalog.
 ```sh
 PYTHONPATH=src python3 -m benchmarks.prediction.action_composition \
   --interactions --seed 21 --seeds 8 --cases 256
+PYTHONPATH=src python3 -m benchmarks.prediction.action_composition \
+  --device cuda --interactions --replay --seed 21 --seeds 8 --cases 256
 ```
 
 The benchmark logs actions with at most two active components. It evaluates
@@ -134,6 +138,11 @@ components. The baselines use independent action heads or compose
 independent predictions of observed subsets by inclusion–exclusion. A
 second check teaches a scalar reward preference using only observed
 actions and measures how that preference transfers to the unseen menus.
+Omit `--replay` to compare ordinary host batches on the same GPU, using the
+same histories and update order. The benchmark counts the initial upload
+in training time and reports input payload and device buffers held at the
+end of training. With replay enabled, use `--max-batches` to measure the
+tradeoff between submission size and scratch memory.
 
 `build_fingerprint(device)` identifies the installed Python code and matching
 native backend artifacts by SHA-256. A consumer can record the fingerprint

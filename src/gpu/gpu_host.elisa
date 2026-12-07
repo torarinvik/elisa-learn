@@ -339,7 +339,7 @@ module Plan:
                 steps: steps,
                 input_stride: batch * layers[0].inputs,
                 signal_offset: network_count * steps * batch * layers[0].inputs,
-                signal_stride: batch * layers[layer_count - 1].outputs,
+                signal_stride: batch * Layout::target_width(layers[layer_count - 1].outputs, supervised),
                 capture_offset: network_count * steps * batch * (layers[0].inputs + layers[layer_count - 1].outputs),
                 capture_stride: batch * layers[record_layer].outputs if record_layer < layer_count else 0,
                 record_layer: record_layer,

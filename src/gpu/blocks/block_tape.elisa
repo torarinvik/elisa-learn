@@ -83,10 +83,13 @@ module BlockTape:
 
         # Leaves a supervised layer's squared failure of neuron `index` in the chunk; only that layer has room for them.
         def keep_square(chunk: mutable f32&, call: Layout::Dispatch, index: u32, square: f32) -> void:
-            if call.supervised != 0:
+            if call.supervised != 0 and not Layout::is_projected(call.supervised):
                 chunk[call.squares + index] <- square
 
-        # Adds the squared failures of the sample's outputs, which start at `first`, to its loss at `loss`.
-        def add_loss(chunk: mutable f32&, call: Layout::Dispatch, tape: mutable f32&, loss: u32, first: u32) -> void:
-            tape[loss] <- for output in 0..<call.layer.outputs |total: f32 = tape[loss]| -> total:
-                total <- total + chunk[call.squares + first + output]
+        # Adds the sample's squared failures after its output rates are ready.
+        def add_loss(state: mutable f32&, chunk: mutable f32&, call: Layout::Dispatch, tape: mutable f32&, loss: u32, sample: u32) -> void:
+            if Layout::is_projected(call.supervised):
+                tape[loss] <- tape[loss] + Training::settle_projection(state, chunk, call, sample)
+            else:
+                tape[loss] <- for output in 0..<call.layer.outputs |total: f32 = tape[loss]| -> total:
+                    total <- total + chunk[call.squares + sample * call.layer.outputs + output]

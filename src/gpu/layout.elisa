@@ -178,6 +178,15 @@ module Layout:
             alignment: AlignmentCall
             adam: AdamCall
 
+        # Modes above two carry the number of composed features plus two.
+        def is_projected(supervised: u32) -> bool:
+            supervised > 2
+
+        def target_width(outputs: u32, supervised: u32) -> u32:
+            return outputs if not is_projected(supervised)
+            features: u32 = supervised - 2
+            features + outputs / features
+
         """
         One sum per network over `count` values, written to that network's `loss`.
         Network `n` keeps its values `n * square_stride` after the first network's

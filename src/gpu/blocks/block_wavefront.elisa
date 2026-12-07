@@ -94,7 +94,7 @@ module ForwardWavefront:
                         settle(state, chunk, block, top, tape, Wavefront::Turn{seat: seat, tick: tick})
                     if Wavefront::turns(block) == 1:
                         share_rate(state, block, layer, Wavefront::Turn{seat: seat, tick: tick})
-                    add_loss(chunk, block, top, tape, Wavefront::Turn{seat: seat, tick: tick})
+                    add_loss(state, chunk, block, top, tape, Wavefront::Turn{seat: seat, tick: tick})
                     Gpu::block_barrier()
 
     private:
@@ -151,9 +151,9 @@ module ForwardWavefront:
                 tape_rate(state, tape, top, call, moment)
 
         # The thread of the output layer's first neuron adds the sample's squared failures of this tick's step to its loss.
-        def add_loss(chunk: mutable f32&, block: BlockLayout::Call, top: BlockLayout::Layer, tape: mutable f32&, turn: Wavefront::Turn) -> void:
+        def add_loss(state: mutable f32&, chunk: mutable f32&, block: BlockLayout::Call, top: BlockLayout::Layer, tape: mutable f32&, turn: Wavefront::Turn) -> void:
             if top.call.supervised != 0 and turn.seat.neuron == top.first_neuron and Wavefront::works(block, block.layer_count - 1, turn.tick):
-                BlockTape::add_loss(chunk, BlockTape::at_step(top, block, turn.tick - (block.layer_count - 1)), tape, block.losses + turn.seat.sample, turn.seat.sample * top.call.layer.outputs)
+                BlockTape::add_loss(state, chunk, BlockTape::at_step(top, block, turn.tick - (block.layer_count - 1)), tape, block.losses + turn.seat.sample, turn.seat.sample)
 
 module ReverseWavefront:
     public:
