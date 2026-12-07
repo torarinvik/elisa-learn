@@ -23,7 +23,13 @@ module Noise:
         def value(key: u32, index: u32, scale: f32) -> f32:
             centered(mix(key ^ mix(index + GOLDEN_RATIO))).f32() * scale
 
+        # A uniform draw in [0, 1) from element `index` of stream `key`, exact in FP32.
+        def fraction(key: u32, index: u32) -> f32:
+            (mix(key ^ mix(index + GOLDEN_RATIO)) >> 8).f32() * UNIT_PER_COUNT
+
     private:
+        # One count of a 24-bit draw as a share of the unit interval: 2^-24.
+        const UNIT_PER_COUNT: f32 = 5.9604644775390625e-08
         # The golden ratio's fraction of 2^32, which keeps small counts apart before mixing.
         const GOLDEN_RATIO: u32 = 0x9E3779B9
         """

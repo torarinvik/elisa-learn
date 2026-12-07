@@ -19,6 +19,7 @@ include "./dense_prediction.elisa"
 include "./dense_forward_credit.elisa"
 include "./dense_indexed_prediction.elisa"
 include "./dense_actor_credit.elisa"
+include "./dense_actor_batch.elisa"
 
 module DenseLayer:
     private:
@@ -554,3 +555,5 @@ export pymodule _cpu:
     fn actor_reward = DenseLayer::actor_reward
     fn observe_actor = DenseLayer::observe_actor
     fn observe_actor_reward = DenseLayer::observe_actor_reward
+    fn step_actor_batch = DenseLayer::step_actor_batch
+    fn actor_draw = DenseLayer::actor_draw

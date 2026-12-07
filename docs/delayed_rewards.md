@@ -66,6 +66,44 @@ heads. When the learner uses the ordinary CPU forward path,
 in a single native call. GPU models continue to advance observations on
 their own backend.
 
+## Step many environments in one call
+
+`ActorCritic` crosses from Python into Elisa for every decision, which
+costs more than the decision itself on a small network. `BatchActorCritic`
+keeps one row of network activity per environment and steps all of them
+in one call: Elisa advances every row over its observation, applies the
+TD updates in row order, and draws every row's next action. The work in
+Python stays the same however many environments run.
+
+```python
+from array import array
+from elisa_latent_equilibrium import BatchActorCritic
+
+agent = BatchActorCritic(
+    model, 2, 4096, dt=0.125, tau_m=0.125, tau_r=0.125, gamma=1.0,
+    actor_learning_rate=0.0001, critic_learning_rate=0.00002,
+    lambda_actor=0.9, lambda_critic=0.9,
+)
+actions = agent.start(first_observations)      # one action per environment
+errors = agent.step(rewards, next_observations)
+errors = agent.step(rewards, next_observations, terminated=ended)
+```
+
+Observations have shape `(steps, environments, width)`. Rewards hold one
+value per environment. Where `terminated` is true, the update does not
+bootstrap, the row starts again from rest, and its observation is the
+first of a new episode. `agent.actions` and `agent.probabilities` are
+live views of the pending decisions. The shared heads receive one update
+per environment each step, so scale the learning rates down as the
+number of environments grows.
+
+Pass packed buffers to keep Python out of the loop: one FP32 buffer for
+the observations, doubles for the rewards and unsigned integers for
+`terminated`. Arrays and NumPy arrays of those types are read without
+copying. The policy acts on the network's rates directly, over all
+actions. Use `ActorCritic` for action features, restricted action menus,
+time-limit truncation or GPU networks.
+
 ## How the heads update
 
 ```text

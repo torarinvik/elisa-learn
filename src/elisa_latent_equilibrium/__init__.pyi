@@ -13,6 +13,7 @@ if sys.version_info >= (3, 11):
 else:
     from typing_extensions import NotRequired
 
+from ._actor_batch import BatchActorCritic as BatchActorCritic
 from ._context_recognition import ContextBelief as ContextBelief, SuccessorContextFilter as SuccessorContextFilter
 from ._gpu_training._prediction_replay import ReplayBatches as ReplayBatches, SuccessorReplay as SuccessorReplay
 from ._outcome_successor import EncodedOutcomes as EncodedOutcomes, OutcomeReplay as OutcomeReplay, OutcomeSuccessor as OutcomeSuccessor, SuccessorEvent as SuccessorEvent
@@ -457,7 +458,6 @@ def read_csv(path: str | os.PathLike[str], *, label_column: SupportsIndex = -1, 
 def encode_labels(labels: Iterable[_Label],
                   classes: Iterable[_Label] | None = None) -> tuple[list[int], list[_Label]]: ...
 
-
 class ActionDecision(NamedTuple):
     action: int
     probabilities: tuple[float, ...]
@@ -503,12 +503,9 @@ class SuccessorPredictor:
     def action_features(self, hidden: _Matrix, actions: Iterable[SupportsIndex]) -> tuple[tuple[float, ...], ...]: ...
     def keep_replay(self, observations: Iterable[_Matrix] | Buffer, actions: Iterable[Iterable[SupportsIndex | None]],
                     next_features: Iterable[_Matrix] | Buffer) -> SuccessorReplay: ...
-    def replay_batches(self, replay: SuccessorReplay,
-                       batches: Iterable[Iterable[SupportsIndex]] | Buffer) -> ReplayBatches: ...
+    def replay_batches(self, replay: SuccessorReplay, batches: Iterable[Iterable[SupportsIndex]] | Buffer) -> ReplayBatches: ...
     def train_replay(self, replay: SuccessorReplay, batches: Iterable[Iterable[SupportsIndex]] | Buffer | ReplayBatches,
-                     *, eta: float,
-                     optimizer: Literal["adam", "sgd"] = "adam", matrix_precision: str = "single",
-                     max_batches: SupportsIndex = 32) -> tuple[float, ...]: ...
+                     *, eta: float, optimizer: Literal["adam", "sgd"] = "adam", matrix_precision: str = "single", max_batches: SupportsIndex = 32) -> tuple[float, ...]: ...
     def train_blocks(self, observations: Iterable[_Matrix] | Buffer,
                      actions: Iterable[Iterable[SupportsIndex | None]], next_features: Iterable[_Matrix] | Buffer,
                      *, block: SupportsIndex, eta: float, optimizer: Literal["adam", "sgd"] = "adam",
