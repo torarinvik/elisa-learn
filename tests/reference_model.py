@@ -2,8 +2,9 @@
 
 Each layer is a dict holding weights (outputs by inputs), bias, the
 activation's name, per-neuron time constants, optional backward weights
-(inputs by outputs) with their aligned weights, and the dynamic state of
-every sample.
+(inputs by outputs) with their aligned weights, the dynamic state of
+every sample, and for a layer that learns its time constants, what that
+learning keeps under "time".
 
 Phaseless Alignment Learning draws its noise exactly as the backends do,
 from 32-bit integer hashes, so the reference sees the same noise bits.
@@ -63,16 +64,57 @@ def noise_value(key, position, scale):
     return _fp32((((bits >> 7) | 1) - 2**24) * scale)
 
 
-def new_layer(batch, weights, activation, tau_m, tau_r, backward, aligned=None):
+def new_layer(batch, weights, activation, tau_m, tau_r, backward, aligned=None, learns_time=False):
     outputs, inputs = len(weights), len(weights[0])
     zeros = lambda width: [[0.] * width for _ in range(batch)]
     if backward is not None and aligned is None:
         aligned = backward
-    return dict(weights=[row[:] for row in weights], bias=[0.] * outputs, activation=activation,
-                tau_m=tau_m, tau_r=tau_r, backward=None if backward is None else [row[:] for row in backward],
-                aligned=None if aligned is None else [row[:] for row in aligned],
-                soma=zeros(outputs), error_state=zeros(outputs), rates=zeros(outputs), errors=zeros(outputs),
-                error_slope=zeros(outputs), feedback=zeros(inputs))
+    layer = dict(weights=[row[:] for row in weights], bias=[0.] * outputs, activation=activation,
+                 tau_m=list(tau_m), tau_r=list(tau_r), backward=None if backward is None else [row[:] for row in backward],
+                 aligned=None if aligned is None else [row[:] for row in aligned],
+                 soma=zeros(outputs), error_state=zeros(outputs), rates=zeros(outputs), errors=zeros(outputs),
+                 error_slope=zeros(outputs), feedback=zeros(inputs))
+    if learns_time:
+        # Per sample and neuron: the membrane trace, the two sensitivities and the two credits. Per neuron: Adam's
+        # averages for each time constant, and how far the first and the second averages have filled.
+        layer["time"] = dict(trace=zeros(outputs), membrane=zeros(outputs), prospective=zeros(outputs),
+                             credit_m=zeros(outputs), credit_r=zeros(outputs), tau_m=[[0., 0.] for _ in range(outputs)],
+                             tau_r=[[0., 0.] for _ in range(outputs)], filled=[[0., 0.] for _ in range(outputs)])
+    return layer
+
+
+def note_time(layer, sample, neuron, drive, dt):
+    """Note, before a neuron advances toward `drive`, how its prospective potential moves with each time constant."""
+    time, tau_m, tau_r = layer["time"], layer["tau_m"][neuron], layer["tau_r"][neuron]
+    slope = (drive - layer["soma"][sample][neuron]) / tau_m
+    trace = time["trace"][sample][neuron]
+    time["membrane"][sample][neuron] = trace - tau_r * (trace + slope) / tau_m
+    time["prospective"][sample][neuron] = slope
+    time["trace"][sample][neuron] = trace - dt * (trace + slope) / tau_m
+
+
+def credit_time(layer, sample, errors):
+    """Credit one sample's neurons with their errors times the sensitivities noted last."""
+    time = layer["time"]
+    for neuron, error in enumerate(errors):
+        time["credit_m"][sample][neuron] = error * time["membrane"][sample][neuron]
+        time["credit_r"][sample][neuron] = error * time["prospective"][sample][neuron]
+
+
+def learn_time_constants(layer, eta_tau, dt, betas=(.9, .999), epsilon=1e-8):
+    """Move each neuron's time constants by Adam on their logarithms, along the batch mean of their credits."""
+    time, batch = layer["time"], len(layer["soma"])
+    for neuron in range(len(layer["tau_m"])):
+        filled = time["filled"][neuron] = [decay * share + 1. - decay for decay, share in zip(betas, time["filled"][neuron])]
+        for name, credits in (("tau_m", "credit_m"), ("tau_r", "credit_r")):
+            constant = layer[name][neuron]
+            descent = constant * sum(time[credits][sample][neuron] for sample in range(batch)) / batch
+            first, second = time[name][neuron]
+            first = betas[0] * first + (1. - betas[0]) * descent
+            second = betas[1] * second + (1. - betas[1]) * descent * descent
+            time[name][neuron] = [first, second]
+            moved = constant * exp(eta_tau * (first / filled[0]) / ((second / filled[1]) ** .5 + epsilon))
+            layer[name][neuron] = min(max(moved, dt), dt * 2 ** 23)
 
 
 def softmax(potentials):
@@ -96,12 +138,14 @@ def advance_errors(layer, sample, instantaneous, dt):
     return corrected_m, corrected_r
 
 
-def advance_potentials(layer, sample, inputs, dt, noise=()):
+def advance_potentials(layer, sample, inputs, dt, noise=(), learns_time=False):
     """Advance one sample's potentials; `noise` holds what each neuron's drive receives, if anything."""
     rates = []
     for neuron, row in enumerate(layer["weights"]):
         drive = layer["bias"][neuron] + sum(weight * value for weight, value in zip(row, inputs))
         drive += noise[neuron] if noise else 0.
+        if learns_time:
+            note_time(layer, sample, neuron, drive, dt)
         potential = layer["soma"][sample][neuron]
         slope = (drive - potential) / layer["tau_m"][neuron]
         rates.append(RATE[layer["activation"]](potential + layer["tau_r"][neuron] * slope))
@@ -110,7 +154,7 @@ def advance_potentials(layer, sample, inputs, dt, noise=()):
 
 
 def step_layer(layer, inputs, signals, supervised, dt, eta, eta_backward, alignment=None, weight_decay=0.,
-               momentum=0., adam=None, nesterov=False):
+               momentum=0., adam=None, nesterov=False, eta_tau=0.):
     """Step one layer on a batch; return the squared distance from the targets when supervised.
 
     `alignment` is None without Phaseless Alignment Learning, else what
@@ -120,28 +164,35 @@ def step_layer(layer, inputs, signals, supervised, dt, eta, eta_backward, alignm
     velocity times momentum plus the batch's summed gradient, or with
     nesterov along that velocity times momentum plus the gradient. `adam`, a
     dict of betas, epsilon and the Adam step number counted from one, moves
-    them by Adam instead, as `adam_direction` describes.
+    them by Adam instead, as `adam_direction` describes. A layer that learns
+    its time constants moves them at eta_tau, as `learn_time_constants` does.
     """
     batch, outputs, width = len(inputs), len(layer["weights"]), len(layer["weights"][0])
     slope_of = SLOPE[layer["activation"]]
     reads_aligned = alignment is not None and layer["backward"] is not None
+    learns_time = eta_tau != 0. and "time" in layer
     squared, corrected, pulls, rate_changes = 0., [], [], []
     for sample in range(batch):
         noise = ([noise_value(alignment["key"], sample * outputs + neuron, alignment["scale"])
                   for neuron in range(outputs)] if alignment is not None and alignment["noisy"] else ())
         earlier = layer["rates"][sample][:]
         if supervised:
-            advance_potentials(layer, sample, inputs[sample], dt, noise)
+            advance_potentials(layer, sample, inputs[sample], dt, noise, learns_time)
             differences = [target - rate for target, rate in zip(signals[sample], layer["rates"][sample])]
             squared += sum(difference * difference for difference in differences)
             instantaneous = [slope_of(rate) * difference
                              for rate, difference in zip(layer["rates"][sample], differences)]
+            if learns_time:
+                credit_time(layer, sample, instantaneous)
             corrected_m, corrected_r = advance_errors(layer, sample, instantaneous, dt)
         else:
             instantaneous = [slope_of(rate) * signal
                              for rate, signal in zip(layer["rates"][sample], signals[sample])]
+            # The signals refer to the step before, whose sensitivities are still noted.
+            if learns_time:
+                credit_time(layer, sample, instantaneous)
             corrected_m, corrected_r = advance_errors(layer, sample, instantaneous, dt)
-            advance_potentials(layer, sample, inputs[sample], dt, noise)
+            advance_potentials(layer, sample, inputs[sample], dt, noise, learns_time)
         rate_changes.append([now - before for now, before in zip(layer["rates"][sample], earlier)])
         errors = layer["errors"][sample]
         forward_carry = lambda values: [sum(layer["weights"][neuron][feature] * values[neuron]
@@ -193,6 +244,8 @@ def step_layer(layer, inputs, signals, supervised, dt, eta, eta_backward, alignm
                     pulls[sample][feature] * corrected[sample][neuron] for sample in range(batch))
     if reads_aligned and alignment["input_key"] is not None:
         learn_aligned(layer, alignment, rate_changes)
+    if learns_time:
+        learn_time_constants(layer, eta_tau, dt)
     return squared
 
 
@@ -230,7 +283,7 @@ def layer_alignment(layers, position, deviation, rate, decay, seed, step):
 
 
 def step_network(layers, inputs, signals, supervised, dt, eta, eta_backward, alignment=None, weight_decay=0.,
-                 momentum=0., adam=None, nesterov=False):
+                 momentum=0., adam=None, nesterov=False, eta_tau=0.):
     """Step every layer in turn; return the mean squared error when the last one is supervised.
 
     `alignment` is None, or a dict of deviation, rate, decay, seed and the
@@ -243,5 +296,5 @@ def step_network(layers, inputs, signals, supervised, dt, eta, eta_backward, ali
         downstream = signals if is_last else [row[:] for row in layers[position + 1]["feedback"]]
         settings = None if alignment is None else layer_alignment(layers, position, **alignment)
         squared = step_layer(layer, upstream, downstream, supervised and is_last, dt, eta, eta_backward, settings,
-                             weight_decay, momentum, adam, nesterov)
+                             weight_decay, momentum, adam, nesterov, eta_tau)
     return squared / (len(inputs) * len(layers[-1]["weights"]))

@@ -62,13 +62,32 @@ module Layout:
             eta_scale: f32
 
         """
-        Where one layer's buffers start inside the packed model state. `tau_m` and
-        `tau_r` hold one time constant per neuron, or are ABSENT to use the call's.
-        `backward` holds weights that carry errors to the inputs, with inputs as
-        rows, or is ABSENT to use the transposed weights. The next four parts are
-        what learning the backward weights keeps: each error's last slope, the
-        errors with their second difference scaled out by each time constant, and
-        the pull on each input.
+        Where a layer keeps its own time constants and what learning them keeps.
+        `tau_m` and `tau_r` hold one time constant per neuron, or are ABSENT to use
+        the call's. A layer that learns them keeps five traces per sample and
+        neuron from `traces`, each a run of batch times outputs values: how the
+        membrane potential moves with tau_m, how the prospective potential moved
+        with tau_m and with tau_r at the latest step, and the error times each.
+        From `moments` it keeps six runs of one value per neuron: Adam's averages
+        for tau_m, then for tau_r, each the first and then the second, and how
+        far the first and the second averages have filled. Both are ABSENT where
+        the layer keeps its time constants as they are. `rate` is how far a step
+        moves each time constant's logarithm, zero where none moves.
+        """
+        struct TimeLayout:
+            tau_m: u32
+            tau_r: u32
+            traces: u32
+            moments: u32
+            rate: f32
+
+        """
+        Where one layer's buffers start inside the packed model state. `time`
+        places the layer's own time constants. `backward` holds weights that
+        carry errors to the inputs, with inputs as rows, or is ABSENT to use the
+        transposed weights. The next four parts are what learning the backward
+        weights keeps: each error's last slope, the errors with their second
+        difference scaled out by each time constant, and the pull on each input.
         """
         struct LayerLayout:
             inputs: u32
@@ -81,8 +100,7 @@ module Layout:
             errors: u32
             feedback: u32
             activation: Activation
-            tau_m: u32
-            tau_r: u32
+            time: TimeLayout
             backward: u32
             error_slope: u32
             corrected_m: u32
@@ -261,6 +279,10 @@ module Layout:
             taken: u32 = descent.adam.first_step + step + 1
             AdamCall{stepping: 1, second_decay: descent.adam.second_decay, epsilon: descent.adam.epsilon, first_correction: Adam::correction(descent.momentum, taken), second_correction: Adam::correction(descent.adam.second_decay, taken)}
 
+        # Whether a step moves the layer's own time constants.
+        def learns_time(layer: LayerLayout) -> bool:
+            layer.time.traces != ABSENT and layer.time.rate != 0.0
+
         # Whether a step learns the layer's backward weights, its aligned weights, or both.
         def learns_backward_weights(call: Dispatch) -> bool:
             call.layer.backward != ABSENT and (call.eta_backward != 0.0 or learns_aligned(call))
@@ -314,8 +336,7 @@ module Layout:
                 errors: layer.errors + offset,
                 feedback: layer.feedback + offset,
                 activation: layer.activation,
-                tau_m: moved(layer.tau_m, offset),
-                tau_r: moved(layer.tau_r, offset),
+                time: TimeLayout{tau_m: moved(layer.time.tau_m, offset), tau_r: moved(layer.time.tau_r, offset), traces: moved(layer.time.traces, offset), moments: moved(layer.time.moments, offset), rate: layer.time.rate},
                 backward: moved(layer.backward, offset),
                 error_slope: moved(layer.error_slope, offset),
                 corrected_m: moved(layer.corrected_m, offset),

@@ -21,6 +21,7 @@ module Kernels:
                 learn: pipeline(device, library, "learn", failure),
                 settle: pipeline(device, library, "settle", failure),
                 learn_backward: pipeline(device, library, "learn_backward", failure),
+                learn_time: pipeline(device, library, "learn_time", failure),
                 reduce: pipeline(device, library, "reduce_loss", failure),
                 mixed: pipeline(device, library, "mixed", failure),
                 sweep: grouped_pipeline(device, library, "sweep", failure),
@@ -108,11 +109,12 @@ module Kernels:
                 Schedule::Work.Learn: pipelines.learn
                 Schedule::Work.Settle: pipelines.settle
                 Schedule::Work.LearnBackward: pipelines.learn_backward
+                Schedule::Work.LearnTime: pipelines.learn_time
                 _: pipelines.reduce
 
         def are_built(pipelines: Host::Pipelines) -> bool:
             built: bool = pipelines.forward.state != 0 and pipelines.feedback.state != 0 and pipelines.learn.state != 0 and pipelines.settle.state != 0
-            built and pipelines.learn_backward.state != 0 and pipelines.reduce.state != 0 and pipelines.mixed.state != 0 and pipelines.sweep.state != 0
+            built and pipelines.learn_backward.state != 0 and pipelines.learn_time.state != 0 and pipelines.reduce.state != 0 and pipelines.mixed.state != 0 and pipelines.sweep.state != 0
 
         # The same pipelines, each with one more owner.
         def retained(pipelines: Host::Pipelines) -> Host::Pipelines:
@@ -121,6 +123,7 @@ module Kernels:
             _ = Objc::retained(pipelines.learn.state)
             _ = Objc::retained(pipelines.settle.state)
             _ = Objc::retained(pipelines.learn_backward.state)
+            _ = Objc::retained(pipelines.learn_time.state)
             _ = Objc::retained(pipelines.reduce.state)
             _ = Objc::retained(pipelines.mixed.state)
             _ = Objc::retained(pipelines.sweep.state)
@@ -199,6 +202,7 @@ module Kernels:
             Objc::release(pipelines.sweep.state)
             Objc::release(pipelines.mixed.state)
             Objc::release(pipelines.reduce.state)
+            Objc::release(pipelines.learn_time.state)
             Objc::release(pipelines.learn_backward.state)
             Objc::release(pipelines.settle.state)
             Objc::release(pipelines.learn.state)

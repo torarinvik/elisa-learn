@@ -253,7 +253,7 @@ module BlockWhitening:
         # `along` is where one neuron of one sample lies in a tape's first step, and how far apart its steps lie.
         def whiten(state: mutable f32&, block: BlockLayout::Call, layer: BlockLayout::Layer, tape: mutable f32&, along: Products::Walk) -> void:
             credits: Products::Walk = Products::Walk{first: layer.parts.credits + along.first, step: along.step}
-            raise_fast_changes(block, layer, tape, along, block.whitening.strength * Training::time_of(state, layer.call.layer.tau_m, along.first % layer.call.layer.outputs, layer.call.tau_m))
+            raise_fast_changes(block, layer, tape, along, block.whitening.strength * Training::time_of(state, layer.call.layer.time.tau_m, along.first % layer.call.layer.outputs, layer.call.tau_m))
             if block.whitening.band > 0.0:
                 smooth_both_ways(tape, credits, block.steps, smoothing_rate(layer.call.dt, block.whitening.band))
 

@@ -462,9 +462,10 @@ where the part lies, so noise is drawn per sample as in the whole batch.
 A layer is linear by default, takes its time constants from each call, and
 sends errors to its inputs through its transposed weights. Each layer can
 instead take an activation function, time constants of its own for each
-neuron, and backward weights that learn to carry its errors, locally with
-Phaseless Alignment Learning (PAL). [Layers](docs/layers.md) lists the
-activations and describes each of these options.
+neuron, which may learn, and backward weights that learn to carry its
+errors, locally with Phaseless Alignment Learning (PAL).
+[Layers](docs/layers.md) lists the activations and describes each of these
+options.
 
 ## Train many networks together
 

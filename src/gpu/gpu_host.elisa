@@ -360,7 +360,7 @@ module Plan:
         """
         def all_plain(layers: Layout::LayerLayout&, plan: Layout::ChunkPlan) -> bool:
             for index in 0..<plan.layer_count:
-                return false if layers[index].activation == Layout::Activation.Softmax or layers[index].tau_m != Layout::ABSENT or layers[index].tau_r != Layout::ABSENT or layers[index].backward != Layout::ABSENT
+                return false if layers[index].activation == Layout::Activation.Softmax or layers[index].time.tau_m != Layout::ABSENT or layers[index].time.tau_r != Layout::ABSENT or layers[index].backward != Layout::ABSENT
             true
 
         # The most weights any layer that keeps moments has, or zero where none keeps any.

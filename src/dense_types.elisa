@@ -27,15 +27,20 @@ extend DenseLayer:
         struct LayerModel:
             # The layer's activation. Python gives it as the kind's number, and a number no kind has is refused there.
             activation: Activation::Kind
-            # Membrane and prospective time constants, one per neuron.
-            tau_m: view[f32]
-            tau_r: view[f32]
+            # Membrane and prospective time constants, one per neuron, which the layer moves where it learns them.
+            tau_m: mutable view[f32]
+            tau_r: mutable view[f32]
             # Weights that carry errors to the layer's inputs, stored with inputs as rows.
             backward: mutable view[f32]
             # Each error potential's slope at the previous step, one per sample and neuron.
             error_slope: mutable view[f32]
             # Weights that Phaseless Alignment Learning aligns to the forward weights, shaped as `backward`.
             aligned: mutable view[f32]
+            # How far a step moves each time constant's logarithm, zero where the time constants stay as they are.
+            time_rate: f32
+            # What learning the time constants keeps for each sample and neuron, and for each neuron, as `dense_time_constants.elisa` lays them out.
+            time_state: mutable view[f32]
+            time_moments: mutable view[f32]
 
         """
         How Phaseless Alignment Learning runs. Neurons below a layer with backward

@@ -1,0 +1,168 @@
+"""
+Time constants that learn. A layer whose model keeps time-constant state
+moves each neuron's membrane and prospective time constant against the
+gradient of the squared error, estimated online from what the neuron sees,
+without going back through time.
+
+A neuron's prospective potential is the membrane potential plus the
+prospective time constant times the slope, the drive less the membrane
+potential over the membrane time constant. So its sensitivity to the
+prospective time constant is the slope. Its sensitivity to the membrane
+time constant also runs through the membrane potential, whose own
+sensitivity follows a trace: each step it moves by the step times its sum
+with the slope, over the membrane time constant, toward zero.
+
+The neuron's error, its activation's slope times the error signal it
+receives, stands for how the loss falls as the prospective potential
+rises, so the error times a sensitivity says how the loss falls as the time
+constant grows. An output neuron's error refers to the step it is taken
+at. A hidden neuron's arrives one step later, through the feedback of the
+layer above, so it is paired with the sensitivities of the step before.
+
+Each step averages every neuron's two products over the batch and
+multiplies them by the time constants, which gives the gradients of their
+logarithms. Adam moves each logarithm by the layer's time rate, so a step
+changes a time constant by about that fraction of itself. No time constant
+falls below the step or grows past 2^23 steps: beyond that a step moves the
+membrane potential by less than an f32 resolves, so the neuron stands still
+and its time constant would grow without end.
+"""
+
+extend DenseLayer:
+    private:
+        # How many parts a layer's time-constant state has, each one value per sample and neuron.
+        const TIME_STATE_PARTS: usize = 5
+        # How many parts a layer's time-constant moments have, each one value per neuron.
+        const TIME_MOMENT_PARTS: usize = 6
+        # Adam's decay of its averages of the gradients and of their squares, and what it adds to the root of the second.
+        const TIME_FIRST_DECAY: f32 = 0.9
+        const TIME_SECOND_DECAY: f32 = 0.999
+        const TIME_EPSILON: f32 = 0.00000001
+        # The longest time constant, in steps: 2^23, past which a step moves a membrane potential by less than an f32 resolves.
+        const LONGEST_TIME_IN_STEPS: f32 = 8388608.0
+
+        # What a layer that learns its time constants keeps for each sample and neuron.
+        struct TimeTraces:
+            # How the membrane potential moves with the membrane time constant.
+            membrane: mutable view[f32]
+            # How the prospective potential moved with each time constant at the latest step.
+            membrane_sensitivity: mutable view[f32]
+            prospective_sensitivity: mutable view[f32]
+            # The neuron's error times each sensitivity it refers to, for this step.
+            membrane_credit: mutable view[f32]
+            prospective_credit: mutable view[f32]
+
+        # Adam's averages of the gradient of one kind of time constant's logarithm, one per neuron.
+        struct TimeAverages:
+            first: mutable view[f32]
+            second: mutable view[f32]
+
+        """
+        What a layer that learns its time constants keeps for each neuron.
+        Each `filled` part is one less a decay raised to the number of steps
+        taken: it grows from zero toward one, as an average of ones would,
+        and corrects the averages of that decay for starting at zero.
+        """
+        struct TimeMoments:
+            membrane: TimeAverages
+            prospective: TimeAverages
+            first_filled: mutable view[f32]
+            second_filled: mutable view[f32]
+
+        # How far Adam's averages of a neuron's time constants have filled, once this step is taken.
+        struct Filled:
+            first: f32
+            second: f32
+
+        def time_traces_in(state: mutable view[f32]) -> TimeTraces:
+            part: usize = state.len / TIME_STATE_PARTS
+            TimeTraces{membrane: state[0:part], membrane_sensitivity: state[part:2 * part], prospective_sensitivity: state[2 * part:3 * part], membrane_credit: state[3 * part:4 * part], prospective_credit: state[4 * part:5 * part]}
+
+        def time_moments_in(moments: mutable view[f32]) -> TimeMoments:
+            part: usize = moments.len / TIME_MOMENT_PARTS
+            TimeMoments{membrane: TimeAverages{first: moments[0:part], second: moments[part:2 * part]}, prospective: TimeAverages{first: moments[2 * part:3 * part], second: moments[3 * part:4 * part]}, first_filled: moments[4 * part:5 * part], second_filled: moments[5 * part:6 * part]}
+
+        def learns_time_constants(work: LayerStep&) -> bool:
+            work.model.time_rate != 0.0 and work.model.time_state.len != 0
+
+        def time_learning_valid(model: LayerModel, layer: LayerBuffers) -> bool:
+            return model.time_moments.len == 0 if model.time_state.len == 0
+            model.time_state.len == TIME_STATE_PARTS * layer.rates.len and model.time_moments.len == TIME_MOMENT_PARTS * layer.bias.len and model.tau_m.len != 0 and model.tau_r.len != 0
+
+        """
+        Notes how the prospective potentials of one sample's neurons move with
+        each time constant at this step, and moves the membrane trace on.
+        Called before the neurons advance, while the rates hold the drives
+        and the membrane potentials are still those of the previous step.
+        """
+        def note_time_sensitivities(work: LayerStep&, sample: usize) -> void:
+            if learns_time_constants(work):
+                traces: TimeTraces = time_traces_in(work.model.time_state)
+                for output in 0..<work.outputs:
+                    position: usize = sample * work.outputs + output
+                    membrane_time: f32 = work.model.tau_m[output]
+                    slope: f32 = (work.layer.rates[position] - work.layer.soma[position]) / membrane_time
+                    trace: f32 = traces.membrane[position]
+                    traces.membrane_sensitivity[position] <- trace - work.model.tau_r[output] * (trace + slope) / membrane_time
+                    traces.prospective_sensitivity[position] <- slope
+                    traces.membrane[position] <- trace - work.rule.dt * (trace + slope) / membrane_time
+
+        # Credits one sample's neurons with the errors their incoming signals give, paired with the sensitivities of the step before.
+        def note_signal_credit(work: LayerStep&, sample: usize) -> void:
+            if learns_time_constants(work):
+                traces: TimeTraces = time_traces_in(work.model.time_state)
+                for output in 0..<work.outputs:
+                    position: usize = sample * work.outputs + output
+                    credit(traces, position, Activation::slope(work.model.activation, work.layer.rates[position]) * work.signals[position])
+
+        # Credits one sample's output neurons with their errors toward the targets, paired with the sensitivities of this step.
+        def note_target_credit(work: LayerStep&, sample: usize) -> void:
+            if learns_time_constants(work):
+                traces: TimeTraces = time_traces_in(work.model.time_state)
+                for output in 0..<work.outputs:
+                    position: usize = sample * work.outputs + output
+                    rate: f32 = work.layer.rates[position]
+                    credit(traces, position, Activation::slope(work.model.activation, rate) * (work.signals[position] - rate))
+
+        def credit(traces: TimeTraces, position: usize, neuron_error: f32) -> void:
+            traces.membrane_credit[position] <- neuron_error * traces.membrane_sensitivity[position]
+            traces.prospective_credit[position] <- neuron_error * traces.prospective_sensitivity[position]
+
+        # Moves the time constants of outputs `first` up to `stop` by their credits for this step.
+        def learn_time_constants(work: LayerStep&, first: usize, stop: usize) -> void:
+            if learns_time_constants(work):
+                traces: TimeTraces = time_traces_in(work.model.time_state)
+                moments: TimeMoments = time_moments_in(work.model.time_moments)
+                membrane_times: mutable view[f32] = work.model.tau_m
+                rate_times: mutable view[f32] = work.model.tau_r
+                for output in first..<stop:
+                    # Each average fills one step further.
+                    moments.first_filled[output] <- TIME_FIRST_DECAY * moments.first_filled[output] + (1.0 - TIME_FIRST_DECAY)
+                    moments.second_filled[output] <- TIME_SECOND_DECAY * moments.second_filled[output] + (1.0 - TIME_SECOND_DECAY)
+                    filled: Filled = Filled{first: moments.first_filled[output], second: moments.second_filled[output]}
+                    # Each time constant moves by its credits, averaged over the batch and scaled by the time constant.
+                    membrane_times[output] <-
+                        membrane_time: f32 = membrane_times[output]
+                        moved_time(membrane_time, moments.membrane, output, membrane_time * batch_mean(traces.membrane_credit, output, work.outputs, work.batch), filled, work.model.time_rate, work.rule.dt)
+                    rate_times[output] <-
+                        rate_time: f32 = rate_times[output]
+                        moved_time(rate_time, moments.prospective, output, rate_time * batch_mean(traces.prospective_credit, output, work.outputs, work.batch), filled, work.model.time_rate, work.rule.dt)
+
+        # The mean over the batch of one neuron's values, which lie `outputs` apart.
+        def batch_mean(values: view[f32], output: usize, outputs: usize, batch: Dimension) -> f32:
+            total: f32 = for sample in 0..<batch |sum: f32 = 0.0| -> sum:
+                sum <- sum + values[sample * outputs + output]
+            total / batch.f32()
+
+        """
+        A time constant after Adam moves its logarithm by `rate` along
+        `descent`, the direction in which the loss falls, never below
+        `shortest` nor above LONGEST_TIME_IN_STEPS times it. Both averages
+        take `descent` first.
+        """
+        def moved_time(time: f32, averages: TimeAverages, output: usize, descent: f32, filled: Filled, rate: f32, shortest: f32) -> f32:
+            averages.first[output] <- TIME_FIRST_DECAY * averages.first[output] + (1.0 - TIME_FIRST_DECAY) * descent
+            averages.second[output] <- TIME_SECOND_DECAY * averages.second[output] + (1.0 - TIME_SECOND_DECAY) * (descent * descent)
+            moved: f32 = time * expf(rate * (averages.first[output] / filled.first) / (sqrtf(averages.second[output] / filled.second) + TIME_EPSILON))
+            return shortest if moved < shortest
+            moved if moved < shortest * LONGEST_TIME_IN_STEPS else shortest * LONGEST_TIME_IN_STEPS

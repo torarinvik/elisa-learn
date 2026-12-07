@@ -41,12 +41,20 @@ struct DescentLayout {
     float eta_scale;
 };
 
+// Where a layer keeps its own time constants, one per neuron, or ABSENT to use the call's; where
+// it keeps what learning them needs, five runs of batch times outputs values from `traces` and six
+// of outputs values from `moments`, or ABSENT where they stay as they are; and how far a step moves
+// each time constant's logarithm.
+struct TimeLayout {
+    unsigned int tau_m, tau_r, traces, moments;
+    float rate;
+};
+
 struct LayerLayout {
     unsigned int inputs, outputs;
     unsigned int weights, bias, soma, error_state, rates, errors, feedback;
     unsigned int activation;
-    // One time constant per neuron, or ABSENT to use the call's.
-    unsigned int tau_m, tau_r;
+    TimeLayout time;
     // Weights that carry errors to the inputs, inputs as rows, or ABSENT to use the transposed weights.
     unsigned int backward;
     // What learning the backward weights keeps: each error's last slope, the errors with their
@@ -106,10 +114,11 @@ struct LossReduction {
 #define LEARN_WORK 2u
 #define SETTLE_WORK 3u
 #define LEARN_BACKWARD_WORK 4u
-#define REDUCE_WORK 5u
+#define LEARN_TIME_WORK 5u
+#define REDUCE_WORK 6u
 // One layer of a sweep, with its feedback or without.
-#define SWEEP_WORK 6u
-#define SWEEP_SILENT_WORK 7u
+#define SWEEP_WORK 7u
+#define SWEEP_SILENT_WORK 8u
 
 // A sweep's threadgroups each advance as many samples through every layer of a step as give
 // each of the widest layer's neurons a thread of SWEEP_THREADS, and at least one sample. A

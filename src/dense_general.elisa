@@ -29,6 +29,7 @@ extend DenseLayer:
                 model.backward.len != 0 and model.backward.len != layer.weights.len
                 model.backward.len != 0 and model.error_slope.len != layer.rates.len
                 model.aligned.len != model.backward.len
+                not time_learning_valid(model, layer)
             true
 
         def models_valid(layers: darray[LayerBuffers], models: darray[LayerModel]) -> bool:
@@ -40,7 +41,7 @@ extend DenseLayer:
 
         # The plain model, whose every part is an empty view of `layer`.
         def plain_model(layer: LayerBuffers) -> LayerModel:
-            LayerModel{activation: Activation::Kind.Linear, tau_m: layer.bias[0:0], tau_r: layer.bias[0:0], backward: layer.weights[0:0], error_slope: layer.rates[0:0], aligned: layer.weights[0:0]}
+            LayerModel{activation: Activation::Kind.Linear, tau_m: layer.bias[0:0], tau_r: layer.bias[0:0], backward: layer.weights[0:0], error_slope: layer.rates[0:0], aligned: layer.weights[0:0], time_rate: 0.0, time_state: layer.rates[0:0], time_moments: layer.bias[0:0]}
 
         def model_of(models: darray[LayerModel], layers: darray[LayerBuffers], position: usize) -> LayerModel:
             models[position] if models.count != 0 else plain_model(layers[position])
@@ -113,6 +114,7 @@ extend DenseLayer:
         # Turns the drives one sample's rates hold into its rates: noise, traces, then the activation.
         def settle_potentials(work: LayerStep&, sample: usize) -> void:
             add_noise(work, sample)
+            note_time_sensitivities(work, sample)
             settle_sample(work.layer, work.model, sample, work.outputs, work.rule)
             if work.model.activation == Activation::Kind.Softmax:
                 Activation::normalise(work.layer.rates, sample * work.outputs, work.outputs)
@@ -154,6 +156,7 @@ extend DenseLayer:
 
         # Moves one sample's errors toward the incoming signals, through the slopes of its current rates.
         def move_errors(work: LayerStep&, sample: usize) -> void:
+            note_signal_credit(work, sample)
             if learns_backward(work):
                 for output in 0..<work.outputs:
                     position: usize = sample * work.outputs + output
@@ -197,6 +200,7 @@ extend DenseLayer:
 
         # Moves one sample's errors toward its targets and returns the squared distance of its rates from them.
         def target_squared_error(work: LayerStep&, sample: usize) -> f64:
+            note_target_credit(work, sample)
             for output in 0..<work.outputs |squared_error: f64 = 0.0| -> squared_error:
                 difference: f64 = target_error(work, sample * work.outputs + output, output)
                 squared_error <- squared_error + difference * difference

@@ -18,16 +18,18 @@ _ABSENT = _UINT_MAX
 # How many buffers every layer has, ahead of the parts only some layers have.
 _PLAIN_PARTS = 7
 # Where `device_state` puts what a new trajectory starts from zero: the soma and error
-# potentials, rates, errors and feedback, and each error's last slope.
-_DYNAMIC_PARTS = (2, 3, 4, 5, 6, 10)
+# potentials, rates, errors and feedback, the traces of learned time constants, and each error's last slope.
+_DYNAMIC_PARTS = (2, 3, 4, 5, 6, 9, 12)
 # Where `device_state` puts the parts a checkpoint keeps, in the order checkpoints list them:
 # the seven buffers, the time constants, the backward weights, the last slopes, the aligned weights,
-# the velocities and the second moments.
-_CHECKPOINT_PARTS = (*range(11), 14, 17, 18)
-# Where `device_state` puts a layer's backward weights.
-_BACKWARD_PART = 9
+# the velocities, the second moments, and what learning the time constants keeps.
+_CHECKPOINT_PARTS = (*range(9), 11, 12, 16, 19, 20, 9, 10)
+# Where `device_state` puts a layer's backward weights, which the layout's time rate precedes.
+_BACKWARD_PART = 11
 # Where `device_state` puts each moment.
-_MOMENT_PARTS = {"velocity": 17, "second_moment": 18}
+_MOMENT_PARTS = {"velocity": 19, "second_moment": 20}
+# Where a layer's layout keeps the rate its time constants learn at, counted from its first field.
+_TIME_RATE_FIELD = 14
 # Where a layer's layout keeps, counted back from its end, the momentum, whether it looks ahead by
 # Nesterov's rule, Adam's settings and the learning-rate scale, which follow the offsets of its parts.
 # Momentum, Nesterov's flag and the four Adam settings, counted back from the end of a layer's fields.
@@ -52,15 +54,17 @@ class BlockPlan(Structure):
 def device_state(layer, state):
     """A layer's device state: its seven buffers, then each further part, or None where it has none.
 
-    The further parts are the per-neuron time constants, the backward
-    weights, what learning those keeps between and within steps, the
-    aligned weights with what learning them keeps within a step, and the
-    velocities and second moments of the forward weights and biases.
+    The further parts are the per-neuron time constants with what learning
+    them keeps, the backward weights, what learning those keeps between and
+    within steps, the aligned weights with what learning them keeps within
+    a step, and the velocities and second moments of the forward weights and
+    biases.
     """
     learns = layer.backward_weights is not None
     zeros = lambda count: array("f", [0]) * count if learns else None
     neurons, inputs = layer.batch * layer.outputs, layer.batch * layer.inputs
-    return (*state, layer.tau_m, layer.tau_r, layer.backward_weights, layer.error_slope,
+    return (*state, layer.tau_m, layer.tau_r, layer.time_state, layer.time_moments,
+            layer.backward_weights, layer.error_slope,
             zeros(neurons), zeros(neurons), zeros(inputs), layer.aligned_weights, zeros(neurons), zeros(inputs),
             layer.velocity or None, layer.second_moment or None)
 
@@ -158,6 +162,9 @@ class GPUTraining:
             for slot, part in enumerate(state):
                 if described and slot == _PLAIN_PARTS:
                     offsets.append(activations[position])
+                if described and slot == _BACKWARD_PART:
+                    # The rate the layer's time constants learn at, which each chunk sets.
+                    offsets.append(_float_bits(0.0))
                 if described:
                     offsets.append(_ABSENT if part is None else len(initial))
                 if part is not None:
@@ -224,6 +231,11 @@ class GPUTraining:
         for back, value in zip(_DESCENT_FIELDS, fields):
             layout[width - back::width] = (value,) * count
 
+    def _set_time_rate(self, rate):
+        """Give every layer that learns its time constants `rate` for the chunks that follow."""
+        width = len(self._layout) // self._layer_count
+        self._layout[_TIME_RATE_FIELD::width] = (_float_bits(rate),) * self._layer_count
+
     def set_eta_scale(self, position, scale):
         """Give layer `position` a new learning-rate scale for the chunks that follow."""
         width = len(self._layout) // self._layer_count
@@ -234,7 +246,7 @@ class GPUTraining:
             self._library.elisa_gpu_destroy(self._handle)
 
     def run(self, frames, signals, trajectory, record_layer, batch, steps, supervised, parameters, alignment,
-            descent=(0.0, False, _QUIET_ADAM)):
+            descent=(0.0, False, _QUIET_ADAM), time_rate=0.0):
         """Run one chunk per network. Returns one loss per network, or one float for a single network.
 
         `parameters` holds dt, tau_m, tau_r, eta, eta_backward and the factor
@@ -242,12 +254,14 @@ class GPUTraining:
         `alignment` the Phaseless Alignment Learning settings, and
         `descent` the momentum that carries the velocities of layers that
         keep them, whether steps look ahead by Nesterov's rule, and the
-        chunk's Adam settings. Frames and signals are both host buffers, or
+        chunk's Adam settings. `time_rate` moves the time constants of the
+        layers that learn them. Frames and signals are both host buffers, or
         both `DeviceFrames`. Blocks read host frames alone, so a chunk kept
         on the device runs step by step even where it leaves the weights
         still.
         """
-        if not isinstance(frames, DeviceFrames) and self._leaves_weights_still(parameters, alignment, descent):
+        still = time_rate == 0.0 and self._leaves_weights_still(parameters, alignment, descent)
+        if not isinstance(frames, DeviceFrames) and still:
             return self._run_forward(frames, signals, trajectory, record_layer, batch, steps, supervised, parameters)
         losses = (c_float * self._networks)()
         seconds = c_double()
@@ -262,6 +276,7 @@ class GPUTraining:
         with self._lock:
             self._check_state()
             self._set_descent(*descent)
+            self._set_time_rate(time_rate)
             kept = isinstance(frames, DeviceFrames)
             if kept != isinstance(signals, DeviceFrames):
                 raise TypeError("frames and signals must both be kept on the device, or neither")
@@ -358,6 +373,7 @@ class GPUTraining:
             self._check_state()
             self._hold_blocks()
             self._set_descent(*descent)
+            self._set_time_rate(0.0)
             succeeded = self._library.elisa_gpu_run_blocks(
                 self._handle, self._layout, self._layer_count, self._networks, _pointer(frames), _pointer(signals),
                 batch, steps, *parameters, byref(plan), losses, None if trajectory is None else _pointer(trajectory),

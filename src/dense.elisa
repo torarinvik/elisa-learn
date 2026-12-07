@@ -10,6 +10,7 @@ include "./dense_types.elisa"
 include "./dense_descent.elisa"
 include "./dense_activation.elisa"
 include "./dense_general.elisa"
+include "./dense_time_constants.elisa"
 include "./dense_alignment.elisa"
 include "./dense_blocked.elisa"
 include "./dense_transposed.elisa"
@@ -282,7 +283,7 @@ module DenseLayer:
                     update_neurons_general(work, sample)
                 propagate_feedback_general(work, sample)
 
-        # Learns the weights and biases of outputs `first` up to `stop`.
+        # Learns the weights, biases and time constants of outputs `first` up to `stop`.
         def learn_outputs(work: LayerStep&, first: usize, stop: usize) -> void:
             if work.rule.eta != 0.0:
                 # Wider blocks reuse each batch error across more contiguous features.
@@ -291,6 +292,7 @@ module DenseLayer:
                 else:
                     learn_weights_in_mode[32](work, first, stop)
                 learn_bias(work.layer.bias, bias_moments(work.layer), work.layer.errors, work.batch, work.outputs, first, stop, work.descent, descent_mode(work))
+            learn_time_constants(work, first, stop)
 
         # How many of `thread_count` threads are worth using for the layer at `position`.
         def threads_for_layer(layers: darray[LayerBuffers], position: usize, batch: usize, thread_count: usize) -> usize:

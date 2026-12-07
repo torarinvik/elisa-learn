@@ -70,9 +70,9 @@ module BlockCredit:
         the state, so the two give the slope and the error the neuron was shown.
         """
         def feature_of(state: mutable f32&, call: Layout::Dispatch, index: u32) -> f32:
-            membrane_time: f32 = Training::time_of(state, call.layer.tau_m, index % call.layer.outputs, call.tau_m)
+            membrane_time: f32 = Training::time_of(state, call.layer.time.tau_m, index % call.layer.outputs, call.tau_m)
             return 0.0 if membrane_time <= call.dt
-            rate_time: f32 = Training::time_of(state, call.layer.tau_r, index % call.layer.outputs, call.tau_r)
+            rate_time: f32 = Training::time_of(state, call.layer.time.tau_r, index % call.layer.outputs, call.tau_r)
             lookahead_error: f32 = state[call.layer.errors + index]
             shown: f32 =
                 slope: f32 = (lookahead_error - state[call.layer.error_state + index]) / (membrane_time - call.dt)
@@ -91,5 +91,5 @@ module BlockCredit:
             leak: f32
 
         def shares_of(state: mutable f32&, call: Layout::Dispatch, output: u32) -> Shares:
-            membrane_time: f32 = Training::time_of(state, call.layer.tau_m, output, call.tau_m)
-            Shares{lookahead: Training::time_of(state, call.layer.tau_r, output, call.tau_r) / membrane_time, leak: call.dt / membrane_time}
+            membrane_time: f32 = Training::time_of(state, call.layer.time.tau_m, output, call.tau_m)
+            Shares{lookahead: Training::time_of(state, call.layer.time.tau_r, output, call.tau_r) / membrane_time, leak: call.dt / membrane_time}

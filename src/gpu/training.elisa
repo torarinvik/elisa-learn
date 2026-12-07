@@ -119,7 +119,11 @@ module Training:
         """
         def advance_neuron(state: mutable f32&, chunk: mutable f32&, call: Layout::Dispatch, index: u32, input: f32) -> f32:
             earlier_rate: f32 = state[call.layer.rates + index]
-            rate: f32 = Rates::rate(call.layer.activation, advance_soma(state, call, index, with_noise(call, index, input)))
+            rate: f32 = |state, chunk|
+                drive: f32 = with_noise(call, index, input)
+                if Layout::learns_time(call.layer):
+                    note_time(state, chunk, call, index, drive, earlier_rate)
+                Rates::rate(call.layer.activation, advance_soma(state, call, index, drive))
             state[call.layer.rates + index] <- rate
             if Layout::learns_aligned(call):
                 # A softmax layer keeps its earlier rate here until `settle_element` has its new one.
@@ -243,7 +247,92 @@ module Training:
         def time_of(state: f32&, per_neuron: u32, output: u32, shared: f32) -> f32:
             state[per_neuron + output] if per_neuron != Layout::ABSENT else shared
 
+        """
+        Moves the time constants of one output neuron by Adam on their
+        logarithms, along the credits of this step averaged over the batch,
+        as the CPU backend's `learn_time_constants` does.
+        """
+        def learn_time_element(state: mutable f32&, call: Layout::Dispatch, output: u32) -> void:
+            # Each average fills one step further.
+            filled: Filled = |state|
+                first: u32 = call.layer.time.moments + 4 * call.layer.outputs + output
+                state[first] <- TIME_FIRST_DECAY * state[first] + (1.0 - TIME_FIRST_DECAY)
+                state[first + call.layer.outputs] <- TIME_SECOND_DECAY * state[first + call.layer.outputs] + (1.0 - TIME_SECOND_DECAY)
+                Filled{first: state[first], second: state[first + call.layer.outputs]}
+            # Each time constant moves by its credits, averaged over the batch and scaled by the time constant.
+            state[call.layer.time.tau_m + output] <- |state|
+                membrane_time: f32 = state[call.layer.time.tau_m + output]
+                moved_time(state, call, call.layer.time.moments + output, membrane_time, membrane_time * batch_mean(state, call, time_part(call, MEMBRANE_CREDIT) + output), filled)
+            state[call.layer.time.tau_r + output] <- |state|
+                rate_time: f32 = state[call.layer.time.tau_r + output]
+                moved_time(state, call, call.layer.time.moments + 2 * call.layer.outputs + output, rate_time, rate_time * batch_mean(state, call, time_part(call, PROSPECTIVE_CREDIT) + output), filled)
+
     private:
+        # Which run of a layer's time traces holds what: the membrane trace, the two sensitivities, the two credits.
+        const MEMBRANE_TRACE: u32 = 0
+        const MEMBRANE_SENSITIVITY: u32 = 1
+        const PROSPECTIVE_SENSITIVITY: u32 = 2
+        const MEMBRANE_CREDIT: u32 = 3
+        const PROSPECTIVE_CREDIT: u32 = 4
+        # Adam's decays of the averages of a time constant's gradient and of its square, and what it adds to the root of the second.
+        const TIME_FIRST_DECAY: f32 = 0.9
+        const TIME_SECOND_DECAY: f32 = 0.999
+        const TIME_EPSILON: f32 = 0.00000001
+        # The longest time constant, in steps, as the CPU backend's.
+        const LONGEST_TIME_IN_STEPS: f32 = 8388608.0
+
+        # How far Adam's averages of a neuron's time constants have filled, once this step is taken.
+        struct Filled:
+            first: f32
+            second: f32
+
+        # Where run `part` of the layer's time traces starts.
+        def time_part(call: Layout::Dispatch, part: u32) -> u32:
+            call.layer.time.traces + part * call.batch * call.layer.outputs
+
+        """
+        Notes, before a neuron advances toward `drive`, how its prospective
+        potential moves with each time constant at this step, and moves its
+        membrane trace on, as the CPU backend's `note_time_sensitivities`
+        does. A layer driven by error signals first credits the neuron with
+        the error its signal gives, paired with the sensitivities of the step
+        before, which the signal refers to.
+        """
+        def note_time(state: mutable f32&, chunk: mutable f32&, call: Layout::Dispatch, index: u32, drive: f32, earlier_rate: f32) -> void:
+            if call.supervised == 0:
+                credit_time(state, call, index, Rates::slope(call.layer.activation, earlier_rate) * error_signal(state, chunk, call, index, earlier_rate))
+            membrane_time: f32 = state[call.layer.time.tau_m + index % call.layer.outputs]
+            slope: f32 = (drive - state[call.layer.soma + index]) / membrane_time
+            trace: f32 = state[time_part(call, MEMBRANE_TRACE) + index]
+            state[time_part(call, MEMBRANE_SENSITIVITY) + index] <- trace - state[call.layer.time.tau_r + index % call.layer.outputs] * (trace + slope) / membrane_time
+            state[time_part(call, PROSPECTIVE_SENSITIVITY) + index] <- slope
+            state[time_part(call, MEMBRANE_TRACE) + index] <- trace - call.dt * (trace + slope) / membrane_time
+
+        # Credits a neuron with its error times each sensitivity noted last.
+        def credit_time(state: mutable f32&, call: Layout::Dispatch, index: u32, neuron_error: f32) -> void:
+            state[time_part(call, MEMBRANE_CREDIT) + index] <- neuron_error * state[time_part(call, MEMBRANE_SENSITIVITY) + index]
+            state[time_part(call, PROSPECTIVE_CREDIT) + index] <- neuron_error * state[time_part(call, PROSPECTIVE_SENSITIVITY) + index]
+
+        # The mean over the batch of the values `outputs` apart from `first`.
+        def batch_mean(state: f32&, call: Layout::Dispatch, first: u32) -> f32:
+            total: f32 = for sample in 0..<call.batch |sum: f32 = 0.0, position: u32 = first| -> sum:
+                sum <- sum + state[position]
+                position <- position + call.layer.outputs
+            total / call.batch.f32()
+
+        """
+        A time constant after Adam moves its logarithm by the layer's rate along
+        `descent`, the direction in which the loss falls, never below the step
+        nor above LONGEST_TIME_IN_STEPS steps. Its first average lies at
+        `first` and its second `outputs` on.
+        """
+        def moved_time(state: mutable f32&, call: Layout::Dispatch, first: u32, time: f32, descent: f32, filled: Filled) -> f32:
+            state[first] <- TIME_FIRST_DECAY * state[first] + (1.0 - TIME_FIRST_DECAY) * descent
+            state[first + call.layer.outputs] <- TIME_SECOND_DECAY * state[first + call.layer.outputs] + (1.0 - TIME_SECOND_DECAY) * (descent * descent)
+            moved: f32 = time * Gpu::exponential(call.layer.time.rate * (state[first] / filled.first) / (Gpu::square_root(state[first + call.layer.outputs] / filled.second) + TIME_EPSILON))
+            return call.dt if moved < call.dt
+            moved if moved < call.dt * LONGEST_TIME_IN_STEPS else call.dt * LONGEST_TIME_IN_STEPS
+
         # The drive of neuron `index`, with its noise where the layer's neurons receive noise.
         def with_noise(call: Layout::Dispatch, index: u32, input: f32) -> f32:
             input + Noise::value(call.alignment.key, index, call.alignment.scale) if call.alignment.noisy != 0 else input
@@ -264,9 +353,9 @@ module Training:
         # Moves the soma toward `drive` and returns the neuron's prospective potential.
         def advance_soma(state: mutable f32&, call: Layout::Dispatch, index: u32, drive: f32) -> f32:
             soma: f32 = state[call.layer.soma + index]
-            membrane_slope: f32 = (drive - soma) / time_of(state, call.layer.tau_m, index % call.layer.outputs, call.tau_m)
+            membrane_slope: f32 = (drive - soma) / time_of(state, call.layer.time.tau_m, index % call.layer.outputs, call.tau_m)
             state[call.layer.soma + index] <- soma + call.dt * membrane_slope
-            soma + time_of(state, call.layer.tau_r, index % call.layer.outputs, call.tau_r) * membrane_slope
+            soma + time_of(state, call.layer.time.tau_r, index % call.layer.outputs, call.tau_r) * membrane_slope
 
         """
         Moves one neuron's error from its rate and incoming signal, and
@@ -287,12 +376,18 @@ module Training:
             incoming: f32 = chunk[call.signal + index] if call.external_signal != 0 else state[call.signal + index]
             Targets::residual(call.supervised, incoming, rate)
 
-        # Moves the error trace toward `instantaneous` and stores the prospective error.
+        """
+        Moves the error trace toward `instantaneous` and stores the prospective
+        error. A layer trained on targets that learns its time constants credits
+        the neuron with `instantaneous`, which refers to this step.
+        """
         def advance_error(state: mutable f32&, call: Layout::Dispatch, index: u32, instantaneous: f32) -> void:
-            membrane_time: f32 = time_of(state, call.layer.tau_m, index % call.layer.outputs, call.tau_m)
+            if call.supervised != 0 and Layout::learns_time(call.layer):
+                credit_time(state, call, index, instantaneous)
+            membrane_time: f32 = time_of(state, call.layer.time.tau_m, index % call.layer.outputs, call.tau_m)
             error_trace: f32 = state[call.layer.error_state + index]
             error_slope: f32 =
-                rate_time: f32 = time_of(state, call.layer.tau_r, index % call.layer.outputs, call.tau_r)
+                rate_time: f32 = time_of(state, call.layer.time.tau_r, index % call.layer.outputs, call.tau_r)
                 with_curvature_noted(state, call, index, error_trace, (instantaneous - error_trace) / rate_time, membrane_time, rate_time)
             state[call.layer.error_state + index] <- error_trace + call.dt * error_slope
             state[call.layer.errors + index] <- error_trace + membrane_time * error_slope

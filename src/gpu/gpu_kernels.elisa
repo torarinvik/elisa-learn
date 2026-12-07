@@ -36,7 +36,7 @@ module Chunk:
         def train(state: mutable f32&, chunk: mutable f32&, layers: Layout::LayerLayout&, plan: Layout::ChunkPlan, sums: SquaredErrors, arrivals: mutable AtomicCell[i64]&) -> void can[Atomics.Rmw, Atomics.Load]:
             thread: u32 = Gpu::thread_in_grid()
             threads: u32 = Gpu::threads_in_grid()
-            for slot in 0..<(plan.steps - 1) * step_period(plan) + stages_per_step(plan):
+            for slot in 0..<(plan.steps - 1) * step_period(layers, plan) + stages_per_step(layers, plan):
                 run_slot(state, chunk, layers, plan, sums.elements, slot, thread, threads)
                 Gpu::grid_barrier(arrivals, slot)
             if plan.supervised != 0:
@@ -48,12 +48,16 @@ module Chunk:
                 total <- total + values[index]
 
     private:
-        def learns(plan: Layout::ChunkPlan) -> bool:
-            plan.eta != 0.0 or plan.eta_backward != 0.0 or (plan.alignment.deviation != 0.0 and plan.alignment.rate != 0.0)
+        # Whether the chunk learns anything: weights, backward or aligned weights, or a layer's time constants.
+        def learns(layers: Layout::LayerLayout&, plan: Layout::ChunkPlan) -> bool:
+            return true if plan.eta != 0.0 or plan.eta_backward != 0.0 or (plan.alignment.deviation != 0.0 and plan.alignment.rate != 0.0)
+            for index in 0..<plan.layer_count:
+                return true if Layout::learns_time(layers[index])
+            false
 
         # Learning adds a stage, because updates trail the forward pass by two stages.
-        def stages_per_step(plan: Layout::ChunkPlan) -> u32:
-            plan.layer_count + (2 if learns(plan) else 1)
+        def stages_per_step(layers: Layout::LayerLayout&, plan: Layout::ChunkPlan) -> u32:
+            plan.layer_count + (2 if learns(layers, plan) else 1)
 
         """
         How many slots after a step the next one starts. A layer's forward
@@ -62,16 +66,19 @@ module Chunk:
         stages after the layer's own forward pass, and three stages after
         where the layer above still learns from the rates.
         """
-        def step_period(plan: Layout::ChunkPlan) -> u32:
-            apart: u32 = 4 if learns(plan) else 3
-            apart if apart < stages_per_step(plan) else stages_per_step(plan)
+        def step_period(layers: Layout::LayerLayout&, plan: Layout::ChunkPlan) -> u32:
+            apart: u32 = 4 if learns(layers, plan) else 3
+            apart if apart < stages_per_step(layers, plan) else stages_per_step(layers, plan)
 
         # Runs this thread's share of every stage that falls in `slot`: one stage each of the steps under way.
         def run_slot(state: mutable f32&, chunk: mutable f32&, layers: Layout::LayerLayout&, plan: Layout::ChunkPlan, element_sums: mutable f64&, slot: u32, thread: u32, threads: u32) -> void:
-            first_step: u32 = (slot - stages_per_step(plan)) / step_period(plan) + 1 if slot >= stages_per_step(plan) else 0
-            for step in first_step..<slot / step_period(plan) + 1 |state, chunk, element_sums|:
+            period: u32 = step_period(layers, plan)
+            first_step: u32 =
+                stages: u32 = stages_per_step(layers, plan)
+                (slot - stages) / period + 1 if slot >= stages else 0
+            for step in first_step..<slot / period + 1 |state, chunk, element_sums|:
                 if step < plan.steps:
-                    run_stage(state, chunk, layers, plan, element_sums, slot - step * step_period(plan), step, thread, threads)
+                    run_stage(state, chunk, layers, plan, element_sums, slot - step * period, step, thread, threads)
 
         # Runs this thread's share of one stage.
         def run_stage(state: mutable f32&, chunk: mutable f32&, layers: Layout::LayerLayout&, plan: Layout::ChunkPlan, element_sums: mutable f64&, stage: u32, step: u32, thread: u32, threads: u32) -> void:
@@ -88,6 +95,8 @@ module Chunk:
                 learn_share(state, chunk, call, plan, thread, threads)
             if Layout::learns_backward_weights(call):
                 learn_backward_share(state, call, plan, thread, threads)
+            if Layout::learns_time(call.layer):
+                learn_time_share(state, call, plan, thread, threads)
 
         """
         Each share below covers every `threads`-th element of every network,
@@ -146,6 +155,12 @@ module Chunk:
             count: u32 = call.layer.inputs * call.layer.outputs
             while index < plan.network_count * count |index: u32 = thread|:
                 Training::learn_backward_element(state, Layout::for_network(call, plan, index / count), index % count)
+                index <- index + threads
+
+        # An element is one output neuron, whose two time constants it moves.
+        def learn_time_share(state: mutable f32&, call: Layout::Dispatch, plan: Layout::ChunkPlan, thread: u32, threads: u32) -> void:
+            while index < plan.network_count * call.layer.outputs |index: u32 = thread|:
+                Training::learn_time_element(state, Layout::for_network(call, plan, index / call.layer.outputs), index % call.layer.outputs)
                 index <- index + threads
 
         # Leaves each network's summed squared error in `sums.networks`.

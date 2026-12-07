@@ -23,7 +23,7 @@ module Schedule:
     public:
         """
         What a segment's threads do, numbered as `layout.h` numbers the kinds
-        of work. The first five are numbered as a layer's timing slots are.
+        of work. The first six are numbered as a layer's timing slots are.
         Sweep and SweepSilent are one layer of a sweep, with its feedback or
         without.
         """
@@ -33,9 +33,10 @@ module Schedule:
             Learn = 2
             Settle = 3
             LearnBackward = 4
-            Reduce = 5
-            Sweep = 6
-            SweepSilent = 7
+            LearnTime = 5
+            Reduce = 6
+            Sweep = 7
+            SweepSilent = 8
 
         # The threads of a sweep's threadgroup, as `layout.h` says.
         const SWEEP_THREADS: u32 = 64
@@ -113,7 +114,7 @@ module Schedule:
         const WORK_THAT_SWEEPS: u64 = 4194304
 
         # The most segments a layer has in one step.
-        const SEGMENTS_PER_LAYER: u32 = 5
+        const SEGMENTS_PER_LAYER: u32 = 6
 
         """
         A layer's forward pass, feedback and update each take one multiply and add
@@ -125,8 +126,9 @@ module Schedule:
         """
         The parts of a layer that segments read and write, one bit each, and
         how many they are. Aligned weights count as backward weights, each
-        neuron's rate change as a corrected error, and the noise of the inputs
-        as their pull.
+        neuron's rate change as a corrected error, the noise of the inputs as
+        their pull, and a layer's own time constants, with what learning them
+        keeps, as its traces.
         """
         const module LayerParts:
             WEIGHTS: u32 = 1
@@ -291,12 +293,14 @@ module Schedule:
                 planner <- place(planner, working(every, Work.Feedback, grouped(every, every.call.batch, every.call.layer.inputs), timing), feeding_back(layer))
             learn_layer(planner, every, layer, timing)
 
-        # Places a layer's updates: of its weights, then of its backward weights.
+        # Places a layer's updates: of its weights, of its backward weights, then of its time constants.
         def learn_layer(planner: mutable Planner, every: Shape::PopulationDispatch, layer: u32, timing: Timing) -> Planner can[Unsafe.PointerCast]:
             call: Layout::Dispatch = every.call
             if call.eta != 0.0:
                 planner <- place(planner, working(every, Work.Learn, grouped(every, call.layer.outputs, call.layer.inputs) + call.layer.outputs, timing), Access{layer: layer, reads: LayerParts::ERRORS, writes: LayerParts::WEIGHTS, reads_below: LayerParts::RATES, reads_above: 0, chunk_writes: 0})
-            place(planner, working(every, Work.LearnBackward, call.layer.inputs * call.layer.outputs, timing), Access{layer: layer, reads: LayerParts::PULL | LayerParts::CORRECTED, writes: LayerParts::BACKWARD, reads_below: 0, reads_above: 0, chunk_writes: 0}) if Layout::learns_backward_weights(call) else planner
+            if Layout::learns_backward_weights(call):
+                planner <- place(planner, working(every, Work.LearnBackward, call.layer.inputs * call.layer.outputs, timing), Access{layer: layer, reads: LayerParts::PULL | LayerParts::CORRECTED, writes: LayerParts::BACKWARD, reads_below: 0, reads_above: 0, chunk_writes: 0})
+            place(planner, working(every, Work.LearnTime, call.layer.outputs, timing), Access{layer: layer, reads: 0, writes: LayerParts::TRACES, reads_below: 0, reads_above: 0, chunk_writes: 0}) if Layout::learns_time(call.layer) else planner
 
         """
         The threads per network of a segment that groups `items`, with

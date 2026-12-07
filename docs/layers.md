@@ -9,6 +9,7 @@ DenseGLE(batch, inputs, outputs, weights,
          activation="tanh",              # or another name from the table below
          tau_m=membrane_times,           # one per neuron
          tau_r=prospective_times,        # one per neuron
+         learns_time_constants=True,     # let eta_tau move tau_m and tau_r
          backward_weights=backward)      # shape (inputs, outputs)
 ```
 
@@ -38,6 +39,42 @@ built-in shapes, and `--device` to pick where it runs. Every step takes a
 gradient step, carried by momentum or taken by Adam when a call asks; the
 example takes plain steps, or with `--blocks` and a GPU `--device` learns
 from exact credit over blocks with Gauss-Newton steps.
+
+## Time constants that learn
+
+A layer built with `learns_time_constants=True`, which needs time constants
+of its own, moves them toward a lower loss whenever a call passes a positive
+`eta_tau=` to `run()` or `train()`:
+
+```python
+network.train(inputs, targets, dt=0.1, tau_m=1.0, tau_r=1.0, eta=0.1, eta_tau=0.003)
+```
+
+- Each step a neuron estimates how the loss changes with its two time
+  constants, online and without going back through time. It keeps how its
+  membrane potential depends on `tau_m` in a trace, and pairs the error it
+  receives with how its prospective potential depends on each time
+  constant. An output neuron's estimate is the exact gradient of the step's
+  loss with the layers below held; a hidden neuron's is as good as the
+  errors the layer above sends it.
+- `eta_tau` moves each time constant's logarithm by Adam, so a step changes
+  it by about that fraction of itself. Time constants stay between `dt` and
+  2^23 steps; past that a step moves a membrane potential by less than an
+  FP32 value resolves.
+- `eta_tau` acts every step. Within a sequence of n steps a time constant
+  can change by about a factor of e^(n·eta_tau) before the sequence's loss
+  shows whether that helped, so keep `eta_tau` near 0.4/n or below. In
+  `examples/hold_cue.py`, which holds a cue over up to 250 steps, that rate
+  learns reliably, while 0.01 over 250 steps learns the task and then loses
+  it.
+- `time_state` keeps each sample's traces and `time_moments` each neuron's
+  Adam averages. `reset_state()` clears the traces, and checkpoints keep
+  both. Every device runs the same rule.
+
+`python3 -m examples.hold_cue` trains networks to name a cue after a noisy
+delay. Neurons that keep the time constants they start with, about half a
+time unit, are at chance after 60 steps; those that learn theirs reach 0.99,
+with a median hidden `tau_m` near ten time units.
 
 ## Phaseless Alignment Learning
 

@@ -160,6 +160,7 @@ module Host:
             learn: mutable Pipeline
             settle: mutable Pipeline
             learn_backward: mutable Pipeline
+            learn_time: mutable Pipeline
             reduce: mutable Pipeline
             mixed: mutable Pipeline
             sweep: mutable Pipeline

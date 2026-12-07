@@ -436,7 +436,7 @@ extend DenseLayer:
         def learns_by_panel(work: LayerStep&) -> bool:
             sums_by_panel(work) and work.width >= NARROWEST_BLOCK
 
-        # Learns the weights and biases of panels `first` up to `stop`.
+        # Learns the weights, biases and time constants of panels `first` up to `stop`.
         def learn_panels(work: LayerStep&, first: usize, stop: usize) -> void:
             requires learns_by_panel(work) and work.drives.len == work.batch * panel_count(work.outputs) * BLOCK_LANES
             if work.rule.eta != 0.0:
@@ -444,6 +444,7 @@ extend DenseLayer:
                     first_output: usize = panel * BLOCK_LANES
                     learn_panel(OutputGroup{weights: work.layer.weights, transposed: work.transposed, moments: weight_moments(work.layer), errors: work.layer.errors, inputs: work.inputs, batch_size: work.batch, input_count: work.width, output_count: work.outputs, output: first_output, descent: work.descent}, work.drives[panel * work.batch * BLOCK_LANES:(panel + 1) * work.batch * BLOCK_LANES], descent_mode(work))
                     learn_bias(work.layer.bias, bias_moments(work.layer), work.layer.errors, work.batch, work.outputs, first_output, (first_output + BLOCK_LANES if first_output + BLOCK_LANES < work.outputs else work.outputs), work.descent, descent_mode(work))
+            learn_time_constants(work, first * BLOCK_LANES, (stop * BLOCK_LANES if stop * BLOCK_LANES < work.outputs else work.outputs))
 
         """
         Learns the weights of the sixteen outputs from `group.output`, four

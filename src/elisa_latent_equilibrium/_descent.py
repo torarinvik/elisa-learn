@@ -98,6 +98,8 @@ def _restore_moments(layer, state, position):
     for name in _MOMENTS:
         if state.get(name) is not None:
             setattr(layer, name, _buffer(state[name], _moment_count(layer), f"layers[{position}].{name}"))
+    if state.get("time_moments") is not None:
+        layer.time_moments[:] = _buffer(state["time_moments"], len(layer.time_moments), f"layers[{position}].time_moments")
 
 
 def _check_moments(layer, position):

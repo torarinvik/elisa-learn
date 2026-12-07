@@ -18,8 +18,10 @@ static inline Dispatch for_network(PopulationDispatch every, unsigned int networ
     call.layer.rates += offset;
     call.layer.errors += offset;
     call.layer.feedback += offset;
-    call.layer.tau_m = moved(call.layer.tau_m, offset);
-    call.layer.tau_r = moved(call.layer.tau_r, offset);
+    call.layer.time.tau_m = moved(call.layer.time.tau_m, offset);
+    call.layer.time.tau_r = moved(call.layer.time.tau_r, offset);
+    call.layer.time.traces = moved(call.layer.time.traces, offset);
+    call.layer.time.moments = moved(call.layer.time.moments, offset);
     call.layer.backward = moved(call.layer.backward, offset);
     call.layer.error_slope = moved(call.layer.error_slope, offset);
     call.layer.corrected_m = moved(call.layer.corrected_m, offset);
@@ -93,14 +95,66 @@ static inline float noise_value(unsigned int key, unsigned int index, float scal
     return float(int((bits >> 7) | 1u) - 16777216) * scale;
 }
 
+// Which run of a layer's time traces holds what: the membrane trace, the prospective potential's
+// sensitivities to each time constant, and the error times each. Adam's decays of the averages of
+// a time constant's gradient and of its square, and what it adds to the root of the second.
+#define MEMBRANE_TRACE 0u
+#define MEMBRANE_SENSITIVITY 1u
+#define PROSPECTIVE_SENSITIVITY 2u
+#define MEMBRANE_CREDIT 3u
+#define PROSPECTIVE_CREDIT 4u
+#define TIME_FIRST_DECAY 0.9f
+#define TIME_SECOND_DECAY 0.999f
+#define TIME_EPSILON 1e-8f
+// The longest time constant, in steps: 2^23, past which a step moves a membrane potential by less
+// than an f32 resolves.
+#define LONGEST_TIME_IN_STEPS 8388608.0f
+
+static inline bool learns_time(LayerLayout layer) {
+    return layer.time.traces != ABSENT && layer.time.rate != 0.0f;
+}
+
+// Where run `part` of the layer's time traces starts.
+static inline unsigned int time_part(Dispatch call, unsigned int part) {
+    return call.layer.time.traces + part * call.batch * call.layer.outputs;
+}
+
+// Credits a neuron with its error times each sensitivity noted last.
+static inline void credit_time(device float *state, Dispatch call, unsigned int index, float neuron_error) {
+    state[time_part(call, MEMBRANE_CREDIT) + index] = neuron_error * state[time_part(call, MEMBRANE_SENSITIVITY) + index];
+    state[time_part(call, PROSPECTIVE_CREDIT) + index] = neuron_error * state[time_part(call, PROSPECTIVE_SENSITIVITY) + index];
+}
+
+// Notes, before a neuron advances toward `drive`, how its prospective potential moves with each
+// time constant at this step, and moves its membrane trace on. A layer driven by error signals
+// first credits the neuron with the error its signal gives, paired with the sensitivities of the
+// step before, which the signal refers to.
+static inline void note_time(device float *state, const device float *chunk, Dispatch call,
+                             unsigned int index, float drive, float earlier_rate) {
+    if (!call.supervised) {
+        const device float *signals = call.external_signal ? chunk : state;
+        credit_time(state, call, index, slope_of(call.layer.activation, earlier_rate) * signals[call.signal + index]);
+    }
+    const unsigned int output = index % call.layer.outputs;
+    const float tau_m = state[call.layer.time.tau_m + output];
+    const float slope = (drive - state[call.layer.soma + index]) / tau_m;
+    const float trace = state[time_part(call, MEMBRANE_TRACE) + index];
+    state[time_part(call, MEMBRANE_SENSITIVITY) + index] = trace - state[call.layer.time.tau_r + output] * (trace + slope) / tau_m;
+    state[time_part(call, PROSPECTIVE_SENSITIVITY) + index] = slope;
+    state[time_part(call, MEMBRANE_TRACE) + index] = trace - call.dt * (trace + slope) / tau_m;
+}
+
 // Moves one error potential toward `instantaneous`. Where the backward weights learn, first
-// records the potential with its second difference scaled out by each time constant.
+// records the potential with its second difference scaled out by each time constant. A layer
+// trained on targets that learns its time constants credits the neuron with `instantaneous`,
+// which refers to this step.
 static inline void advance_error(device float *state, Dispatch call, unsigned int index,
                                  float instantaneous) {
+    if (call.supervised && learns_time(call.layer)) credit_time(state, call, index, instantaneous);
     const LayerLayout layer = call.layer;
     const unsigned int output = index % layer.outputs;
-    const float tau_m = time_of(state, layer.tau_m, output, call.tau_m);
-    const float tau_r = time_of(state, layer.tau_r, output, call.tau_r);
+    const float tau_m = time_of(state, layer.time.tau_m, output, call.tau_m);
+    const float tau_r = time_of(state, layer.time.tau_r, output, call.tau_r);
     const float error = state[layer.error_state + index];
     const float slope = (instantaneous - error) / tau_r;
     if (learns_backward(call)) {
@@ -138,14 +192,15 @@ static inline float advance_neuron(device float *state, device float *chunk,
                              Dispatch call, unsigned int index, float input) {
     const LayerLayout layer = call.layer;
     const unsigned int output = index % layer.outputs;
-    const float tau_m = time_of(state, layer.tau_m, output, call.tau_m);
-    const float tau_r = time_of(state, layer.tau_r, output, call.tau_r);
+    const float tau_m = time_of(state, layer.time.tau_m, output, call.tau_m);
+    const float tau_r = time_of(state, layer.time.tau_r, output, call.tau_r);
     const float drive = call.alignment.noisy
         ? input + noise_value(call.alignment.key, index, call.alignment.scale) : input;
+    const float earlier_rate = state[layer.rates + index];
+    if (learns_time(layer)) note_time(state, chunk, call, index, drive, earlier_rate);
     const float soma = state[layer.soma + index];
     const float membrane_slope = (drive - soma) / tau_m;
     const float potential = soma + tau_r * membrane_slope;
-    const float earlier_rate = state[layer.rates + index];
     state[layer.soma + index] = soma + call.dt * membrane_slope;
     if (layer.activation == SOFTMAX) {
         state[layer.rates + index] = potential;
@@ -499,4 +554,36 @@ static inline void learn_backward_element(device float *state, Dispatch call, un
         state[layer.alignment.aligned + index] =
             aligned + call.alignment.rate * (correlation / float(call.batch) - call.alignment.decay * aligned);
     }
+}
+
+// A time constant after Adam moves its logarithm by the layer's rate along `descent`, the
+// direction in which the loss falls, never below the step nor above LONGEST_TIME_IN_STEPS steps.
+// Its first average lies at `first` and its second `outputs` on; `filled` says how far each has
+// filled.
+static inline float moved_time(device float *state, Dispatch call, unsigned int first, float time,
+                               float descent, float2 filled) {
+    const unsigned int second = first + call.layer.outputs;
+    state[first] = TIME_FIRST_DECAY * state[first] + (1.0f - TIME_FIRST_DECAY) * descent;
+    state[second] = TIME_SECOND_DECAY * state[second] + (1.0f - TIME_SECOND_DECAY) * (descent * descent);
+    const float moved = time * exp(call.layer.time.rate * (state[first] / filled.x) / (sqrt(state[second] / filled.y) + TIME_EPSILON));
+    if (moved < call.dt) return call.dt;
+    return moved < call.dt * LONGEST_TIME_IN_STEPS ? moved : call.dt * LONGEST_TIME_IN_STEPS;
+}
+
+// Moves the time constants of one output neuron by Adam on their logarithms, along the credits of
+// this step averaged over the batch and scaled by each time constant, as the CPU backend does.
+static inline void learn_time_element(device float *state, Dispatch call, unsigned int output) {
+    const unsigned int outputs = call.layer.outputs;
+    const unsigned int moments = call.layer.time.moments;
+    const unsigned int filled = moments + 4u * outputs + output;
+    state[filled] = TIME_FIRST_DECAY * state[filled] + (1.0f - TIME_FIRST_DECAY);
+    state[filled + outputs] = TIME_SECOND_DECAY * state[filled + outputs] + (1.0f - TIME_SECOND_DECAY);
+    const float2 fill = float2(state[filled], state[filled + outputs]);
+    const float batch = float(call.batch);
+    const float tau_m = state[call.layer.time.tau_m + output];
+    const float membrane = add_in_order(0, state, time_part(call, MEMBRANE_CREDIT) + output, call.batch, outputs) / batch;
+    state[call.layer.time.tau_m + output] = moved_time(state, call, moments + output, tau_m, tau_m * membrane, fill);
+    const float tau_r = state[call.layer.time.tau_r + output];
+    const float prospective = add_in_order(0, state, time_part(call, PROSPECTIVE_CREDIT) + output, call.batch, outputs) / batch;
+    state[call.layer.time.tau_r + output] = moved_time(state, call, moments + 2u * outputs + output, tau_r, tau_r * prospective, fill);
 }

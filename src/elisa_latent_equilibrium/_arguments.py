@@ -147,11 +147,11 @@ def _finite_fp32(value, name):
     return rate
 
 
-def _eta_scale(value):
-    """A layer's learning-rate scale: a finite FP32 number, at least zero."""
-    scale = _finite_fp32(value, "eta_scale")
+def _eta_scale(value, name="eta_scale"):
+    """A learning rate or a layer's scale of one: a finite FP32 number, at least zero."""
+    scale = _finite_fp32(value, name)
     if scale < 0:
-        raise ValueError("eta_scale must not be negative")
+        raise ValueError(f"{name} must not be negative")
     return scale
 
 

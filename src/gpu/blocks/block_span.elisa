@@ -218,7 +218,7 @@ module ForwardSpan:
         def course_of(state: mutable f32&, block: BlockLayout::Call, layer: BlockLayout::Layer, seat: SpanScan::Seat) -> Course:
             call: Layout::Dispatch = layer.call
             output: u32 = seat.index % call.layer.outputs
-            Course{soma: call.layer.soma + seat.index, rate: call.layer.rates + seat.index, taped: layer.parts.rates + seat.index, inputs: BlockLayout::weighted_inputs(layer, block.span.rates) + seat.index, stride: call.batch * call.layer.outputs, precision: block.span.rates, offset: state[call.layer.bias + output] + (Noise::value(call.alignment.key, seat.index, call.alignment.scale) if call.alignment.noisy != 0 else 0.0), membrane_time: Training::time_of(state, call.layer.tau_m, output, call.tau_m), rate_time: Training::time_of(state, call.layer.tau_r, output, call.tau_r), dt: call.dt, activation: call.layer.activation}
+            Course{soma: call.layer.soma + seat.index, rate: call.layer.rates + seat.index, taped: layer.parts.rates + seat.index, inputs: BlockLayout::weighted_inputs(layer, block.span.rates) + seat.index, stride: call.batch * call.layer.outputs, precision: block.span.rates, offset: state[call.layer.bias + output] + (Noise::value(call.alignment.key, seat.index, call.alignment.scale) if call.alignment.noisy != 0 else 0.0), membrane_time: Training::time_of(state, call.layer.time.tau_m, output, call.tau_m), rate_time: Training::time_of(state, call.layer.time.tau_r, output, call.tau_r), dt: call.dt, activation: call.layer.activation}
 
         # Takes the seat's segment for good, from where the segments before it leave the soma that was `before` at the block's start.
         def take(state: mutable f32&, block: BlockLayout::Call, layer: BlockLayout::Layer, tape: mutable f32&, rates: mutable f16&, seat: SpanScan::Seat, before: f32) -> void can[Global.Read]:
@@ -383,8 +383,8 @@ module ReverseSpan:
             leak: f32
 
         def shares_of(state: mutable f32&, call: Layout::Dispatch, output: u32) -> Shares:
-            membrane_time: f32 = Training::time_of(state, call.layer.tau_m, output, call.tau_m)
-            Shares{lookahead: Training::time_of(state, call.layer.tau_r, output, call.tau_r) / membrane_time, leak: call.dt / membrane_time}
+            membrane_time: f32 = Training::time_of(state, call.layer.time.tau_m, output, call.tau_m)
+            Shares{lookahead: Training::time_of(state, call.layer.time.tau_r, output, call.tau_r) / membrane_time, leak: call.dt / membrane_time}
 
         # What a neuron's membrane is owed before a segment of its reverse, and the largest magnitude among the credits the segment works out and their sum.
         struct Owed:

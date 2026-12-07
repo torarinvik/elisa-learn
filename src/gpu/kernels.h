@@ -71,6 +71,12 @@ static inline void learn_backward_thread(device float *state, PopulationDispatch
     learn_backward_element(state, for_network(every, index / count), index % count);
 }
 
+// A thread of a segment that learns time constants moves one output neuron's.
+static inline void learn_time_thread(device float *state, PopulationDispatch every, unsigned int index) {
+    const unsigned int count = every.call.layer.outputs;
+    learn_time_element(state, for_network(every, index / count), index % count);
+}
+
 // Thread `network` sums that network's values.
 static inline void reduce_thread(device float *chunk, LossReduction call, unsigned int network) {
     const float total = add_in_order(0, chunk, call.squares + network * call.square_stride, call.count, 1u);
@@ -84,6 +90,7 @@ static inline void run_thread(device float *state, device float *chunk, unsigned
     else if (kind == SETTLE_WORK) settle_thread(state, chunk, every, index);
     else if (kind == FEEDBACK_WORK) feedback_thread(state, every, index);
     else if (kind == LEARN_WORK) learn_thread(state, chunk, every, index);
+    else if (kind == LEARN_TIME_WORK) learn_time_thread(state, every, index);
     else learn_backward_thread(state, every, index);
 }
 
@@ -120,6 +127,7 @@ SINGLE_SEGMENT_KERNEL(learn, learning_threads(every), learn_thread(state, chunk,
 SINGLE_SEGMENT_KERNEL(settle, every.call.batch, settle_thread(state, chunk, every, index))
 SINGLE_SEGMENT_KERNEL(learn_backward, every.call.layer.inputs * every.call.layer.outputs,
                       learn_backward_thread(state, every, index))
+SINGLE_SEGMENT_KERNEL(learn_time, every.call.layer.outputs, learn_time_thread(state, every, index))
 
 // The samples each threadgroup of a sweep takes: as many as give each neuron of the slot's widest
 // layer a thread of SWEEP_THREADS, and at least one. The host reckons the same.

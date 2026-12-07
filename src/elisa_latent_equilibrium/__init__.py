@@ -75,10 +75,16 @@ class DenseGLE(InitializedLayer):
     weight and bias in `velocity`, the weights' first; it is empty until then.
     Under Adam the velocities are the first moments, and `second_moment`
     holds the second moments in the same order.
+
+    learns_time_constants=True lets a call's eta_tau move the layer's own
+    tau_m and tau_r, which it then requires, toward a lower loss. The layer
+    keeps what that learning needs in `time_state`, for each sample and
+    neuron, and in `time_moments`, for each neuron; both are None otherwise.
     """
 
     def __init__(self, batch, inputs, outputs, weights, *, bias=None, activation="linear",
-                 tau_m=None, tau_r=None, backward_weights=None, aligned_weights=None, eta_scale=1.0):
+                 tau_m=None, tau_r=None, backward_weights=None, aligned_weights=None, eta_scale=1.0,
+                 learns_time_constants=False):
         self.batch, self.inputs, self.outputs = map(index, (batch, inputs, outputs))
         if min(self.batch, self.inputs, self.outputs) < 1:
             raise ValueError("layer dimensions must be positive")
@@ -99,6 +105,10 @@ class DenseGLE(InitializedLayer):
                                 else array("f", _matrix(aligned_weights, inputs, outputs, "aligned_weights")))
         self.error_slope = None if backward_weights is None else array("f", [0]) * (batch * outputs)
         zeros = array("f", [0])
+        if learns_time_constants and (self.tau_m is None or self.tau_r is None):
+            raise ValueError("a layer that learns its time constants needs its own tau_m and tau_r")
+        self.time_state = zeros * (_TIME_STATE_PARTS * batch * outputs) if learns_time_constants else None
+        self.time_moments = zeros * (_TIME_MOMENT_PARTS * outputs) if learns_time_constants else None
         self.bias = zeros * outputs if bias is None else _buffer(bias, outputs, "bias")
         self.soma = zeros * (batch * outputs)
         self.error_state = zeros * (batch * outputs)
@@ -118,16 +128,25 @@ class DenseGLE(InitializedLayer):
         return (self.activation == "linear" and self.tau_m is None and self.tau_r is None
                 and self.backward_weights is None)
 
-    def _model(self, dt):
+    @property
+    def learns_time_constants(self):
+        """Whether a call's eta_tau moves the layer's time constants."""
+        return self.time_state is not None
+
+    def _model(self, dt, eta_tau=0.0):
         """What sets the layer apart from a plain one, as the CPU backend takes it."""
         empty = array("f")
         _check_time_constants(self, dt)
+        learns = self.time_state is not None
         return {"activation": _ACTIVATIONS.index(self.activation),
                 "tau_m": empty if self.tau_m is None else self.tau_m,
                 "tau_r": empty if self.tau_r is None else self.tau_r,
                 "backward": empty if self.backward_weights is None else self.backward_weights,
                 "error_slope": empty if self.error_slope is None else self.error_slope,
-                "aligned": empty if self.aligned_weights is None else self.aligned_weights}
+                "aligned": empty if self.aligned_weights is None else self.aligned_weights,
+                "time_rate": eta_tau if learns else 0.0,
+                "time_state": self.time_state if learns else empty,
+                "time_moments": self.time_moments if learns else empty}
 
     @property
     def rates_view(self):
@@ -147,6 +166,8 @@ class DenseGLE(InitializedLayer):
         self.feedback[:] = zeros if self.inputs == self.outputs else array("f", [0]) * len(self.feedback)
         if self.error_slope is not None:
             self.error_slope[:] = zeros
+        if self.time_state is not None:
+            self.time_state[:] = array("f", [0]) * len(self.time_state)
 
     def _state_buffers(self):
         state = tuple(getattr(self, name) for name in _STATE_FIELDS)
@@ -218,9 +239,13 @@ def _frozen_rates(model, inputs, record_layer, **timing):
     return model.run(frames, silence, eta=0.0, record_layer=record_layer, **timing)
 
 
-_MODEL_FIELDS = ("activation", "tau_m", "tau_r", "backward_weights", "aligned_weights", "eta_scale")
+_MODEL_FIELDS = ("activation", "tau_m", "tau_r", "backward_weights", "aligned_weights", "eta_scale",
+                 "learns_time_constants")
+# How many values a layer that learns its time constants keeps for each sample and neuron, and for each neuron.
+_TIME_STATE_PARTS, _TIME_MOMENT_PARTS = 5, 6
 # The parts of a layer's state that only some layers have, in the order checkpoints list them.
-_MODEL_PARTS = ("tau_m", "tau_r", "backward_weights", "error_slope", "aligned_weights", "velocity", "second_moment")
+_MODEL_PARTS = ("tau_m", "tau_r", "backward_weights", "error_slope", "aligned_weights", "velocity", "second_moment",
+                "time_state", "time_moments")
 # What a CPU layer lends a native call. Any change to these names a different binding.
 _LAYOUT = attrgetter("batch", "inputs", "outputs", "activation", "eta_scale")
 _BOUND = attrgetter(*_STATE_FIELDS, *_MODEL_PARTS)
@@ -247,6 +272,8 @@ def _layer_checkpoint(layer, parts, detach=list):
         entry.update((name, detach(part)) for name, part in model.items() if part is not None)
     if layer.eta_scale != 1.0:
         entry["eta_scale"] = layer.eta_scale
+    if model["time_state"] is not None:
+        entry["learns_time_constants"] = True
     return entry
 
 
@@ -348,7 +375,7 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
 
     def run(self, inputs, signals, *, dt, tau_m, tau_r, eta, eta_backward=0.0, weight_decay=0.0, momentum=0.0,
             nesterov=False, optimizer="sgd", betas=None, epsilon=None, pal_noise=0.0, pal_rate=0.0, pal_decay=None,
-            pal_seed=0, record_layer=None, threads=None):
+            pal_seed=0, eta_tau=0.0, record_layer=None, threads=None):
         """Train on paired sequences of batch matrices, taking one step per pair.
 
         With record_layer set, return a read-only FP32 snapshot with shape
@@ -387,15 +414,21 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         the forward weights. pal_decay defaults to pal_noise squared. The
         noise depends on pal_seed and the network's step count, so a run
         repeats.
+
+        A positive eta_tau moves the time constants of every layer built with
+        learns_time_constants=True, as docs/layers.md describes: each step,
+        Adam moves the logarithm of each neuron's tau_m and tau_r by about
+        eta_tau along an online estimate of how the loss falls, and no time
+        constant falls below dt.
         """
         return self._run(inputs, signals, "signals", dt, tau_m, tau_r, eta, record_layer,
                          threads=threads, eta_backward=eta_backward, weight_decay=weight_decay,
                          descent=(optimizer, momentum, nesterov, betas, epsilon),
-                         alignment=(pal_noise, pal_rate, pal_decay, pal_seed))
+                         alignment=(pal_noise, pal_rate, pal_decay, pal_seed), eta_tau=eta_tau)
 
     def train(self, inputs, targets, *, dt, tau_m, tau_r, eta, eta_backward=0.0, weight_decay=0.0, momentum=0.0,
               nesterov=False, optimizer="sgd", betas=None, epsilon=None, pal_noise=0.0, pal_rate=0.0,
-              pal_decay=None, pal_seed=0, record_layer=None, vectorized=False, threads=None):
+              pal_decay=None, pal_seed=0, eta_tau=0.0, record_layer=None, vectorized=False, threads=None):
         """Train on targets and return pre-update mean squared error.
 
         With record_layer set, return (mean_loss, trajectory). An empty
@@ -406,18 +439,19 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         the result does not depend on it. eta_backward is the learning rate
         of the layers' backward weights, weight_decay shrinks the forward
         weights, momentum and nesterov carry their steps on and
-        optimizer="adam" moves them by Adam as run() describes, and the pal_ settings turn on
-        Phaseless Alignment Learning as run() describes. The loss is the mean
-        squared distance between rates and targets for every activation.
+        optimizer="adam" moves them by Adam as run() describes, the pal_ settings turn on
+        Phaseless Alignment Learning and eta_tau moves learned time constants as run() describes.
+        The loss is the mean squared distance between rates and targets for every activation.
         """
         return self._run(inputs, targets, "targets", dt, tau_m, tau_r, eta, record_layer,
                          vectorized=vectorized, threads=threads, eta_backward=eta_backward,
                          weight_decay=weight_decay, descent=(optimizer, momentum, nesterov, betas, epsilon),
-                         alignment=(pal_noise, pal_rate, pal_decay, pal_seed))
+                         alignment=(pal_noise, pal_rate, pal_decay, pal_seed), eta_tau=eta_tau)
 
-    def _models(self, dt):
+    def _models(self, dt, eta_tau=0.0):
         """One model per layer for the CPU backend, or none when every layer is plain."""
-        return [] if all(layer.is_plain for layer in self._layers) else [layer._model(dt) for layer in self._layers]
+        return ([] if all(layer.is_plain for layer in self._layers)
+                else [layer._model(dt, eta_tau) for layer in self._layers])
 
     def _cpu_bindings(self, dt):
         """The layer records and models a native call borrows, checked again only when a buffer or setting changes.
@@ -435,9 +469,10 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
 
     def _run(self, inputs, values, values_name, dt, tau_m, tau_r, eta, record_layer, *, vectorized=False,
              threads=None, eta_backward=0.0, weight_decay=0.0, descent=("sgd", 0.0, False, None, None),
-             alignment=(0.0, 0.0, None, 0)):
+             alignment=(0.0, 0.0, None, 0), eta_tau=0.0):
         supervised = values_name == "targets"
         _, *integration = _step_parameters(1, dt, tau_m, tau_r, eta)
+        eta_tau = _eta_scale(eta_tau, "eta_tau")
         integration.append(_finite_fp32(eta_backward, "eta_backward"))
         integration.append(_weight_keep(integration[3], weight_decay))
         momentum, nesterov, adam = _descent(*descent, self._adam_steps)
@@ -472,11 +507,11 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         trajectory = array("f", [0]) * (steps * stride)
         if self._gpu is not None:
             loss = self._gpu.run(frames, incoming, trajectory, recorded_index, batch, steps,
-                                 supervised, integration, alignment, (momentum, nesterov, adam))
+                                 supervised, integration, alignment, (momentum, nesterov, adam), eta_tau)
         else:
             _cpu = _cpu_backend()
             records = [_record(layer, state) for layer, state in zip(self._layers, states)]
-            arguments = (records, self._models(integration[0]), frames, incoming, trajectory, recorded_index,
+            arguments = (records, self._models(integration[0], eta_tau), frames, incoming, trajectory, recorded_index,
                          batch, steps, *integration, momentum, nesterov, adam, alignment)
             if supervised:
                 loss = _cpu.train_sequence(*arguments, vectorized, _thread_count(threads))
@@ -532,7 +567,8 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
             layer = DenseGLE(state["batch"], state["inputs"], state["outputs"],
                              state["weights"], bias=state["bias"],
                              **{name: state[name] for name in _MODEL_FIELDS if name in state})
-            for name in (*_STATE_FIELDS[2:], *(("error_slope",) if "error_slope" in state else ())):
+            for name in (*_STATE_FIELDS[2:], *(("error_slope",) if "error_slope" in state else ()),
+                         *(("time_state",) if "time_state" in state else ())):
                 buffer = getattr(layer, name)
                 buffer[:] = _buffer(state[name], len(buffer), f"layers[{position}].{name}")
             _restore_moments(layer, state, position)

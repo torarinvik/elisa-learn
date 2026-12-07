@@ -16,6 +16,7 @@ else:
 from ._actor_batch import BatchActorCritic as BatchActorCritic
 from ._context_recognition import ContextBelief as ContextBelief, SuccessorContextFilter as SuccessorContextFilter
 from ._gpu_training._prediction_replay import ReplayBatches as ReplayBatches, SuccessorReplay as SuccessorReplay
+from ._schedules import cosine_decay as cosine_decay, cosine_restarts as cosine_restarts, exponential_decay as exponential_decay, linear_decay as linear_decay, reduce_on_plateau as reduce_on_plateau, step_decay as step_decay, warmup as warmup
 from ._outcome_successor import EncodedOutcomes as EncodedOutcomes, OutcomeReplay as OutcomeReplay, OutcomeSuccessor as OutcomeSuccessor, SuccessorEvent as SuccessorEvent
 _Matrix = Iterable[float] | Sequence[Sequence[float]] | Buffer
 _Initialization = Literal["glorot", "he", "uniform"]
@@ -44,12 +45,15 @@ class DenseGLE:
     eta_scale: float
     velocity: array[float]
     second_moment: array[float]
+    time_state: array[float] | None
+    time_moments: array[float] | None
 
     def __init__(self, batch: SupportsIndex, inputs: SupportsIndex, outputs: SupportsIndex,
                  weights: _Matrix, *, bias: Iterable[float] | None = None,
                  activation: _Activation = "linear", tau_m: Iterable[float] | None = None,
                  tau_r: Iterable[float] | None = None, backward_weights: _Matrix | None = None,
-                 aligned_weights: _Matrix | None = None, eta_scale: float = 1.0) -> None: ...
+                 aligned_weights: _Matrix | None = None, eta_scale: float = 1.0,
+                 learns_time_constants: bool = False) -> None: ...
     @classmethod
     def initialized(cls, batch: SupportsIndex, inputs: SupportsIndex, outputs: SupportsIndex, *,
                     initialization: _Initialization = "glorot", scale: float | None = None,
@@ -57,9 +61,12 @@ class DenseGLE:
                     bias: Iterable[float] | None = None, activation: _Activation = "linear",
                     tau_m: Iterable[float] | None = None, tau_r: Iterable[float] | None = None,
                     backward_weights: _Matrix | None = None,
-                    aligned_weights: _Matrix | None = None, eta_scale: float = 1.0) -> DenseGLE: ...
+                    aligned_weights: _Matrix | None = None, eta_scale: float = 1.0,
+                    learns_time_constants: bool = False) -> DenseGLE: ...
     @property
     def is_plain(self) -> bool: ...
+    @property
+    def learns_time_constants(self) -> bool: ...
     @property
     def rates_view(self) -> memoryview: ...
     @property
@@ -162,14 +169,14 @@ class MultilayerGLE:
             momentum: float = 0.0, nesterov: bool = False, optimizer: _Optimizer = "sgd",
             betas: tuple[float, float] | None = None, epsilon: float | None = None, pal_noise: float = 0.0,
             pal_rate: float = 0.0, pal_decay: float | None = None,
-            pal_seed: SupportsIndex = 0, record_layer: None = None, threads: SupportsIndex | None = None) -> None: ...
+            pal_seed: SupportsIndex = 0, eta_tau: float = 0.0, record_layer: None = None, threads: SupportsIndex | None = None) -> None: ...
     @overload
     def run(self, inputs: Iterable[_Matrix], signals: Iterable[_Matrix], *,
             dt: float, tau_m: float, tau_r: float, eta: float, eta_backward: float = 0.0, weight_decay: float = 0.0,
             momentum: float = 0.0, nesterov: bool = False, optimizer: _Optimizer = "sgd",
             betas: tuple[float, float] | None = None, epsilon: float | None = None, pal_noise: float = 0.0,
             pal_rate: float = 0.0, pal_decay: float | None = None,
-            pal_seed: SupportsIndex = 0, record_layer: SupportsIndex,
+            pal_seed: SupportsIndex = 0, eta_tau: float = 0.0, record_layer: SupportsIndex,
             threads: SupportsIndex | None = None) -> memoryview: ...
     @overload
     def train(self, inputs: Iterable[_Matrix] | Buffer, targets: Iterable[_Matrix] | Buffer, *,
@@ -177,7 +184,7 @@ class MultilayerGLE:
               momentum: float = 0.0, nesterov: bool = False, optimizer: _Optimizer = "sgd",
               betas: tuple[float, float] | None = None, epsilon: float | None = None, pal_noise: float = 0.0,
               pal_rate: float = 0.0, pal_decay: float | None = None,
-              pal_seed: SupportsIndex = 0, record_layer: None = None, vectorized: bool = False,
+              pal_seed: SupportsIndex = 0, eta_tau: float = 0.0, record_layer: None = None, vectorized: bool = False,
               threads: SupportsIndex | None = None) -> float: ...
     @overload
     def train(self, inputs: Iterable[_Matrix] | Buffer, targets: Iterable[_Matrix] | Buffer, *,
@@ -185,7 +192,7 @@ class MultilayerGLE:
               momentum: float = 0.0, nesterov: bool = False, optimizer: _Optimizer = "sgd",
               betas: tuple[float, float] | None = None, epsilon: float | None = None, pal_noise: float = 0.0,
               pal_rate: float = 0.0, pal_decay: float | None = None,
-              pal_seed: SupportsIndex = 0, record_layer: SupportsIndex, vectorized: bool = False,
+              pal_seed: SupportsIndex = 0, eta_tau: float = 0.0, record_layer: SupportsIndex, vectorized: bool = False,
               threads: SupportsIndex | None = None) -> tuple[float, memoryview]: ...
     def train_blocks(self, inputs: Iterable[_Matrix] | Buffer, targets: Iterable[_Matrix] | Buffer, *,
                      block: int, dt: float, tau_m: float, tau_r: float, eta: float,
@@ -406,22 +413,6 @@ _Values = memoryview | Sequence[float] | Sequence[Sequence[float]] | Sequence[Se
 def mean_squared_error(predictions: _Values, targets: _Values) -> float: ...
 def mean_absolute_error(predictions: _Values, targets: _Values) -> float: ...
 def r2_score(predictions: _Values, targets: _Values) -> float: ...
-
-def step_decay(eta: float, factor: float, every: SupportsIndex) -> Callable[[int], float]: ...
-def exponential_decay(eta: float, factor: float) -> Callable[[int], float]: ...
-def cosine_decay(eta: float, epochs: SupportsIndex, floor: float = 0.0) -> Callable[[int], float]: ...
-def linear_decay(eta: float, epochs: SupportsIndex, floor: float = 0.0) -> Callable[[int], float]: ...
-def cosine_restarts(eta: float, period: SupportsIndex, floor: float = 0.0,
-                    growth: SupportsIndex = 1) -> Callable[[int], float]: ...
-def warmup(schedule: Callable[[int], float], epochs: SupportsIndex) -> Callable[[int], float]: ...
-class _PlateauSchedule:
-    eta: float
-    best: float | None
-    waited: int
-    def __call__(self, epoch: int) -> float: ...
-    def observe(self, loss: float) -> None: ...
-def reduce_on_plateau(eta: float, factor: float = 0.5, patience: SupportsIndex = 3, *, floor: float = 0.0,
-                      min_delta: float = 0.0) -> _PlateauSchedule: ...
 
 def two_moons(count: SupportsIndex, *, noise: float = 0.1,
               seed: int = 0) -> tuple[list[list[float]], list[int]]: ...
