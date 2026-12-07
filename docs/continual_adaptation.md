@@ -1,0 +1,90 @@
+# Adapt successor predictions across contexts
+
+`SuccessorAdapter` learns a small correction to a trained
+`SuccessorPredictor` from real transitions. EVLE keeps its learned
+representation and its ordinary recurrent forward pass. The adapter
+uses a regularized linear model over a bias and selected hidden rates.
+With action descriptors, the model also uses their products with the
+selected features, so observations of individual controls can update
+forecasts for unseen combinations. Independent action heads keep a
+separate correction per action and allocate it when that action is
+first observed.
+
+Use a batch-one CPU predictor. Keep its base weights and timing fixed
+while its adapter is in use. Capture the current observation after one
+forward pass, and use that snapshot to forecast or learn from the
+action that was actually executed.
+
+```python
+import json
+
+from elisa_latent_equilibrium import SuccessorAdapter, SuccessorPlanner
+
+adapter = SuccessorAdapter(predictor, prior_precision=1.0, observation_variance=0.01)
+planner = SuccessorPlanner(predictor, adapter=adapter)
+
+predictor.observe([observation])
+snapshot = adapter.capture()
+actions = (0, 1, 2)
+forecasts = adapter.predict(snapshot, actions=actions)
+
+# Optional calibration decision from the host's allowed probes.
+variances = adapter.uncertainty(snapshot, actions=actions)
+probe = actions[max(range(len(actions)), key=variances.__getitem__)]
+next_features = execute_probe(probe)
+adapter.update(snapshot, probe, next_features)
+
+# Store alongside the application's context identifier.
+saved = json.dumps(adapter.state_dict())
+# On return to that context, restore before consuming its next observation.
+adapter.load_state_dict(json.loads(saved))
+predictor.reset_state()
+```
+
+`capture`, `predict`, and `update` all use the activity from the original
+observation. They never advance it. The adapter treats the submitted
+next features as an observation, including a final observation when
+available. Skip updates where the environment did not return the
+actual successor. The planner reads the correction at each imagined
+state while using its separate rollout buffers.
+
+The adapter adds each observed row to a square-root ridge fit. Its
+variance measures uncertainty about the fitted correction under the
+specified prior and noise scale. It excludes observation noise and
+depends on the chosen features. Repeated observations of one feature
+direction reduce uncertainty there. New directions may still be
+uncertain. The application owns action safety, utility, and the choice
+between gathering information and acting on an existing goal.
+
+Use `hidden_indices=()` for action-only corrections, or select a subset
+when a smaller adapter is sufficient. For design width `D` and successor
+feature width `F`, each trained factor stores `D(D+1)/2 + DF` doubles.
+Storage does not grow with the number of transitions. The saved state
+contains factors and a compatibility fingerprint. Keep one per context
+and load it into the shared adapter when that context returns. The
+application identifies which context to load.
+
+## Reproduce adaptation on unfamiliar controls
+
+```sh
+PYTHONPATH=src python3 -m benchmarks.prediction.continual_adaptation \
+  --seed 60 --seeds 5 --contexts 4
+```
+
+The predictor starts with 384 logged transitions for the ordinary
+controls. Each held-out layout permutes, reverses, and offsets the
+actuator effects. Calibration sees only individual controls and the
+idle action, with noisy successor observations. Evaluation asks the
+policy to select a previously unseen combination of three controls in
+fresh positions. The baselines use the frozen model, stochastic
+gradient updates on the same features, and ridge updates with random
+probes. Uncertainty-guided calibration selects the legal probe with
+highest epistemic variance.
+
+For each layout the benchmark reports the first probe count at which
+success stays at or above 90% through the remaining checkpoints. It also
+reports success after eight probes and after the full budget, probe-time
+compute, and the size and load time of the eight-probe correction.
+Calibration time includes the simulated transition, observation forward,
+probe selection, and update. The shared predictor's fitting time is
+reported separately. Evaluation time is outside the adaptation timing.

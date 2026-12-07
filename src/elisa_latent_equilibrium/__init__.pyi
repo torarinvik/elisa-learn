@@ -507,6 +507,32 @@ class SuccessorPredictor:
 
 def build_fingerprint(device: str) -> str: ...
 
+class SuccessorSnapshot(NamedTuple):
+    hidden: tuple[float, ...]
+    rates: tuple[float, ...]
+    source: str
+
+class AdaptiveForecast(NamedTuple):
+    features: tuple[float, ...]
+    variance: float | None
+
+class SuccessorAdapter:
+    def __init__(self, predictor: SuccessorPredictor, *, prior_precision: float = 1.0, observation_variance: float = 0.01,
+                 hidden_indices: Iterable[SupportsIndex] | None = None,
+                 action_descriptors: Iterable[Iterable[float]] | None = None) -> None: ...
+    @property
+    def predictor(self) -> SuccessorPredictor: ...
+    @property
+    def revision(self) -> int: ...
+    def capture(self) -> SuccessorSnapshot: ...
+    def predict(self, snapshot: SuccessorSnapshot, *, actions: Iterable[SupportsIndex] | None = None,
+                uncertainty: bool = True) -> tuple[AdaptiveForecast, ...]: ...
+    def uncertainty(self, snapshot: SuccessorSnapshot, *,
+                    actions: Iterable[SupportsIndex] | None = None) -> tuple[float, ...]: ...
+    def update(self, snapshot: SuccessorSnapshot, executed_action: SupportsIndex, next_features: Iterable[float]) -> None: ...
+    def state_dict(self) -> dict[str, object]: ...
+    def load_state_dict(self, state: dict[str, object]) -> None: ...
+
 class PlannedSuccessor(NamedTuple):
     actions: tuple[int, ...]
     features: tuple[float, ...]
@@ -520,7 +546,8 @@ class SuccessorPlanner:
     def __init__(self, predictor: SuccessorPredictor, *, beam_width: SupportsIndex = 4,
                  to_observation: Callable[[tuple[float, ...]], Iterable[float]] | None = None,
                  state_key: Callable[[tuple[float, ...]], Hashable] | None = None,
-                 action_descriptors: Iterable[Iterable[float]] | None = None) -> None: ...
+                 action_descriptors: Iterable[Iterable[float]] | None = None,
+                 adapter: SuccessorAdapter | None = None) -> None: ...
     def plan(self, observation: Iterable[float], actions: Iterable[SupportsIndex] |
              Callable[[tuple[float, ...], tuple[int, ...]], Iterable[SupportsIndex]],
              score: Callable[[tuple[float, ...], tuple[int, ...]], float], *, horizon: SupportsIndex,

@@ -1,0 +1,217 @@
+"""Calibrate several layouts from observed actions and reuse their saved EVLE corrections."""
+
+import argparse
+from itertools import combinations, product
+import json
+from math import dist
+from random import Random
+from statistics import mean, median
+from time import perf_counter
+
+from elisa_latent_equilibrium import SuccessorAdapter, SuccessorPredictor
+
+DIMENSIONS = 5
+PROBE_BUDGET = 30
+THRESHOLD = 0.90
+TIMING = dict(dt=0.125, tau_m=0.125, tau_r=0.125)
+ARMS = ("frozen", "sgd_random", "ridge_random", "ridge_uncertain")
+
+
+def controls(order):
+    for axes in combinations(range(DIMENSIONS), order):
+        for signs in product((-1.0, 1.0), repeat=order):
+            selected = dict(zip(axes, signs))
+            yield tuple(selected.get(axis, 0.0) for axis in range(DIMENSIONS))
+
+
+PROBES = tuple((*controls(0), *controls(1)))
+NOVEL = tuple(controls(3))
+CATALOG = PROBES + NOVEL
+
+
+def position(generator):
+    return tuple(generator.uniform(-0.35, 0.35) for _ in range(DIMENSIONS))
+
+
+def fit(seed):
+    random = Random(seed)
+    batch = 16
+    cases = 384
+    model = SuccessorPredictor(batch, DIMENSIONS, (10,), len(PROBES), DIMENSIONS,
+                               action_descriptors=PROBES, seed=seed, **TIMING)
+    rows = []
+    for example in range(cases):
+        state = position(random)
+        action = example % len(PROBES)
+        rows.append((state, action, tuple(value + effect for value, effect in zip(state, PROBES[action]))))
+    for _ in range(42):
+        random.shuffle(rows)
+        for start in range(0, len(rows), batch):
+            inputs, actions, targets = zip(*rows[start:start + batch])
+            model.train_blocks([inputs], [actions], [targets], block=1, eta=0.008, start=True)
+    return model.with_batch(1), cases
+
+
+def new_adapter(model):
+    return SuccessorAdapter(model, action_descriptors=CATALOG, hidden_indices=(),
+                            prior_precision=1.0, observation_variance=0.0004)
+
+
+def layout(generator):
+    permutation = list(range(DIMENSIONS))
+    generator.shuffle(permutation)
+    signs = [generator.choice((-1.0, 1.0)) for _ in permutation]
+    bias = [generator.uniform(-0.15, 0.15) for _ in permutation]
+    return permutation, signs, bias
+
+
+def consequence(configuration, state, action):
+    permutation, signs, bias = configuration
+    control = CATALOG[action]
+    return tuple(value + direction * control[axis] + offset
+                 for value, direction, axis, offset in zip(state, signs, permutation, bias))
+
+
+def capture(model, adapter, state):
+    model.reset_state()
+    model.observe([state])
+    return adapter.capture()
+
+
+def held_out_cases(model, adapter, configuration, seed):
+    random = Random(seed)
+    tasks = []
+    for _ in range(48):
+        state = position(random)
+        actions = tuple(random.sample(range(len(PROBES), len(CATALOG)), 6))
+        answer = random.choice(actions)
+        snapshot = capture(model, adapter, state)
+        baseline = adapter.predict(snapshot, actions=actions, uncertainty=False)
+        tasks.append((snapshot, actions, answer, consequence(configuration, state, answer),
+                      tuple(forecast.features for forecast in baseline)))
+    return tasks
+
+
+class StochasticGradient:
+    """Matched linear residual features and the same observed targets."""
+
+    def __init__(self, baseline, rate=0.35):
+        self.baseline = baseline
+        self.rate = rate
+        self.weights = [[0.0] * DIMENSIONS for _ in range(DIMENSIONS + 1)]
+
+    def combine(self, action, prior):
+        design = (1.0, *CATALOG[action])
+        return tuple(value + sum(coefficient * row[feature] for coefficient, row in zip(design, self.weights))
+                     for feature, value in enumerate(prior))
+
+    def update(self, snapshot, action, target):
+        prior, = self.baseline.predict(snapshot, actions=(action,), uncertainty=False)
+        estimate = self.combine(action, prior.features)
+        residual = tuple(actual - expected for actual, expected in zip(target, estimate))
+        for weights, coefficient in zip(self.weights, (1.0, *CATALOG[action])):
+            for feature, difference in enumerate(residual):
+                weights[feature] += self.rate * coefficient * difference
+
+
+def success(tasks, adapter=None, gradient=None):
+    correct = 0
+    for snapshot, actions, answer, goal, baseline in tasks:
+        if adapter is not None:
+            forecasts = [result.features for result in adapter.predict(snapshot, actions=actions, uncertainty=False)]
+        elif gradient is not None:
+            forecasts = [gradient.combine(action, features) for action, features in zip(actions, baseline)]
+        else:
+            forecasts = baseline
+        guessed = min(zip(actions, forecasts), key=lambda item: dist(goal, item[1]))[0]
+        correct += guessed == answer
+    return correct / len(tasks)
+
+
+def run_layout(model, configuration, seed):
+    baseline = new_adapter(model)
+    tasks = held_out_cases(model, baseline, configuration, seed + 1)
+    frozen = success(tasks)
+    results = {"frozen": {"curve": [frozen] * (PROBE_BUDGET + 1)}}
+    saved = None
+    for arm in ARMS[1:]:
+        random = Random(seed + 2)
+        adapter = new_adapter(model) if arm.startswith("ridge") else None
+        gradient = None if adapter is not None else StochasticGradient(baseline)
+        learner = gradient if adapter is None else adapter
+        curve, timings = [frozen], []
+        for probe in range(1, PROBE_BUDGET + 1):
+            state = position(random)
+            passive_action = random.randrange(len(PROBES))
+            noise = tuple(random.gauss(0, 0.02) for _ in range(DIMENSIONS))
+            started = perf_counter()
+            snapshot = capture(model, baseline, state)
+            action = passive_action
+            if arm == "ridge_uncertain":
+                variances = adapter.uncertainty(snapshot, actions=range(len(PROBES)))
+                action = max(range(len(PROBES)), key=variances.__getitem__)
+            measured = tuple(value + error for value, error in zip(consequence(configuration, state, action), noise))
+            learner.update(snapshot, action, measured)
+            timings.append(perf_counter() - started)
+            curve.append(success(tasks, adapter, gradient))
+            if arm == "ridge_uncertain" and probe == 8:
+                saved = json.dumps(adapter.state_dict(), separators=(",", ":"))
+        hit = sustained_hit(curve)
+        results[arm] = {"curve": curve, "median_probe_us": median(timings) * 1e6,
+                        "p95_probe_us": sorted(timings)[int(0.95 * len(timings))] * 1e6,
+                        "compute_to_threshold_us": None if hit is None else sum(timings[:hit]) * 1e6}
+    return results, tasks, saved
+
+
+def sustained_hit(curve):
+    last_miss = max((probe for probe, value in enumerate(curve) if value < THRESHOLD), default=-1)
+    return last_miss + 1 if last_miss + 1 < len(curve) else None
+
+
+def audit(seed, contexts):
+    started = perf_counter()
+    model, base_interactions = fit(seed)
+    fitting_seconds = perf_counter() - started
+    generator = Random(seed + 230)
+    layouts = [run_layout(model, layout(generator), seed * 100 + number) for number in range(contexts)]
+    restored = new_adapter(model)
+    returns, restore_times = [], []
+    for results, tasks, state in reversed(layouts):
+        started = perf_counter()
+        restored.load_state_dict(json.loads(state))
+        restore_times.append(perf_counter() - started)
+        revisited = success(tasks, restored)
+        if revisited != results["ridge_uncertain"]["curve"][8]:
+            raise RuntimeError("a returning context lost its learned correction")
+        returns.append(revisited)
+    comparisons = {}
+    for arm in ARMS:
+        metrics = [results[arm] for results, _, _ in layouts]
+        hits = [sustained_hit(summary["curve"]) for summary in metrics]
+        compared = dict(hits=hits, success_at_8=mean(summary["curve"][8] for summary in metrics),
+                        final_success=mean(summary["curve"][-1] for summary in metrics))
+        if arm != "frozen":
+            compared["compute_to_threshold_us"] = [summary["compute_to_threshold_us"] for summary in metrics]
+            for key in ("median_probe_us", "p95_probe_us"):
+                compared[key] = mean(summary[key] for summary in metrics)
+        comparisons[arm] = compared
+    return dict(seed=seed, contexts=contexts, base_interactions=base_interactions,
+                base_training_seconds=fitting_seconds, restored_context_success=mean(returns), serialized_bytes=max(len(state) for _, _, state in layouts),
+                median_restore_us=median(restore_times) * 1e6,
+                **comparisons)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--seed", type=int, default=60)
+    parser.add_argument("--seeds", type=int, default=5)
+    parser.add_argument("--contexts", type=int, default=4)
+    args = parser.parse_args()
+    if min(args.seeds, args.contexts) < 1:
+        parser.error("seeds and contexts must be positive")
+    for seed in range(args.seed, args.seed + args.seeds):
+        print(json.dumps(audit(seed, args.contexts)), flush=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -240,3 +240,6 @@ PYTHONPATH=src python3 -m benchmarks.prediction.delayed_cue \
 The first command compares full-tape reverse, checkpointed reverse,
 and forward credit. The second uses the same delayed-cue task and
 rewarded actor training for either temporal credit method.
+
+For few-shot changes in a learned model's controls or context, see
+[online successor adaptation](continual_adaptation.md).

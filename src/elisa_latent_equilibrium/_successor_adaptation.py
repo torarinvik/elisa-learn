@@ -1,0 +1,271 @@
+"""Online residual prediction over frozen EVLE activity and action features."""
+
+from __future__ import annotations
+
+from array import array
+from hashlib import sha256
+from math import hypot, isfinite, sqrt
+from operator import index
+from threading import RLock
+from typing import NamedTuple
+
+from ._successor import _action_coefficients
+
+
+class SuccessorSnapshot(NamedTuple):
+    """Activity and baseline readout captured at the time of a real decision."""
+
+    hidden: tuple[float, ...]
+    rates: tuple[float, ...]
+    source: str
+
+
+class AdaptiveForecast(NamedTuple):
+    """Predicted successor features and optional epistemic variance per feature."""
+
+    features: tuple[float, ...]
+    variance: float | None
+
+
+class _SquareRootRidge:
+    """A packed information factor and transformed targets, updated by Givens rotations."""
+
+    def __init__(self, size, outputs, precision):
+        self.size, self.outputs = size, outputs
+        self.offsets = tuple(row * size - row * (row - 1) // 2 for row in range(size))
+        self.upper = array("d", [0.0]) * (size * (size + 1) // 2)
+        self.targets = array("d", [0.0]) * (size * outputs)
+        diagonal = sqrt(precision)
+        for offset in self.offsets:
+            self.upper[offset] = diagonal
+        self.weights = None
+
+    def update(self, features, target):
+        upper, targets = self.upper[:], self.targets[:]
+        for row, offset in enumerate(self.offsets):
+            incoming = features[row]
+            if incoming == 0.0:
+                continue
+            diagonal = upper[offset]
+            length = hypot(diagonal, incoming)
+            cosine, sine = diagonal / length, incoming / length
+            upper[offset] = length
+            for column in range(row + 1, self.size):
+                position = offset + column - row
+                previous, new = upper[position], features[column]
+                upper[position] = cosine * previous + sine * new
+                features[column] = cosine * new - sine * previous
+            for output in range(self.outputs):
+                position = row * self.outputs + output
+                previous, new = targets[position], target[output]
+                targets[position] = cosine * previous + sine * new
+                target[output] = cosine * new - sine * previous
+        if not all(map(isfinite, upper)) or not all(map(isfinite, targets)):
+            raise FloatingPointError("successor evidence exceeded the finite range")
+        self.upper, self.targets = upper, targets
+        self.weights = None
+
+    def _coefficients(self):
+        if self.weights is None:
+            weights = [[0.0] * self.outputs for _ in range(self.size)]
+            for row in range(self.size - 1, -1, -1):
+                offset = self.offsets[row]
+                for output in range(self.outputs):
+                    remaining = sum(self.upper[offset + column - row] * weights[column][output]
+                                    for column in range(row + 1, self.size))
+                    weights[row][output] = (self.targets[row * self.outputs + output] - remaining) / self.upper[offset]
+            self.weights = weights
+        return self.weights
+
+    def mean(self, design):
+        weights = self._coefficients()
+        return tuple(sum(feature * row[output] for feature, row in zip(design, weights))
+                     for output in range(self.outputs))
+
+    def variance(self, design):
+        solved = list(design)
+        for row, offset in enumerate(self.offsets):
+            weight = solved[row] / self.upper[offset]
+            solved[row] = weight
+            for column in range(row + 1, self.size):
+                solved[column] -= self.upper[offset + column - row] * weight
+        return sum(weight * weight for weight in solved)
+
+    def restore(self, upper, targets):
+        upper, targets = array("d", upper), array("d", targets)
+        if (len(upper) != len(self.upper) or len(targets) != len(self.targets)
+                or not all(map(isfinite, upper)) or not all(map(isfinite, targets))
+                or any(upper[offset] <= 0.0 for offset in self.offsets)):
+            raise ValueError("invalid successor adaptation factor")
+        self.upper, self.targets, self.weights = upper, targets, None
+
+
+class SuccessorAdapter:
+    """Fit a regularized correction from executed transitions without changing EVLE.
+
+    Capture real activity once and reuse the snapshot for all action queries
+    and the eventual update. Composed predictors share a correction across
+    action descriptors. Independent action heads create a factor only for
+    each action actually observed. Each adapter can store one context.
+    """
+
+    def __init__(self, predictor, *, prior_precision=1.0, observation_variance=0.01,
+                 hidden_indices=None, action_descriptors=None):
+        model = predictor.network
+        if model.device != "cpu" or model.layers[0].batch != 1:
+            raise ValueError("successor adaptation requires a batch-one CPU predictor")
+        self._predictor = predictor
+        self._precision, self._noise = float(prior_precision), float(observation_variance)
+        if not all(isfinite(value) and value > 0.0 for value in (self._precision, self._noise)):
+            raise ValueError("prior_precision and observation_variance must be finite and positive")
+        self._scale = 1.0 / sqrt(self._noise)
+        width = model.layers[-1].inputs
+        self._indices = tuple(range(width)) if hidden_indices is None else tuple(map(index, hidden_indices))
+        if len(set(self._indices)) != len(self._indices) or any(not 0 <= item < width for item in self._indices):
+            raise ValueError("hidden_indices must contain distinct valid hidden coordinates")
+        catalog = predictor._coefficients
+        if action_descriptors is not None:
+            if catalog is None:
+                raise ValueError("new action descriptors require a composed successor predictor")
+            catalog = _action_coefficients(action_descriptors, len(catalog[0]) - 1)
+            if not catalog:
+                raise ValueError("action_descriptors must supply at least one action")
+        self._catalog = catalog
+        self._actions = predictor._actions if catalog is None else len(catalog)
+        self._width = (len(self._indices) + 1) * (1 if catalog is None else len(catalog[0]))
+        self._outputs = predictor._feature_width
+        self._source = _predictor_signature(predictor)
+        geometry = self._source, self._indices, self._catalog, self._precision, self._noise
+        self._identity = sha256(repr(geometry).encode()).hexdigest()
+        self._models = {}
+        self._lock = RLock()
+        self._revision = 0
+
+    @property
+    def predictor(self):
+        """The batch-one predictor that supplies the frozen representation."""
+        return self._predictor
+
+    @property
+    def revision(self):
+        """Changes whenever the adapter learns or replaces its adaptation state."""
+        return self._revision
+
+    def capture(self):
+        """Read the most recent real observation without advancing the network."""
+        hidden, readout = self.predictor.network.layers[-2:]
+        return self._capture(hidden.rates, readout.rates)
+
+    def _capture(self, hidden, rates):
+        return SuccessorSnapshot(tuple(hidden), tuple(rates), self._source)
+
+    def _check_snapshot(self, snapshot):
+        layers = self.predictor.network.layers
+        if (snapshot.source != self._source or len(snapshot.hidden) != layers[-2].outputs
+                or len(snapshot.rates) != layers[-1].outputs):
+            raise ValueError("snapshot does not belong to this predictor")
+
+    def _design(self, hidden, action):
+        if not self._indices:
+            return (action, (1.0,)) if self._catalog is None else (0, self._catalog[action])
+        features = (1.0, *(hidden[coordinate] for coordinate in self._indices))
+        if self._catalog is None:
+            return action, features
+        return 0, tuple(coefficient * value for coefficient in self._catalog[action] for value in features)
+
+    def _menu(self, actions):
+        selected = tuple(map(index, actions))
+        if any(not 0 <= action < self._actions for action in selected):
+            raise ValueError("action index is outside the adapter's catalog")
+        return selected
+
+    def predict(self, snapshot, *, actions=None, uncertainty=True):
+        """Forecast with the current correction. Variance excludes observation noise."""
+        self._check_snapshot(snapshot)
+        selected = range(self._actions) if actions is None else self._menu(actions)
+        with self._lock:
+            return self._predict(snapshot, selected, uncertainty)
+
+    def uncertainty(self, snapshot, *, actions=None):
+        """Read epistemic variances for an action menu without computing predicted features."""
+        self._check_snapshot(snapshot)
+        selected = range(self._actions) if actions is None else self._menu(actions)
+        with self._lock:
+            return tuple(self._variance(self._models.get(group), design)
+                         for group, design in (self._design(snapshot.hidden, action) for action in selected))
+
+    def _variance(self, model, design):
+        variance = (sum(value * value / self._precision for value in design) if model is None
+                    else model.variance(design))
+        if not isfinite(variance):
+            raise FloatingPointError("successor variance exceeded the finite range")
+        return variance
+
+    def _predict(self, snapshot, actions, uncertainty):
+        baseline = self.predictor._effects_from_rates(snapshot.rates, actions, self._catalog)
+        forecasts = []
+        for action, prediction in zip(actions, baseline):
+            group, design = self._design(snapshot.hidden, action)
+            model = self._models.get(group)
+            if model is not None:
+                prediction = tuple(value + shift for value, shift in zip(prediction, model.mean(design)))
+            if not all(map(isfinite, prediction)):
+                raise FloatingPointError("successor forecast requires finite activity and readout")
+            variance = self._variance(model, design) if uncertainty else None
+            forecasts.append(AdaptiveForecast(prediction, variance))
+        return tuple(forecasts)
+
+    def update(self, snapshot, executed_action, next_features):
+        """Learn from the executed action and its observed successor features."""
+        self._check_snapshot(snapshot)
+        action, = self._menu((executed_action,))
+        target = tuple(map(float, next_features))
+        if len(target) != self._outputs or not all(map(isfinite, target)):
+            raise ValueError("next_features must contain one finite value per predicted feature")
+        baseline, = self.predictor._effects_from_rates(snapshot.rates, (action,), self._catalog)
+        group, design = self._design(snapshot.hidden, action)
+        weighted = [value * self._scale for value in design]
+        residual = [(actual - expected) * self._scale for actual, expected in zip(target, baseline)]
+        if not all(map(isfinite, weighted)) or not all(map(isfinite, residual)):
+            raise FloatingPointError("successor evidence exceeded the finite range")
+        with self._lock:
+            model = self._models.get(group)
+            if model is None:
+                model = _SquareRootRidge(self._width, self._outputs, self._precision)
+            model.update(weighted, residual)
+            self._models[group] = model
+            self._revision += 1
+
+    def state_dict(self):
+        """Copy only the context's learned factors and compatibility information."""
+        with self._lock:
+            return {"version": 1, "identity": self._identity,
+                    "factors": tuple((group, tuple(model.upper), tuple(model.targets))
+                                     for group, model in sorted(self._models.items()))}
+
+    def load_state_dict(self, state):
+        """Atomically replace the correction with a compatible stored context."""
+        if state["version"] != 1 or state["identity"] != self._identity:
+            raise ValueError("successor adaptation state is incompatible with this predictor or prior")
+        models = {}
+        groups = 1 if self._catalog is not None else self._actions
+        for group, upper, targets in state["factors"]:
+            group = index(group)
+            if group in models or not 0 <= group < groups:
+                raise ValueError("invalid successor adaptation group")
+            model = _SquareRootRidge(self._width, self._outputs, self._precision)
+            model.restore(upper, targets)
+            models[group] = model
+        with self._lock:
+            self._models = models
+            self._revision += 1
+
+
+def _predictor_signature(predictor):
+    # State is portable across equally fitted predictors, regardless of live membrane activity.
+    digest = sha256(repr((predictor._timing, predictor._coefficients, predictor._actions)).encode())
+    for layer in predictor.network.layers:
+        digest.update(repr((layer.inputs, layer.outputs, layer.activation)).encode())
+        for values in (layer.weights, layer.bias, layer.tau_m, layer.tau_r):
+            digest.update(b"\0" if values is None else b"\1" + array("d", values).tobytes())
+    return digest.hexdigest()

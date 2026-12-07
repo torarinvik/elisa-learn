@@ -37,11 +37,12 @@ class _LayerScratch:
 
 
 class _RolloutBatch:
-    def __init__(self, network, beam_width, timing):
+    def __init__(self, network, beam_width, timing, *, capture_hidden=False):
         from .. import _cpu_backend
 
         self._backend = _cpu_backend()
         self._network = network
+        self._capture_hidden = capture_hidden
         self._parameters = (timing["dt"], timing["tau_m"], timing["tau_r"], 0.0, 0.0, 1.0, 0.0, False,
                             _QUIET_ADAM, _SILENT, 1)
         self._shapes = tuple((layer.inputs, layer.outputs) for layer in network._layers)
@@ -59,7 +60,8 @@ class _RolloutBatch:
             raise ValueError("planning expects a forward-only successor predictor")
         self._models = self._network._models(self._parameters[0])
         self._destination = 0
-        return tuple(memoryview(layer.soma) for layer in live), tuple(live[-1].rates)
+        rates = (tuple(live[-2].rates), tuple(live[-1].rates)) if self._capture_hidden else tuple(live[-1].rates)
+        return tuple(memoryview(layer.soma) for layer in live), rates
 
     def advance(self, observations, parent_states):
         """Copy each survivor's membrane state into one scratch row and advance those rows once."""
@@ -74,5 +76,9 @@ class _RolloutBatch:
                                                len(records), rows, 1, *self._parameters)
         if not valid:
             raise RuntimeError("the CPU backend refused the imagined batch")
-        return [(tuple(layer.state(row) for layer in scratch_layers), tuple(scratch_layers[-1].rates(row)))
+        return [(tuple(layer.state(row) for layer in scratch_layers), self._activities(scratch_layers, row))
                 for row in range(rows)]
+
+    def _activities(self, layers, row):
+        readout = tuple(layers[-1].rates(row))
+        return (tuple(layers[-2].rates(row)), readout) if self._capture_hidden else readout

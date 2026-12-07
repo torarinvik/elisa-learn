@@ -1,0 +1,117 @@
+"""Streaming posterior parity, portable context isolation, and imagined adaptation."""
+
+import json
+from random import Random
+import unittest
+
+from elisa_latent_equilibrium import SuccessorAdapter, SuccessorPlanner, SuccessorPredictor
+
+TIMING = dict(dt=0.125, tau_m=0.125, tau_r=0.125)
+
+
+def dot(left, right):
+    return sum(first * second for first, second in zip(left, right))
+
+
+def solve(matrix, right):
+    """Independent dense elimination for the small information systems in these tests."""
+    rows = [list(row) + [value] for row, value in zip(matrix, right)]
+    for pivot in range(len(rows)):
+        divisor = rows[pivot][pivot]
+        rows[pivot] = [value / divisor for value in rows[pivot]]
+        for row in range(len(rows)):
+            if row != pivot:
+                rows[row] = [left - rows[row][pivot] * right for left, right in zip(rows[row], rows[pivot])]
+    return tuple(row[-1] for row in rows)
+
+
+class SuccessorAdaptation(unittest.TestCase):
+    def test_streaming_mean_and_variance_match_dense_ridge(self):
+        predictor = SuccessorPredictor(1, 2, (2,), 3, 2, seed=38, action_descriptors=((0,), (1,), (-1,)), **TIMING)
+        adapter = SuccessorAdapter(predictor, prior_precision=0.7, observation_variance=0.2, hidden_indices=(1,))
+        generator = Random(92)
+        width, samples = 4, []
+
+        def design(snapshot, action):
+            point = (1.0, snapshot.hidden[1])
+            return (*point, *((0, 1, -1)[action] * value for value in point))
+
+        for step in range(21):
+            action = step % 3
+            predictor.observe([(generator.uniform(-1, 1), generator.uniform(-1, 1))])
+            snapshot = adapter.capture()
+            first, = predictor.predict(snapshot.hidden, actions=(action,))
+            target = (generator.uniform(-1, 1), generator.uniform(-1, 1))
+            adapter.update(snapshot, action, target)
+            samples.append((design(snapshot, action), tuple(actual - expected for actual, expected in zip(target, first))))
+
+        information = [[0.7 * (row == column) + sum(point[row] * point[column] / 0.2 for point, _ in samples)
+                        for column in range(width)] for row in range(width)]
+        for action in range(3):
+            point = design(snapshot, action)
+            prior, = predictor.predict(snapshot.hidden, actions=(action,))
+            forecast, = adapter.predict(snapshot, actions=(action,))
+            self.assertAlmostEqual(forecast.variance, dot(point, solve(information, point)), places=10)
+            for feature, actual in enumerate(forecast.features):
+                right = [sum(sample[row] * residual[feature] / 0.2 for sample, residual in samples)
+                         for row in range(width)]
+                self.assertAlmostEqual(actual, prior[feature] + dot(point, solve(information, right)), places=6)
+
+    def test_context_round_trip_and_action_groups_leave_base_untouched(self):
+        predictor = SuccessorPredictor(1, 1, (3,), 2, 1, **TIMING)
+        adapter = SuccessorAdapter(predictor, hidden_indices=())
+        predictor.observe([(0.25,)])
+        snapshot = adapter.capture()
+        base = predictor.network.state_dict()
+        before = adapter.predict(snapshot)
+        adapter.update(snapshot, 0, (4.0,))
+        saved = json.loads(json.dumps(adapter.state_dict()))
+        learned = adapter.predict(snapshot)
+        self.assertEqual(adapter.uncertainty(snapshot), tuple(forecast.variance for forecast in learned))
+        self.assertLess(learned[0].variance, before[0].variance)
+        self.assertEqual(learned[1], before[1])
+        self.assertEqual(predictor.network.state_dict(), base)
+
+        copy = SuccessorAdapter(predictor.with_batch(1), hidden_indices=())
+        copy.load_state_dict(saved)
+        self.assertEqual(copy.predict(snapshot), learned)
+        copy.update(snapshot, 1, (-2.0,))
+        self.assertEqual(adapter.predict(snapshot), learned)
+
+        before_restore = copy.predict(snapshot)
+        invalid = copy.state_dict()
+        invalid["factors"] += ((0, (0.0,), (0.0,)),)
+        with self.assertRaises(ValueError):
+            copy.load_state_dict(invalid)
+        self.assertEqual(copy.predict(snapshot), before_restore)
+        with self.assertRaises(ValueError):
+            SuccessorAdapter(predictor, hidden_indices=(), prior_precision=2).load_state_dict(saved)
+        another = SuccessorPredictor(1, 1, (3,), 2, 1, seed=42, **TIMING)
+        with self.assertRaises(ValueError):
+            SuccessorAdapter(another, hidden_indices=()).load_state_dict(saved)
+
+    def test_planning_uses_imagined_hidden_activity_for_its_adapted_forecasts(self):
+        predictor = SuccessorPredictor(1, 1, (1,), 1, 1, **TIMING)
+        hidden, output = predictor.network.layers
+        hidden.weights[0], hidden.bias[0] = 1.0, 0.0
+        output.weights[0], output.bias[0] = 0.0, 0.0
+        adapter = SuccessorAdapter(predictor, prior_precision=0.01)
+        for value in (-1.0, 1.0):
+            predictor.observe([(value,)])
+            snapshot = adapter.capture()
+            adapter.update(snapshot, 0, (1.0 + snapshot.hidden[0],))
+        predictor.observe([(0.0,)])
+        seen = predictor.network.state_dict()
+        planner = SuccessorPlanner(predictor, adapter=adapter)
+        for search in ("beam", "graph"):
+            options = {} if search == "beam" else {"state_key": lambda observation: round(observation[0], 2)}
+            tested = planner if search == "beam" else SuccessorPlanner(predictor, adapter=adapter, **options)
+            plan = tested.plan((0.0,), (0,), lambda features, path: features[0], horizon=2,
+                               terminal=lambda features, path: len(path) == 2, search=search)
+            self.assertAlmostEqual(plan.predictions[0][0], 1.0, places=3)
+            self.assertGreater(plan.predictions[1][0], 1.7)
+            self.assertEqual(predictor.network.state_dict(), seen)
+
+
+if __name__ == "__main__":
+    unittest.main()

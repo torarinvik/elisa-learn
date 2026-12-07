@@ -1,6 +1,7 @@
 """Bounded search through a successor predictor's imagined observations."""
 
 from array import array
+from contextlib import nullcontext
 from heapq import heappop, heappush, nlargest
 from itertools import islice
 from math import isfinite
@@ -55,7 +56,8 @@ class SuccessorPlanner:
     Each depth advances the surviving, nonterminal branches in one batch.
     """
 
-    def __init__(self, predictor, *, beam_width=4, to_observation=None, state_key=None, action_descriptors=None):
+    def __init__(self, predictor, *, beam_width=4, to_observation=None, state_key=None, action_descriptors=None,
+                 adapter=None):
         width = index(beam_width)
         if width < 1:
             raise ValueError("beam_width must be positive")
@@ -77,13 +79,18 @@ class SuccessorPlanner:
             coefficients = _action_coefficients(action_descriptors, len(predictor._coefficients[0]) - 1)
             if not coefficients:
                 raise ValueError("action_descriptors must supply at least one action")
+        if adapter is not None and (adapter.predictor is not predictor or action_descriptors is not None):
+            raise ValueError("the adapter must use this predictor and supply its action catalog")
+        self._adapter = adapter
         self._coefficients = coefficients
         self._actions = predictor._actions if coefficients is None else len(coefficients)
+        if adapter is not None:
+            self._actions = adapter._actions
         self._state_key = state_key
         self._predictor = predictor
         self._width = width
         self._observation = to_observation
-        self._rollout = _RolloutBatch(model, width, predictor._timing)
+        self._rollout = _RolloutBatch(model, width, predictor._timing, capture_hidden=adapter is not None)
         self._lock = Lock()
 
     def plan(self, observation, actions, score, *, horizon, terminal=None, max_evaluations=None, search="beam"):
@@ -106,15 +113,16 @@ class SuccessorPlanner:
         if not self._lock.acquire(blocking=False):
             raise RuntimeError("this planner already has an active search")
         try:
-            available = actions if callable(actions) else self._menu(actions)
-            start, effects = self._rollout.start()
-            observed = tuple(observation)
-            seen = () if self._state_key is None else (self._state_key(observed),)
-            root = _Trail((), (), observed, start, effects, seen)
-            if search == "beam":
-                return self._beam(root, available, score, steps, terminal, budget)
-            return self._graph(root._replace(state=self._detach(root.state)), available, score, steps, terminal,
-                               budget)
+            with self._adapter._lock if self._adapter is not None else nullcontext():
+                available = actions if callable(actions) else self._menu(actions)
+                start, effects = self._rollout.start()
+                observed = tuple(observation)
+                seen = () if self._state_key is None else (self._state_key(observed),)
+                root = _Trail((), (), observed, start, effects, seen)
+                if search == "beam":
+                    return self._beam(root, available, score, steps, terminal, budget)
+                return self._graph(root._replace(state=self._detach(root.state)), available, score, steps, terminal,
+                                   budget)
         finally:
             self._lock.release()
 
@@ -223,7 +231,11 @@ class SuccessorPlanner:
         for parent in frontier:
             actions = self._menu(available(parent.observation, parent.path)) if callable(available) else available
             actions = actions[:remaining]
-            forecasts = self._predictor._effects_from_rates(parent.effects, actions, self._coefficients)
+            if self._adapter is None:
+                forecasts = self._predictor._effects_from_rates(parent.effects, actions, self._coefficients)
+            else:
+                snapshot = self._adapter._capture(*parent.effects)
+                forecasts = tuple(entry.features for entry in self._adapter._predict(snapshot, actions, False))
             for action, features in zip(actions, forecasts):
                 if not all(map(isfinite, features)):
                     raise FloatingPointError("predictor produced nonfinite features during planning")

@@ -29,6 +29,7 @@ from ._toy_datasets import spirals, two_moons
 from ._schedules import (cosine_decay, cosine_restarts, exponential_decay, linear_decay, reduce_on_plateau,
                          step_decay, warmup)
 from ._successor import SuccessorPredictor
+from ._successor_adaptation import AdaptiveForecast, SuccessorAdapter, SuccessorSnapshot
 from ._workflow import FitHistory, NetworkWorkflow
 
 _STATE_FIELDS = ("weights", "bias", "soma", "error_state", "rates", "errors", "feedback")
@@ -527,7 +528,7 @@ from ._population_fit import PopulationFitting  # noqa: E402  (imports names def
 from ._two_layer import TwoLayerGLE  # noqa: E402  (imports names defined above)
 
 __all__ = ["ActionDecision", "ActorCritic", "ContingentDecision", "ContingentPlan", "ContingentSuccessorPlanner", "BlockMemory", "BlockPause", "DenseGLE", "DeviceChunk", "DeviceExamples", "FitHistory", "GLEPopulation",
-           "MultilayerGLE", "ObservationBranch", "ObservationOutcome", "PlannedSuccessor", "PopulationFitting", "SuccessorPlanner", "SuccessorPredictor", "TwoLayerGLE", "accuracy", "available_devices", "balanced_accuracy", "build_fingerprint",
+           "MultilayerGLE", "ObservationBranch", "ObservationOutcome", "PlannedSuccessor", "PopulationFitting", "SuccessorPlanner", "SuccessorPredictor", "SuccessorSnapshot", "SuccessorAdapter", "AdaptiveForecast", "TwoLayerGLE", "accuracy", "available_devices", "balanced_accuracy", "build_fingerprint",
            "class_scores", "confusion_matrix", "cosine_decay", "cosine_restarts",
            "cross_entropy", "device_count", "encode_labels", "exponential_decay", "final_rates", "folds", "linear_decay",
            "mean_absolute_error", "mean_rates", "mean_squared_error", "one_hot", "predicted_labels", "present",
