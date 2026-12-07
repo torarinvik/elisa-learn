@@ -1,6 +1,7 @@
 """Dense FP32 latent-equilibrium reference operations."""
 
 from array import array
+from itertools import chain
 from operator import attrgetter, index
 from types import SimpleNamespace
 
@@ -424,7 +425,8 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         The cache holds the buffers themselves, so their identities stay unique while it lives. The native call
         still checks every shape, including buffers resized in place.
         """
-        signature = dt, tuple((_LAYOUT(layer), tuple(map(id, _BOUND(layer)))) for layer in self._layers)
+        layers = self._layers
+        signature = dt, tuple(map(_LAYOUT, layers)), tuple(map(id, chain.from_iterable(map(_BOUND, layers))))
         cached = self.__dict__.get("_bound")
         if cached is None or cached[0] != signature:
             records = [_record(layer, state) for layer, state in zip(self._layers, self._validated_state())]

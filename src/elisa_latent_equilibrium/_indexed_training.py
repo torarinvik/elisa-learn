@@ -54,7 +54,11 @@ def train_indexed(predictor, frames, actions, features, events, *, block, eta, o
     steps = len(frames) // (first.batch * first.inputs)
     choices = predictor._actions
     executed = _executed_actions(actions, steps, first.batch, choices) if events is None else actions
-    _, dt, tau_m, tau_r, eta = _step_parameters(1, **predictor._timing, eta=eta)
+    # One predictor keeps its timing, so the FP32 step is converted again only when eta changes.
+    stepped = predictor.__dict__.get("_stepped")
+    if stepped is None or stepped[0] != eta:
+        stepped = predictor._stepped = eta, _step_parameters(1, **predictor._timing, eta=eta)[1:]
+    dt, tau_m, tau_r, eta = stepped[1]
     momentum, _, adam = _descent(optimizer, 0.0, False, None, None, model._adam_steps)
     # Python checks types and nonaliasing when the model's buffers change. The
     # native call checks shapes and histories before applying updates.

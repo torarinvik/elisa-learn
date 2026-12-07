@@ -139,17 +139,20 @@ class OutcomeSuccessor:
                      checkpoint_steps: SupportsIndex | None = None, temporal_credit: str = "reverse",
                      reset_each_block: bool = False, passes: SupportsIndex = 1) -> float:
         """Fit outcomes from executed transitions in step-major order."""
-        batch = self._predictor.network._layers[0].batch
-        options = dict(block=block, eta=eta, optimizer=optimizer, matrix_precision=matrix_precision, start=start,
-                       checkpoint_steps=checkpoint_steps, temporal_credit=temporal_credit,
-                       reset_each_block=reset_each_block, passes=passes)
         if type(actions) is EncodedOutcomes:
             if events is not None or (actions.action_events is not self._events
                                       and actions.action_events != self._events):
                 raise ValueError("encoded transitions carry their own events and must match the event schema")
             if self._predictor.network.device != "cpu":
                 raise ValueError("encoded transitions train on CPU; keep a replay to train on a GPU")
-            return self._predictor._train_blocks(observations, actions.actions, (), actions.events, **options)
+            return self._predictor._train_blocks(
+                observations, actions.actions, (), actions.events, block=block, eta=eta, optimizer=optimizer,
+                matrix_precision=matrix_precision, start=start, checkpoint_steps=checkpoint_steps,
+                temporal_credit=temporal_credit, reset_each_block=reset_each_block, passes=passes)
+        batch = self._predictor.network._layers[0].batch
+        options = dict(block=block, eta=eta, optimizer=optimizer, matrix_precision=matrix_precision, start=start,
+                       checkpoint_steps=checkpoint_steps, temporal_credit=temporal_credit,
+                       reset_each_block=reset_each_block, passes=passes)
         if self._predictor.network.device == "cpu":
             executed, codes = self._encode(actions, events, batch, coded=True)
             return self._predictor._train_blocks(observations, executed, (), codes, **options)
