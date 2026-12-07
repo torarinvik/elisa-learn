@@ -88,3 +88,6 @@ compute, and the size and load time of the eight-probe correction.
 Calibration time includes the simulated transition, observation forward,
 probe selection, and update. The shared predictor's fitting time is
 reported separately. Evaluation time is outside the adaptation timing.
+
+When the application lacks a context identifier, use
+[action evidence to recognize a saved correction](context_recognition.md).

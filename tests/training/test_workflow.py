@@ -41,11 +41,21 @@ class DeviceTests(unittest.TestCase):
 
 class DescriptionTests(unittest.TestCase):
     def test_the_public_names_are_exported_and_typed(self):
+        import ast
+        from importlib import import_module
+
         import elisa_latent_equilibrium as package
-        stub = (Path(package.__file__).with_name("__init__.pyi")).read_text()
+        stub = ast.parse(Path(package.__file__).with_name("__init__.pyi").read_text())
+        declarations = {node.name for node in stub.body if isinstance(node, (ast.ClassDef, ast.FunctionDef))}
+        reexports = {alias.name: "." * node.level + node.module
+                     for node in stub.body if isinstance(node, ast.ImportFrom) and node.module
+                     for alias in node.names if alias.asname == alias.name}
         for name in package.__all__:
             self.assertTrue(hasattr(package, name), name)
-            self.assertRegex(stub, rf"(?m)^(class|def) {name}\b", name)
+            if name not in declarations:
+                self.assertIn(name, reexports)
+                source = import_module(reexports[name], package.__name__)
+                self.assertIs(getattr(package, name), getattr(source, name))
 
     def test_the_stub_gives_each_method_the_defaults_it_has(self):
         """Every default the stub writes as a literal is the default of the same parameter in the code."""

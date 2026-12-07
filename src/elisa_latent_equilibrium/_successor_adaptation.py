@@ -206,14 +206,16 @@ class SuccessorAdapter:
         forecasts = []
         for action, prediction in zip(actions, baseline):
             group, design = self._design(snapshot.hidden, action)
-            model = self._models.get(group)
-            if model is not None:
-                prediction = tuple(value + shift for value, shift in zip(prediction, model.mean(design)))
-            if not all(map(isfinite, prediction)):
-                raise FloatingPointError("successor forecast requires finite activity and readout")
-            variance = self._variance(model, design) if uncertainty else None
-            forecasts.append(AdaptiveForecast(prediction, variance))
+            forecasts.append(self._correction(prediction, design, self._models.get(group), uncertainty))
         return tuple(forecasts)
+
+    def _correction(self, prediction, design, model, uncertainty):
+        if model is not None:
+            prediction = tuple(value + shift for value, shift in zip(prediction, model.mean(design)))
+        if not all(map(isfinite, prediction)):
+            raise FloatingPointError("successor forecast requires finite activity and readout")
+        variance = self._variance(model, design) if uncertainty else None
+        return AdaptiveForecast(prediction, variance)
 
     def update(self, snapshot, executed_action, next_features):
         """Learn from the executed action and its observed successor features."""
@@ -239,12 +241,21 @@ class SuccessorAdapter:
     def state_dict(self):
         """Copy only the context's learned factors and compatibility information."""
         with self._lock:
-            return {"version": 1, "identity": self._identity,
-                    "factors": tuple((group, tuple(model.upper), tuple(model.targets))
-                                     for group, model in sorted(self._models.items()))}
+            return self._save_models(self._models)
+
+    def _save_models(self, models):
+        return {"version": 1, "identity": self._identity,
+                "factors": tuple((group, tuple(model.upper), tuple(model.targets))
+                                 for group, model in sorted(models.items()))}
 
     def load_state_dict(self, state):
         """Atomically replace the correction with a compatible stored context."""
+        models = self._load_models(state)
+        with self._lock:
+            self._models = models
+            self._revision += 1
+
+    def _load_models(self, state):
         if state["version"] != 1 or state["identity"] != self._identity:
             raise ValueError("successor adaptation state is incompatible with this predictor or prior")
         models = {}
@@ -256,9 +267,7 @@ class SuccessorAdapter:
             model = _SquareRootRidge(self._width, self._outputs, self._precision)
             model.restore(upper, targets)
             models[group] = model
-        with self._lock:
-            self._models = models
-            self._revision += 1
+        return models
 
 
 def _predictor_signature(predictor):

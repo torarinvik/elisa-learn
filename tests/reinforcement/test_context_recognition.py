@@ -1,0 +1,117 @@
+"""Posterior updates, informative probes, novelty, and context switch recovery."""
+
+from array import array
+from math import exp
+import unittest
+from unittest.mock import patch
+
+from elisa_latent_equilibrium import SuccessorAdapter, SuccessorContextFilter, SuccessorPredictor
+
+TIMING = dict(dt=0.125, tau_m=0.125, tau_r=0.125)
+
+
+def bank(vectors, hidden_indices=()):
+    first = next(iter(vectors.values()))
+    predictor = SuccessorPredictor(1, 1, (2,), len(first), 1, seed=29, **TIMING)
+    head = predictor.network.layers[-1]
+    head.weights[:] = array("f", [0.0]) * len(head.weights)
+    head.bias[:] = array("f", [0.0]) * len(head.bias)
+    adapter = SuccessorAdapter(predictor, hidden_indices=hidden_indices, prior_precision=0.01, observation_variance=0.04)
+    empty = adapter.state_dict()
+    states = {}
+    predictor.observe([(0.0,)])
+    moment = adapter.capture()
+    for label, actions in vectors.items():
+        adapter.load_state_dict(empty)
+        for action, value in enumerate(actions):
+            adapter.update(moment, action, (value,))
+        states[label] = adapter.state_dict()
+    adapter.load_state_dict(empty)
+    return adapter, states, moment
+
+
+class ContextRecognition(unittest.TestCase):
+    def test_bayesian_weights_match_direct_predictive_likelihood(self):
+        adapter, states, moment = bank({"left": (-1.0,), "right": (1.0,)})
+        recognizer = SuccessorContextFilter(adapter, states, unknown_prior=0)
+        recognizer.reset(prior={"left": 3.0, "right": 1.0})
+        scores = []
+        for key, probability in recognizer.belief.probabilities:
+            adapter.load_state_dict(states[key])
+            forecast, = adapter.predict(moment)
+            actual, = forecast.features
+            variance = 0.04 + forecast.variance
+            scores.append(probability * exp(-0.5 * (0.1 - actual) ** 2 / variance) / variance ** 0.5)
+        belief = recognizer.observe(moment, 0, (0.1,))
+        self.assertAlmostEqual(dict(belief.probabilities)["right"], scores[1] / sum(scores), places=13)
+        self.assertEqual(belief.unknown_probability, 0.0)
+
+    def test_active_probe_drops_already_resolved_questions(self):
+        vectors = {"00": (-1, -1, 0.0), "01": (-1, 1, 0.0), "10": (1, -1, 0.0), "11": (1, 1, 0.0)}
+        adapter, states, moment = bank(vectors)
+        fixed = adapter.predictor.network.state_dict()
+        recognizer = SuccessorContextFilter(adapter, states, unknown_prior=0.0)
+        with patch.object(adapter.predictor, "_effects_from_rates",
+                          wraps=adapter.predictor._effects_from_rates) as effects:
+            scores = recognizer.probe_scores(moment, actions=(0, 1, 2))
+            self.assertEqual(effects.call_count, 0)
+            recognizer.observe(moment, 0, (1.0,))
+            self.assertEqual(effects.call_count, 1)
+        self.assertAlmostEqual(scores[0], scores[1])
+        self.assertEqual(scores[2], 0.0)
+        self.assertIsNone(recognizer.belief.resolve())
+        with patch.object(recognizer, "_predictions", wraps=recognizer._predictions) as predictions:
+            updated = recognizer.probe_scores(moment, actions=(0, 1, 2))
+            self.assertEqual(predictions.call_count, 0)
+        dynamic = recognizer.probe_scores(moment, actions=(0, 1, 2))
+        self.assertEqual(updated, dynamic)
+        self.assertGreater(updated[1], updated[0])
+        self.assertEqual(recognizer.observe(moment, 1, (-1.0,)).resolve(), "10")
+        self.assertEqual(adapter.predictor.network.state_dict(), fixed)
+
+    def test_cached_scores_match_general_scores_for_a_constant_hidden_design(self):
+        vectors = {"00": (-1, -1, 0.0), "01": (-1, 1, 0.0), "10": (1, -1, 0.0), "11": (1, 1, 0.0)}
+        fixed, states, moment = bank(vectors)
+        dynamic, other_states, other_moment = bank(vectors, hidden_indices=None)
+        self.assertEqual(moment.hidden, (0.0, 0.0))
+        cached = SuccessorContextFilter(fixed, states, switch_probability=0.05)
+        general = SuccessorContextFilter(dynamic, other_states, switch_probability=0.05)
+        for action, actual in ((0, 1.1), (1, -0.85)):
+            cached.observe(moment, action, (actual,))
+            general.observe(other_moment, action, (actual,))
+            left = cached.probe_scores(moment, actions=(0, 1, 2))
+            right = general.probe_scores(other_moment, actions=(0, 1, 2))
+            for value, expected in zip(left, right):
+                self.assertAlmostEqual(value, expected, places=12)
+
+    def test_novel_evidence_abstains_and_does_not_rewrite_the_bank(self):
+        adapter, states, moment = bank({"left": (-1.0,), "right": (1.0,)})
+        recognizer = SuccessorContextFilter(adapter, states)
+        before = adapter.state_dict()
+        belief = recognizer.observe(moment, 0, (4.0,))
+        self.assertGreater(belief.unknown_probability, 0.99)
+        self.assertIsNone(belief.resolve())
+        self.assertEqual(adapter.state_dict(), before)
+        recognizer.activate("left")
+        restored = adapter.state_dict()
+        adapter.update(moment, 0, (30.0,))
+        recognizer.activate("left")
+        self.assertEqual(adapter.state_dict(), restored)
+        before = recognizer.belief
+        with self.assertRaises(ValueError):
+            recognizer.observe(moment, 0, (float("nan"),))
+        self.assertEqual(recognizer.belief, before)
+
+    def test_switch_prior_can_recover_after_sustained_old_evidence(self):
+        adapter, states, moment = bank({"left": (-1.0,), "right": (1.0,)})
+        switching = SuccessorContextFilter(adapter, states, unknown_prior=0.0, switch_probability=0.04)
+        fixed = SuccessorContextFilter(adapter, states, unknown_prior=0.0)
+        for _ in range(12):
+            for recognizer in (fixed, switching):
+                self.assertEqual(recognizer.observe(moment, 0, (-1.0,)).resolve(), "left")
+        self.assertEqual(fixed.observe(moment, 0, (1.0,)).resolve(), "left")
+        self.assertEqual(switching.observe(moment, 0, (1.0,)).resolve(), "right")
+
+
+if __name__ == "__main__":
+    unittest.main()

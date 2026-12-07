@@ -13,6 +13,8 @@ if sys.version_info >= (3, 11):
 else:
     from typing_extensions import NotRequired
 
+from ._context_recognition import ContextBelief as ContextBelief, SuccessorContextFilter as SuccessorContextFilter
+
 _Matrix = Iterable[float] | Sequence[Sequence[float]] | Buffer
 _Initialization = Literal["glorot", "he", "uniform"]
 _Activation = Literal["linear", "tanh", "logistic", "relu", "softmax", "leaky_relu", "elu", "softplus"]
