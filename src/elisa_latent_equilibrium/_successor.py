@@ -230,12 +230,13 @@ class SuccessorPredictor:
         width = self._feature_width
         groups = self._actions if self._coefficients is None else 1
         targets = array("f", [float("nan")]) * (steps * batch * groups * width)
+        packed = memoryview(targets)
         basis = 0 if self._coefficients is None else len(self._coefficients[0])
         mix = array("f", [0.0]) * (steps * batch * basis) if basis else None
         count = 0
         for position, action, actual in self._observed_targets(actions, features, steps, batch):
             start = (position * groups + (action if mix is None else 0)) * width
-            targets[start:start + width] = actual
+            packed[start:start + width] = actual
             if mix is not None:
                 offset = position * basis
                 mix[offset:offset + basis] = array("f", self._coefficients[action])

@@ -1,4 +1,5 @@
 """Action selection masks and exact credit for successor prediction."""
+from array import array
 import unittest
 from unittest.mock import patch
 
@@ -74,6 +75,23 @@ class SuccessorTraining(unittest.TestCase):
 
 
 class CPUSuccessorTraining(unittest.TestCase):
+    def test_readonly_packed_targets_match_nested_targets(self):
+        frames = [[(0.9,), (-0.3,)], [(0.2,), (0.4,)], [(0.0,), (0.0,)]]
+        actions = [(None, None), (None, 1), (0, None)]
+        targets = [[(0.0, 0.0), (0.0, 0.0)], [(0.0, 0.0), (-0.4, 0.8)], [(-0.2, 0.9), (0.0, 0.0)]]
+        values = array("f", (value for step in targets for row in step for value in row))
+        packed = memoryview(values.tobytes()).cast("f", (3, 2, 2))
+        devices = ("cpu", BLOCK_DEVICE) if BLOCKS_BUILT else ("cpu",)
+        for device in devices:
+            for descriptors in (None, ((-1.0,), (1.0,))):
+                with self.subTest(device=device, descriptors=descriptors):
+                    plain, buffered = [SuccessorPredictor(2, 1, (3,), 2, 2, seed=17, device=device,
+                                                          action_descriptors=descriptors, **TIMING) for _ in range(2)]
+                    options = dict(block=2, eta=0.03, start=True)
+                    self.assertEqual(plain.train_blocks(frames, actions, targets, **options),
+                                     buffered.train_blocks(frames, actions, packed, **options))
+                    self.assertEqual(plain.network.state_dict(), buffered.network.state_dict())
+
     def test_masked_reverse_matches_finite_difference_across_frames(self):
         frames = [(0.9,), (0.1,), (-0.2,), (0.0,)]
         actions = [(None,), (None,), (None,), (1,)]
