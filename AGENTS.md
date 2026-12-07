@@ -9,7 +9,8 @@
 
 ## Training computation
 
-- Python must account for no more than 1% of computation during training. Elisa owns the training kernels and computational work, including target preparation, forward and reverse passes, and parameter updates. Use Python for the public interface and lightweight orchestration.
+- Python must account for no more than 1% of computation on training paths: calls that train on many steps, examples or environments at once, such as grouped sequences, encoded logs, checked replay schedules and batched environments. Elisa owns the training kernels and computational work, including target preparation, forward and reverse passes, and parameter updates. Use Python for the public interface and lightweight orchestration.
+- Calls that handle one decision or one small step at a time, for interaction, inference or debugging, are outside the budget, because one crossing from Python costs more than their native work. Keep their Python cost low, give each a training form that meets the budget, and point training code and documentation to that form.
 - Profile representative training workloads when changing a training path. Include recurring input packing, validation, target construction, and dispatch. Attribute CPU computation separately from GPU execution and synchronization. Move recurring computation into Elisa when Python exceeds the budget.
 
 * Use expression based style that can be enforced by the compiler such as loop expressions and block expressions, first use comprehensions like array comprehensions(or any other collection comprehension eg. dict comprehension) or fold comprehension if it evaluates to a single value. When they aren't flexible enough use expression based loops that return a value for both while loops and for loops. If none of them makes sense because of practical reasons a loop that returns void is fine, but you should have a good reason to do so.
