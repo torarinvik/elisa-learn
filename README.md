@@ -396,6 +396,14 @@ through the CPU or GPU block pass. On CPU, action descriptors can share learned
 effects across new combinations. See [predictive learning](docs/predictive_learning.md)
 for the API, shared inference with `ActorCritic`, and reproducible benchmarks.
 
+## Plan with learned action effects
+
+`SuccessorPlanner` evaluates several actions ahead using a CPU successor
+predictor. It batches imagined states separately from the live network and
+returns per-step forecasts that a controller can verify against real
+observations. See [successor planning](docs/successor_planning.md) for the
+API, planning limits, and held-out detour benchmark.
+
 ## Learn from exact credit over blocks
 
 `train_blocks()` holds the weights still for `block` steps, runs the

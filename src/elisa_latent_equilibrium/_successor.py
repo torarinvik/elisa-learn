@@ -70,6 +70,12 @@ class SuccessorPredictor:
         result._head = None
         return result
 
+    def observe(self, observations):
+        """Advance the predictor without allocating a hidden activity trajectory."""
+        from . import _frozen_rates
+
+        _frozen_rates(self._network, observations, None, **self._timing)
+
     def encode(self, observations):
         """Advance once per supplied observation and return the last hidden layer's rates."""
         from . import _frozen_rates
@@ -96,9 +102,23 @@ class SuccessorPredictor:
         return self._compose(hidden, _action_coefficients(action_descriptors, len(self._coefficients[0]) - 1))
 
     def _compose(self, hidden, coefficients):
-        basis = tuple(zip(*self._readout(hidden, range(len(self._coefficients[0])))))
+        basis = self._readout(hidden, range(len(self._coefficients[0])))
+        return self._combine_basis(basis, coefficients)
+
+    def _effects_from_rates(self, rates, actions, coefficients=None):
+        """Read forecasts that the observation's forward pass already computed."""
+        width = self._feature_width
+        catalog = self._coefficients if coefficients is None else coefficients
+        if catalog is None:
+            return tuple(rates[action * width:(action + 1) * width] for action in actions)
+        basis = (rates[start:start + width] for start in range(0, len(rates), width))
+        return self._combine_basis(basis, (catalog[action] for action in actions))
+
+    @staticmethod
+    def _combine_basis(basis, coefficients):
+        features = tuple(zip(*basis))
         return tuple(tuple(sum(value * coefficient for value, coefficient in zip(feature, action))
-                           for feature in basis) for action in coefficients)
+                           for feature in features) for action in coefficients)
 
     def _readout(self, hidden, groups):
         width = self._network._layers[-1].inputs

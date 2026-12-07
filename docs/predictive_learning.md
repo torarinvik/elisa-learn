@@ -43,7 +43,7 @@ The same alignment can train a longer horizon. Put the fixed feature at that
 horizon in the target for the earlier action, and mark it missing where the
 episode ended first. To learn two horizons together, concatenate their fixed
 features. Both should describe the consequence of the annotated action under
-the observed continuation. The API does not roll out imagined observations.
+the observed continuation. For inference-time rollouts, see [successor planning](successor_planning.md).
 
 ## Run or share a forward pass
 

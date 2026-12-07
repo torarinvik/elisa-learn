@@ -1,5 +1,5 @@
 from array import array
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Hashable, Iterable, Sequence
 import os
 import sys
 from typing import Generic, Literal, NamedTuple, SupportsIndex, TypedDict, TypeVar, overload
@@ -491,6 +491,7 @@ class SuccessorPredictor:
     def action_descriptors(self) -> tuple[tuple[float, ...], ...] | None: ...
     def reset_state(self) -> None: ...
     def with_batch(self, batch: SupportsIndex, *, device: str | None = None) -> SuccessorPredictor: ...
+    def observe(self, observations: Iterable[_Matrix] | Buffer) -> None: ...
     def encode(self, observations: Iterable[_Matrix] | Buffer) -> memoryview: ...
     def predict(self, hidden: _Matrix, *, actions: Iterable[SupportsIndex] | None = None
                 ) -> tuple[tuple[float, ...], ...]: ...
@@ -503,3 +504,24 @@ class SuccessorPredictor:
                      matrix_precision: str = "single", start: bool = False) -> float: ...
 
 def build_fingerprint(device: str) -> str: ...
+
+class PlannedSuccessor(NamedTuple):
+    actions: tuple[int, ...]
+    features: tuple[float, ...]
+    predictions: tuple[tuple[float, ...], ...]
+    score: float
+    terminal: bool
+    evaluations: int
+    imagined_steps: int
+
+class SuccessorPlanner:
+    def __init__(self, predictor: SuccessorPredictor, *, beam_width: SupportsIndex = 4,
+                 to_observation: Callable[[tuple[float, ...]], Iterable[float]] | None = None,
+                 state_key: Callable[[tuple[float, ...]], Hashable] | None = None,
+                 action_descriptors: Iterable[Iterable[float]] | None = None) -> None: ...
+    def plan(self, observation: Iterable[float], actions: Iterable[SupportsIndex] |
+             Callable[[tuple[float, ...], tuple[int, ...]], Iterable[SupportsIndex]],
+             score: Callable[[tuple[float, ...], tuple[int, ...]], float], *, horizon: SupportsIndex,
+             terminal: Callable[[tuple[float, ...], tuple[int, ...]], bool] | None = None,
+             max_evaluations: SupportsIndex | None = None,
+             search: Literal["beam", "graph"] = "beam") -> PlannedSuccessor | None: ...
