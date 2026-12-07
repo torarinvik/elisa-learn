@@ -13,12 +13,13 @@ class SuccessorPredictor:
     """Predict fixed observation features for each discrete action.
 
     A linear readout of the last hidden layer has a row group per action.
-    Training uses targets for the executed action only. The hidden layers
-    receive the error through EVLE's usual block reverse.
+    With action_descriptors, one linear readout group per descriptor
+    coordinate and a shared intercept compose the successor instead.
+    Both forms learn from the executed action through EVLE's block reverse.
     """
 
     def __init__(self, batch, observation_width, hidden_widths, actions, feature_width, *,
-                 dt, tau_m, tau_r, seed=0, device="cpu"):
+                 dt, tau_m, tau_r, seed=0, device="cpu", action_descriptors=None):
         from . import DenseGLE, MultilayerGLE
 
         batch, observation_width, actions, feature_width = map(index, (batch, observation_width, actions, feature_width))
@@ -29,7 +30,11 @@ class SuccessorPredictor:
         widths = (observation_width, *hidden_widths)
         layers = [DenseGLE.initialized(batch, inputs, outputs, activation="tanh", seed=seed + layer)
                   for layer, (inputs, outputs) in enumerate(zip(widths, widths[1:]))]
-        output_width = actions * feature_width
+        coefficients = None if action_descriptors is None else _action_coefficients(action_descriptors)
+        if coefficients is not None and len(coefficients) != actions:
+            raise ValueError("action_descriptors must have one row per action")
+        groups = actions if coefficients is None else len(coefficients[0])
+        output_width = groups * feature_width
         immediate = (dt,) * output_width
         layers.append(DenseGLE.initialized(batch, widths[-1], output_width, seed=seed + len(layers),
                                            tau_m=immediate, tau_r=immediate, activation="linear"))
@@ -37,12 +42,18 @@ class SuccessorPredictor:
         self._timing = dict(dt=dt, tau_m=tau_m, tau_r=tau_r)
         self._actions = actions
         self._feature_width = feature_width
+        self._coefficients = coefficients
         self._head = None
 
     @property
     def network(self):
         """The network supplying hidden activity, usable with ActorCritic's normal API."""
         return self._network
+
+    @property
+    def action_descriptors(self):
+        """The action catalog as finite FP32 tuples, or None for independent heads."""
+        return None if self._coefficients is None else tuple(row[1:] for row in self._coefficients)
 
     def reset_state(self):
         """Start fresh trajectories for all batch rows."""
@@ -55,6 +66,7 @@ class SuccessorPredictor:
         result._timing = self._timing.copy()
         result._actions = self._actions
         result._feature_width = self._feature_width
+        result._coefficients = self._coefficients
         result._head = None
         return result
 
@@ -70,11 +82,27 @@ class SuccessorPredictor:
         The return order follows actions, or all actions in index order when omitted.
         Use the predictor's training method to update its cached readout.
         """
-        width = self._network._layers[-1].inputs
-        hidden = _matrix(hidden, 1, width, "hidden", borrow=True)
         chosen = range(self._actions) if actions is None else tuple(map(index, actions))
         if any(not 0 <= action < self._actions for action in chosen):
             raise ValueError("actions contains an index outside the predictor")
+        if self._coefficients is None:
+            return self._readout(hidden, chosen)
+        return self._compose(hidden, (self._coefficients[action] for action in chosen))
+
+    def predict_descriptors(self, hidden, action_descriptors):
+        """Compose effects for descriptors, including ones outside the training catalog."""
+        if self._coefficients is None:
+            raise ValueError("predict_descriptors requires a predictor with action_descriptors")
+        return self._compose(hidden, _action_coefficients(action_descriptors, len(self._coefficients[0]) - 1))
+
+    def _compose(self, hidden, coefficients):
+        basis = tuple(zip(*self._readout(hidden, range(len(self._coefficients[0])))))
+        return tuple(tuple(sum(value * coefficient for value, coefficient in zip(feature, action))
+                           for feature in basis) for action in coefficients)
+
+    def _readout(self, hidden, groups):
+        width = self._network._layers[-1].inputs
+        hidden = _matrix(hidden, 1, width, "hidden", borrow=True)
         if self._head is None:
             if self._network.device == "cpu":
                 layer = self._network.layers[-1]
@@ -85,8 +113,8 @@ class SuccessorPredictor:
         weights, bias = self._head
         return tuple(tuple(bias[row] + sum(weight * value
                                            for weight, value in zip(weights[row * width:(row + 1) * width], hidden))
-                           for row in range(action * self._feature_width, (action + 1) * self._feature_width))
-                     for action in chosen)
+                           for row in range(group * self._feature_width, (group + 1) * self._feature_width))
+                     for group in groups)
 
     def action_features(self, hidden, actions):
         """Adapter for scoring the predictor's successor features with ActorCritic."""
@@ -110,7 +138,7 @@ class SuccessorPredictor:
         steps = len(frames) // (first.batch * first.inputs)
         if not steps or len(features) != steps * first.batch * self._feature_width:
             raise ValueError("observations and next_features must have the same positive number of steps")
-        targets, count = self._targets(actions, features, steps, first.batch)
+        targets, mix, count = self._targets(actions, features, steps, first.batch)
         block = index(block)
         if block < 1:
             raise ValueError("block expects a positive number of steps")
@@ -119,16 +147,21 @@ class SuccessorPredictor:
         if self._network.device == "cpu":
             if matrix_precision != "single":
                 raise ValueError("CPU prediction training requires matrix_precision='single'")
-            loss = _train_cpu(self._network, frames, targets, block, eta, optimizer, start, self._timing)
+            loss = _train_cpu(self._network, frames, targets, block, eta, optimizer, start, self._timing, mix)
         else:
+            if mix is not None:
+                raise ValueError("training with action_descriptors requires the CPU backend")
             loss = train_prediction(self._network, frames, targets, block=block, eta=eta, optimizer=optimizer,
                                     matrix_precision=matrix_precision, start=start, **self._timing)
         self._head = None
-        return loss * (steps * first.batch * self._actions / count)
+        return loss * (len(targets) / (self._feature_width * count))
 
     def _targets(self, actions, features, steps, batch):
         width = self._feature_width
-        targets = array("f", [float("nan")]) * (steps * batch * self._actions * width)
+        groups = self._actions if self._coefficients is None else 1
+        targets = array("f", [float("nan")]) * (steps * batch * groups * width)
+        basis = 0 if self._coefficients is None else len(self._coefficients[0])
+        mix = array("f", [0.0]) * (steps * batch * basis) if basis else None
         action_frames = tuple(tuple(frame) for frame in actions)
         if len(action_frames) != steps or any(len(frame) != batch for frame in action_frames):
             raise ValueError("actions must have one batch of action indices per step")
@@ -144,21 +177,38 @@ class SuccessorPredictor:
                 actual = features[position * width:(position + 1) * width]
                 if not all(map(isfinite, actual)):
                     raise ValueError("observed successor features must be finite")
-                start = (position * self._actions + action) * width
+                start = (position * groups + (action if mix is None else 0)) * width
                 targets[start:start + width] = actual
+                if mix is not None:
+                    offset = position * basis
+                    mix[offset:offset + basis] = array("f", self._coefficients[action])
                 count += 1
         if not count:
             raise ValueError("a training chunk must contain an observed successor")
-        return targets, count
+        return targets, mix, count
 
 
-def _train_cpu(model, inputs, targets, block, eta, optimizer, start, timing):
+def _action_coefficients(descriptors, width=None):
+    """Prepare FP32 coefficients with a shared intercept at position zero."""
+    rows = tuple(array("f", row) for row in descriptors)
+    if width is None:
+        width = len(rows[0]) if rows else 0
+    if not width or any(len(row) != width for row in rows):
+        raise ValueError("action_descriptors must contain vectors of the same positive width")
+    if not all(all(map(isfinite, row)) for row in rows):
+        raise ValueError("action_descriptors must contain finite FP32 values")
+    return tuple((1.0, *row) for row in rows)
+
+
+def _train_cpu(model, inputs, targets, block, eta, optimizer, start, timing, mix):
     """Run the same masked block objective in the CPU extension."""
     from . import _cpu_backend, _record
 
     backend = _cpu_backend()
-    if not hasattr(backend, "train_prediction_block"):
-        raise RuntimeError("rebuild the CPU backend for predictive block training")
+    entry_name = "train_prediction_block" if mix is None else "train_composed_prediction_block"
+    operation = getattr(backend, entry_name, None)
+    if operation is None:
+        raise RuntimeError("rebuild the CPU backend for this predictive block objective")
     _, dt, tau_m, tau_r, eta = _step_parameters(1, **timing, eta=eta)
     momentum, _, adam = _descent(optimizer, 0.0, False, None, None, model._adam_steps)
     model._start_moments(_wanted_moments(momentum, adam))
@@ -167,23 +217,27 @@ def _train_cpu(model, inputs, targets, block, eta, optimizer, start, timing):
     states = model._validated_state()
     layers = [_record(layer, state) for layer, state in zip(model._layers, states)]
     models = model._models(dt)
-    first, last = model._layers[0], model._layers[-1]
-    input_stride, output_stride = first.batch * first.inputs, first.batch * last.outputs
-    inputs, targets = memoryview(inputs), memoryview(targets)
+    first = model._layers[0]
+    input_stride = first.batch * first.inputs
     steps = len(inputs) // input_stride
+    output_stride = len(targets) // steps
+    mix_stride = 0 if mix is None else len(mix) // steps
+    inputs, targets = memoryview(inputs), memoryview(targets)
+    mix = None if mix is None else memoryview(mix)
     total = 0.0
-    for start in range(0, steps, block):
-        stop = min(start + block, steps)
+    for first_step in range(0, steps, block):
+        stop = min(first_step + block, steps)
         _, _, adam = _descent(optimizer, 0.0, False, None, None, model._adam_steps)
-        loss = backend.train_prediction_block(
-            layers, models, inputs[start * input_stride:stop * input_stride],
-            targets[start * output_stride:stop * output_stride], first.batch, stop - start,
+        coefficients = () if mix is None else (mix[first_step * mix_stride:stop * mix_stride],)
+        loss = operation(
+            layers, models, inputs[first_step * input_stride:stop * input_stride],
+            targets[first_step * output_stride:stop * output_stride], *coefficients, first.batch, stop - first_step,
             dt, tau_m, tau_r, eta, momentum, adam,
         )
         if loss < 0.0:
             raise ValueError("state and sequence buffers must match the predictor dimensions")
-        model._steps += stop - start
+        model._steps += stop - first_step
         model._adam_steps += int(adam["stepping"])
-        total += loss * (stop - start)
+        total += loss * (stop - first_step)
     model._block_learner.continues = False
     return total / steps

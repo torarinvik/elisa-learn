@@ -84,8 +84,56 @@ gradient computed from the features at decision time for delayed credit.
 
 The training path is for transitions with known successors. Live acting can
 keep its own state on CPU or GPU and train on batches of already collected
-experience. The current readout stores one group of rows per discrete action,
-so its parameter count and training output buffer grow with the action set.
+experience. The default readout stores one group of rows per discrete action.
+
+## Generalize to new action combinations
+
+When actions have a known description, pass one `action_descriptors` row
+per action to `SuccessorPredictor`. EVLE learns a shared prediction for
+each descriptor coordinate and an intercept. At a decision it adds the
+shared predictions weighted by the requested descriptor. This keeps the
+size of the trainable readout proportional to descriptor width as the
+action catalog grows. The same descriptor can represent an action seen
+under a different identifier.
+
+```python
+predictor = SuccessorPredictor(
+    1, 2, (8,), 3, 1, dt=0.125, tau_m=0.5, tau_r=0.125,
+    action_descriptors=((0.0, 0.0), (1.0, 0.0), (0.0, 1.0)),
+)
+# After training on the catalog's three actions:
+rates = predictor.encode(observations)
+hidden = tuple(rates[-1, 0, feature] for feature in range(rates.shape[-1]))
+combined, = predictor.predict_descriptors(hidden, ((1.0, 1.0),))
+```
+
+For descriptor-conditioned training, pass the same executed action indices
+and observed successor features to `train_blocks` on CPU. Only the composed
+prediction is compared to the observation. The exact reverse sends that
+error through the shared readout and EVLE's hidden layers; each real
+observation advances the trajectory once. Independent action heads still
+support both CPU and GPU block training.
+
+If actions interact, include meaningful interaction features in the
+descriptor and collect transitions that identify those features. For
+example, appending `x * y` to `(x, y)` lets the model learn a separate
+effect when both parts are active. The model can only generalize effects
+described by its features and supported by the combinations it has seen.
+For an effect-scoring actor, use `action_features=predictor.action_features`
+with the feature width, or call `predict_descriptors` from a custom
+callback for a menu outside the training catalog.
+
+```sh
+PYTHONPATH=src python3 -m benchmarks.prediction.action_composition \
+  --interactions --seed 21 --seeds 8 --cases 256
+```
+
+The benchmark logs actions with at most two active components. It evaluates
+held-out contexts and menus of actions with three or four active
+components. The baselines use independent action heads or compose
+independent predictions of observed subsets by inclusion–exclusion. A
+second check teaches a scalar reward preference using only observed
+actions and measures how that preference transfers to the unseen menus.
 
 `build_fingerprint(device)` identifies the installed Python code and matching
 native backend artifacts by SHA-256. A consumer can record the fingerprint

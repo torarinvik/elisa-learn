@@ -392,8 +392,9 @@ API and a runnable comparison with traces turned off and on.
 
 `SuccessorPredictor` predicts fixed future-observation features from hidden
 activity and an executed action. Its loss trains the readout and hidden layers
-through the GPU block pass. See [predictive learning](docs/predictive_learning.md)
-for the API, shared inference with `ActorCritic`, and a delayed-cue benchmark.
+through the CPU or GPU block pass. On CPU, action descriptors can share learned
+effects across new combinations. See [predictive learning](docs/predictive_learning.md)
+for the API, shared inference with `ActorCritic`, and reproducible benchmarks.
 
 ## Learn from exact credit over blocks
 

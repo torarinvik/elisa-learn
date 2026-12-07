@@ -111,3 +111,58 @@ class CPUSuccessorTraining(unittest.TestCase):
                 for field in ("weights", "bias", "soma", "rates", "velocity", "second_moment"):
                     for actual, expected in zip(local[field], remote[field]):
                         self.assertAlmostEqual(actual, expected, places=5, msg=field)
+
+
+class CompositionalSuccessor(unittest.TestCase):
+    def predictor(self, batch=1):
+        return SuccessorPredictor(batch, 1, (3,), 3, 2, seed=17, **TIMING,
+                                  action_descriptors=((0.0, 0.0), (-0.75, 0.0), (0.0, 1.5)))
+
+    def test_composes_a_descriptor_outside_the_training_catalog(self):
+        predictor = self.predictor()
+        observations = [(0.8,), (0.0,)]
+        outcome = ((0.25, 0.15), (-0.6, 0.25), (0.2, 0.9))
+        for _ in range(60):
+            for action, target in enumerate(outcome):
+                predictor.train_blocks(observations, [(None,), (action,)], [(0.0, 0.0), target],
+                                       block=2, eta=0.025, start=True)
+        predictor.reset_state()
+        rates = predictor.encode(observations)
+        hidden = tuple(rates[-1, 0, index] for index in range(rates.shape[2]))
+        expected = tuple(left + right - start for start, left, right in zip(*outcome))
+        composed, = predictor.predict_descriptors(hidden, ((-0.75, 1.5),))
+        for result, target in zip(composed, expected):
+            self.assertAlmostEqual(result, target, delta=0.12)
+        copy = predictor.with_batch(2)
+        self.assertEqual(copy.action_descriptors, predictor.action_descriptors)
+        self.assertEqual(copy.predict_descriptors(hidden, ((-0.75, 1.5),)), (composed,))
+        self.assertEqual(predictor.network.layers[-1].outputs, 6)
+
+    def test_projected_credit_matches_finite_difference_for_hidden_and_output_weights(self):
+        inputs = [[(0.9,), (-0.3,)], [(0.2,), (0.4,)], [(0.0,), (0.0,)]]
+        actions = [(None, None), (None, 2), (1, None)]
+        targets = [[(0.0, 0.0), (0.0, 0.0)], [(0.0, 0.0), (-0.4, 0.8)], [(-0.2, 0.9), (0.0, 0.0)]]
+        epsilon, eta = 0.002, 0.1
+        for layer, parameter in ((0, 0), (-1, 9)):
+            with self.subTest(layer=layer):
+                def loss(change):
+                    trial = self.predictor(batch=2)
+                    trial.network.layers[layer].weights[parameter] += change
+                    return trial.train_blocks(inputs, actions, targets, block=3, eta=0.0,
+                                              optimizer="sgd", start=True)
+
+                gradient = (loss(epsilon) - loss(-epsilon)) / (2 * epsilon)
+                predictor = self.predictor(batch=2)
+                weights = predictor.network.layers[layer].weights
+                before = weights[parameter]
+                predictor.train_blocks(inputs, actions, targets, block=3, eta=eta, optimizer="sgd", start=True)
+                self.assertGreater(abs(gradient), 0.0001)
+                # There are two observed rows and two target features, divided by a batch of two.
+                self.assertAlmostEqual(weights[parameter] - before, -eta * gradient, places=5)
+
+    def test_nonfinite_descriptors_and_inconsistent_widths_are_rejected(self):
+        predictor = self.predictor()
+        with self.assertRaisesRegex(ValueError, "finite FP32"):
+            predictor.predict_descriptors((0.0, 0.0, 0.0), ((0.0, float("nan")),))
+        with self.assertRaisesRegex(ValueError, "same positive width"):
+            predictor.predict_descriptors((0.0, 0.0, 0.0), ((0.0,),))
