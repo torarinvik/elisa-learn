@@ -141,7 +141,7 @@ class SuccessorPredictor:
         return self.predict(hidden, actions=actions)
 
     def train_blocks(self, observations, actions, next_features, *, block, eta, optimizer="adam",
-                     matrix_precision="single", start=False):
+                     matrix_precision="single", start=False, checkpoint_steps=None):
         """Train one update per EVLE block on aligned transitions.
 
         Each step has a batch of current observations, executed action indices,
@@ -149,9 +149,16 @@ class SuccessorPredictor:
         with no successor target. Set start=True for a fresh batch of episodes.
         A row may be padded without targets after its episode ends. Start a new
         batch to replace episodes so their state cannot cross a boundary.
+
+        On CPU, checkpoint_steps limits the length of the rate tape while
+        preserving every cross-checkpoint adjoint and the block's single update.
         """
         from . import _sequence_buffer
 
+        if checkpoint_steps is not None:
+            checkpoint_steps = index(checkpoint_steps)
+            if checkpoint_steps < 1 or self._network.device != "cpu":
+                raise ValueError("checkpoint_steps must be positive and requires the CPU backend")
         first = self._network._layers[0]
         frames = _sequence_buffer(observations, first.batch, first.inputs, "observations")
         features = _sequence_buffer(next_features, first.batch, self._feature_width, "next_features")
@@ -167,7 +174,7 @@ class SuccessorPredictor:
         if self._network.device == "cpu":
             if matrix_precision != "single":
                 raise ValueError("CPU prediction training requires matrix_precision='single'")
-            loss = _train_cpu(self._network, frames, targets, block, eta, optimizer, start, self._timing, mix)
+            loss = _train_cpu(self._network, frames, targets, block, eta, optimizer, start, self._timing, mix, checkpoint_steps)
         else:
             if mix is not None:
                 raise ValueError("training with action_descriptors requires the CPU backend")
@@ -220,7 +227,7 @@ def _action_coefficients(descriptors, width=None):
     return tuple((1.0, *row) for row in rows)
 
 
-def _train_cpu(model, inputs, targets, block, eta, optimizer, start, timing, mix):
+def _train_cpu(model, inputs, targets, block, eta, optimizer, start, timing, mix, checkpoint_steps):
     """Run the same masked block objective in the CPU extension."""
     from . import _cpu_backend, _record
 
@@ -229,6 +236,14 @@ def _train_cpu(model, inputs, targets, block, eta, optimizer, start, timing, mix
     operation = getattr(backend, entry_name, None)
     if operation is None:
         raise RuntimeError("rebuild the CPU backend for this predictive block objective")
+    first = model._layers[0]
+    input_stride = first.batch * first.inputs
+    steps = len(inputs) // input_stride
+    checkpointed = None
+    if checkpoint_steps is not None and checkpoint_steps < min(steps, block):
+        checkpointed = getattr(backend, "train_checkpointed_prediction_block", None)
+        if checkpointed is None:
+            raise RuntimeError("rebuild the CPU backend for checkpointed prediction")
     _, dt, tau_m, tau_r, eta = _step_parameters(1, **timing, eta=eta)
     momentum, _, adam = _descent(optimizer, 0.0, False, None, None, model._adam_steps)
     model._start_moments(_wanted_moments(momentum, adam))
@@ -237,9 +252,6 @@ def _train_cpu(model, inputs, targets, block, eta, optimizer, start, timing, mix
     states = model._validated_state()
     layers = [_record(layer, state) for layer, state in zip(model._layers, states)]
     models = model._models(dt)
-    first = model._layers[0]
-    input_stride = first.batch * first.inputs
-    steps = len(inputs) // input_stride
     output_stride = len(targets) // steps
     mix_stride = 0 if mix is None else len(mix) // steps
     inputs, targets = memoryview(inputs), memoryview(targets)
@@ -248,16 +260,21 @@ def _train_cpu(model, inputs, targets, block, eta, optimizer, start, timing, mix
     for first_step in range(0, steps, block):
         stop = min(first_step + block, steps)
         _, _, adam = _descent(optimizer, 0.0, False, None, None, model._adam_steps)
+        count = stop - first_step
+        input_block = inputs[first_step * input_stride:stop * input_stride]
+        target_block = targets[first_step * output_stride:stop * output_stride]
         coefficients = () if mix is None else (mix[first_step * mix_stride:stop * mix_stride],)
-        loss = operation(
-            layers, models, inputs[first_step * input_stride:stop * input_stride],
-            targets[first_step * output_stride:stop * output_stride], *coefficients, first.batch, stop - first_step,
-            dt, tau_m, tau_r, eta, momentum, adam,
-        )
+        if checkpointed is not None and checkpoint_steps < count:
+            mix_block = coefficients[0] if coefficients else inputs[:0]
+            loss = checkpointed(layers, models, input_block, target_block, mix_block, first.batch,
+                                count, checkpoint_steps, dt, tau_m, tau_r, eta, momentum, adam)
+        else:
+            loss = operation(layers, models, input_block, target_block, *coefficients, first.batch,
+                             count, dt, tau_m, tau_r, eta, momentum, adam)
         if loss < 0.0:
             raise ValueError("state and sequence buffers must match the predictor dimensions")
-        model._steps += stop - first_step
+        model._steps += count
         model._adam_steps += int(adam["stepping"])
-        total += loss * (stop - first_step)
+        total += loss * count
     model._block_learner.continues = False
     return total / steps

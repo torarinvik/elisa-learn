@@ -1,0 +1,62 @@
+"""Checkpointing changes the tape size while preserving temporal gradients and state."""
+
+from random import Random
+import unittest
+
+from elisa_latent_equilibrium import SuccessorPredictor
+
+TIMING = dict(dt=0.125, tau_m=0.625, tau_r=0.375)
+
+
+class PredictionCheckpoints(unittest.TestCase):
+    def test_losses_weights_moments_and_live_state_match_across_updates(self):
+        generator = Random(97)
+        observations = [[tuple(generator.uniform(-1.0, 1.0) for _ in range(3)) for _ in range(2)]
+                        for _ in range(19)]
+        actions = [(None, frame % 3) if frame % 3 else (2, None) for frame in range(19)]
+        targets = [[tuple(generator.uniform(-1.0, 1.0) for _ in range(2)) for _ in range(2)]
+                   for _ in range(19)]
+        catalogs = (None, ((-1.0,), (0.0,), (1.0,)))
+        for catalog in catalogs:
+            for optimizer in ("sgd", "adam"):
+                for checkpoint_steps in (1, 4, 11):
+                    with self.subTest(catalog=catalog, optimizer=optimizer, checkpoint_steps=checkpoint_steps):
+                        full = SuccessorPredictor(2, 3, (4, 7), 3, 2, action_descriptors=catalog, **TIMING)
+                        checkpointed = full.with_batch(2)
+                        for batch in range(3):
+                            options = dict(block=9, eta=0.017, optimizer=optimizer, start=batch == 0)
+                            loss = full.train_blocks(observations, actions, targets, **options)
+                            replay_loss = checkpointed.train_blocks(
+                                observations, actions, targets, checkpoint_steps=checkpoint_steps, **options)
+                            self.assertEqual(loss, replay_loss)
+                            self.assertEqual(full.network.state_dict(), checkpointed.network.state_dict())
+
+    def test_target_in_last_piece_changes_weight_activated_only_in_first_piece(self):
+        model = SuccessorPredictor(1, 1, (1,), 1, 1, **TIMING)
+        hidden, head = model.network.layers
+        hidden.weights[0], hidden.bias[0] = 0.4, 0.0
+        head.weights[0], head.bias[0] = 1.0, 0.0
+        detached = model.with_batch(1)
+        frames = [[(1.0,)]] + [[(0.0,)]] * 12
+        actions = [(None,)] * 12 + [(0,)]
+        targets = [[(1.0,)]] * 13
+        before = hidden.weights[0]
+        model.train_blocks(frames, actions, targets, block=13, checkpoint_steps=4, eta=0.2, optimizer="sgd")
+        self.assertGreater(hidden.weights[0], before)
+
+        detached.observe(frames[:9])
+        detached.train_blocks(frames[9:], actions[9:], targets[9:], block=4, eta=0.2, optimizer="sgd")
+        self.assertEqual(detached.network.layers[0].weights[0], before)
+
+    def test_nonpositive_checkpoint_is_rejected_before_advancing(self):
+        model = SuccessorPredictor(1, 1, (1,), 1, 1, **TIMING)
+        before = model.network.state_dict()
+        for checkpoint_steps in (-1, 0):
+            with self.assertRaisesRegex(ValueError, "checkpoint_steps"):
+                model.train_blocks([[(1.0,)]], [(0,)], [[(0.0,)]], block=1, eta=0.2,
+                                   checkpoint_steps=checkpoint_steps)
+            self.assertEqual(model.network.state_dict(), before)
+
+
+if __name__ == "__main__":
+    unittest.main()

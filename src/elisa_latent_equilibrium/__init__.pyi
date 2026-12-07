@@ -501,7 +501,8 @@ class SuccessorPredictor:
     def train_blocks(self, observations: Iterable[_Matrix] | Buffer,
                      actions: Iterable[Iterable[SupportsIndex | None]], next_features: Iterable[_Matrix] | Buffer,
                      *, block: SupportsIndex, eta: float, optimizer: Literal["adam", "sgd"] = "adam",
-                     matrix_precision: str = "single", start: bool = False) -> float: ...
+                     matrix_precision: str = "single", start: bool = False,
+                     checkpoint_steps: SupportsIndex | None = None) -> float: ...
 
 def build_fingerprint(device: str) -> str: ...
 

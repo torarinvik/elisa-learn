@@ -543,4 +543,5 @@ export pymodule _cpu:
     fn train_sequence = DenseLayer::train_sequence
     fn train_population = DenseLayer::train_population
     fn train_prediction_block = DenseLayer::train_prediction_block
+    fn train_checkpointed_prediction_block = DenseLayer::train_checkpointed_prediction_block
     fn train_composed_prediction_block = DenseLayer::train_composed_prediction_block

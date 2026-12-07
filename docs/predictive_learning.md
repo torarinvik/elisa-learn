@@ -158,3 +158,42 @@ by both interactions and training time.
 Evaluation time is excluded from training time. Transfer trains a fresh actor
 with the representation fixed and the two controls reversed. The cue-removal
 control checks whether the agent can solve the task from later screens alone.
+
+## Train long histories with less tape memory
+
+On CPU, pass `checkpoint_steps` to keep only a window of rates for the
+reverse pass. `block` still sets the number of steps per optimizer
+update. Set `block` to the full history when a late observed outcome
+should give credit to the beginning of that history.
+
+```python
+loss = predictor.train_blocks(
+    observations, executed_actions, next_features,
+    block=len(observations), checkpoint_steps=128, eta=0.01, start=True,
+)
+```
+
+EVLE saves the membrane state at the start of each window. During the
+reverse pass, it restores that state and replays the window with the
+same weights, then carries the adjoints into the preceding window.
+The checkpointed path uses the same gradient accumulation order and
+restores the original final activity. Missing targets, independent
+action heads, composed action descriptors, SGD, and Adam use the same
+semantics in both paths.
+
+For a block of `T` steps and checkpoint interval `K`, the activity
+workspace scales with `K + ceil(T/K)` instead of `T`. Start near the
+square root of the block length. Observations, targets, and optimizer
+state still occupy memory, and replay costs additional training time.
+Blocks of at most `K` steps use the full-tape path. The option has no
+effect on acting or the supervised training interface.
+
+```sh
+PYTHONPATH=src python3 -m benchmarks.prediction.checkpointed_reverse \
+  --seed 73 --seeds 3 --steps 65536 --checkpoint-steps 256
+```
+
+Each arm runs in its own process so peak host RSS can be compared. The
+benchmark also reports native workspace size and training time, and
+requires the loss and the complete post-training state to match across
+the two arms before reporting a result.
