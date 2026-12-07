@@ -69,8 +69,10 @@ class _Work:
         self.cap = cap
         self.evaluations = self.imagined = 0
         self.forecasts = {}
+        self.groups = {}
         self.transitions = {}
         self.decisions = {}
+        self.menus = {}
 
     def spend(self, forecasts):
         if self.evaluations + forecasts > self.cap:
@@ -157,20 +159,23 @@ class ContingentSuccessorPlanner:
         key = observation, identities, prior, depth
         if key in work.decisions:
             return work.decisions[key]
-        actions = self._menu(menu(observation)) if callable(menu) else menu
+        actions = self._available(observation, menu, work)
         best = None
         active = sum(weight > 0 for weight in prior)
         for action in actions:
             work.spend(active)
-            distributions = self._predict(hypotheses, prior, action, outcomes, work)
-            groups = _group_outcomes(distributions, prior)
-            continuations = self._continue(hypotheses, groups, work) if depth > 1 and discount else {}
+            group_key = identities, prior, action
+            if group_key not in work.groups:
+                distributions = self._predict(hypotheses, prior, action, outcomes, work)
+                work.groups[group_key] = _group_outcomes(distributions, prior)
+            groups = work.groups[group_key]
+            continuations = self._continue(hypotheses, groups, menu, work) if depth > 1 and discount else {}
             branches, contributions = [], []
             for (observed, terminal), (weights, reward) in groups.items():
                 mass = fsum(weights)
                 posterior = tuple(weight / mass for weight in weights)
                 child = None
-                if continuations and not terminal:
+                if not terminal and observed in continuations:
                     child = self._decision(observed, continuations[observed], posterior, menu, outcomes,
                                            depth - 1, discount, work)
                 branches.append(ObservationBranch(observed, mass, posterior, terminal, child))
@@ -203,9 +208,10 @@ class ContingentSuccessorPlanner:
             work.forecasts[key] = tuple(outcome._replace(probability=outcome.probability / mass) for outcome in checked)
             yield work.forecasts[key]
 
-    def _continue(self, hypotheses, groups, work):
+    def _continue(self, hypotheses, groups, menu, work):
         count = len(hypotheses)
-        states = {observation: [None] * count for observation, done in groups if not done}
+        states = {observation: [None] * count for observation, done in groups
+                  if not done and self._available(observation, menu, work)}
         for slot, (rollout, hypothesis) in enumerate(zip(self._rollouts, hypotheses)):
             visible = [observation for observation in states if groups[observation, False][0][slot] > 0.0]
             if not visible:
@@ -222,6 +228,13 @@ class ContingentSuccessorPlanner:
             for observed, inputs in requested:
                 states[observed][slot] = work.transitions[slot, hypothesis.identity, inputs]
         return states
+
+    def _available(self, observation, menu, work):
+        if not callable(menu):
+            return menu
+        if observation not in work.menus:
+            work.menus[observation] = self._menu(menu(observation))
+        return work.menus[observation]
 
     def _menu(self, actions):
         options = tuple(map(index, islice(actions, self._actions + 1)))

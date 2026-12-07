@@ -22,6 +22,7 @@ from ._initialization import InitializedLayer
 from ._planning import PlannedSuccessor, SuccessorPlanner
 from ._planning._contingent import (ContingentDecision, ContingentPlan, ContingentSuccessorPlanner,
                                     ObservationBranch, ObservationOutcome)
+from ._outcome_successor import OutcomeReplay, OutcomeSuccessor, SuccessorEvent
 from ._metrics import (accuracy, balanced_accuracy, class_scores, confusion_matrix, cross_entropy, one_hot,
                        predicted_labels, roc_auc, top_k_accuracy)
 from ._regression_metrics import mean_absolute_error, mean_squared_error, r2_score
@@ -531,7 +532,7 @@ from ._two_layer import TwoLayerGLE  # noqa: E402  (imports names defined above)
 
 __all__ = ["ActionDecision", "ActorCritic", "ContingentDecision", "ContingentPlan", "ContingentSuccessorPlanner", "BlockMemory", "BlockPause", "DenseGLE", "DeviceChunk", "DeviceExamples", "FitHistory", "GLEPopulation",
            "MultilayerGLE", "ObservationBranch", "ObservationOutcome", "PlannedSuccessor", "PopulationFitting", "SuccessorPlanner", "SuccessorPredictor", "SuccessorReplay", "SuccessorSnapshot", "SuccessorAdapter", "AdaptiveForecast", "ContextBelief", "SuccessorContextFilter", "TwoLayerGLE", "accuracy", "available_devices", "balanced_accuracy", "build_fingerprint",
-           "class_scores", "confusion_matrix", "cosine_decay", "cosine_restarts",
+           "OutcomeReplay", "OutcomeSuccessor", "SuccessorEvent", "class_scores", "confusion_matrix", "cosine_decay", "cosine_restarts",
            "cross_entropy", "device_count", "encode_labels", "exponential_decay", "final_rates", "folds", "linear_decay",
            "mean_absolute_error", "mean_rates", "mean_squared_error", "one_hot", "predicted_labels", "present",
            "r2_score", "read_csv", "reduce_on_plateau", "rescale", "roc_auc", "sequence_batches", "spirals", "split",

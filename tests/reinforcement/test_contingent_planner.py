@@ -26,6 +26,24 @@ def outcomes(mode, action, forecast):
 
 
 class ContingentPlanning(unittest.TestCase):
+    def test_nonterminal_outcome_with_empty_menu_needs_no_imagined_step(self):
+        models = predictors()
+        encodes = []
+
+        def encode(mode, observation):
+            encodes.append(observation)
+            return observation
+
+        def menu(observation):
+            return (INSPECT,) if observation == BEGIN else (() if observation == (0.0,) else (1,))
+
+        result = ContingentSuccessorPlanner(models, to_observation=encode).plan(
+            BEGIN, (1, 1), menu, outcomes, horizon=2, max_evaluations=14)
+        self.assertIsNone(result.decision.after((0.0,)).decision)
+        self.assertEqual(result.decision.after((1.0,)).decision.action, 1)
+        self.assertEqual(result.imagined_steps, 2)
+        self.assertEqual(encodes, [(1.0,), (1.0,)])
+
     def test_one_inspection_forks_only_on_visible_evidence(self):
         models = predictors()
         states = tuple(model.network.state_dict() for model in models)

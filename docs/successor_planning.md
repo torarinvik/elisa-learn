@@ -146,6 +146,10 @@ counts speculative EVLE rows advanced. The hypothesis set stays fixed
 during planning. The caller decides how to construct, calibrate, and
 refresh it.
 
+When the likelihoods should come from logged transitions, train an
+[outcome successor](outcome_successors.md) and pass its distribution to
+the contingent planner.
+
 ### Reproduce the two-sensor benchmark
 
 ```sh

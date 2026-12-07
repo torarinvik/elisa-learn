@@ -31,6 +31,7 @@ covers installing a prebuilt CPU wheel and running from a checkout.
 | Fit a model to observations and targets | [Train a model](#train-a-model) |
 | Teach a policy with rewards | [Delayed rewards](docs/delayed_rewards.md) |
 | Learn what actions change | [Predictive learning](docs/predictive_learning.md) |
+| Learn and plan around uncertain outcomes | [Outcome successors](docs/outcome_successors.md) |
 | Plan with learned effects | [Successor planning](docs/successor_planning.md) |
 | Use a GPU or build from source | [Installation and backends](docs/quickstart.md#build-from-source) |
 

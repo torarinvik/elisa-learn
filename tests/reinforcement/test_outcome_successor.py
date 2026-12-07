@@ -1,0 +1,99 @@
+"""Individual stochastic outcomes train the same EVLE block path as feature targets."""
+
+import unittest
+
+from backends.block_device import BLOCKS_BUILT, BLOCK_DEVICE, NOT_BUILT
+from elisa_latent_equilibrium import ContingentSuccessorPlanner, OutcomeSuccessor, SuccessorEvent
+
+
+DOWN = SuccessorEvent((0.0,), -1.0, True)
+UP = SuccessorEvent((0.0,), 1.0, True)
+OPEN = SuccessorEvent((1.0,), 0.0, False)
+SCHEMA = ((DOWN, UP), (OPEN, UP))
+TIMING = dict(dt=0.125, tau_m=0.5, tau_r=0.125)
+
+
+def make(batch=2, device="cpu", events=SCHEMA, descriptors=None):
+    return OutcomeSuccessor.from_widths(batch, 1, (5, 3), events, device=device, seed=19,
+                                        action_descriptors=descriptors, **TIMING)
+
+
+class OutcomeLearning(unittest.TestCase):
+    def test_observation_reward_and_terminal_stay_coupled(self):
+        model = make()
+        distribution = model.distribution(0, (0.3, 0.7, 100))
+        self.assertEqual([item.observation for item in distribution], [DOWN.observation, UP.observation])
+        self.assertEqual([item.reward for item in distribution], [-1.0, 1.0])
+        self.assertAlmostEqual(distribution[1].probability, 0.7)
+        self.assertTrue(all(item.terminal for item in distribution))
+        self.assertEqual(model.distribution(0, (1e308, -1e308, 0))[0].probability, 1)
+        self.assertEqual(model.distribution(0, (1e308, 1e308, 0))[0].probability, 0.5)
+        with self.assertRaisesRegex(ValueError, "finite"):
+            model.distribution(0, (0.0, 1.0, float("nan")))
+
+    def test_unaggregated_draws_train_evle_and_feed_contingent_planning(self):
+        model = make(4)
+        before = tuple(model.predictor.network.layers[0].weights)
+        action_log = [(0, 0, 0, 0), (1, 1, 1, 1)]
+        outcomes = [(DOWN, UP, UP, UP), (OPEN, OPEN, OPEN, UP)]
+        observations = [[(0.5,)] * 4, [(-0.7,)] * 4]
+        for _ in range(100):
+            model.train_blocks(observations, action_log, outcomes, block=2, eta=0.035, start=True)
+        self.assertNotEqual(tuple(model.predictor.network.layers[0].weights), before)
+        actor = model.with_batch(1)
+        actor.predictor.observe([(0.5,)])
+        state = actor.predictor.network.state_dict()
+        planner = ContingentSuccessorPlanner((actor.predictor,), max_outcomes=actor.max_outcomes)
+        result = planner.plan((0.5,), (1.0,), (0,), lambda _, action, raw: actor.distribution(action, raw),
+                              horizon=1, max_evaluations=2)
+        self.assertAlmostEqual(result.decision.expected_reward, 0.5, delta=0.025)
+        self.assertEqual(result.decision.after((0.0,), terminal=True).probability, 1)
+        self.assertEqual(actor.predictor.network.state_dict(), state)
+
+    def test_invalid_mapping_leaves_state_unchanged_and_unobserved_frames_train(self):
+        model = make()
+        frames = [[(0.0,), (0.0,)], [(0.1,), (0.0,)]]
+        actions = [(None, None), (0, 1)]
+        initial = model.predictor.network.state_dict()
+        for invalid in ([(None, None), (OPEN, UP)], [(DOWN, None), (DOWN, UP)], [(None, None), (None, UP)]):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                model.train_blocks(frames, actions, invalid, block=2, eta=0.03, start=True)
+            self.assertEqual(model.predictor.network.state_dict(), initial)
+        self.assertGreater(model.train_blocks(frames, actions, [(None, None), (DOWN, UP)],
+                                              block=2, eta=0.03, start=True), 0)
+
+    def test_earlier_cue_changes_the_distribution_at_the_same_observation(self):
+        model = OutcomeSuccessor.from_widths(8, 1, (8,), ((DOWN, UP),), seed=37,
+                                             dt=0.125, tau_m=0.75, tau_r=0.125)
+        initial = [(1.0,)] * 4 + [(-1.0,)] * 4
+        frames = [initial, *([[(0.0,)] * 8] * 5)]
+        actions = [(None,) * 8] * 5 + [(0,) * 8]
+        events = [(None,) * 8] * 5 + [(UP, UP, UP, DOWN, UP, DOWN, DOWN, DOWN)]
+        for _ in range(150):
+            model.train_blocks(frames, actions, events, block=6, eta=0.035, start=True)
+        actor = model.with_batch(1)
+        for cue, expected in ((1.0, 0.75), (-1.0, 0.25)):
+            actor.predictor.reset_state()
+            rates = actor.predictor.encode([(cue,), *([(0.0,)] * 5)])
+            hidden = tuple(rates[-1, 0, neuron] for neuron in range(rates.shape[2]))
+            raw, = actor.predictor.predict(hidden)
+            positive = next(outcome for outcome in actor.distribution(0, raw) if outcome.reward == 1)
+            self.assertAlmostEqual(positive.probability, expected, delta=0.03)
+
+    @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
+    def test_gpu_replay_matches_direct_and_preserves_event_schema(self):
+        observations = [[(0.0,), (0.1,)], [(0.2,), (0.3,)]]
+        actions, outcomes = [(None, None), (0, 1)], [(None, None), (DOWN, UP)]
+        for descriptors in (None, ((-1.0,), (1.0,))):
+            with self.subTest(descriptors=descriptors):
+                direct = make(device=BLOCK_DEVICE, descriptors=descriptors)
+                kept = make(device=BLOCK_DEVICE, descriptors=descriptors)
+                replay = kept.keep_replay(*(tuple(zip(*data)) for data in (observations, actions, outcomes)))
+                expected = direct.train_blocks(observations, actions, outcomes, block=2, eta=0.03, start=True)
+                actual, = kept.train_replay(replay, ((0, 1),), eta=0.03)
+                self.assertGreater(replay.device_bytes, 0)
+                self.assertAlmostEqual(actual, expected, places=6)
+                self.assertEqual(kept.predictor.network.state_dict(), direct.predictor.network.state_dict())
+                changed = make(device=BLOCK_DEVICE, events=((UP, DOWN), (OPEN, UP)), descriptors=descriptors)
+                with self.assertRaisesRegex(ValueError, "ordered event schema"):
+                    changed.train_replay(replay, ((0, 1),), eta=0.03)
