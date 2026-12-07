@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 from array import array
+from functools import partial
 from operator import index
 
 from ._actor_critic import _learning_rate, _unit_interval
@@ -57,7 +58,8 @@ class BatchActorCritic:
         gamma = _unit_interval(gamma, "gamma")
         # The agent alone holds this copy, so its buffers are checked and bound once.
         self._model = model.with_batch(rows)
-        self._bound = self._model._cpu_bindings(dt)
+        self._step = partial(self._backend.step_actor_batch, *self._model._cpu_bindings(dt))
+        self._seen = self._frames = None
         self._rows, self._actions = rows, actions
         self._inputs = model._layers[0].inputs
         width = model._layers[record_layer].outputs + 1
@@ -138,13 +140,18 @@ class BatchActorCritic:
         return self._errors
 
     def _run(self, observations):
-        model = self._model
-        frames = _package._sequence_buffer(observations, self._rows, self._inputs, "observations")
-        feedback = self._feedback
-        if not self._backend.step_actor_batch(*self._bound, frames, self._observation, self._heads,
-                                              self._batch, feedback, self._rates):
+        model, feedback = self._model, self._feedback
+        if observations is self._seen:
+            frames, steps = self._frames
+        else:
+            frames = _package._sequence_buffer(observations, self._rows, self._inputs, "observations")
+            steps = len(frames) // (self._rows * self._inputs)
+            # A view of immutable bytes holds the same frames whenever the same object returns.
+            if type(frames) is memoryview:
+                self._seen, self._frames = observations, (frames, steps)
+        if not self._step(frames, self._observation, self._heads, self._batch, feedback, self._rates):
             raise ValueError("observations, rewards and terminated must match the environments, "
                              "with finite rewards and action probabilities")
         feedback["step"] = (feedback["step"] + 1) % _SEEDS
-        model._steps += len(frames) // (self._rows * self._inputs)
+        model._steps += steps
         model._block_learner.continues = False
