@@ -325,4 +325,4 @@ def _device_call(gpu, chunk, plan, newton, descent, *, replay_width=None):
                    byref(time), byref(plan), byref(given), byref(schedule), byref(found), *extra, error, len(error)):
             gpu._failed = True
             raise RuntimeError(error.value.decode(errors="replace"))
-    return list(losses), found.outcome
+    return losses[:], found.outcome

@@ -53,6 +53,9 @@ each example. To train on the same schedule more than once, check it once
 with `predictor.replay_batches(replay, batches)` and pass the result to
 `train_replay` in place of the batches. The checked schedule belongs to
 that replay and batch size, and trains exactly as the batches would.
+Each device submission also has a fixed cost in Python, so list several
+passes in one checked schedule and raise `max_batches` to cover it when
+scratch memory allows.
 
 ```sh
 PYTHONPATH=src python3 -m benchmarks.prediction.device_replay --device cuda --seeds 3

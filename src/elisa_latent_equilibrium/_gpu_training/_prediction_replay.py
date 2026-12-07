@@ -1,9 +1,8 @@
 """GPU-resident history replay with compact action targets."""
 
 from array import array
-from itertools import repeat
 from math import isfinite
-from operator import index, mul, truediv
+from operator import index, mul
 
 from .._arguments import _step_parameters
 from .._descent import _descent, _wanted_moments
@@ -42,6 +41,13 @@ class ReplayBatches:
 
     def __init__(self, replay, batch, numbers, counts):
         self._replay, self._batch, self._numbers, self._counts = replay, batch, numbers, counts
+        self._scales = None
+
+    def _loss_scales(self, coordinates, features):
+        """What turns each batch's device loss over `coordinates` values into a mean over its observed features."""
+        if self._scales is None or self._scales[0] != (coordinates, features):
+            self._scales = (coordinates, features), [coordinates / (observed * features) for observed in self._counts]
+        return self._scales[1]
 
     def __len__(self):
         return len(self._counts)
@@ -165,6 +171,7 @@ def train_replay(predictor, replay, batches, eta, optimizer, matrix_precision, m
     timing = _Time(dt, tau_m, tau_r, eta, 1.0)
     descent = _descent(optimizer, 0.0, False, None, None, model._adam_steps)
     model._start_moments(_wanted_moments(descent[0], descent[2]))
+    scales = batches._loss_scales(steps * batch * signal_width, features)
     losses = []
     for start in range(0, len(counts), limit):
         stop = min(start + limit, len(counts))
@@ -173,8 +180,7 @@ def train_replay(predictor, replay, batches, eta, optimizer, matrix_precision, m
         chunk = source, batch, steps * source.count, timing
         found, _ = _device_call(model._gpu, chunk, plan, (shares, _Schedule(), array("f", [0.0])),
                                 descent, replay_width=None if composed else features)
-        losses.extend(map(truediv, map(mul, found, repeat(steps * batch * signal_width)),
-                          map(mul, counts[start:stop], repeat(features))))
+        losses.extend(map(mul, found, scales[start:stop]))
         model._steps += steps * source.count
         if descent[2]["stepping"]:
             model._adam_steps += source.count
