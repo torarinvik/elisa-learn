@@ -525,3 +525,39 @@ class SuccessorPlanner:
              terminal: Callable[[tuple[float, ...], tuple[int, ...]], bool] | None = None,
              max_evaluations: SupportsIndex | None = None,
              search: Literal["beam", "graph"] = "beam") -> PlannedSuccessor | None: ...
+
+class ObservationOutcome(NamedTuple):
+    observation: tuple[float, ...]
+    probability: float
+    reward: float = 0.0
+    terminal: bool = False
+
+class ObservationBranch(NamedTuple):
+    observation: tuple[float, ...]
+    probability: float
+    posterior: tuple[float, ...]
+    terminal: bool
+    decision: ContingentDecision | None
+
+class ContingentDecision(NamedTuple):
+    action: int
+    expected_reward: float
+    branches: tuple[ObservationBranch, ...]
+
+    def after(self, observation: Iterable[float], *, terminal: bool = False) -> ObservationBranch | None: ...
+
+class ContingentPlan(NamedTuple):
+    decision: ContingentDecision
+    completed_depth: int
+    evaluations: int
+    imagined_steps: int
+    distinct_forecasts: int
+
+class ContingentSuccessorPlanner:
+    def __init__(self, predictors: Iterable[SuccessorPredictor], *, max_outcomes: SupportsIndex = 4,
+                 to_observation: Callable[[int, tuple[float, ...]], Iterable[float]] | None = None) -> None: ...
+    def plan(self, observation: Iterable[float], probabilities: Iterable[float],
+             actions: Iterable[SupportsIndex] | Callable[[tuple[float, ...]], Iterable[SupportsIndex]],
+             outcomes: Callable[[int, int, tuple[float, ...]], Iterable[ObservationOutcome]], *,
+             horizon: SupportsIndex, max_evaluations: SupportsIndex, discount: float = 1.0
+             ) -> ContingentPlan | None: ...
