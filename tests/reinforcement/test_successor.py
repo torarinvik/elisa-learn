@@ -75,6 +75,39 @@ class SuccessorTraining(unittest.TestCase):
 
 
 class CPUSuccessorTraining(unittest.TestCase):
+    def test_native_block_schedule_matches_separately_reset_calls(self):
+        frames = [(0.75,), (0.0,), (-0.3,), (0.1,), (0.1,)]
+        actions = [(None,), (0,), (None,), (1,), (0,)]
+        targets = [(0.0,), (0.3,), (0.0,), (-0.4,), (0.25,)]
+        for optimizer in ("sgd", "adam"):
+            with self.subTest(optimizer=optimizer):
+                scheduled, separate = model("cpu"), model("cpu")
+                options = dict(block=2, eta=0.015, optimizer=optimizer)
+                loss = scheduled.train_blocks(frames, actions, targets, reset_each_block=True, passes=3, **options)
+                reference = [separate.train_blocks(frames[i:i + 2], actions[i:i + 2], targets[i:i + 2], start=True,
+                                                   **options) for _ in range(3) for i in range(0, len(frames), 2)]
+                self.assertAlmostEqual(loss, sum(reference) / len(reference))
+                self.assertEqual(scheduled.network.state_dict(), separate.network.state_dict())
+
+    def test_native_passes_match_repeated_calls_with_carried_activity(self):
+        frames, actions, targets = [(0.4,), (0.0,), (0.2,)], [(None,), (1,), (0,)], [(0.0,), (-0.1,), (0.4,)]
+        combined, separate = model("cpu"), model("cpu")
+        options = dict(block=2, eta=0.02)
+        for network in (combined, separate):
+            network.train_blocks(frames, actions, targets, start=True, **options)
+        loss = combined.train_blocks(frames, actions, targets, passes=4, **options)
+        reference = [separate.train_blocks(frames, actions, targets, **options) for _ in range(4)]
+        self.assertAlmostEqual(loss, sum(reference) / len(reference))
+        self.assertEqual(combined.network.state_dict(), separate.network.state_dict())
+
+    def test_invalid_later_target_does_not_change_weights_or_create_moments(self):
+        predictor = model("cpu")
+        before = predictor.network.state_dict()
+        with self.assertRaisesRegex(ValueError, "finite"):
+            predictor.train_blocks([(1.0,), (0.0,)], [(0,), (1,)], [(0.7,), (float("nan"),)],
+                                   block=1, eta=0.02, start=True)
+        self.assertEqual(predictor.network.state_dict(), before)
+
     def test_readonly_packed_targets_match_nested_targets(self):
         frames = [[(0.9,), (-0.3,)], [(0.2,), (0.4,)], [(0.0,), (0.0,)]]
         actions = [(None, None), (None, 1), (0, None)]

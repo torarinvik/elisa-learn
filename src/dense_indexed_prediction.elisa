@@ -1,0 +1,144 @@
+"""
+Train indexed successor transitions in one CPU call. Each action and
+event is numbered from one, with zero denoting an unobserved row.
+Only one block's expanded targets and coefficients need scratch.
+"""
+
+extend DenseLayer:
+    public:
+        struct IndexedTargets:
+            actions: view[u32]
+            events: view[u32]
+            features: view[f32]
+            catalog: view[f32]
+
+        struct IndexedPrediction:
+            batch: usize
+            block: usize
+            checkpoint: usize
+            features: usize
+            actions: usize
+            start: bool
+            reset_each_block: bool
+            forward: bool
+            passes: usize
+
+        def train_indexed_prediction(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], targets: IndexedTargets, plan: IndexedPrediction, dt: f32, tau_m: f32, tau_r: f32, eta: f32, momentum: f32, adam: AdamRule) -> f64:
+            return -1.0 if layers.count == 0 or plan.batch == 0 or plan.block == 0 or plan.features == 0 or plan.actions == 0 or plan.passes == 0
+            return -1.0 if targets.actions.len == 0 or targets.actions.len % plan.batch != 0
+            steps: Dimension = targets.actions.len / plan.batch
+            rule: Rule = block_rule(dt, tau_m, tau_r, eta, momentum, adam)
+            return -1.0 if not indexed_shape_valid(layers, models, inputs, targets, plan, steps, rule)
+            observed: i64 = checked_target_count(targets, plan)
+            return observed.f64() if observed < 0
+            return -4.0 if observed == 0
+            indexed_blocks(layers, models, inputs, targets, plan, steps, rule) / (observed.f64() * plan.features.f64() * plan.passes.f64())
+
+    private:
+        # The public boundary checks the whole history before any parameter moves.
+        def indexed_shape_valid(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], targets: IndexedTargets, plan: IndexedPrediction, steps: Dimension, rule: Rule) -> bool:
+            return false if inputs.len % steps != 0 or not models_valid(layers, models) or not predictive_models(models)
+            return false if not prediction_moments_valid(layers, rule)
+            return false if not sequence_shape_valid(layers, inputs[0:inputs.len / steps], layers[layers.count - 1].rates, plan.batch)
+            outputs: usize = layers[layers.count - 1].bias.len
+            return false if outputs % plan.features != 0
+            return false if targets.catalog.len == 0 and outputs / plan.features != plan.actions
+            return false if targets.catalog.len != 0 and not matches_matrix(targets.catalog.len, plan.actions, outputs / plan.features)
+            if targets.events.len == 0:
+                return false if not matches_matrix(targets.features.len, targets.actions.len, plan.features)
+            else:
+                return false if targets.events.len != targets.actions.len or targets.features.len != 0
+            return true if not plan.forward
+            layers.count == 2 and plan.checkpoint == 0 and
+                forward_credit_timing(model_of(models, layers, 0), model_of(models, layers, 1), outputs, rule)
+
+        def checked_target_count(targets: IndexedTargets, plan: IndexedPrediction) -> i64:
+            for row in 0..<targets.actions.len |observed: i64 = 0| -> observed:
+                action: usize = targets.actions[row].usize()
+                return -2 if action > plan.actions
+                if targets.events.len != 0:
+                    event: usize = targets.events[row].usize()
+                    return -5 if (action == 0) != (event == 0) or event > plan.features
+                elif action != 0:
+                    for feature in 0..<plan.features:
+                        value: f32 = targets.features[row * plan.features + feature]
+                        return -3 if not (value <= 3.4028234663852886e38 and value >= -3.4028234663852886e38)
+                observed <- observed + (1 if action != 0 else 0)
+
+        struct IndexedScratch:
+            values: mutable view[f32]
+            coefficients: mutable view[f32]
+            width: usize
+            basis: usize
+
+        def indexed_blocks(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], targets: IndexedTargets, plan: IndexedPrediction, steps: Dimension, rule: Rule) -> f64:
+            arena: mutable darray[f32] = []
+            scratch: IndexedScratch = |arena|
+                basis: usize = targets.catalog.len / plan.actions
+                width: usize = plan.features if basis != 0 or plan.forward else layers[layers.count - 1].bias.len
+                end_values: usize = |arena|
+                    rows: usize = (steps if steps < plan.block else plan.block) * plan.batch
+                    arena <- arena.resize(rows * (width + (0 if plan.forward else basis)))
+                    rows * width
+                IndexedScratch{values: arena[0:end_values], coefficients: arena[end_values:arena.count], width: width, basis: basis}
+            for epoch in 0..<plan.passes |loss: f64 = 0.0| -> loss:
+                loss <- loss + indexed_pass(layers, models, inputs, targets, plan, scratch, steps, rule, epoch)
+
+        def indexed_pass(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], targets: IndexedTargets, plan: IndexedPrediction, scratch: IndexedScratch, steps: Dimension, rule: Rule, epoch: usize) -> f64:
+            count: usize = 1 + (steps - 1) / plan.block
+            for block in 0..<count |loss: f64 = 0.0| -> loss:
+                first: usize = block * plan.block
+                length: Dimension = (steps - first) if steps - first < plan.block else plan.block
+                if plan.reset_each_block or (plan.start and block == 0):
+                    reset_indexed_state(layers)
+                learned: Rule =
+                    adam: AdamRule =
+                        cap: usize = 2147483648
+                        adam_step: usize =
+                            epoch_steps: usize = cap if epoch > cap / count else epoch * count
+                            rule.adam.first_step.usize() + epoch_steps + block
+                        AdamRule{..rule.adam, first_step: (cap if adam_step > cap else adam_step).u32()}
+                    Rule{..rule, adam: adam}
+                loss <- loss + indexed_block(layers, models, inputs[first * (inputs.len / steps):(first + length) * (inputs.len / steps)], targets, plan, scratch, first * plan.batch, length, learned)
+
+        def indexed_block(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], targets: IndexedTargets, plan: IndexedPrediction, scratch: IndexedScratch, first: usize, steps: Dimension, rule: Rule) -> f64:
+            rows: usize = steps * plan.batch
+            values: mutable view[f32] = scratch.values[0:rows * scratch.width]
+            mix: mutable view[f32] = scratch.coefficients[0:rows * (0 if plan.forward else scratch.basis)]
+            pack_prediction_targets(targets, plan.features, scratch, first, rows, plan.forward)
+            if plan.forward:
+                chunk: Chunk = Chunk{inputs: inputs, signals: values, trajectory: layers[0].rates[0:0], record_layer: layers.count, batch: plan.batch, steps: steps, rule: rule}
+                run_forward_credit(layers, models, chunk, targets.actions[first:first + rows], targets.catalog)
+            else:
+                checkpoint: usize = steps if plan.checkpoint == 0 else plan.checkpoint
+                prediction_block(layers, models, inputs, values, mix, rule, plan.batch, steps, checkpoint) * values.len.f64()
+
+        def pack_prediction_targets(targets: IndexedTargets, width: Dimension, scratch: IndexedScratch, first: usize, rows: usize, forward: bool) -> void:
+            missing: f32 = 0.0 / 0.0
+            for row in 0..<rows:
+                action: usize = targets.actions[first + row].usize()
+                for slot in 0..<scratch.width:
+                    scratch.values[row * scratch.width + slot] <- 0.0 if forward else missing
+                if action != 0:
+                    start: usize = row * scratch.width + ((action - 1) * width if scratch.basis == 0 and not forward else 0)
+                    for feature in 0..<width:
+                        value: f32 =
+                            if targets.events.len == 0:
+                                targets.features[(first + row) * width + feature]
+                            else:
+                                1.0 if targets.events[first + row].usize() == feature + 1 else 0.0
+                        scratch.values[start + feature] <- value
+                if not forward:
+                    for group in 0..<scratch.basis:
+                        scratch.coefficients[row * scratch.basis + group] <- targets.catalog[(action - 1) * scratch.basis + group] if action != 0 else 0.0
+
+        def reset_indexed_state(layers: darray[LayerBuffers]) -> void:
+            for position in 0..<layers.count:
+                layer: LayerBuffers = layers[position]
+                for neuron in 0..<layer.rates.len:
+                    layer.soma[neuron] <- 0.0
+                    layer.error_state[neuron] <- 0.0
+                    layer.rates[neuron] <- 0.0
+                    layer.errors[neuron] <- 0.0
+                for feature in 0..<layer.feedback.len:
+                    layer.feedback[feature] <- 0.0

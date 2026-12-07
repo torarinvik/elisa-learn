@@ -28,8 +28,7 @@ model = OutcomeSuccessor.from_widths(
 observations = [[(0.0,), (0.0,), (-1.0,), (-1.0,), (1.0,), (1.0,)]]
 actions = [(0, 0, 1, 2, 1, 2)]
 events = [(left, right, paid, missed, missed, paid)]
-for _ in range(100):
-    model.train_blocks(observations, actions, events, block=1, eta=0.03, start=True)
+model.train_blocks(observations, actions, events, block=1, eta=0.03, start=True, passes=100)
 ```
 
 Use canonical observation tuples. An action's set can include different
@@ -43,6 +42,10 @@ The model encodes each logged event as a one-hot target. EVLE learns
 squared error through the same block path as numeric successor features,
 including credit for earlier observations in the same block. Use paired
 `None` values for an action and event when a frame has no observed target.
+On CPU, Elisa builds the one-hot targets from compact action and event
+indices. Supply several independent histories in one call with
+`reset_each_block=True`, and set `passes` to repeat the same ordered
+histories. See [CPU block training](predictive_learning.md#train-several-cpu-blocks-in-one-call).
 The decoder projects the selected action's scores to probabilities on its
 allowed events. Its output estimates likelihoods from the log and can
 benefit from calibration on independently collected transitions.

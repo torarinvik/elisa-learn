@@ -1,0 +1,195 @@
+"""Native policy head and accumulating TD eligibility credit."""
+
+extend DenseLayer:
+    public:
+        struct ActorHeads:
+            actor: mutable view[f64]
+            critic: mutable view[f64]
+            actor_trace: mutable view[f64]
+            critic_trace: mutable view[f64]
+
+        struct ActorRates:
+            gamma: f64
+            actor_decay: f64
+            critic_decay: f64
+            actor_rate: f64
+            critic_rate: f64
+
+        struct ActorTransition:
+            features: view[f64]
+            next_features: mutable view[f64]
+            probabilities: view[f64]
+            effect_gradient: view[f64]
+            action: usize
+            reward: f64
+            shared: bool
+            terminated: bool
+            clear: bool
+
+        # Publish a full policy in action-index order before selecting against
+        # the caller's random draw. Unavailable actions keep zero mass.
+        def actor_policy(weights: view[f64], features: view[f64], effects: view[f64], menu: view[u32], probabilities: mutable view[f64], gradient: mutable view[f64], draw: f64) -> i64:
+            return -1 if menu.len == 0 or probabilities.len == 0
+            for slot in 0..<menu.len:
+                return -1 if menu[slot].usize() >= probabilities.len
+            for action in 0..<probabilities.len:
+                probabilities[action] <- 0.0
+            for feature in 0..<gradient.len:
+                gradient[feature] <- 0.0
+            if menu.len == 1:
+                probabilities[menu[0].usize()] <- 1.0
+                return menu[0].i64()
+            return -1 if not policy_shape(weights, features, effects, menu.len, probabilities.len, gradient.len)
+            chosen: usize = |probabilities|
+                total: f64 = |probabilities|
+                    highest: f64 = fill_logits(weights, features, effects, menu, probabilities)
+                    fill_masses(menu, probabilities, highest)
+                return -1 if not total > 0.0
+                normalize_choice(menu, probabilities, total, draw)
+            if gradient.len != 0:
+                fill_effect_gradient(menu, probabilities, effects, gradient, chosen)
+            menu[chosen].i64()
+
+        def actor_compatible(heads: ActorHeads, transition: ActorTransition) -> bool:
+            width: usize = transition.features.len
+            return false if width == 0 or width != heads.critic.len or width != heads.critic_trace.len
+            return false if not transition.terminated and transition.next_features.len != width
+            return false if transition.action >= transition.probabilities.len or heads.actor.len != heads.actor_trace.len
+            if transition.shared:
+                transition.effect_gradient.len == 0 or transition.effect_gradient.len == heads.actor.len
+            else:
+                heads.actor.len % width == 0 and heads.actor.len / width == transition.probabilities.len
+
+        def actor_reward(heads: ActorHeads, transition: ActorTransition, rates: ActorRates) -> f64:
+            return 0.0 / 0.0 if not actor_compatible(heads, transition)
+            update_actor(heads, transition, rates)
+
+        # Called after the next observation has been recorded and validated.
+        def update_actor(heads: ActorHeads, transition: ActorTransition, rates: ActorRates) -> f64:
+            delta: f64 =
+                value: f64 = dot(heads.critic, transition.features)
+                following: f64 = 0.0 if transition.terminated else dot(heads.critic, transition.next_features)
+                transition.reward + rates.gamma * following - value
+            if transition.shared:
+                for feature in 0..<heads.actor.len:
+                    gradient: f64 = transition.effect_gradient[feature] if transition.effect_gradient.len != 0 else 0.0
+                    teach(heads.actor, heads.actor_trace, feature, gradient, rates.actor_decay, rates.actor_rate * delta, transition.clear)
+            else:
+                update_actions(heads, transition, rates, delta)
+            for feature in 0..<heads.critic.len:
+                teach(heads.critic, heads.critic_trace, feature, transition.features[feature], rates.critic_decay, rates.critic_rate * delta, transition.clear)
+            delta
+
+    private:
+        def dot(weights: view[f64], values: view[f64]) -> f64:
+            for feature in 0..<weights.len |total: f64 = 0.0| -> total:
+                product: f64 = weights[feature] * values[feature]
+                total <- total + product
+
+        def policy_shape(weights: view[f64], features: view[f64], effects: view[f64], offered: usize, actions: usize, gradient: usize) -> bool:
+            if effects.len == 0:
+                gradient == 0 and features.len > 0 and weights.len % features.len == 0 and weights.len / features.len == actions
+            else:
+                weights.len > 0 and effects.len % weights.len == 0 and effects.len / weights.len == offered and (gradient == 0 or gradient == weights.len)
+
+        def fill_logits(weights: view[f64], features: view[f64], effects: view[f64], menu: view[u32], scores: mutable view[f64]) -> f64:
+            for slot in 0..<menu.len |highest: f64 = 0.0, scores| -> highest:
+                score: f64 = |scores|
+                    value: f64 =
+                        action: usize = menu[slot].usize()
+                        dot(weights[action * features.len:(action + 1) * features.len], features) if effects.len == 0 else dot(weights, effects[slot * weights.len:(slot + 1) * weights.len])
+                    scores[menu[slot].usize()] <- value
+                    value
+                highest <- score if slot == 0 or score > highest else highest
+
+        def fill_masses(menu: view[u32], scores: mutable view[f64], highest: f64) -> f64:
+            for slot in 0..<menu.len |total: f64 = 0.0, scores| -> total:
+                mass: f64 = |scores|
+                    value: f64 = exp(scores[menu[slot].usize()] - highest)
+                    scores[menu[slot].usize()] <- value
+                    value
+                total <- total + mass
+
+        def normalize_choice(menu: view[u32], masses: mutable view[f64], total: f64, draw: f64) -> usize:
+            for slot in 0..<menu.len |chosen: usize = choose(menu, masses, total, draw), masses| -> chosen:
+                action: usize = menu[slot].usize()
+                masses[action] <- masses[action] / total
+
+        def choose(menu: view[u32], masses: view[f64], total: f64, draw: f64) -> usize:
+            for slot in 0..<menu.len - 1 |cumulative: f64 = 0.0|:
+                cumulative <- cumulative + masses[menu[slot].usize()]
+                return slot if cumulative > draw * total
+            menu.len - 1
+
+        def fill_effect_gradient(menu: view[u32], probabilities: view[f64], effects: view[f64], gradient: mutable view[f64], chosen: usize) -> void:
+            for feature in 0..<gradient.len:
+                average: f64 = for slot in 0..<menu.len |total: f64 = 0.0| -> total:
+                    product: f64 = probabilities[menu[slot].usize()] * effects[slot * gradient.len + feature]
+                    total <- total + product
+                gradient[feature] <- effects[chosen * gradient.len + feature] - average
+
+        def teach(weights: mutable view[f64], trace: mutable view[f64], position: usize, gradient: f64, decay: f64, gain: f64, clear: bool) -> void:
+            eligibility: f64 = decay * trace[position] + gradient
+            weights[position] <- weights[position] + gain * eligibility
+            trace[position] <- 0.0 if clear else eligibility
+
+        def update_actions(heads: ActorHeads, transition: ActorTransition, rates: ActorRates, delta: f64) -> void:
+            for action in 0..<transition.probabilities.len:
+                score: f64 = (1.0 if action == transition.action else 0.0) - transition.probabilities[action]
+                for feature in 0..<transition.features.len:
+                    teach(heads.actor, heads.actor_trace, action * transition.features.len + feature,
+                          score * transition.features[feature], rates.actor_decay, rates.actor_rate * delta, transition.clear)
+
+extend DenseLayer:
+    public:
+        struct ActorObservation:
+            layer: usize
+            dt: f32
+            tau_m: f32
+            tau_r: f32
+            threads: usize
+
+        def observe_actor(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], observation: ActorObservation, features: mutable view[f64]) -> bool can[Unsafe.PointerCast]:
+            return false if layers.count == 0 or observation.layer >= layers.count
+            return false if features.len != layers[observation.layer].rates.len + 1
+            return false if layers[0].feedback.len == 0
+            return false if not actor_times_valid(models, observation.dt)
+            advanced: bool =
+                steps: Dimension =
+                    width: Dimension = layers[0].feedback.len
+                    return false if inputs.len == 0 or inputs.len % width != 0
+                    inputs.len / width
+                silence: mutable darray[f32] = []
+                silence <- silence.resize(steps * layers[layers.count - 1].rates.len)
+                rule: Rule =
+                    base: Rule = block_rule(observation.dt, observation.tau_m, observation.tau_r, 0.0, 0.0, quiet_adam())
+                    Rule{..base, supervised: false}
+                sequence(layers, models, inputs, silence[0:silence.count], layers[0].rates[0:0], layers.count, 1, steps, rule, observation.threads) >= 0.0
+            if advanced:
+                for feature in 0..<features.len - 1:
+                    features[feature] <- layers[observation.layer].rates[feature].f64()
+                features[features.len - 1] <- 1.0
+                true
+            else:
+                false
+
+        def observe_actor_reward(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], observation: ActorObservation, heads: ActorHeads, transition: ActorTransition, rates: ActorRates) -> f64 can[Unsafe.PointerCast]:
+            return 0.0 / 0.0 if not actor_compatible(heads, transition)
+            if not transition.terminated:
+                return 0.0 / 0.0 if not observe_actor(layers, models, inputs, observation, transition.next_features)
+            delta: f64 = update_actor(heads, transition, rates)
+            if transition.clear:
+                reset_indexed_state(layers)
+                for layer in 0..<models.count:
+                    for neuron in 0..<models[layer].error_slope.len:
+                        models[layer].error_slope[neuron] <- 0.0
+            delta
+
+    private:
+        def actor_times_valid(models: darray[LayerModel], dt: f32) -> bool:
+            for position in 0..<models.count:
+                for value in models[position].tau_m:
+                    return false if value < dt
+                for value in models[position].tau_r:
+                    return false if value < dt
+            true

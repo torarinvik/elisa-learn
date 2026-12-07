@@ -3,16 +3,10 @@
 from array import array
 from math import isfinite
 from operator import index
-from typing import NamedTuple
 
 from ._arguments import _matrix, _step_parameters
-from ._descent import _descent, _wanted_moments
 from ._gpu_training._prediction import train_prediction
-
-
-class _ForwardTargets(NamedTuple):
-    actions: array
-    catalog: array
+from ._indexed_training import train_indexed
 
 
 class SuccessorPredictor:
@@ -49,6 +43,7 @@ class SuccessorPredictor:
         self._actions = actions
         self._feature_width = feature_width
         self._coefficients = coefficients
+        self._catalog = array("f", (value for row in coefficients or () for value in row))
         self._head = None
 
     @property
@@ -73,6 +68,7 @@ class SuccessorPredictor:
         result._actions = self._actions
         result._feature_width = self._feature_width
         result._coefficients = self._coefficients
+        result._catalog = self._catalog
         result._head = None
         return result
 
@@ -147,7 +143,8 @@ class SuccessorPredictor:
         return self.predict(hidden, actions=actions)
 
     def train_blocks(self, observations, actions, next_features, *, block, eta, optimizer="adam",
-                     matrix_precision="single", start=False, checkpoint_steps=None, temporal_credit="reverse"):
+                     matrix_precision="single", start=False, checkpoint_steps=None, temporal_credit="reverse",
+                     reset_each_block=False, passes=1):
         """Train one update per EVLE block on aligned transitions.
 
         Each step has a batch of current observations, executed action indices,
@@ -155,12 +152,23 @@ class SuccessorPredictor:
         with no successor target. Set start=True for a fresh batch of episodes.
         A row may be padded without targets after its episode ends. Start a new
         batch to replace episodes so their state cannot cross a boundary.
+        On CPU, reset_each_block=True starts each block at rest so adjacent
+        blocks can hold independent batches of equal-length episodes.
+        CPU passes repeat the ordered blocks in one call and return the
+        mean loss over their observed targets.
 
         On CPU, checkpoint_steps limits the length of the rate tape while
         preserving every cross-checkpoint adjoint and the block's single update.
         Set temporal_credit="forward" on a shallow CPU predictor to compute
         the same derivative with a shared input sensitivity and no rate tape.
         """
+        return self._train_blocks(observations, actions, next_features, None, block=block, eta=eta,
+                                  optimizer=optimizer, matrix_precision=matrix_precision, start=start,
+                                  checkpoint_steps=checkpoint_steps, temporal_credit=temporal_credit,
+                                  reset_each_block=reset_each_block, passes=passes)
+
+    def _train_blocks(self, observations, actions, next_features, events, *, block, eta, optimizer,
+                      matrix_precision, start, checkpoint_steps, temporal_credit, reset_each_block, passes):
         from . import _sequence_buffer
 
         if temporal_credit not in ("reverse", "forward"):
@@ -174,32 +182,36 @@ class SuccessorPredictor:
                 raise ValueError("checkpoint_steps must be positive and requires the CPU backend")
         first = self._network._layers[0]
         frames = _sequence_buffer(observations, first.batch, first.inputs, "observations")
-        features = _sequence_buffer(next_features, first.batch, self._feature_width, "next_features")
+        features = (array("f") if events is not None else
+                    _sequence_buffer(next_features, first.batch, self._feature_width, "next_features"))
         steps = len(frames) // (first.batch * first.inputs)
-        if not steps or len(features) != steps * first.batch * self._feature_width:
-            raise ValueError("observations and next_features must have the same positive number of steps")
-        if forward:
-            targets, mix = features, None
-            compact, count = self._forward_targets(actions, features, steps, first.batch)
-        else:
-            targets, mix, count = self._targets(actions, features, steps, first.batch)
-            compact = None
+        if not steps or (len(events) != steps * first.batch if events is not None
+                         else len(features) != steps * first.batch * self._feature_width):
+            raise ValueError("observations and targets must have the same positive number of steps")
         block = index(block)
         if block < 1:
             raise ValueError("block expects a positive number of steps")
+        passes = index(passes)
+        if passes < 1:
+            raise ValueError("passes must be positive")
         if optimizer not in ("adam", "sgd"):
             raise ValueError("optimizer must be 'adam' or 'sgd'")
         if self._network.device == "cpu":
             if matrix_precision != "single":
                 raise ValueError("CPU prediction training requires matrix_precision='single'")
-            loss = _train_cpu(self._network, frames, targets, block, eta, optimizer, start, self._timing,
-                              mix, checkpoint_steps, compact)
+            loss = train_indexed(self, frames, actions, features, events, block=block, eta=eta,
+                                 optimizer=optimizer, start=start, checkpoint_steps=checkpoint_steps,
+                                 forward=forward, reset_each_block=reset_each_block, passes=passes)
         else:
+            if reset_each_block or passes != 1:
+                raise ValueError("reset_each_block and multiple passes require CPU training; use kept replay on GPU")
+            targets, mix, count = self._targets(actions, features, steps, first.batch)
             loss = train_prediction(self._network, frames, targets, block=block, eta=eta, optimizer=optimizer,
                                     matrix_precision=matrix_precision, start=start, mix=mix,
                                     features=self._feature_width, **self._timing)
+            loss *= len(targets) / (self._feature_width * count)
         self._head = None
-        return loss * (len(targets) / (self._feature_width * count))
+        return loss
 
     def keep_replay(self, observations, actions, next_features):
         """Upload equal-length logged histories as compact GPU replay examples."""
@@ -243,15 +255,6 @@ class SuccessorPredictor:
             count += 1
         return targets, mix, count
 
-    def _forward_targets(self, actions, features, steps, batch):
-        executed = array("I", [0]) * (steps * batch)
-        catalog = array("f", (value for descriptor in (self._coefficients or ()) for value in descriptor))
-        count = 0
-        for position, action, _ in self._observed_targets(actions, features, steps, batch):
-            executed[position] = action + 1
-            count += 1
-        return _ForwardTargets(executed, catalog), count
-
     def _observed_targets(self, actions, features, steps, batch):
         """Validate alignment and visit just the rows with known successors."""
         action_frames = iter(actions)
@@ -290,66 +293,3 @@ def _action_coefficients(descriptors, width=None):
     if not all(all(map(isfinite, row)) for row in rows):
         raise ValueError("action_descriptors must contain finite FP32 values")
     return tuple((1.0, *row) for row in rows)
-
-
-def _train_cpu(model, inputs, targets, block, eta, optimizer, start, timing, mix, checkpoint_steps, compact):
-    """Run the same masked block objective in the CPU extension."""
-    from . import _cpu_backend, _record
-
-    backend = _cpu_backend()
-    if compact is not None:
-        entry_name = "train_forward_prediction_block"
-    else:
-        entry_name = "train_prediction_block" if mix is None else "train_composed_prediction_block"
-    operation = getattr(backend, entry_name, None)
-    if operation is None:
-        raise RuntimeError("rebuild the CPU backend for this predictive block objective")
-    first = model._layers[0]
-    input_stride = first.batch * first.inputs
-    steps = len(inputs) // input_stride
-    checkpointed = None
-    if checkpoint_steps is not None and checkpoint_steps < min(steps, block):
-        checkpointed = getattr(backend, "train_checkpointed_prediction_block", None)
-        if checkpointed is None:
-            raise RuntimeError("rebuild the CPU backend for checkpointed prediction")
-    _, dt, tau_m, tau_r, eta = _step_parameters(1, **timing, eta=eta)
-    momentum, _, adam = _descent(optimizer, 0.0, False, None, None, model._adam_steps)
-    model._start_moments(_wanted_moments(momentum, adam))
-    if start:
-        model.reset_state()
-    states = model._validated_state()
-    layers = [_record(layer, state) for layer, state in zip(model._layers, states)]
-    models = model._models(dt)
-    output_stride = len(targets) // steps
-    mix_stride = 0 if mix is None else len(mix) // steps
-    inputs, targets = memoryview(inputs), memoryview(targets)
-    mix = None if mix is None else memoryview(mix)
-    executed = None if compact is None else memoryview(compact.actions)
-    total = 0.0
-    for first_step in range(0, steps, block):
-        stop = min(first_step + block, steps)
-        _, _, adam = _descent(optimizer, 0.0, False, None, None, model._adam_steps)
-        count = stop - first_step
-        input_block = inputs[first_step * input_stride:stop * input_stride]
-        target_block = targets[first_step * output_stride:stop * output_stride]
-        coefficients = () if mix is None else (mix[first_step * mix_stride:stop * mix_stride],)
-        if compact is not None:
-            selected = executed[first_step * first.batch:stop * first.batch]
-            loss = operation(layers, models, input_block, target_block, selected, compact.catalog,
-                             first.batch, count, dt, tau_m, tau_r, eta, momentum, adam)
-        elif checkpointed is not None and checkpoint_steps < count:
-            mix_block = coefficients[0] if coefficients else inputs[:0]
-            loss = checkpointed(layers, models, input_block, target_block, mix_block, first.batch,
-                                count, checkpoint_steps, dt, tau_m, tau_r, eta, momentum, adam)
-        else:
-            loss = operation(layers, models, input_block, target_block, *coefficients, first.batch,
-                             count, dt, tau_m, tau_r, eta, momentum, adam)
-        if loss < 0.0:
-            if compact is not None:
-                raise ValueError("forward temporal credit requires shared hidden timing and an instantaneous linear readout")
-            raise ValueError("state and sequence buffers must match the predictor dimensions")
-        model._steps += count
-        model._adam_steps += int(adam["stepping"])
-        total += loss * count
-    model._block_learner.continues = False
-    return total / steps

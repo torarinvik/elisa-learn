@@ -83,7 +83,7 @@ class OutcomeSuccessor:
         self._predictor = predictor
         self._events = events
         self._columns = tuple(tuple(positions[event] for event in offered) for offered in events)
-        self._observed = tuple(frozenset(offered) for offered in events)
+        self._observed = tuple({event: positions[event] for event in offered} for offered in events)
         self._positions = positions
 
     @classmethod
@@ -121,13 +121,18 @@ class OutcomeSuccessor:
     def train_blocks(self, observations, actions: Iterable[Iterable[SupportsIndex | None]],
                      events: Iterable[Iterable[SuccessorEvent | None]], *, block: SupportsIndex,
                      eta: float, optimizer: str = "adam", matrix_precision: str = "single", start: bool = False,
-                     checkpoint_steps: SupportsIndex | None = None, temporal_credit: str = "reverse") -> float:
-        """Fit one-hot targets from executed transitions in step-major order."""
+                     checkpoint_steps: SupportsIndex | None = None, temporal_credit: str = "reverse",
+                     reset_each_block: bool = False, passes: SupportsIndex = 1) -> float:
+        """Fit outcomes from executed transitions in step-major order."""
         batch = self._predictor.network._layers[0].batch
+        options = dict(block=block, eta=eta, optimizer=optimizer, matrix_precision=matrix_precision, start=start,
+                       checkpoint_steps=checkpoint_steps, temporal_credit=temporal_credit,
+                       reset_each_block=reset_each_block, passes=passes)
+        if self._predictor.network.device == "cpu":
+            executed, codes = self._encode(actions, events, batch, coded=True)
+            return self._predictor._train_blocks(observations, executed, (), codes, **options)
         executed, targets = self._encode(actions, events, batch)
-        return self._predictor.train_blocks(observations, executed, targets, block=block, eta=eta,
-                                            optimizer=optimizer, matrix_precision=matrix_precision, start=start,
-                                            checkpoint_steps=checkpoint_steps, temporal_credit=temporal_credit)
+        return self._predictor.train_blocks(observations, executed, targets, **options)
 
     def keep_replay(self, observations, actions: Iterable[Iterable[SupportsIndex | None]],
                     events: Iterable[Iterable[SuccessorEvent | None]]) -> OutcomeReplay:
@@ -167,9 +172,9 @@ class OutcomeSuccessor:
             raise ValueError("action is outside the event schema")
         return action
 
-    def _encode(self, actions, events, rows=None):
+    def _encode(self, actions, events, rows=None, *, coded=False):
         width = len(self._positions)
-        executed, targets = [], []
+        executed, targets = (array("I"), array("I")) if coded else ([], [])
         for action_row, event_row in zip_longest(actions, events):
             if action_row is None or event_row is None:
                 raise ValueError("actions and events must have the same shape")
@@ -177,6 +182,12 @@ class OutcomeSuccessor:
             rows = len(chosen) if rows is None else rows
             if rows < 1 or len(chosen) != rows or len(wanted) != rows:
                 raise ValueError("actions and events must align with the batch or history shape")
+            if coded:
+                for action, event in zip(chosen, wanted):
+                    column = self._target(action, event)
+                    executed.append(0 if column is None else index(action) + 1)
+                    targets.append(0 if column is None else column + 1)
+                continue
             recorded = array("f", [0.0]) * (rows * width)
             for row, (action, event) in enumerate(zip(chosen, wanted)):
                 column = self._target(action, event)
@@ -194,7 +205,13 @@ class OutcomeSuccessor:
         action = self._action(action)
         if event is None:
             raise ValueError("an executed action requires an event")
-        normal = _event(event)
-        if normal not in self._observed[action]:
+        allowed = self._observed[action]
+        try:
+            column = allowed.get(event)
+        except TypeError:
+            column = None
+        if column is None:
+            column = allowed.get(_event(event))
+        if column is None:
             raise ValueError("observed event is outside the action's event schema")
-        return self._positions[normal]
+        return column

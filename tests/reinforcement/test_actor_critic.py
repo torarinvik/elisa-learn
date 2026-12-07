@@ -1,9 +1,11 @@
 """Delayed credit, episode boundaries, and frozen forward activity."""
+from array import array
 import unittest
 from unittest.mock import patch
 
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
 from elisa_latent_equilibrium import ActorCritic, DenseGLE, MultilayerGLE
+from elisa_latent_equilibrium._native_actor import NativeActor
 
 TIMING = dict(dt=0.125, tau_m=0.125, tau_r=0.125)
 CHOICE = [(0.0,), (0.0,), (1.0,)]
@@ -99,6 +101,54 @@ class ActorCriticChecks:
 class TestActorCriticCPU(ActorCriticChecks, unittest.TestCase):
     device = "cpu"
     block = None
+
+    def test_fused_native_transitions_match_the_python_reference(self):
+        def make():
+            return ActorCritic(MultilayerGLE.from_widths(1, (1, 4, 2), seed=47), 3, dt=0.125,
+                               tau_m=0.625, tau_r=0.25, gamma=0.9, actor_learning_rate=0.07,
+                               critic_learning_rate=0.03, lambda_actor=0.7, lambda_critic=0.8,
+                               environments=2, seed=95)
+
+        native = make()
+        self.assertIsNotNone(native._native)
+        with patch.object(NativeActor, "built", return_value=None):
+            reference = make()
+        for _ in range(4):
+            for environment in (0, 1, 0, 1):
+                first = [agent.select_action(CHOICE, available_actions=(2, 0), environment=environment)
+                         for agent in (native, reference)]
+                self.assertEqual(first[0].action, first[1].action)
+                for given, expected in zip(first[0].probabilities, first[1].probabilities):
+                    self.assertAlmostEqual(given, expected, places=13)
+                for agent in (native, reference):
+                    agent.report_reward(0.2, WAIT, environment=environment)
+                    agent.select_action(available_actions=(1,), environment=environment)
+                errors = [agent.report_reward(-0.4, CHOICE, truncated=True, environment=environment)
+                          for agent in (native, reference)]
+                self.assertAlmostEqual(*errors, places=13)
+        for actual, expected in zip(native.critic_weights, reference.critic_weights):
+            self.assertAlmostEqual(actual, expected, places=13)
+        for actual_row, expected_row in zip(native.actor_weights, reference.actor_weights):
+            for actual, expected in zip(actual_row, expected_row):
+                self.assertAlmostEqual(actual, expected, places=13)
+
+    def test_fused_actor_observes_replaced_weights_and_validates_edited_timings(self):
+        hidden = DenseGLE(1, 1, 1, [1.0], tau_m=(0.125,))
+        model = MultilayerGLE([hidden, DenseGLE(1, 1, 1, [1.0])])
+        agent = ActorCritic(model, 2, **TIMING, actor_learning_rate=0.1, critic_learning_rate=0.1)
+        agent.select_action(CHOICE)
+        self.assertEqual(agent.decision_features(), (1.0,))
+        agent.report_reward(1.0, terminated=True)
+        hidden.weights = array("f", [2.0])
+        agent.select_action(CHOICE)
+        self.assertEqual(agent.decision_features(), (2.0,))
+        state = model.state_dict()
+        hidden.tau_m[0] = 0.0625
+        with self.assertRaisesRegex(ValueError, "state and observation"):
+            agent.report_reward(1.0, CHOICE)
+        self.assertEqual(model.state_dict()["steps"], state["steps"])
+        hidden.tau_m[0] = 0.125
+        agent.report_reward(1.0, terminated=True)
 
 
 @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)

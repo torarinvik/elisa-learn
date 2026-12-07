@@ -17,6 +17,8 @@ include "./dense_bands.elisa"
 include "./dense_population.elisa"
 include "./dense_prediction.elisa"
 include "./dense_forward_credit.elisa"
+include "./dense_indexed_prediction.elisa"
+include "./dense_actor_credit.elisa"
 
 module DenseLayer:
     private:
@@ -547,3 +549,8 @@ export pymodule _cpu:
     fn train_checkpointed_prediction_block = DenseLayer::train_checkpointed_prediction_block
     fn train_forward_prediction_block = DenseLayer::train_forward_prediction_block
     fn train_composed_prediction_block = DenseLayer::train_composed_prediction_block
+    fn train_indexed_prediction = DenseLayer::train_indexed_prediction
+    fn actor_policy = DenseLayer::actor_policy
+    fn actor_reward = DenseLayer::actor_reward
+    fn observe_actor = DenseLayer::observe_actor
+    fn observe_actor_reward = DenseLayer::observe_actor_reward

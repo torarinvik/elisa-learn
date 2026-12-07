@@ -148,6 +148,29 @@ tradeoff between submission size and scratch memory.
 native backend artifacts by SHA-256. A consumer can record the fingerprint
 at build time and check it before training.
 
+## Train several CPU blocks in one call
+
+Supply observations, actions, and targets in time-major order. Combine
+independent, equal-length histories along the time axis and set `block` to
+their length. `reset_each_block=True` starts each history with fresh
+activity while keeping the weights and optimizer state across histories.
+
+```python
+# Shape of observations is (40 time steps, 16 environments, input width).
+# The 40 steps contain ten independent batches of four-step histories.
+loss = predictor.train_blocks(
+    observations, executed_actions, next_features,
+    block=4, eta=0.01, reset_each_block=True, passes=5,
+)
+```
+
+`passes` repeats the same block order inside Elisa and returns the mean
+squared error over all observed targets and passes. Use separate calls
+when you want to reshuffle between passes. For continuous histories,
+omit `reset_each_block`. Activity then carries between blocks, and
+`start=True` resets it at the beginning of each pass. GPU training can
+group independent histories with [device replay](device_prediction_replay.md).
+
 ## Reproduce the delayed-cue comparison
 
 ```sh

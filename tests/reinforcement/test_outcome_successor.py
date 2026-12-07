@@ -80,6 +80,19 @@ class OutcomeLearning(unittest.TestCase):
             positive = next(outcome for outcome in actor.distribution(0, raw) if outcome.reward == 1)
             self.assertAlmostEqual(positive.probability, expected, delta=0.03)
 
+    def test_cpu_event_schedule_matches_individual_fresh_batches(self):
+        frames = [[(0.6,), (-0.4,)], [(0.0,), (0.0,)], [(-0.1,), (0.2,)]]
+        actions = [(0, None), (1, 1), (1, 0)]
+        events = [(DOWN, None), (OPEN, UP), (UP, DOWN)]
+        for descriptors in (None, ((-1.0,), (1.0,))):
+            with self.subTest(descriptors=descriptors):
+                combined, separate = make(descriptors=descriptors), make(descriptors=descriptors)
+                combined.train_blocks(frames, actions, events, block=1, eta=0.015, reset_each_block=True, passes=3)
+                for _ in range(3):
+                    for frame, chosen, observed in zip(frames, actions, events):
+                        separate.train_blocks([frame], [chosen], [observed], block=1, eta=0.015, start=True)
+                self.assertEqual(combined.predictor.network.state_dict(), separate.predictor.network.state_dict())
+
     @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
     def test_gpu_replay_matches_direct_and_preserves_event_schema(self):
         observations = [[(0.0,), (0.1,)], [(0.2,), (0.3,)]]

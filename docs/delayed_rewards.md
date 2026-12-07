@@ -60,6 +60,12 @@ By default the learner runs the ordinary frozen forward pass. Set
 default is the last hidden layer. Neither internal steps nor block
 boundaries trigger their own eligibility updates.
 
+The Elisa CPU backend computes action probabilities and updates the two
+heads. When the learner uses the ordinary CPU forward path,
+`report_reward()` advances the next observation and applies the update
+in a single native call. GPU models continue to advance observations on
+their own backend.
+
 ## How the heads update
 
 ```text

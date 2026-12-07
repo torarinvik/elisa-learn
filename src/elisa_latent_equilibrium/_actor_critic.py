@@ -9,6 +9,7 @@ from random import Random
 from typing import NamedTuple
 
 from ._arguments import _step_parameters
+from ._native_actor import NativeActor
 
 
 class ActionDecision(NamedTuple):
@@ -25,6 +26,8 @@ class _Environment:
     critic_trace: tuple
     pending: tuple | None = None
     next_activity: tuple | None = None
+    heads: dict | None = None
+    layout: tuple | None = None
 
 
 def _unit_interval(value, name):
@@ -83,6 +86,7 @@ class ActorCritic:
         self._block = block
         self._width = model._layers[record_layer].outputs
         self._actions = actions
+        self._all_actions = tuple(range(actions))
         self._random = Random(seed)
         self._gamma = _unit_interval(gamma, "gamma")
         self._actor_decay = self._gamma * _unit_interval(lambda_actor, "lambda_actor")
@@ -111,11 +115,19 @@ class ActorCritic:
             self._action_feature_layer = layer
             self._zero_actor = ((0.0,) * width,)
         self._uses_effects = action_features is not None
+        self._actor_width = len(self._zero_actor[0])
         self._actor_weights = self._zero_actor
         self._critic_weights = self._zero_critic
         models = (model, *(model.with_batch(1) for _ in range(environments - 1)))
         self._environments = tuple(_Environment(network, self._zero_actor, self._zero_critic)
                                    for network in models)
+        rates = dict(gamma=self._gamma, actor_decay=self._actor_decay, critic_decay=self._critic_decay,
+                     actor_rate=self._actor_rate, critic_rate=self._critic_rate)
+        self._native = NativeActor.built(actions, self._width, self._actor_width, self._uses_effects,
+                                         record_layer % layer_count, self._timing, rates)
+        if self._native is not None:
+            for state in self._environments:
+                state.heads = self._native.environment()
 
     @property
     def actor_weights(self):
@@ -123,12 +135,12 @@ class ActorCritic:
 
         Policies using action_features have one shared row and no bias.
         """
-        return self._actor_weights
+        return self._actor_weights if self._native is None else self._native.actor_weights
 
     @property
     def critic_weights(self):
         """The critic's weights, with the bias in the final position."""
-        return self._critic_weights
+        return self._critic_weights if self._native is None else self._native.critic_weights
 
     def _environment(self, environment):
         environment = index(environment)
@@ -136,7 +148,10 @@ class ActorCritic:
             raise IndexError("environment is out of range")
         return self._environments[environment]
 
-    def _advance(self, model, inputs):
+    def _advance(self, state, inputs):
+        model = state.model
+        if self._native is not None and self._native.can_advance(model):
+            return self._native.advance(state, inputs, self._action_feature_layer)
         if model.device == "cpu":
             from . import _frozen_rates
 
@@ -157,12 +172,23 @@ class ActorCritic:
 
     def _available(self, actions):
         if actions is None:
-            return tuple(range(self._actions))
+            return self._all_actions
         available = tuple(map(index, actions))
         if (not available or len(set(available)) != len(available)
                 or min(available) < 0 or max(available) >= self._actions):
             raise ValueError("available_actions must contain distinct valid action indices")
         return available
+
+    def _effects(self, features, available, effects):
+        if len(available) == 1 or not self._uses_effects:
+            return None
+        if self._action_features is not None and effects is None:
+            effects = tuple(tuple(row) for row in self._action_features(tuple(features[:-1]), available))
+            if len(effects) != len(available) or any(
+                len(row) != self._actor_width or not all(map(isfinite, row)) for row in effects
+            ):
+                raise ValueError("action_features must return one finite feature vector per available action")
+        return effects
 
     def _evaluate_policy(self, features, available, effects=None):
         if len(available) == 1:
@@ -171,12 +197,7 @@ class ActorCritic:
             logits = [_dot(self._actor_weights[action], features) for action in available]
         else:
             weights = self._actor_weights[0]
-            if self._action_features is not None and effects is None:
-                effects = tuple(tuple(row) for row in self._action_features(features[:-1], available))
-                if len(effects) != len(available) or any(
-                    len(row) != len(weights) or not all(map(isfinite, row)) for row in effects
-                ):
-                    raise ValueError("action_features must return one finite feature vector for each available action")
+            effects = self._effects(features, available, effects)
             logits = [_dot(weights, row) for row in effects]
         highest = max(logits)
         masses = tuple(exp(logit - highest) for logit in logits)
@@ -195,11 +216,16 @@ class ActorCritic:
         if effects is not None:
             effects = tuple(tuple(row) for row in effects)
             if not self._uses_effects or len(effects) != len(available) or any(
-                len(row) != len(self._actor_weights[0]) or not all(map(isfinite, row)) for row in effects
+                len(row) != self._actor_width or not all(map(isfinite, row)) for row in effects
             ):
                 raise ValueError("effects must supply one finite feature vector per available action")
         elif self._action_feature_layer is not None and len(available) > 1:
             raise ValueError("effects is required to score action features from a layer without stepping")
+        if self._native is not None:
+            observation = (*features, 1.0)
+            effects = self._effects(observation, available, effects)
+            _, probabilities, _ = self._native.evaluate(observation, available, effects)
+            return tuple(probabilities)
         probabilities, _, _ = self._evaluate_policy((*features, 1.0), available, effects)
         return self._full_policy(probabilities, available)
 
@@ -220,7 +246,7 @@ class ActorCritic:
         if activity is None:
             if inputs is None:
                 raise ValueError("inputs are required for the first action of an episode")
-            activity = self._advance(state.model, inputs)
+            activity = self._advance(state, inputs)
             state.next_activity = activity
         elif inputs is not None:
             raise ValueError("the next observation was already advanced; select_action() reuses its activity")
@@ -228,8 +254,16 @@ class ActorCritic:
         features, flat_effects = activity
         effects = None
         if flat_effects is not None and len(available) > 1:
-            width = len(self._actor_weights[0])
+            width = self._actor_width
             effects = tuple(flat_effects[action * width:(action + 1) * width] for action in available)
+        if self._native is not None:
+            effects = self._effects(features, available, effects)
+            draw = self._random.random() if len(available) > 1 else 0.0
+            action, probabilities, gradient = self._native.evaluate(features, available, effects, draw, credit=True)
+            decision = ActionDecision(action, tuple(probabilities))
+            state.pending = (features, decision, gradient, probabilities)
+            state.next_activity = None
+            return decision
         probabilities, masses, effects = self._evaluate_policy(features, available, effects)
         chosen = 0 if len(available) == 1 else self._random.choices(range(len(available)), weights=masses)[0]
         decision = ActionDecision(available[chosen], self._full_policy(probabilities, available))
@@ -239,7 +273,7 @@ class ActorCritic:
             # Store the policy derivative with the observation, even if the predictor changes before reward arrives.
             effect_gradient = tuple(value - _dot(probabilities, column)
                                     for value, column in zip(effects[chosen], zip(*effects)))
-        state.pending = (features, decision, effect_gradient)
+        state.pending = (features, decision, effect_gradient, None)
         state.next_activity = None
         return decision
 
@@ -248,7 +282,7 @@ class ActorCritic:
         pending = self._environment(environment).pending
         if pending is None:
             raise RuntimeError("select an action before reading its hidden activity")
-        return pending[0][:-1]
+        return tuple(pending[0][:-1])
 
     def report_reward(self, reward, next_inputs=None, *, terminated=False, truncated=False, environment=0):
         """Apply one TD update and return its error. Advance only when bootstrapping."""
@@ -261,8 +295,22 @@ class ActorCritic:
         if not terminated and next_inputs is None:
             raise ValueError("next_inputs are required to bootstrap the transition")
 
-        features, decision, effect_gradient = state.pending
-        next_activity = None if terminated else self._advance(state.model, next_inputs)
+        if self._native is not None:
+            if self._native.can_advance(state.model):
+                delta, next_activity = self._native.advance_reward(state, next_inputs, reward, terminated,
+                                                                   truncated, self._action_feature_layer)
+            else:
+                next_activity = None if terminated else self._advance(state, next_inputs)
+                delta = self._native.reward(state, reward, terminated, truncated, next_activity)
+                if terminated or truncated:
+                    state.model.reset_state()
+                    next_activity = None
+            state.pending = None
+            state.next_activity = next_activity
+            return delta
+
+        features, decision, effect_gradient, _ = state.pending
+        next_activity = None if terminated else self._advance(state, next_inputs)
         value = _dot(self._critic_weights, features)
         next_value = 0.0 if terminated else _dot(self._critic_weights, next_activity[0])
         delta = reward + self._gamma * next_value - value
