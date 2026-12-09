@@ -219,7 +219,7 @@ module Kernels:
             Objc::release_after[uintptr](options, Objc::send_three(device, Objc::selector("newLibraryWithSource:options:error:"), Objc::string_of(source), options, address_of_failure(failure)))
 
         def pipeline(device: uintptr, library: uintptr, name: cstr, failure: mutable uintptr&) -> Host::Pipeline can[Unsafe.PointerCast, Unsafe.IndirectCall]:
-            state: uintptr =
+            state: uintptr = |failure|
                 kernel: uintptr = Objc::send_one(library, Objc::selector("newFunctionWithName:"), Objc::string_of(name))
                 # Metal stops the process when asked for a pipeline of a kernel that does not exist.
                 Objc::release_after[uintptr](kernel, Objc::send_two(device, Objc::selector("newComputePipelineStateWithFunction:error:"), kernel, address_of_failure(failure)) if kernel != 0 else 0)

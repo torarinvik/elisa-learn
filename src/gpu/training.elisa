@@ -406,7 +406,7 @@ module Training:
                 credit_time(state, call, index, instantaneous)
             membrane_time: f32 = time_of(state, call.layer.time.tau_m, index % call.layer.outputs, call.tau_m)
             error_trace: f32 = state[call.layer.error_state + index]
-            error_slope: f32 =
+            error_slope: f32 = |state|
                 rate_time: f32 = time_of(state, call.layer.time.tau_r, index % call.layer.outputs, call.tau_r)
                 with_curvature_noted(state, call, index, error_trace, (instantaneous - error_trace) / rate_time, membrane_time, rate_time)
             state[call.layer.error_state + index] <- error_trace + call.dt * error_slope
