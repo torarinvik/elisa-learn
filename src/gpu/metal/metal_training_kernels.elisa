@@ -24,7 +24,7 @@ module Grouped:
         they meet, before it adds any, so the loads wait on memory together.
         A sample's inputs lie side by side, so the round loads and adds them
         a sample at a time, reading neighbouring values in turn. Each drive
-        adds its products in input order. FEATURES times SIZE is at most HELD.
+        adds its products in input order.
         """
         def forward_samples[SIZE: usize, FEATURES: usize](state: mutable f32&, chunk: mutable f32&, call: Layout::Dispatch, index: u32) -> void:
             output: u32 = index % call.layer.outputs
@@ -44,7 +44,7 @@ module Grouped:
                         sums <-
                             weight: f32[FEATURES] = for step in 0..<FEATURES |held: f32[FEATURES] = []| -> held:
                                 held[step] <- state[weights + feature + step.u32()]
-                            loaded: f32[HELD] = for item in 0..<SIZE |held: f32[HELD] = []| -> held:
+                            loaded: f32[SIZE * FEATURES] = for item in 0..<SIZE |held: f32[SIZE * FEATURES] = []| -> held:
                                 for step in 0..<FEATURES |held|:
                                     held[item * FEATURES + step] <- inputs[rows[item] + feature + step.u32()]
                             for item in 0..<SIZE |added: f32[SIZE] = sums| -> added:
@@ -83,7 +83,7 @@ module Grouped:
                     sums <-
                         weight: f32[OUTPUTS_PER_ROUND] = for step in 0..<OUTPUTS_PER_ROUND |held: f32[OUTPUTS_PER_ROUND] = []| -> held:
                             held[step] <- state[start + (output + step.u32()) * stride]
-                        loaded: f32[HELD] = for item in 0..<SIZE |held: f32[HELD] = []| -> held:
+                        loaded: f32[SIZE * OUTPUTS_PER_ROUND] = for item in 0..<SIZE |held: f32[SIZE * OUTPUTS_PER_ROUND] = []| -> held:
                             for step in 0..<OUTPUTS_PER_ROUND |held|:
                                 held[item * OUTPUTS_PER_ROUND + step] <- state[rows[item] + output + step.u32()]
                         for item in 0..<SIZE |added: f32[SIZE] = sums| -> added:
@@ -137,9 +137,6 @@ module Grouped:
                     state[call.layer.weights + position] <- state[call.layer.weights + position] * call.weight_keep + Training::step_along(state, call, position, gradients[item])
 
     private:
-        # The most values a round holds: four of each of a largest group's items.
-        const HELD: usize = 64
-
         # The outputs a round of feedback takes.
         const OUTPUTS_PER_ROUND: usize = 4
 
