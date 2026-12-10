@@ -63,7 +63,7 @@ module NewtonInverse:
             requires call.network < call.networks and matrix < 2 * call.layer_count and Gpu::threads_per_block() >= NewtonInversion::SOLVED_FROM
             square: Square = square_of(layers, call, matrix)
             if square.size < NewtonInversion::SOLVED_FROM:
-                positive: bool = for pivot in 0..<square.size |positive: bool = true| -> positive:
+                positive: bool = for pivot in 0..<square.size |positive: bool = true, curvature| -> positive:
                     can Global{Read, Write}:
                         positive <- eliminated(curvature, square, pivot) and positive
                 if Gpu::thread_in_block() == 0:

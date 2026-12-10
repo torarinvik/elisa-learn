@@ -480,7 +480,7 @@ module ReverseSpan:
 
         # As `credited`, at the output layer, whose neurons are shown their targets, probes or the caller's error signals, a step at a time.
         def credited_at_output(chunk: mutable f32&, block: BlockLayout::Call, layer: BlockLayout::Layer, tape: mutable f32&, rates: mutable f16&, stretch: Stretch) -> Owed:
-            for taken in 0..<stretch.seat.segment.last - stretch.seat.segment.first |owed: Owed = owing(stretch.start), tape| -> owed:
+            for taken in 0..<stretch.seat.segment.last - stretch.seat.segment.first |owed: Owed = owing(stretch.start), tape, chunk, rates| -> owed:
                 owed <- stepped(tape, layer, stretch, stretch.seat.segment.last - 1 - taken, prospective_at(chunk, block, layer, tape, rates, stretch.seat, stretch.seat.segment.last - 1 - taken), owed)
 
         # One step `step` of the reverse with the neuron's prospective error `prospective` there: its credit, taped where the stretch tapes, and what the membrane is then owed.
