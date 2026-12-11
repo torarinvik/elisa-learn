@@ -360,8 +360,9 @@ explains.
 ## Learn actions from delayed rewards
 
 `ActorCritic` can learn a discrete policy and a value estimate from EVLE's
-hidden activity while the network's weights stay fixed. Its eligibility
-traces carry credit across agent decisions and EVLE block boundaries.
+hidden activity. The network's weights stay fixed unless you let rewards
+teach its hidden layer too. Eligibility traces carry credit across agent
+decisions and EVLE block boundaries.
 See [delayed rewards](docs/delayed_rewards.md) for the action and reward
 API and a runnable comparison with traces turned off and on.
 

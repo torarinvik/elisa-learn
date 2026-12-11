@@ -185,7 +185,10 @@ uses a fixed held-out panel and greedy choices without reward updates. The
 run records the first 80% checkpoint, the first checkpoint after which
 success stays at or above 80% through the last evaluation, decision latency,
 peak RSS, and EVLE-owned device bytes. It compares a direct actor with a
-shared actor that scores predicted effects. The success curves are indexed
+shared actor that scores predicted effects. The `reward_trained` arm skips
+prediction and lets
+[rewards teach the hidden layer](delayed_rewards.md#let-rewards-teach-the-hidden-layer),
+also during transfer. The success curves are indexed
 by both interactions and training time.
 Evaluation time is excluded from training time. Transfer trains a fresh actor
 with the representation fixed and the two controls reversed. The cue-removal

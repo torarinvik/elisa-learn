@@ -1,4 +1,4 @@
-"""TD(lambda) action and value heads for a frozen latent-equilibrium network."""
+"""TD(lambda) action and value heads for a latent-equilibrium network, and credit for the hidden layer they read."""
 
 from __future__ import annotations
 
@@ -27,6 +27,7 @@ class _Environment:
     pending: tuple | None = None
     next_activity: tuple | None = None
     heads: dict | None = None
+    hidden: dict | None = None
 
 
 def _unit_interval(value, name):
@@ -56,17 +57,22 @@ def _step(weights, trace, gain):
 
 
 class ActorCritic:
-    """Learn discrete actions from rewards using the rates of a frozen MultilayerGLE.
+    """Learn discrete actions from rewards using the rates of a MultilayerGLE.
 
     Each environment has independent network activity and eligibility traces.
     The supplied batch-one model serves environment zero. Additional environments
     start from rest with copies of its network parameters. Two linear heads with
     biases are shared by all environments and start at zero.
+
+    The network stays as it is unless hidden_learning_rate is positive. Rewards
+    then also teach the weights and biases of the hidden layer, shared by all
+    environments, through which the actor made its choices.
     """
 
     def __init__(self, model, actions, *, dt, tau_m, tau_r, actor_learning_rate, critic_learning_rate,
                  gamma=0.99, lambda_actor=0.0, lambda_critic=0.0, record_layer=-2, block=None,
-                 environments=1, seed=0, action_features=None, action_feature_width=None):
+                 environments=1, seed=0, action_features=None, action_feature_width=None,
+                 hidden_learning_rate=0.0, lambda_hidden=0.0):
         actions, environments, record_layer = map(index, (actions, environments, record_layer))
         if min(actions, environments) < 1:
             raise ValueError("actions and environments must be positive")
@@ -122,11 +128,27 @@ class ActorCritic:
                                    for network in models)
         rates = dict(gamma=self._gamma, actor_decay=self._actor_decay, critic_decay=self._critic_decay,
                      actor_rate=self._actor_rate, critic_rate=self._critic_rate)
+        hidden_rate = _learning_rate(hidden_learning_rate, "hidden_learning_rate")
+        hidden_decay = self._gamma * _unit_interval(lambda_hidden, "lambda_hidden")
         self._native = NativeActor.built(actions, self._width, self._actor_width, self._uses_effects,
-                                         record_layer % layer_count, self._timing, rates)
+                                         record_layer % layer_count, self._timing, rates, hidden_rate, hidden_decay)
         if self._native is not None:
             for state in self._environments:
                 state.heads = self._native.environment()
+        if hidden_rate:
+            self._teach_hidden_layer(model)
+
+    def _teach_hidden_layer(self, model):
+        """Give every environment the same hidden weights and its own traces for them."""
+        layer = model._layers[0]
+        if (self._native is None or not self._native.can_advance(model) or self._uses_effects
+                or self._record_layer % len(model._layers) or layer.tau_m is not None or layer.tau_r is not None):
+            raise ValueError("hidden_learning_rate requires the native CPU backend and a policy that reads the first "
+                             "layer directly, without action_features or time constants of that layer's own")
+        for state in self._environments:
+            own = state.model._layers[0]
+            own.weights, own.bias = layer.weights, layer.bias
+            state.hidden = self._native.hidden_credit(layer)
 
     @property
     def actor_weights(self):
@@ -262,6 +284,8 @@ class ActorCritic:
             decision = ActionDecision(action, tuple(probabilities))
             state.pending = (features, decision, gradient, probabilities)
             state.next_activity = None
+            if state.hidden is not None:
+                self._native.credit_choice(state)
             return decision
         probabilities, masses, effects = self._evaluate_policy(features, available, effects)
         chosen = 0 if len(available) == 1 else self._random.choices(range(len(available)), weights=masses)[0]

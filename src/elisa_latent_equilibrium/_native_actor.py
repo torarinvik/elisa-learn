@@ -18,7 +18,8 @@ def _zero(size):
 
 
 class NativeActor:
-    def __init__(self, backend, actions, hidden, actor_width, shared, layer, timing, rates):
+    def __init__(self, backend, actions, hidden, actor_width, shared, layer, timing, rates, hidden_rate=0.0,
+                 hidden_decay=0.0):
         self._backend = backend
         self._shared = shared
         self._width = actor_width
@@ -31,6 +32,8 @@ class NativeActor:
         self._observation = dict(layer=layer, threads=_thread_count(None), **timing)
         self._dt = timing["dt"]
         self._rates = rates
+        self._hidden_rate = hidden_rate
+        self._hidden_decay = hidden_decay
 
     @classmethod
     def built(cls, *configuration):
@@ -54,6 +57,21 @@ class NativeActor:
     def environment(self):
         return dict(actor=self._readout, critic=self._critic,
                     actor_trace=_zero(len(self._readout)), critic_trace=_zero(len(self._critic)))
+
+    @staticmethod
+    def hidden_credit(layer):
+        """What one environment keeps to credit the hidden layer it reads, starting from rest."""
+        values = layer.inputs + 1
+        return dict(membrane=_zero(values), prospective=_zero(values), eligibility=_zero(layer.outputs * values))
+
+    def credit_choice(self, state):
+        """Add the pending choice to the traces of the hidden weights it came from."""
+        features, decision, _, probabilities = state.pending
+        choice = dict(features=features, probabilities=probabilities, action=decision.action)
+        records, models = self._bindings(state)
+        if not self._backend.credit_hidden_choice(records, models, self._readout, choice, state.hidden,
+                                                  self._hidden_decay):
+            raise ValueError("the hidden layer must keep the shape and time constants it had when learning began")
 
     def evaluate(self, features, available, effects, draw=0.0, *, credit=False):
         if len(available) == 1:
@@ -82,7 +100,12 @@ class NativeActor:
     def advance(self, state, inputs, effect_layer):
         records, models, frames, steps = self._frames(state, inputs)
         features = _zero(len(self._critic))
-        if not self._backend.observe_actor(records, models, frames, self._observation, features):
+        if state.hidden is None:
+            observed = self._backend.observe_actor(records, models, frames, self._observation, features)
+        else:
+            observed = self._backend.observe_hidden_actor(records, models, frames, self._observation, state.hidden,
+                                                          features)
+        if not observed:
             raise ValueError("state and observation buffers must match layer dimensions")
         self._advanced(state.model, steps)
         return features, self.effects(state.model, effect_layer)
@@ -100,8 +123,9 @@ class NativeActor:
             records, models, frames, steps = self._frames(state, inputs)
             next_features = _zero(len(self._critic))
         transition = self._transition(state, reward, terminated, truncated, next_features)
-        delta = self._backend.observe_actor_reward(records, models, frames, self._observation,
-                                                   state.heads, transition, self._rates)
+        arguments = records, models, frames, self._observation, state.heads, transition, self._rates
+        delta = (self._backend.observe_actor_reward(*arguments) if state.hidden is None
+                 else self._backend.observe_hidden_actor_reward(*arguments, state.hidden, self._hidden_rate))
         if isnan(delta):
             raise ValueError("state and observation buffers must match layer dimensions and give a defined TD error")
         self._advanced(state.model, steps)

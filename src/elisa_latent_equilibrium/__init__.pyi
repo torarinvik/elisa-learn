@@ -459,7 +459,8 @@ class ActorCritic:
                  lambda_actor: float = 0.0, lambda_critic: float = 0.0, record_layer: SupportsIndex = -2,
                  block: SupportsIndex | None = None, environments: SupportsIndex = 1, seed: int = 0,
                  action_features: Callable[[tuple[float, ...], tuple[int, ...]], Iterable[Iterable[float]]]
-                 | SupportsIndex | None = None, action_feature_width: SupportsIndex | None = None) -> None: ...
+                 | SupportsIndex | None = None, action_feature_width: SupportsIndex | None = None,
+                 hidden_learning_rate: float = 0.0, lambda_hidden: float = 0.0) -> None: ...
     @property
     def actor_weights(self) -> tuple[tuple[float, ...], ...]: ...
     @property

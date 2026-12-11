@@ -1,0 +1,117 @@
+"""
+Reward credit for a hidden layer that the actor reads directly.
+
+A weight that could have made the chosen action likelier earns a positive
+trace, and one that could have made it less likely a negative one. The TD
+error that arrives later then strengthens or weakens both alike.
+"""
+
+extend DenseLayer:
+    public:
+        """
+        What one environment keeps of its hidden weights' part in its choices.
+        `membrane` and `prospective` hold one value per input and lastly one for
+        the bias: how far the layer's membranes, and the potentials behind its
+        latest rates, would have moved had that weight been one larger since the
+        episode began. `eligibility` holds each weight's trace and then each
+        bias's, in the order the layer stores them.
+        """
+        struct HiddenCredit:
+            membrane: mutable view[f64]
+            prospective: mutable view[f64]
+            eligibility: mutable view[f64]
+
+        # A decision: the hidden rates and constant one it was made from, the probability it gave each action, and its choice.
+        struct HiddenChoice:
+            features: view[f64]
+            probabilities: view[f64]
+            action: usize
+
+        # Advances the network over an observation, as `observe_actor` does, and follows its inputs into the hidden layer.
+        def observe_hidden_actor(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], observation: ActorObservation, hidden: HiddenCredit, features: mutable view[f64]) -> bool can[Unsafe.PointerCast]:
+            return false if not hidden_credit_fits(layers, models, observation.layer, hidden)
+            return false if not observe_actor(layers, models, inputs, observation, features)
+            follow_inputs(hidden, inputs, observation)
+            true
+
+        """
+        Fades every trace by `decay` and adds the slope of the chosen action's log
+        probability with respect to that weight. A forced choice has no slope.
+        """
+        def credit_hidden_choice(layers: darray[LayerBuffers], models: darray[LayerModel], heads: view[f64], choice: HiddenChoice, hidden: HiddenCredit, decay: f64) -> bool:
+            return false if not hidden_credit_fits(layers, models, 0, hidden)
+            return false if not hidden_choice_fits(layers[0].bias.len, heads, choice)
+            for neuron in 0..<layers[0].bias.len |kind: Activation::Kind = model_of(models, layers, 0).activation|:
+                slope: f64 = choice_slope(heads, choice, neuron) * Activation::slope(kind, choice.features[neuron].f32()).f64()
+                credit_neuron(hidden, neuron, slope, decay)
+            true
+
+        """
+        Applies the TD update to the heads, as `observe_actor_reward` does, and then
+        to the hidden layer, which learns at `hidden_rate` times its own scale. The
+        next observation is therefore read with the weights from before the update.
+        """
+        def observe_hidden_actor_reward(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], observation: ActorObservation, heads: ActorHeads, transition: ActorTransition, rates: ActorRates, hidden: HiddenCredit, hidden_rate: f64) -> f64 can[Unsafe.PointerCast]:
+            return 0.0 / 0.0 if not hidden_credit_fits(layers, models, observation.layer, hidden)
+            delta: f64 = observe_actor_reward(layers, models, inputs, observation, heads, transition, rates)
+            return delta if delta != delta
+            teach_hidden_layer(layers[0], hidden.eligibility, hidden_rate * layers[0].eta_scale.f64() * delta)
+            if transition.clear:
+                forget_hidden_credit(hidden)
+            else:
+                follow_inputs(hidden, inputs, observation)
+            delta
+
+    private:
+        # Whether every neuron of a layer follows its inputs alike, and only its own drive moves its rate.
+        def neurons_share_inputs(model: LayerModel) -> bool:
+            model.tau_m.len == 0 and model.tau_r.len == 0 and model.activation != Activation::Kind.Softmax
+
+        def hidden_credit_fits(layers: darray[LayerBuffers], models: darray[LayerModel], layer: usize, hidden: HiddenCredit) -> bool:
+            return false if layers.count == 0 or layer != 0 or not models_valid(layers, models)
+            return false if not neurons_share_inputs(model_of(models, layers, 0))
+            return false if hidden.membrane.len != layers[0].feedback.len + 1 or hidden.prospective.len != hidden.membrane.len
+            hidden.eligibility.len == layers[0].bias.len * hidden.membrane.len
+
+        def hidden_choice_fits(neurons: usize, heads: view[f64], choice: HiddenChoice) -> bool:
+            return false if choice.features.len != neurons + 1 or choice.action >= choice.probabilities.len
+            heads.len == choice.probabilities.len * choice.features.len
+
+        # How fast the chosen action's log probability rises with one hidden rate.
+        def choice_slope(heads: view[f64], choice: HiddenChoice, neuron: usize) -> f64:
+            for action in 0..<choice.probabilities.len |slope: f64 = 0.0| -> slope:
+                score: f64 = (1.0 if action == choice.action else 0.0) - choice.probabilities[action]
+                slope <- slope + score * heads[action * choice.features.len + neuron]
+
+        # The weights come first in `eligibility`, a row for each neuron, and the biases after them.
+        def credit_neuron(hidden: HiddenCredit, neuron: usize, slope: f64, decay: f64) -> void:
+            inputs: usize = hidden.prospective.len - 1
+            bias: usize = hidden.eligibility.len / hidden.prospective.len * inputs + neuron
+            for input in 0..<inputs:
+                fade_and_add(hidden.eligibility, neuron * inputs + input, slope * hidden.prospective[input], decay)
+            fade_and_add(hidden.eligibility, bias, slope * hidden.prospective[inputs], decay)
+
+        def fade_and_add(traces: mutable view[f64], position: usize, gained: f64, decay: f64) -> void:
+            requires position < traces.len
+            traces[position] <- decay * traces[position] + gained
+
+        def follow_inputs(hidden: HiddenCredit, inputs: view[f32], observation: ActorObservation) -> void:
+            width: usize = hidden.membrane.len - 1
+            steps: usize = inputs.len / width
+            for step in 0..<steps:
+                follow_frame(hidden.membrane, hidden.prospective, frame_of(inputs, step, width), observation.dt, observation.tau_m, observation.tau_r, step + 1 == steps)
+
+        def teach_hidden_layer(layer: LayerBuffers, eligibility: view[f64], gain: f64) -> void:
+            for position in 0..<layer.weights.len:
+                layer.weights[position] <- layer.weights[position] + (gain * eligibility[position]).f32()
+            for neuron in 0..<layer.bias.len:
+                layer.bias[neuron] <- layer.bias[neuron] + (gain * eligibility[layer.weights.len + neuron]).f32()
+
+        def forget_hidden_credit(hidden: HiddenCredit) -> void:
+            clear_values(hidden.membrane)
+            clear_values(hidden.prospective)
+            clear_values(hidden.eligibility)
+
+        def clear_values(values: mutable view[f64]) -> void:
+            for position in 0..<values.len:
+                values[position] <- 0.0

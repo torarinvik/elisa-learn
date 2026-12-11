@@ -12,7 +12,9 @@ from time import perf_counter
 
 from elisa_latent_equilibrium import ActorCritic, SuccessorPredictor
 
-ARMS = ("frozen", "unconditioned", "conditioned", "conditioned_two_horizons", "effect_policy", "effect_policy_two_horizons")
+ARMS = ("frozen", "reward_trained", "unconditioned", "conditioned", "conditioned_two_horizons", "effect_policy", "effect_policy_two_horizons")
+# The arms whose hidden layer starts from random weights, without learning to predict first.
+UNPREDICTIVE = ("frozen", "reward_trained")
 TIMING = dict(dt=0.125, tau_m=0.75, tau_r=0.125)
 WIDTH = 10
 BATCH = 16
@@ -91,10 +93,14 @@ def model_contrast(model):
     return {"room_mse": error / 256, "preferred_room_accuracy": matches / 128}
 
 
-def actor(model, seed, effect_policy=False):
-    effect = dict(action_features=-1) if effect_policy else {}
-    return ActorCritic(model.network, 2, actor_learning_rate=0.35, critic_learning_rate=0.01,
-                       lambda_actor=0.9, lambda_critic=0.0, gamma=1.0, seed=seed, **effect, **TIMING)
+def actor(model, seed, arm, rate):
+    options = {}
+    if arm.startswith("effect_policy"):
+        options.update(action_features=-1)
+    if arm == "reward_trained":
+        options.update(hidden_learning_rate=0.1, lambda_hidden=0.9)
+    return ActorCritic(model.network, 2, actor_learning_rate=rate, critic_learning_rate=0.01,
+                       lambda_actor=0.9, lambda_critic=0.0, gamma=1.0, seed=seed, **options, **TIMING)
 
 
 def play(agent, frames, correct, times):
@@ -146,10 +152,11 @@ def train_actor(model, agent, seed, count, *, transfer=False, first_steps=0, eff
     return first_hit, milestones, times, perf_counter() - started - evaluation_seconds
 
 
-def run(arm, seed, device, count, replay_passes, evaluation_seed, temporal_credit="reverse"):
+def run(arm, seed, device, count, replay_passes, evaluation_seed, temporal_credit="reverse", actor_rate=0.35):
     started = perf_counter()
     trained = None
-    if arm == "frozen":
+    predictive = arm not in UNPREDICTIVE
+    if not predictive:
         fixed = predictor(2, 1, seed, "cpu")
         initial_steps, peak_device = 0, 0
     else:
@@ -161,23 +168,24 @@ def run(arm, seed, device, count, replay_passes, evaluation_seed, temporal_credi
     del trained
     preparation = perf_counter() - started
     effect_policy = arm.startswith("effect_policy")
-    learner = actor(fixed, seed, effect_policy=effect_policy)
+    learner = actor(fixed, seed, arm, actor_rate)
     scoring = dict(effect_policy=effect_policy, evaluation_seed=evaluation_seed)
     hit, curve, times, seconds = train_actor(fixed, learner, seed + 20000, count, first_steps=initial_steps, **scoring)
     contrast = model_contrast(fixed) if arm != "unconditioned" else None
     no_cue = score(fixed, learner, cue=False, **scoring)
     original = score(fixed, learner, held_out=False, **scoring)
-    new_policy = actor(fixed, seed, effect_policy=effect_policy)
+    new_policy = actor(fixed, seed, arm, actor_rate)
     transfer, transfer_curve, _, transfer_seconds = train_actor(fixed, new_policy, seed + 30000, count,
                                                                 transfer=True, **scoring)
     rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     last_miss = max((i for i, row in enumerate(curve) if row[3] < THRESHOLD), default=-1)
     sustained = curve[last_miss + 1] if last_miss + 1 < len(curve) else None
     return {
-        "arm": arm, "seed": seed, "evaluation_seed": evaluation_seed, "training_device": device if arm != "frozen" else None,
-        "reward_free_episodes": PRETRAIN if arm != "frozen" else 0,
-        "replay_passes": replay_passes if arm != "frozen" else 0,
-        "temporal_credit": temporal_credit if arm != "frozen" else None,
+        "arm": arm, "seed": seed, "evaluation_seed": evaluation_seed, "actor_rate": actor_rate,
+        "training_device": device if predictive else None,
+        "reward_free_episodes": PRETRAIN if predictive else 0,
+        "replay_passes": replay_passes if predictive else 0,
+        "temporal_credit": temporal_credit if predictive else None,
         "steps_to_80": None if hit is None else hit[0],
         "rewarded_episodes_to_80": None if hit is None else hit[1],
         "seconds_to_80": None if hit is None else preparation + hit[2],
@@ -204,23 +212,25 @@ def main():
     parser.add_argument("--evaluation-seed", type=int, default=84317)
     parser.add_argument("--seeds", type=int, default=3)
     parser.add_argument("--episodes", type=int, default=1536)
+    parser.add_argument("--actor-rate", type=float, default=0.35)
     parser.add_argument("--replay-passes", type=int, default=1)
     parser.add_argument("--temporal-credit", choices=("reverse", "forward"), default="reverse")
     args = parser.parse_args()
     if min(args.seeds, args.episodes, args.replay_passes) < 1:
         parser.error("seeds, episodes and replay-passes must be positive")
-    if args.temporal_credit == "forward" and args.device != "cpu" and args.arm != "frozen":
+    if args.temporal_credit == "forward" and args.device != "cpu" and args.arm not in UNPREDICTIVE:
         parser.error("forward temporal credit runs on the CPU backend")
     if args.arm != "all":
         print(json.dumps(run(args.arm, args.seed, args.device, args.episodes, args.replay_passes,
-                             args.evaluation_seed, args.temporal_credit)))
+                             args.evaluation_seed, args.temporal_credit, args.actor_rate)))
         return
     for seed in range(args.seed, args.seed + args.seeds):
         for arm in ARMS:
             subprocess.run([sys.executable, str(Path(__file__)), "--device", args.device,
                             "--episodes", str(args.episodes), "--replay-passes", str(args.replay_passes),
                             "--evaluation-seed", str(args.evaluation_seed), "--seed", str(seed), "--arm", arm,
-                            "--temporal-credit", args.temporal_credit], check=True)
+                            "--temporal-credit", args.temporal_credit, "--actor-rate", str(args.actor_rate)],
+                           check=True)
 
 
 if __name__ == "__main__":

@@ -4,8 +4,9 @@
 samples a discrete action from a softmax, and the critic estimates the
 discounted future reward. Both heads read the final rates of a hidden
 layer for each observation. The network's activity evolves as usual, and
-reward updates change only the heads. You can supply a network trained
-with the existing supervised API or use fixed initial weights.
+by default reward updates change only the heads. You can supply a network
+trained with the existing supervised API, use fixed initial weights, or
+[let rewards teach the hidden layer](#let-rewards-teach-the-hidden-layer).
 
 ## Select an action and report its reward
 
@@ -66,6 +67,57 @@ heads. When the learner uses the ordinary CPU forward path,
 in a single native call. GPU models continue to advance observations on
 their own backend.
 
+## Let rewards teach the hidden layer
+
+The heads can only use what the hidden layer shows them. If it ignores
+the one input that matters, no amount of reward will help them. Set
+`hidden_learning_rate` to let rewards change the hidden layer too:
+
+```python
+agent = ActorCritic(model, 2, dt=0.05, tau_m=0.1, tau_r=0.05,
+                    actor_learning_rate=0.1, critic_learning_rate=0.05,
+                    gamma=0.99, lambda_actor=0.9, lambda_critic=0.8,
+                    hidden_learning_rate=0.1, lambda_hidden=0.9)
+```
+
+Every hidden weight and bias keeps a trace of its part in recent
+choices. The trace is positive if a larger weight would have made the
+chosen actions likelier, and negative if it would have made them less
+likely. When a result is better than expected, each weight moves along
+its trace. When it is worse, each weight moves the other way.
+`lambda_hidden` sets how long a choice keeps earning credit, so use a
+positive value when rewards arrive some decisions later. Forced actions
+add nothing to the traces.
+
+`hidden_learning_rate` is zero by default, which leaves the network as it
+is. With a positive rate:
+
+- The weights of the model you passed change in place. Environments share
+  them, and each keeps its own traces.
+- The network must run on the CPU, and the actor must read its first
+  layer. Pass `record_layer=0` if the network has several hidden layers.
+- That layer must take its time constants from the call, and the policy
+  must act on its rates directly, without `action_features`.
+- A layer's `eta_scale` multiplies the rate, and zero freezes it.
+- The first reward moves only the heads. They start at zero, so until then
+  no hidden weight affects the choice.
+
+Two benchmarks compare it with a hidden layer that stays fixed:
+
+| Task | Fixed layer | Taught by rewards |
+| --- | --- | --- |
+| A cue the hidden layer starts out blind to, with the reward two decisions later | 0 of 10 runs learn it | 10 of 10 runs, in about 200 decisions |
+| The delayed cue, from random weights, after 6,144 episodes | 57% correct | 96% correct |
+
+The second row averages the last eight evaluations over 32 seeds, with
+`--actor-rate 0.1`. A decision takes about 22 microseconds instead of 16.
+
+```sh
+PYTHONPATH=src python3 -m benchmarks.hidden_reward
+PYTHONPATH=src python3 -m benchmarks.prediction.delayed_cue \
+  --arm reward_trained --actor-rate 0.1 --episodes 6144
+```
+
 ## Step many environments in one call
 
 `ActorCritic` crosses from Python into Elisa for every decision, which
@@ -102,20 +154,26 @@ the observations, doubles for the rewards and unsigned integers for
 `terminated`. Arrays and NumPy arrays of those types are read without
 copying. The policy acts on the network's rates directly, over all
 actions. Use `ActorCritic` for action features, restricted action menus,
-time-limit truncation or GPU networks.
+time-limit truncation, GPU networks or a hidden layer that learns.
 
-## How the heads update
+## How the heads and the hidden layer update
 
 ```text
 delta        = reward + gamma * next_value - value
 actor_trace  = gamma * lambda_actor  * actor_trace  + grad(log P(chosen_action))
 critic_trace = gamma * lambda_critic * critic_trace + grad(value)
+hidden_trace = gamma * lambda_hidden * hidden_trace + grad(log P(chosen_action))
 ```
 
 Both values use the critic's weights before the update. The actor
 gradient uses the hidden rates and action probabilities saved when the
 action was sampled. Each head adds its own learning rate times
-`delta * trace` to its weights. Each lambda defaults to zero, which
+`delta * trace` to its weights, and so does a hidden layer that learns.
+The hidden gradient follows each weight's influence on the layer's
+activity since the episode began. It is exact as long as the hidden
+weights stay the same, and close while they change slowly. The critic
+supplies `delta` but its own error does not train the hidden layer.
+Each lambda defaults to zero, which
 keeps that head's current gradient and gives earlier decisions no direct
 credit from this transition. `report_reward()` returns the TD error.
 `actor_weights` and `critic_weights` give read-only snapshots of the

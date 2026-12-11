@@ -3,7 +3,7 @@
 ELISAC ?= elisac-stage1
 PYTHON ?= python3
 
-CPU_SOURCES := src/dense.elisa src/noise.elisa src/dense_types.elisa src/dense_activation.elisa src/dense_general.elisa src/dense_time_constants.elisa src/dense_alignment.elisa src/dense_blocked.elisa src/dense_transposed.elisa src/dense_bands.elisa src/dense_population.elisa src/dense_descent.elisa src/dense_prediction.elisa src/dense_forward_credit.elisa src/dense_indexed_prediction.elisa src/dense_actor_credit.elisa src/dense_actor_batch.elisa src/adam.elisa
+CPU_SOURCES := src/dense.elisa src/noise.elisa src/dense_types.elisa src/dense_activation.elisa src/dense_general.elisa src/dense_time_constants.elisa src/dense_alignment.elisa src/dense_blocked.elisa src/dense_transposed.elisa src/dense_bands.elisa src/dense_population.elisa src/dense_descent.elisa src/dense_prediction.elisa src/dense_forward_credit.elisa src/dense_indexed_prediction.elisa src/dense_actor_credit.elisa src/dense_actor_batch.elisa src/dense_hidden_credit.elisa src/adam.elisa
 
 # Python loads extension modules named .pyd on Windows and .so elsewhere.
 CPU_MODULE := src/elisa_latent_equilibrium/_cpu$(if $(filter Windows_NT,$(OS)),.pyd,.so)

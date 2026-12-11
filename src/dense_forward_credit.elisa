@@ -76,7 +76,9 @@ extend DenseLayer:
             width: usize = frame.inputs.len / chunk.batch
             for sample in 0..<chunk.batch |loss: f64 = 0.0| -> loss:
                 choice: usize = memory.actions[frame.step * chunk.batch + sample].usize()
-                observe_trace(memory, frame_of(frame.inputs, sample, width), sample * (width + 1), chunk.rule, choice != 0)
+                _ =
+                    first: usize = sample * (width + 1)
+                    follow_frame(memory.membrane[first:first + width + 1], memory.prospective[first:first + width + 1], frame_of(frame.inputs, sample, width), chunk.rule.dt, chunk.rule.tau_m, chunk.rule.tau_r, choice != 0)
                 offset: usize = sample * layers[1].bias.len
                 if choice == 0:
                     for output in 0..<layers[1].bias.len:
@@ -84,17 +86,21 @@ extend DenseLayer:
                 else:
                     loss <- loss + supervised_forward_credit(layers, model, chunk.rule, memory, frame_of(frame.signals, sample, features), sample, choice - 1)
 
-        # The last coordinate is the bias derivative, whose input is always one.
-        def observe_trace(memory: ForwardCredit, inputs: view[f32], first: usize, rule: Rule, observed: bool) -> void:
-            integration: f64 = rule.dt.f64() / rule.tau_m.f64()
-            lookahead: f64 = rule.tau_r.f64() / rule.tau_m.f64()
-            for feature in 0..<inputs.len + 1:
-                position: usize = first + feature
+        """
+        Advances how a membrane changes with each of its incoming weights over one
+        frame and, where `observed`, notes the same for the potential behind its
+        rate. The last value is the bias's, whose input is always one.
+        """
+        def follow_frame(membrane: mutable view[f64], prospective: mutable view[f64], inputs: view[f32], dt: f32, tau_m: f32, tau_r: f32, observed: bool) -> void:
+            requires membrane.len == inputs.len + 1 and prospective.len == membrane.len
+            integration: f64 = dt.f64() / tau_m.f64()
+            lookahead: f64 = tau_r.f64() / tau_m.f64()
+            for feature in 0..<membrane.len:
                 drive: f64 = 1.0 if feature == inputs.len else inputs[feature].f64()
-                previous: f64 = memory.membrane[position]
+                previous: f64 = membrane[feature]
                 if observed:
-                    memory.prospective[position] <- previous + lookahead * (drive - previous)
-                memory.membrane[position] <- previous + integration * (drive - previous)
+                    prospective[feature] <- previous + lookahead * (drive - previous)
+                membrane[feature] <- previous + integration * (drive - previous)
 
         struct ForwardObservation:
             sample: usize
