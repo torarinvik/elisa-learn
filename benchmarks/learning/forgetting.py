@@ -1,0 +1,143 @@
+"""Learning something new without losing what was learned before."""
+
+from array import array
+from random import Random
+
+from elisa_latent_equilibrium.estimation import ChangeDetector
+from elisa_latent_equilibrium.plasticity import ContextAdapters, Importance, Protection, Rehearsal
+
+from .harness import Benchmark, explained, learner, lesson, random_function
+
+INPUTS, HIDDEN, BATCH = 6, 48, 32
+
+
+class Rules:
+    """Two rules for the same inputs, each the opposite of the other. Two more inputs say which one holds."""
+
+    WIDTH = INPUTS + 2
+
+    def __init__(self, seed):
+        self._generator, self._rule = Random(seed), random_function(INPUTS, seed)
+
+    def rows(self, context, count=BATCH, *, told=True):
+        inputs, targets = array("f"), array("f")
+        for _ in range(count):
+            row = [self._generator.gauss(0, 1) for _ in range(INPUTS)]
+            inputs.extend((*row, float(told and context == 0), float(told and context == 1)))
+            targets.append(self._rule(row) * (1 - 2 * context))
+        return inputs, targets
+
+
+def well(world, trainer, context, *, told=True, gates=None, count=256):
+    inputs, targets = world.rows(context, count, told=told)
+    return explained(trainer.rows(inputs, gates=gates and {
+        layer: values for layer, values in gates.gates([context] * count).items()}), targets)
+
+
+def conflict(way):
+    """Learn the first rule, and then the second. The score is the worse of the two afterwards."""
+    def arm(meter, seed, lessons=1200):
+        world, trainer = Rules(seed), learner((Rules.WIDTH, HIDDEN, 1), seed=seed)
+        kept = Rehearsal(512, seed=seed, inputs=Rules.WIDTH, targets=1) if way == "rehearsal" else None
+        protection = Protection(trainer, strength=3000.0) if way == "protected" else None
+        gates = ContextAdapters(trainer, 2) if way == "gates" else None
+        for context in (0, 1):
+            for done in range(1, lessons + 1):
+                inputs, targets = world.rows(context)
+                with meter.learning():
+                    if kept is not None:
+                        kept.add(inputs=inputs, targets=targets)
+                        if context:
+                            old = kept.sample(BATCH)
+                            inputs, targets = inputs + old["inputs"], targets + old["targets"]
+                    if gates and context:
+                        gates_only(trainer, gates, inputs, targets, context)
+                        continue
+                    lesson(trainer, inputs, targets, 0.003, gates=gates and gates.gates([context] * BATCH))
+                    if protection is not None:
+                        protection.pull(0.003)
+                if context and done % 100 == 0:
+                    meter.score(min(well(world, trainer, place, gates=gates) for place in (0, 1)), done * BATCH)
+            if protection is not None and not context:
+                found = Importance(trainer)
+                for _ in range(64):
+                    trainer.rows(world.rows(0)[0])
+                    found.observe()
+                protection.consolidate(found)
+        meter.score(min(well(world, trainer, place, gates=gates) for place in (0, 1)), lessons * BATCH)
+        inputs, _ = world.rows(0)
+        meter.answer(lambda: trainer.rows(inputs))
+        meter.holds(trainer.network)
+    return arm
+
+
+def gates_only(trainer, gates, inputs, targets, context):
+    """Fit a context by its gates, and leave the weights to the others."""
+    signals = trainer.rows(inputs, gates=gates.gates([context] * BATCH))[:]
+    for place, target in enumerate(targets):
+        signals[place] = target - signals[place]
+    trainer.backward(signals)
+    gates.learn(0.1)
+    trainer._gradients = None
+
+
+class RuleKeeper:
+    """A learner for each rule, told apart only by how well each one does when errors change."""
+
+    def __init__(self, trainer):
+        self.trainers, self.now, self._watch = [trainer], 0, ChangeDetector(rate=0.02, settle=20)
+
+    @property
+    def trainer(self):
+        return self.trainers[self.now]
+
+    def learn(self, inputs, targets, eta):
+        before = self.trainer
+        error = lesson(before, inputs, targets, eta)
+        usual = self._watch.usual[0]
+        if self._watch.observe([error]) is None or error < 2.0 * usual:
+            return
+        misses = [sum((aim - own) ** 2 for aim, own in zip(targets, trainer.rows(inputs))) / len(targets)
+                  for trainer in self.trainers]
+        best = min(range(len(misses)), key=misses.__getitem__)
+        if misses[best] > 0.5 * error:
+            self.trainers.append(self.trainer.on(self.trainer.network.copy()))
+            best = len(self.trainers) - 1
+        self.now = best
+
+
+class OneLearner:
+    def __init__(self, trainer):
+        self.trainer = trainer
+
+    def learn(self, inputs, targets, eta):
+        lesson(self.trainer, inputs, targets, eta)
+
+
+def returning(keeper):
+    """The rule turns into its opposite unannounced, and later back. The score is how well it does just after."""
+    def arm(meter, seed, lessons=800):
+        world, learned = Rules(seed), keeper(learner((Rules.WIDTH, HIDDEN, 1), seed=seed))
+        scores = []
+        for phase, context in enumerate((0, 1, 0)):
+            for done in range(1, (lessons if phase < 2 else 60) + 1):
+                inputs, targets = world.rows(context, told=False)
+                with meter.learning():
+                    learned.learn(inputs, targets, 0.003)
+                if phase == 2 and done % 10 == 0:
+                    scores.append(well(world, learned.trainer, context, told=False))
+                    meter.score(scores[-1], done * BATCH)
+        meter.final = sum(scores) / len(scores)
+        inputs, _ = world.rows(0)
+        meter.answer(lambda: learned.trainer.rows(inputs))
+        meter.holds(*(trainer.network for trainer in getattr(learned, "trainers", [learned.trainer])))
+    return arm
+
+
+BENCHMARKS = {
+    "conflict": Benchmark("a rule, then its opposite: the worse of the two afterwards", 0.8, {
+        "nothing done about it": conflict("nothing"), "important weights held": conflict("protected"),
+        "old examples rehearsed": conflict("rehearsal"), "gates for each rule": conflict("gates")}),
+    "returning": Benchmark("rules that change unannounced: the first 60 lessons after the old one is back", 0.8, {
+        "one learner": returning(OneLearner), "a learner for each rule found": returning(RuleKeeper)}),
+}
