@@ -13,13 +13,15 @@
 - Calls that handle one decision or one small step at a time, for interaction, inference or debugging, are outside the budget, because one crossing from Python costs more than their native work. Keep their Python cost low, give each a training form that meets the budget, and point training code and documentation to that form.
 - Profile representative training workloads when changing a training path. Include recurring input packing, validation, target construction, and dispatch. Attribute CPU computation separately from GPU execution and synchronization. Move recurring computation into Elisa when Python exceeds the budget.
 
-* Use expression based style that can be enforced by the compiler such as loop expressions and block expressions, first use comprehensions like array comprehensions(or any other collection comprehension eg. dict comprehension) or fold comprehension if it evaluates to a single value. When they aren't flexible enough use expression based loops that return a value for both while loops and for loops. If none of them makes sense because of practical reasons a loop that returns void is fine, but you should have a good reason to do so.
+* Use expression based style that can be enforced by the compiler such as loop expressions and block expressions, first see if the built in query language will suffice, if it doesn't use comprehensions like array comprehensions(or any other collection comprehension eg. dict comprehension) or fold comprehension if it evaluates to a single value. When they aren't flexible enough use expression based loops that return a value for both while loops and for loops. If none of them makes sense because of practical reasons a loop that returns void is fine, but you should have a good reason to do so.
 
 * An expression based loop declares its accumulators in its header and yields them either as a single value or tuple, instead of a mutable locals declared before the loop and returned after it; a fixed array starts as `[]`, zero-filled ```elisa
 
-  for each in 0..<COUNT |values: mutable f32[COUNT] = []| -> values:
+  for item in 0..<COUNT |values: mutable f32[COUNT] = []| -> values:
 
-  ​	values[each] <- source[each] * 2.0 ´´´elisa
+  ​	values[item] <- source[item] * 2.0 ´´´elisa
+
+* In for loops use iterator based loops rather than indexing whenever iterating over a view/sview, or container. If the object does not have an iterator then use the range based loop. If a collection turns out to not have iteration built in where most languages do, implement it into the compiler. Every collection that has a length, should support iteration eg. for item in collection: ...
 
 * Use modules including submodules with good public/private hygiene, do not allow code to live outside modules unless you have a good reason
 
@@ -61,6 +63,8 @@
 
 * Always use views rather than pointers unless you have a valid reason to use pointers instead
 
+* Use slices, ranges and iterators, only use direct indexing whenever the forementioned tools are unsuitable.
+
 * Use Elisa's typestate feature whenever it can help to increase correctness.
 
 * Consider carefully whether variables or fields should be individual, tuples, or structs.
@@ -77,6 +81,10 @@
 
 * Is any Elisa language feature is half-baked, incomplete or would benefit from increased expressiveness work on the compiler to fix it.
 
-* The Elisa compiler has built in Protocols aka traits to handle basic needs, but whenever there's something lacking consider adding a new built in Protocol.
+* The Elisa compiler has built in Protocols aka traits to handle basic needs, but whenever there's something lacking consider adding a new built in Protocol or a user defined one in the application code.
 
-* Use Elisa error unions for error handling
+* Use Elisa error unions for error handling, it's better to have too much error handling and too many error unions, than to have too little, unless it causes overhead and bloat.
+
+* The use of custom permissions can be useful whenever one wants to track a certain operation at compiler level, in order to increase explicitness and safety. Permissions can be cast into more specific or general ones which can occasionally be useful.
+
+* Follow DRY principle. If certain type predicates including dafny contracts, code snippets or operations are repeated consider refactoring into reusable building blocks.
