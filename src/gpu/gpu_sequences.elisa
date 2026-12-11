@@ -157,7 +157,7 @@ module SequenceRun:
             taken: Sequences::Taken =
                 sizes: BlockHost::Sizes = BlockBuffer::sizes(layers, chunk, plan)
                 started: i32 = prepared(trainer, layers, chunk, plan, given, features)
-                for block in 0..<chunk.steps / plan.length |progress: Sequences::Taken = Sequences::Taken{status: started, outcome: Sequences::Outcome{blocks: 0, probes: 0, refused: 0}}| -> progress:
+                for block in 0..<chunk.steps / plan.length |progress: Sequences::Taken = Sequences::Taken{status: started, outcome: Sequences::Outcome{blocks: 0, probes: 0, refused: 0}}, trainer| -> progress:
                     progress <- next(trainer, Sequences::Turn{chunk: chunk, plan: plan, sizes: sizes, block: block}, given, schedule, progress.outcome) if progress.status == 0 and progress.outcome.refused == 0
             found.outcome <- taken.outcome
             arrived: Queue::Work[Arrived] = Queue::waited(Queue::queued(trainer.stream, taken.status))

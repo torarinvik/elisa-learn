@@ -502,7 +502,7 @@ module Session:
             Buffer::bytes[f32](&blocks.values) + Buffer::bytes[f32](&blocks.curvature) + Buffer::bytes[f32](&blocks.solver_work) + Buffer::bytes[BlockLayout::Layer](&blocks.table) + Buffer::bytes[u32](&blocks.batches) + Buffer::bytes[u16](&blocks.halves) + Buffer::bytes[f32](&blocks.scales) + Buffer::bytes[u16](&blocks.inverses.values)
 
         def run_plan(trainer: mutable Host::Trainer&, layers: Layout::LayerLayout&, plan: Layout::ChunkPlan, source: ChunkSource, losses: mutable f32&, trajectory: uintptr, gpu_seconds: mutable f64&, memory_bytes: mutable u64&, phase_seconds: uintptr) -> i32 can[Unsafe.PointerCast]:
-            arrived: Queue::Work[Arrived] =
+            arrived: Queue::Work[Arrived] = |trainer|
                 status: mutable i32 = Driver::make_current(trainer.device, trainer.context)
                 status <- upload(trainer, layers, plan, source) if status == 0
                 status <- Driver::record_event(trainer.start, trainer.stream) if status == 0

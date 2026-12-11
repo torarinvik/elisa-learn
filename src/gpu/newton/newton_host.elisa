@@ -265,7 +265,7 @@ module Newton:
 
         # Zero once the trainer has every solver lane and the event that starts them, each made now where it had none.
         def solving(trainer: mutable Host::Trainer&) -> i32:
-            made: i32 = for lane in 0..<Driver::SOLVER_LANES |status: i32 = 0| -> status:
+            made: i32 = for lane in 0..<Driver::SOLVER_LANES |status: i32 = 0, trainer| -> status:
                 status <- lane_made(trainer, lane) if status == 0
             Driver::create_event(&trainer.lanes.started) if made == 0 and trainer.lanes.started == 0 else made
 
