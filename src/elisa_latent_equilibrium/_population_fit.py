@@ -38,7 +38,7 @@ class PopulationFitting:
       targets and the number of frames they hold.
 
     It may override `_scores(score)`, which turns what `score(self)` returns
-    into one number per network. elisa-le-distributed's
+    into one number per network. elisa-distributed's
     DistributedPopulation, whose networks are shared out among processes,
     is one such class.
     """

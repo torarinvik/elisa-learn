@@ -78,7 +78,7 @@ rather than a whole chunk.
 of your own that trains many networks of one shape, such as one that
 spreads them over several processes, gets the same `fit`, with patience,
 the best epoch, checkpoints and schedules, by subclassing it. Its
-docstring lists the methods the loop calls. elisa-le-distributed's
+docstring lists the methods the loop calls. elisa-distributed's
 `DistributedPopulation` is one such class.
 
 ## Example
