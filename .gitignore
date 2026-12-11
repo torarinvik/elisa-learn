@@ -1,5 +1,6 @@
 # Local workspace
 .DS_Store
+/IMPLEMENTATION_PLAN.md
 /temp/
 .venv/
 /venv/
