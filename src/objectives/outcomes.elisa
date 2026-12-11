@@ -1,0 +1,274 @@
+"""
+What a network's outputs should have been, as signals for exact block credit.
+
+Each function adds to `signals`, for every output of every row, `weight` times
+how fast the row's loss falls as that output rises, and returns the loss
+averaged over the rows that had one, before `weight`. A target that is not a
+number is missing: it asks nothing of its output.
+"""
+
+module Outcomes:
+    public:
+        """
+        Half the squared distance to the targets, each feature's multiplied by its
+        `precision` where that is given: one value per feature, or one per target.
+        """
+        def squared(rates: view[f32], targets: view[f32], precision: view[f32], features: usize, weight: f32, signals: mutable view[f32]) -> f64:
+            return no_loss() if features == 0 or targets.len != rates.len or signals.len != rates.len or rates.len % features != 0
+            return no_loss() if precision.len != 0 and precision.len != features and precision.len != rates.len
+            total: f64 = for position in 0..<rates.len |total: f64 = 0.0, signals| -> total:
+                miss: f32 = known(targets[position] - rates[position])
+                trust: f32 = 1.0 if precision.len == 0 else precision[position if precision.len == rates.len else position % features]
+                signals[position] <- signals[position] + weight * trust * miss
+                total <- total + 0.5 * (trust * miss * miss).f64()
+            total / (rates.len / features).f64()
+
+        """
+        The negative log likelihood of the targets under a normal distribution for
+        each feature. A row holds the features' means and then their spreads, from
+        which `variance_of` makes variances no smaller than `floor`. `even` from
+        zero to one weighs each feature by that power of its variance, so that a
+        large variance does not excuse a poor mean.
+        """
+        def normal(rates: view[f32], targets: view[f32], features: usize, floor: f32, even: f32, weight: f32, signals: mutable view[f32]) -> f64:
+            return no_loss() if features == 0 or rates.len % (2 * features) != 0 or targets.len * 2 != rates.len or signals.len != rates.len
+            return normal_rows(rates, targets, features, floor, weight, signals) / (targets.len / features).f64() if even == 0.0
+            total: f64 = for position in 0..<targets.len |total: f64 = 0.0| -> total:
+                mean: usize = position + position / features * features
+                total <- total + normal_feature(rates, targets[position], mean, mean + features, floor, even, weight, signals)
+            total / (targets.len / features).f64()
+
+        """
+        The negative log likelihood of each row's targets under a mixture of
+        `parts` normal distributions. A row holds the parts' scores, then each
+        part's means, then each part's spreads, as `normal` reads them.
+        """
+        def mixture(rates: view[f32], targets: view[f32], features: usize, parts: usize, floor: f32, weight: f32, signals: mutable view[f32]) -> f64:
+            return no_loss() if parts == 0 or features == 0 or targets.len == 0 or targets.len % features != 0
+            return no_loss() if rates.len != targets.len / features * parts * (1 + 2 * features) or signals.len != rates.len
+            total: f64 =
+                shares: mutable darray[f64] = []
+                shares <- shares.resize(parts)
+                mixture_rows(rates, targets, features, floor, weight, shares[0:parts], signals)
+            total / (targets.len / features).f64()
+
+        """
+        The negative log probability that a row's scores give to its right answers.
+        `answers` holds one share per score: shares above zero mark right answers.
+        With `any`, a row is right when it names any of them, so they need not
+        share the probability out; else their shares are the probabilities to
+        give them. A row whose shares are all zero, or not numbers, has no loss.
+        """
+        def choice(scores: view[f32], answers: view[f32], options: usize, any: bool, weight: f32, signals: mutable view[f32]) -> f64:
+            return no_loss() if options == 0 or scores.len % options != 0 or answers.len != scores.len or signals.len != scores.len
+            total: f64 =
+                likely: mutable darray[f32] = []
+                likely <- likely.resize(options)
+                choice_rows(scores, answers, any, weight, likely[0:options], signals)
+            rows: usize = answered_rows(answers, options)
+            total / rows.f64() if rows != 0 else 0.0
+
+        # The negative log probability of yes-or-no targets, whose scores become probabilities by the logistic function.
+        def yes_no(scores: view[f32], targets: view[f32], features: usize, weight: f32, signals: mutable view[f32]) -> f64:
+            return no_loss() if features == 0 or scores.len % features != 0 or targets.len != scores.len or signals.len != scores.len
+            total: f64 = for position in 0..<scores.len |total: f64 = 0.0, signals| -> total:
+                if targets[position] == targets[position]:
+                    signals[position] <- signals[position] + weight * (targets[position] - 1.0 / (1.0 + expf(-scores[position])))
+                    total <- total + softplus(scores[position].f64()) - (targets[position] * scores[position]).f64()
+            total / (scores.len / features).f64()
+
+        # The variance a spread output stands for: always above `floor`, and rising smoothly with the output.
+        @inline(always)
+        def variance_of(spread: f32, floor: f32) -> f32:
+            floor + (softplus(spread.f64())).f32()
+
+        # Turns each score into the chance of a yes that it stands for.
+        def chances(scores: view[f32], chances: mutable view[f32]) -> bool:
+            return false if scores.len != chances.len
+            for position in 0..<scores.len:
+                chances[position] <- 1.0 / (1.0 + expf(-scores[position]))
+            true
+
+        # Turns rows of scores into rows of probabilities.
+        def probabilities(scores: view[f32], options: usize, shares: mutable view[f32]) -> bool:
+            return false if options == 0 or scores.len % options != 0 or shares.len != scores.len
+            for row in 0..<scores.len / options:
+                softmax(scores[row * options:(row + 1) * options], shares[row * options:(row + 1) * options])
+            true
+
+        # Turns one row of scores into probabilities where it lies. A score less what this returns is its probability's logarithm.
+        def probabilities_in_place(scores: mutable view[f32]) -> f32:
+            requires scores.len > 0
+            highest: f32 = largest(scores)
+            for option in 0..<scores.len:
+                scores[option] <- expf(scores[option] - highest)
+            total: f32 = sum_of(scores)
+            for option in 0..<scores.len:
+                scores[option] <- scores[option] / total
+            highest + logf(total)
+
+        # Turns spread outputs into the variances they stand for.
+        def variances(spreads: view[f32], floor: f32, variance: mutable view[f32]) -> bool:
+            return false if spreads.len != variance.len
+            for position in 0..<spreads.len:
+                variance[position] <- variance_of(spreads[position], floor)
+            true
+
+    private:
+        # What a function returns where its buffers do not fit together.
+        @inline(always)
+        def no_loss() -> f64:
+            0.0 / 0.0
+
+        const LOG_TWO_PI: f64 = 1.8378770664093453
+
+        # A value, or zero where it is missing.
+        @inline(always)
+        def known(value: f32) -> f32:
+            0.0 if value != value else value
+
+        def softplus(value: f64) -> f64:
+            value if value > 30.0 else log(1.0 + exp(value))
+
+        # How fast the variance rises with its spread output.
+        @inline(always)
+        def spread_slope(spread: f32) -> f32:
+            1.0 / (1.0 + expf(-spread))
+
+        def sum_of(values: view[f32]) -> f32:
+            for value in values |total: f32 = 0.0| -> total:
+                total <- total + value
+
+        def softmax(scores: view[f32], shares: mutable view[f32]) -> void:
+            requires scores.len == shares.len
+            Matrices::copy_row(scores, shares)
+            _ = probabilities_in_place(shares)
+
+        def largest(values: view[f32]) -> f32:
+            requires values.len > 0
+            for value in values |highest: f32 = values[0]| -> highest:
+                highest <- value if value > highest else highest
+
+        # `normal` where no feature's variance changes its weight, several features at a time.
+        def normal_rows(rates: view[f32], targets: view[f32], features: usize, floor: f32, weight: f32, signals: mutable view[f32]) -> f64:
+            losses: mutable darray[f32] = []
+            losses <- losses.resize(features)
+            for row in 0..<targets.len / features |total: f64 = 0.0| -> total:
+                normal_row(rates[2 * row * features:2 * (row + 1) * features], targets[row * features:(row + 1) * features], floor, weight, losses[0:features], signals[2 * row * features:2 * (row + 1) * features])
+                total <- total + Matrices::total(losses[0:features]).f64()
+
+        def normal_row(rates: view[f32], targets: view[f32], floor: f32, weight: f32, losses: mutable view[f32], signals: mutable view[f32]) -> void:
+            requires rates.len == 2 * targets.len and signals.len == rates.len and losses.len == targets.len
+            for feature in 0..<targets.len |features: usize = targets.len|:
+                verdict: NormalVerdict = normal_verdict(rates[feature], rates[features + feature], targets[feature], floor)
+                signals[feature] <- signals[feature] + weight * verdict.mean
+                signals[features + feature] <- signals[features + feature] + weight * verdict.spread
+                losses[feature] <- verdict.loss
+
+        # What one feature's target asks of its mean and of its spread, and its loss.
+        struct NormalVerdict:
+            mean: f32
+            spread: f32
+            loss: f32
+
+        @inline(always)
+        def normal_verdict(mean: f32, spread: f32, target: f32, floor: f32) -> NormalVerdict:
+            variance, slope =
+                # e to minus the spread's size, beside one.
+                beside_one: f32 = Activation::fast_exponential_of(-spread if spread > 0.0 else spread)
+                (floor + (spread if spread > 0.0 else 0.0) + Activation::fast_logarithm(beside_one), (1.0 if spread > 0.0 else beside_one) / (1.0 + beside_one))
+            trust: f32 = 1.0 / variance
+            here: f32 = 1.0 if target == target else 0.0
+            miss: f32 = target - mean if target == target else 0.0
+            unlikely: f32 = miss * miss * trust
+            NormalVerdict{mean: miss * trust, spread: here * 0.5 * (unlikely - 1.0) * trust * slope, loss: here * 0.5 * (unlikely + Activation::fast_logarithm_of(variance) + LOG_TWO_PI.f32())}
+
+        def normal_feature(rates: view[f32], target: f32, mean: usize, spread: usize, floor: f32, even: f32, weight: f32, signals: mutable view[f32]) -> f64:
+            return 0.0 if target != target
+            miss: f32 = target - rates[mean]
+            variance: f32 = variance_of(rates[spread], floor)
+            add_normal_signals(signals, mean, spread, miss, variance, weight * (1.0 if even == 0.0 else powf(variance, even)), spread_slope(rates[spread]))
+            0.5 * ((miss * miss / variance).f64() + log(variance.f64()) + LOG_TWO_PI)
+
+        def add_normal_signals(signals: mutable view[f32], mean: usize, spread: usize, miss: f32, variance: f32, weight: f32, slope: f32) -> void:
+            signals[mean] <- signals[mean] + weight * miss / variance
+            signals[spread] <- signals[spread] + weight * 0.5 * (miss * miss / variance - 1.0) / variance * slope
+
+        def mixture_rows(rates: view[f32], targets: view[f32], features: usize, floor: f32, weight: f32, shares: mutable view[f64], signals: mutable view[f32]) -> f64:
+            for row in 0..<targets.len / features |total: f64 = 0.0, width: usize = shares.len * (1 + 2 * features)| -> total:
+                total <- total + mixture_row(rates[row * width:(row + 1) * width], targets[row * features:(row + 1) * features], floor, weight, shares, signals[row * width:(row + 1) * width])
+
+        # How much each part must explain of a row is its share of the row's likelihood.
+        def mixture_row(rates: view[f32], targets: view[f32], floor: f32, weight: f32, shares: mutable view[f64], signals: mutable view[f32]) -> f64:
+            for part in 0..<shares.len:
+                shares[part] <- rates[part].f64() + part_likelihood(rates, targets, part, shares.len, floor)
+            joint: f64 = share_out(shares)
+            prior: f64 = log_sum(rates[0:shares.len])
+            for part in 0..<shares.len:
+                signals[part] <- signals[part] + weight * (shares[part] - exp(rates[part].f64() - prior)).f32()
+                teach_part(rates, targets, part, shares.len, floor, weight * shares[part].f32(), signals)
+            prior - joint
+
+        def teach_part(rates: view[f32], targets: view[f32], part: usize, parts: usize, floor: f32, weight: f32, signals: mutable view[f32]) -> void:
+            for feature in 0..<targets.len |first: usize = parts + part * targets.len|:
+                _ = normal_feature(rates, targets[feature], first + feature, first + feature + parts * targets.len, floor, 0.0, weight, signals)
+
+        # The log likelihood of a row's targets under one part.
+        def part_likelihood(rates: view[f32], targets: view[f32], part: usize, parts: usize, floor: f32) -> f64:
+            for feature in 0..<targets.len |total: f64 = 0.0, first: usize = parts + part * targets.len| -> total:
+                total <- total - normal_loss(targets[feature], rates[first + feature], variance_of(rates[first + feature + parts * targets.len], floor))
+
+        def normal_loss(target: f32, mean: f32, variance: f32) -> f64:
+            return 0.0 if target != target
+            0.5 * (((target - mean) * (target - mean) / variance).f64() + log(variance.f64()) + LOG_TWO_PI)
+
+        # Turns logarithms into the shares they have of their sum, and returns the sum's logarithm.
+        def share_out(values: mutable view[f64]) -> f64:
+            requires values.len > 0
+            highest: f64 = for value in values |highest: f64 = values[0]| -> highest:
+                highest <- value if value > highest else highest
+            total: f64 = for position in 0..<values.len |total: f64 = 0.0, values| -> total:
+                values[position] <- exp(values[position] - highest)
+                total <- total + values[position]
+            for position in 0..<values.len:
+                values[position] <- values[position] / total
+            highest + log(total)
+
+        # The logarithm of the sum of what `values` are the logarithms of.
+        def log_sum(values: view[f32]) -> f64:
+            highest: f32 = largest(values)
+            total: f64 = for value in values |total: f64 = 0.0| -> total:
+                total <- total + exp((value - highest).f64())
+            highest.f64() + log(total)
+
+        def answered_rows(answers: view[f32], options: usize) -> usize:
+            for row in 0..<answers.len / options |rows: usize = 0| -> rows:
+                rows <- rows + (1 if sum_of(answers[row * options:(row + 1) * options]) > 0.0 else 0)
+
+        def choice_rows(scores: view[f32], answers: view[f32], any: bool, weight: f32, likely: mutable view[f32], signals: mutable view[f32]) -> f64:
+            for row in 0..<scores.len / likely.len |total: f64 = 0.0, options: usize = likely.len| -> total:
+                if sum_of(answers[row * options:(row + 1) * options]) > 0.0:
+                    softmax(scores[row * options:(row + 1) * options], likely)
+                    total <- total + choice_row(likely, answers[row * options:(row + 1) * options], any, weight, signals[row * options:(row + 1) * options])
+
+        def choice_row(likely: view[f32], shares: view[f32], any: bool, weight: f32, signals: mutable view[f32]) -> f64:
+            right: f32 = for option in 0..<shares.len |right: f32 = 0.0| -> right:
+                right <- right + (likely[option] if shares[option] > 0.0 else 0.0)
+            whole: f32 = sum_of(shares)
+            for option in 0..<shares.len:
+                signals[option] <- signals[option] + weight * (wanted_share(likely[option], shares[option], right, whole, any) - likely[option])
+            -safe_log(right) if any else surprise(likely, shares, whole)
+
+        # What the right answers' shares expect the options' logarithms to cost.
+        def surprise(likely: view[f32], shares: view[f32], whole: f32) -> f64:
+            for option in 0..<shares.len |total: f64 = 0.0| -> total:
+                total <- total - (shares[option] / whole).f64() * safe_log(likely[option])
+
+        # What an option's probability should be, where the right ones together have `right`.
+        @inline(always)
+        def wanted_share(likely: f32, share: f32, right: f32, whole: f32, any: bool) -> f32:
+            return share / whole if not any
+            likely / (right if right > 1.0e-30 else 1.0e-30) if share > 0.0 else 0.0
+
+        def safe_log(value: f32) -> f64:
+            log((value if value > 1.0e-30 else 1.0e-30).f64())

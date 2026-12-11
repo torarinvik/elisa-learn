@@ -8,7 +8,7 @@ from pathlib import Path
 from random import Random
 from time import perf_counter
 
-from ._arguments import _eta_scale
+from ._arguments import _eta_scale, _plasticity
 
 
 def _frames(values, batch, width, name):
@@ -222,6 +222,20 @@ class NetworkWorkflow:
         self._layers[position].eta_scale = scale
         if self._gpu is not None:
             self._gpu.set_eta_scale(position, scale)
+
+    def set_plasticity(self, layer, shares):
+        """Let layer `layer`'s forward weights and biases take only this share of every step from now on.
+
+        shares is one number for the layer, one for each of its neurons, or
+        one for each weight, a row for each neuron, and then each bias. At 0
+        nothing moves them: no momentum, weight decay or optimizer. None
+        frees them all. The layer's `plasticity` is live, so it can be
+        changed in place. CPU only.
+        """
+        if self.device != "cpu":
+            raise ValueError("plasticity runs on the CPU; set_eta_scale() slows or freezes a layer on a GPU")
+        own = self._layers[index(layer)]
+        own.plasticity = _plasticity(shares, own.outputs, own.inputs)
 
     def summary(self):
         """A table of the layers: widths, activation and trained parameters, with their total."""

@@ -1,0 +1,140 @@
+"""
+Running estimates of noisy numbers: how large each one usually is, how far it
+strays, and whether that has changed for good.
+"""
+
+module Averages:
+    public:
+        # Each feature's running mean and variance, and how many numbers it has seen.
+        struct Running:
+            mean: mutable view[f64]
+            variance: mutable view[f64]
+            count: mutable view[f64]
+
+        """
+        Takes in rows of numbers, one for each feature. An average over the
+        numbers so far becomes one that forgets at `rate` once it has seen enough.
+        A number that is not one is missing.
+        """
+        def follow(running: Running, values: view[f32], rate: f64) -> bool:
+            return false if not running_fits(running, values)
+            for position in 0..<values.len:
+                if values[position] == values[position]:
+                    follow_one(running, position % running.mean.len, values[position].f64(), rate)
+            true
+
+        """
+        How far to trust each feature: one over its variance plus `floor`. With
+        `even`, the trusts average one, so they leave the learning rate as it was.
+        """
+        def precision(variance: view[f64], floor: f64, even: bool, trust: mutable view[f32]) -> bool:
+            return false if trust.len != variance.len or variance.len == 0 or not floor > 0.0
+            for feature in 0..<variance.len |mean: f64 = mean_trust(variance, floor) if even else 1.0|:
+                trust[feature] <- (1.0 / (variance[feature] + floor) / mean).f32()
+            true
+
+        """
+        What a change detector keeps: what is usual for each feature, and four
+        sums for how far its recent numbers have drifted above and below that, in
+        size and in spread. A fifth number is its latest one.
+        """
+        struct Watch:
+            usual: Running
+            drifted: mutable view[f64]
+
+        struct Alarm:
+            # How fast what is usual follows the numbers, and how many it needs first.
+            rate: f64
+            settle: f64
+            # The drift each number forgives, the drift that counts as a change, and the furthest a single number counts, all in standard deviations.
+            slack: f64
+            limit: f64
+            spike: f64
+
+        """
+        Watches rows of numbers for a lasting change. Returns the first row that
+        completes one, counted from one, and leaves in `changed` each feature's
+        kind of change at that row: 1 for its size, 2 for its spread. Returns zero
+        where nothing changed, and -1 where the buffers do not fit.
+        """
+        def watch(watch: Watch, values: view[f32], alarm: Alarm, changed: mutable view[u32]) -> i64:
+            return -1 if not running_fits(watch.usual, values) or watch.drifted.len != 5 * watch.usual.mean.len or changed.len != watch.usual.mean.len
+            for row in 0..<values.len / changed.len:
+                return (row + 1).i64() if watch_row(watch, values[row * changed.len:(row + 1) * changed.len], alarm, changed)
+            0
+
+    private:
+        def running_fits(running: Running, values: view[f32]) -> bool:
+            width: usize = running.mean.len
+            width != 0 and running.variance.len == width and running.count.len == width and values.len % width == 0
+
+        def mean_trust(variance: view[f64], floor: f64) -> f64:
+            total: f64 = for spread in variance |total: f64 = 0.0| -> total:
+                total <- total + 1.0 / (spread + floor)
+            total / variance.len.f64()
+
+        def follow_one(running: Running, feature: usize, value: f64, rate: f64) -> void:
+            running.count[feature] <- running.count[feature] + 1.0
+            share: f64 =
+                even: f64 = 1.0 / running.count[feature]
+                even if even > rate else rate
+            away: f64 = value - running.mean[feature]
+            running.mean[feature] <- running.mean[feature] + share * away
+            running.variance[feature] <- (1.0 - share) * (running.variance[feature] + share * away * away)
+
+        def watch_row(watch: Watch, values: view[f32], alarm: Alarm, changed: mutable view[u32]) -> bool:
+            for feature in 0..<values.len |any: bool = false, changed| -> any:
+                changed[feature] <- 0
+                if values[feature] == values[feature]:
+                    changed[feature] <- watch_one(watch, feature, values[feature].f64(), alarm)
+                    any <- any or changed[feature] != 0
+
+        # Where a number changed what is usual, that starts anew from this number.
+        def watch_one(watch: Watch, feature: usize, value: f64, alarm: Alarm) -> u32:
+            kind: u32 = drift(watch, feature, value, alarm) if watch.usual.count[feature] >= alarm.settle else 0
+            if kind != 0:
+                forget(watch, feature)
+            follow_one(watch.usual, feature, value, alarm.rate)
+            watch.drifted[5 * feature + 4] <- value
+            kind
+
+        def forget(watch: Watch, feature: usize) -> void:
+            watch.usual.count[feature] <- 0.0
+            watch.usual.variance[feature] <- 0.0
+            for place in 5 * feature..<5 * feature + 4:
+                watch.drifted[place] <- 0.0
+
+        def bounded(value: f64, size: f64) -> f64:
+            return size if value > size
+            -size if value < -size else value
+
+        """
+        Adds a number to its feature's drifts. The step from the number before it
+        shows the spread, since a change of size moves both alike. Numbers that
+        spread further also wander, so a drift in size counts as one only where
+        the spread has not drifted half as far.
+        """
+        def drift(watch: Watch, feature: usize, value: f64, alarm: Alarm) -> u32:
+            _ =
+                spread: f64 = sqrt(watch.usual.variance[feature] + 1.0e-12)
+                add_drift(watch.drifted[5 * feature:5 * feature + 2], bounded((value - watch.usual.mean[feature]) / spread, alarm.spike), alarm.slack, alarm.slack)
+                # Squares reach further above their mean than below it, so they are forgiven more there.
+                add_drift(watch.drifted[5 * feature + 2:5 * feature + 4], bounded(step_surprise((value - watch.drifted[5 * feature + 4]) / spread), alarm.spike), 1.5 * alarm.slack, alarm.slack)
+            size, wider = (larger(watch.drifted[5 * feature], watch.drifted[5 * feature + 1]), larger(watch.drifted[5 * feature + 2], watch.drifted[5 * feature + 3]))
+            return 0 if size <= alarm.limit and wider <= alarm.limit
+            2 if wider > 0.5 * alarm.limit else 1
+
+        # The square of a step between two numbers, less its mean and over its spread where the numbers have a spread of one.
+        def step_surprise(step: f64) -> f64:
+            (0.5 * step * step - 1.0) * 0.7071067811865476
+
+        def larger(first: f64, second: f64) -> f64:
+            first if first > second else second
+
+        # Two sums that never fall below zero: how far numbers ran above what is usual, and how far below.
+        def add_drift(drifted: mutable view[f64], away: f64, above: f64, below: f64) -> void:
+            drifted[0] <- positive(drifted[0] + away - above)
+            drifted[1] <- positive(drifted[1] - away - below)
+
+        def positive(value: f64) -> f64:
+            value if value > 0.0 else 0.0

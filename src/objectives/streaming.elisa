@@ -1,0 +1,95 @@
+"""
+Representation objectives a neuron can follow as its input arrives. Each
+neuron keeps a running mean and variance of its own rate, and neurons of one
+group keep a connection between each pair that learns how they vary
+together. The signals use only these, so they need no block of rows and
+work with every way a network learns.
+"""
+
+module LocalObjectives:
+    public:
+        """
+        What a layer keeps: each neuron's running mean and variance, and, group
+        after group, the lateral connections between the group's neurons, a row
+        for each of them.
+        """
+        struct LocalState:
+            mean: mutable view[f32]
+            variance: mutable view[f32]
+            lateral: mutable view[f32]
+            group: usize
+
+        # How much each wish counts, and what the running values learn by from each step.
+        struct Wishes:
+            rate: f32
+            # The spread every neuron should keep, and how much that counts.
+            floor: f32
+            spread: f32
+            # How much neurons that vary together should move apart.
+            decorrelate: f32
+            # The mean rate every neuron should keep, and how much that counts.
+            target: f32
+            homeostasis: f32
+            # How much every rate should stay near zero.
+            sparse: f32
+
+        # Takes in one step's rows of rates and adds to `signals` what the wishes ask of each of them.
+        def step(local: LocalState, rates: view[f32], wishes: Wishes, signals: mutable view[f32]) -> bool:
+            return false if not local_fits(local) or rates.len == 0 or rates.len % local.mean.len != 0 or signals.len != rates.len
+            for row in 0..<rates.len / local.mean.len |width: usize = local.mean.len|:
+                learn_row(local, rates[row * width:(row + 1) * width], wishes.rate / (rates.len / width).f32())
+                ask_row(local, rates[row * width:(row + 1) * width], wishes, signals[row * width:(row + 1) * width])
+            true
+
+        """
+        The largest learning rate at which following the decorrelation wish alone
+        is sure to settle: pushing neurons apart multiplies a shared pattern of
+        rates by one less the rate times its variance, so the rate must stay below
+        two over the largest variance any pattern can have.
+        """
+        def stable_rate(local: LocalState, strength: f32) -> f64:
+            largest: f32 = for neuron in 0..<local.mean.len |largest: f32 = 0.0| -> largest:
+                reach: f32 = lateral_reach(local, neuron)
+                largest <- reach if reach > largest else largest
+            2.0 / (strength * largest).f64() if strength * largest > 0.0 else 1.0 / 0.0
+
+    private:
+        def local_fits(local: LocalState) -> bool:
+            return false if local.mean.len == 0 or local.variance.len != local.mean.len or local.group == 0
+            local.lateral.len == 0 or (local.mean.len % local.group == 0 and local.lateral.len == local.mean.len * local.group)
+
+        def learn_row(local: LocalState, rates: view[f32], rate: f32) -> void:
+            for neuron in 0..<rates.len:
+                local.mean[neuron] <- local.mean[neuron] + rate * (rates[neuron] - local.mean[neuron])
+            for neuron in 0..<rates.len:
+                away: f32 = rates[neuron] - local.mean[neuron]
+                local.variance[neuron] <- local.variance[neuron] + rate * (away * away - local.variance[neuron])
+                if local.lateral.len != 0:
+                    learn_lateral(local, rates, neuron, away, rate)
+
+        # A connection learns the covariance of the two neurons it joins, and a neuron has none with itself.
+        def learn_lateral(local: LocalState, rates: view[f32], neuron: usize, away: f32, rate: f32) -> void:
+            for place in 0..<local.group |first: usize = neuron / local.group * local.group|:
+                other: usize = first + place
+                connection: f32 = local.lateral[neuron * local.group + place]
+                local.lateral[neuron * local.group + place] <- 0.0 if other == neuron else connection + rate * (away * (rates[other] - local.mean[other]) - connection)
+
+        def ask_row(local: LocalState, rates: view[f32], wishes: Wishes, signals: mutable view[f32]) -> void:
+            for neuron in 0..<rates.len:
+                keep_varying: f32 =
+                    spread: f32 = sqrtf(local.variance[neuron] + 1.0e-4)
+                    wishes.spread * (rates[neuron] - local.mean[neuron]) / spread if spread < wishes.floor else 0.0
+                apart: f32 = wishes.decorrelate * lateral_input(local, rates, neuron) if local.lateral.len != 0 else 0.0
+                quiet: f32 = wishes.sparse * (1.0 if rates[neuron] > 0.0 else (-1.0 if rates[neuron] < 0.0 else 0.0))
+                signals[neuron] <- signals[neuron] + keep_varying - apart + wishes.homeostasis * (wishes.target - local.mean[neuron]) - quiet
+
+        # What the other neurons of its group predict of a neuron through their connections to it.
+        def lateral_input(local: LocalState, rates: view[f32], neuron: usize) -> f32:
+            for place in 0..<local.group |total: f32 = 0.0, first: usize = neuron / local.group * local.group| -> total:
+                total <- total + local.lateral[neuron * local.group + place] * (rates[first + place] - local.mean[first + place])
+
+        # The sizes of a neuron's connections and its own variance, together.
+        def lateral_reach(local: LocalState, neuron: usize) -> f32:
+            return local.variance[neuron] if local.lateral.len == 0
+            for place in 0..<local.group |total: f32 = local.variance[neuron]| -> total:
+                total <- total + fabsf(local.lateral[neuron * local.group + place])

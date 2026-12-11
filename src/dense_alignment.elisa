@@ -115,7 +115,7 @@ extend DenseLayer:
         def learn_aligned_block[BlockWidth: usize](work: LayerStep&, feature: usize, first_output: usize, count: usize) -> void:
             requires count <= BlockWidth and first_output + count <= work.outputs
             correlations: mutable f32[BlockWidth] = zeroed
-            add_scaled_rows(correlations[0:count], work.scratch.rate_change[first_output:work.batch * work.outputs], work.scratch.input_noise[feature:work.batch * work.width], work.outputs, work.width, work.batch)
+            Matrices::add_scaled_rows(correlations[0:count], work.scratch.rate_change[first_output:work.batch * work.outputs], work.scratch.input_noise[feature:work.batch * work.width], work.outputs, work.width, work.batch)
             move_aligned(work.model.aligned[feature * work.outputs + first_output:feature * work.outputs + first_output + count], correlations[0:count], work.batch, work.alignment)
 
         # Moves each aligned weight toward its batch correlation, less its decay.

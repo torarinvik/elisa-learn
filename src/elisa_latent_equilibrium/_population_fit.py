@@ -1,5 +1,5 @@
 """Epoch loops for a population: every network trains on its own sequence, pass after pass."""
-from math import inf, isfinite
+from math import isfinite
 from operator import index
 from random import Random
 from time import perf_counter

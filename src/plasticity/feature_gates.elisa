@@ -1,0 +1,48 @@
+"""
+Gates that learn which values are worth reading. Each has a score, and lets
+through as much as the score, plus noise of its own for every row, bounded to
+between nothing and all. Noise keeps the weights behind a gate from making up
+for one that is nearly shut, so a price on open gates shuts the idle ones.
+"""
+
+extend DenseLayer:
+    public:
+        struct GateScores:
+            scores: mutable view[f32]
+            # The standard deviation of the noise.
+            spread: f32
+
+        # Draws rows of gates.
+        def draw_gates(scores: GateScores, seed: usize, step: usize, gates: mutable view[f32]) -> bool:
+            return false if scores.scores.len == 0 or gates.len % scores.scores.len != 0
+            for place in 0..<gates.len:
+                gates[place] <- Amounts::between(scores.scores[place % scores.scores.len] + scores.spread * normal_draw(seed, step, place), 0.0, 1.0)
+            true
+
+        """
+        Moves the scores along what each row asked of its gates, where those were
+        neither shut nor wide open, less what `price` takes off for each gate
+        that is likely to be open.
+        """
+        def learn_gates(scores: GateScores, gates: view[f32], signals: view[f32], price: f32, eta: f32) -> bool:
+            return false if scores.scores.len == 0 or gates.len == 0 or gates.len % scores.scores.len != 0 or signals.len != gates.len or not scores.spread > 0.0
+            for gate in 0..<scores.scores.len |width: usize = scores.scores.len|:
+                asked: f32 =
+                    reach: f32 = scores.scores[gate] / scores.spread
+                    gate_signal(gates, signals, gate, width) - price * 0.39894228 * expf(0.0 - 0.5 * reach * reach) / scores.spread
+                scores.scores[gate] <- Amounts::between(scores.scores[gate] + eta * asked, 0.0 - 4.0 * scores.spread, 1.0 + 4.0 * scores.spread)
+            true
+
+    private:
+        # A draw from the standard normal distribution.
+        def normal_draw(seed: usize, step: usize, place: usize) -> f32:
+            length: f64 =
+                draw: f64 = actor_draw(seed, step, 2 * place)
+                sqrt(0.0 - 2.0 * log(1.0 - draw))
+            (length * cos(6.283185307179586 * actor_draw(seed, step, 2 * place + 1))).f32()
+
+        # What the rows asked of one score, on average.
+        def gate_signal(gates: view[f32], signals: view[f32], gate: usize, width: usize) -> f32:
+            for row in 0..<gates.len / width |total: f32 = 0.0, share: f32 = width.f32() / gates.len.f32()| -> total:
+                place: usize = row * width + gate
+                total <- total + share * signals[place] if gates[place] > 0.0 and gates[place] < 1.0 else total

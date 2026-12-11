@@ -1,0 +1,170 @@
+"""
+Credit by traces: a rule a network could follow without ever reversing a block.
+Each neuron keeps a fading trace of how every weight of its own has moved its
+rate, and a signal strengthens the weights whose traces agree with it. Signals
+reach lower layers through the weights as they stand at that moment.
+"""
+
+extend DenseLayer:
+    public:
+        """
+        Adds each weight's signals times its traces to `gradients`, laid out as
+        `reverse_block` has them. A step fades the traces by `decays`, one for
+        each neuron, the first layer's first, or one for all. Where it is not empty,
+        `asked` receives the signals at every layer's rates, laid out as those.
+        """
+        def trace_block(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], rates: view[f32], signals: view[f32], gradients: mutable view[f32], decays: view[f32], asked: mutable view[f32], timing: BlockTiming) -> bool:
+            return false if not block_fits(layers, models, inputs, rates, timing) or timing.gates.len != 0
+            return false if not reverse_fits(layers, inputs, signals, gradients, inputs[0:0], timing)
+            return false if (decays.len != 1 and decays.len * timing.batch * timing.steps != rates.len) or (asked.len != 0 and asked.len != rates.len)
+            for position in 0..<layers.count:
+                model: LayerModel = model_of(models, layers, position)
+                return false if model.tau_m.len != 0 or model.tau_r.len != 0
+            trace_down(layers, models, BlockTape{inputs: inputs, rates: rates, gradients: gradients, input_signals: gradients[0:0], gate_signals: gradients[0:0]}, layers.count - 1, signals, TraceWork{decays: decays, asked: asked}, timing)
+            true
+
+        """
+        Gathers how far each neuron's activity, let fade by each of some decays,
+        foretells the signals that reach it: after every block, `products` and
+        `squares` hold, for each neuron and decay, what a regression of the signals
+        on those traces has summed up, of which `kept` of what went before remains.
+        Both are measured from their means over the block. `decays` receives each
+        neuron's best, the first unless another explains the signals better.
+        """
+        def weigh_decays(rates: view[f32], signals: view[f32], batch: usize, candidates: view[f32], products: mutable view[f64], squares: mutable view[f64], kept: f64, decays: mutable view[f32]) -> bool:
+            return false if batch == 0 or decays.len == 0 or rates.len % (batch * decays.len) != 0 or signals.len != rates.len
+            return false if products.len != decays.len * candidates.len or squares.len != products.len or candidates.len == 0
+            for neuron in 0..<decays.len:
+                for candidate in 0..<candidates.len |rate_mean: f64 = column_mean(rates, neuron, decays.len), signal_mean: f64 = column_mean(signals, neuron, decays.len)|:
+                    weigh_decay(rates, signals, DecayTrial{neuron: neuron, neurons: decays.len, batch: batch, rate_mean: rate_mean, signal_mean: signal_mean, decay: candidates[candidate].f64(), kept: kept}, products[neuron * candidates.len + candidate:neuron * candidates.len + candidate + 1], squares[neuron * candidates.len + candidate:neuron * candidates.len + candidate + 1])
+                decays[neuron] <- best_decay(candidates, products[neuron * candidates.len:(neuron + 1) * candidates.len], squares[neuron * candidates.len:(neuron + 1) * candidates.len])
+            true
+
+    private:
+        struct TraceWork:
+            decays: view[f32]
+            asked: mutable view[f32]
+
+        struct DecayTrial:
+            neuron: usize
+            neurons: usize
+            batch: usize
+            rate_mean: f64
+            signal_mean: f64
+            decay: f64
+            kept: f64
+
+        def column_mean(values: view[f32], column: usize, columns: usize) -> f64:
+            requires columns > 0
+            for row in 0..<values.len / columns |mean: f64 = 0.0, rows: f64 = (values.len / columns).f64()| -> mean:
+                mean <- mean + values[row * columns + column].f64() / rows
+
+        def weigh_decay(rates: view[f32], signals: view[f32], trial: DecayTrial, product: mutable view[f64], square: mutable view[f64]) -> void:
+            found_product, found_square = for sample in 0..<trial.batch |found_product: f64 = 0.0, found_square: f64 = 0.0| -> (found_product, found_square):
+                for step in 0..<rates.len / (trial.batch * trial.neurons) |trace: f64 = 0.0|:
+                    found_product <- |trace|
+                        place: usize = (step * trial.batch + sample) * trial.neurons + trial.neuron
+                        trace <- trial.decay * trace + rates[place].f64() - trial.rate_mean
+                        found_product + trace * (signals[place].f64() - trial.signal_mean)
+                    found_square <- found_square + trace * trace
+            product[0] <- trial.kept * product[0] + found_product
+            square[0] <- trial.kept * square[0] + found_square
+
+        def best_decay(candidates: view[f32], products: view[f64], squares: view[f64]) -> f32:
+            best, _ = for candidate in 0..<candidates.len |best: usize = 0, highest: f64 = 0.0| -> (best, highest):
+                explained: f64 = products[candidate] * products[candidate] / squares[candidate] if squares[candidate] > 0.0 else 0.0
+                if explained > highest:
+                    best <- candidate
+                    highest <- explained
+            candidates[best]
+
+        # Teaches layer `position` from the signals at its rates, and then every layer beneath it.
+        def trace_down(layers: darray[LayerBuffers], models: darray[LayerModel], tape: BlockTape, position: usize, signals: view[f32], work: TraceWork, timing: BlockTiming) -> void:
+            part: BlockLayer = block_layer(layers, models, tape, position, timing.batch * timing.steps)
+            keep_asked(layers, position, signals, work, timing)
+            asked: mutable darray[f32] = []
+            asked <- asked.resize(signals.len)
+            Matrices::copy_row(signals, asked[0:asked.count])
+            trace_layer(part, asked[0:asked.count], own_decays(layers, position, work.decays), timing)
+            if position != 0:
+                below: mutable darray[f32] = []
+                below <- below.resize(part.inputs.len)
+                Matrices::carry_rows(asked[0:asked.count], part.layer.weights, part.layer.bias.len, below[0:below.count])
+                trace_down(layers, models, tape, position - 1, below[0:below.count], work, timing)
+
+        def neurons_beneath(layers: darray[LayerBuffers], position: usize) -> usize:
+            for lower in 0..<position |count: usize = 0| -> count:
+                count <- count + layers[lower].bias.len
+
+        def own_decays(layers: darray[LayerBuffers], position: usize, decays: view[f32]) -> view[f32]:
+            return decays if decays.len == 1
+            first: usize = neurons_beneath(layers, position)
+            decays[first:first + layers[position].bias.len]
+
+        def keep_asked(layers: darray[LayerBuffers], position: usize, signals: view[f32], work: TraceWork, timing: BlockTiming) -> void:
+            if work.asked.len != 0:
+                first: usize = neurons_beneath(layers, position) * timing.batch * timing.steps
+                Matrices::copy_row(signals, work.asked[first:first + signals.len])
+
+        """
+        Teaches one layer from what is asked of its rates, and leaves in `asked`
+        what that asks of its drives. What a block's steps ask, each times the
+        weights' traces at that step, sums to the layer's inputs times what
+        their own step and later ones ask, faded as the traces fade. So the
+        traces never need to be written down.
+        """
+        def trace_layer(part: BlockLayer, asked: mutable view[f32], decays: view[f32], timing: BlockTiming) -> void:
+            owed: mutable darray[f32] = []
+            owed <- owed.resize(asked.len)
+            Matrices::copy_row(asked, owed[0:owed.count])
+            fade_back(owed[0:owed.count], decays, timing)
+            Activation::scale_by_slope(part.model.activation, part.rates, owed[0:owed.count])
+            Activation::scale_by_slope(part.model.activation, part.rates, asked)
+            trace_bias(part.gradient[part.layer.weights.len:part.gradient.len], owed[0:owed.count], timing)
+            led: mutable darray[f32] = []
+            led <- led.resize(part.inputs.len)
+            Matrices::copy_row(part.inputs, led[0:led.count])
+            lead(led[0:led.count], timing)
+            Matrices::gather_weights(led[0:led.count], owed[0:owed.count], part.layer.bias.len, part.gradient[0:part.layer.weights.len], timing.threads)
+
+        # Adds to what each step asks of every neuron what the later steps do, faded by the neuron's decay a step.
+        def fade_back(owed: mutable view[f32], decays: view[f32], timing: BlockTiming) -> void:
+            frame: usize = owed.len / timing.steps
+            later: mutable darray[f32] = []
+            later <- later.resize(frame)
+            for turn in 1..<timing.steps + 1:
+                for row in (timing.steps - turn) * timing.batch..<(timing.steps - turn + 1) * timing.batch |width: usize = frame / timing.batch|:
+                    _ =
+                        place: usize = row % timing.batch * width
+                        fade_row_back(owed[row * width:(row + 1) * width], later[place:place + width], decays)
+
+        # `later` holds what one sample's later steps ask, as this step will have it.
+        def fade_row_back(owed: mutable view[f32], later: mutable view[f32], decays: view[f32]) -> void:
+            requires owed.len == later.len and (decays.len == 1 or decays.len == owed.len)
+            if decays.len == 1:
+                fade_on(owed, later, decays[0])
+            else:
+                for neuron in 0..<owed.len:
+                    later[neuron] <- owed[neuron] + decays[neuron] * later[neuron]
+                    owed[neuron] <- later[neuron]
+
+        def fade_on(owed: mutable view[f32], later: mutable view[f32], decay: f32) -> void:
+            requires owed.len == later.len
+            for neuron in 0..<owed.len:
+                later[neuron] <- owed[neuron] + decay * later[neuron]
+                owed[neuron] <- later[neuron]
+
+        # Turns every value into how it would lead, as a membrane at rest before the block takes it in.
+        def lead(values: mutable view[f32], timing: BlockTiming) -> void:
+            frame: usize = values.len / timing.steps
+            membrane: mutable darray[f32] = []
+            membrane <- membrane.resize(frame)
+            for step in 0..<timing.steps:
+                settle_alike(membrane[0:frame], values[step * frame:(step + 1) * frame], leak_of(step_time(timing, step), timing.tau_m), timing.tau_r / timing.tau_m)
+
+        # Adds each bias's gradient, whose input is always one.
+        def trace_bias(gradient: mutable view[f32], owed: view[f32], timing: BlockTiming) -> void:
+            for step in 0..<timing.steps |held: f32 = 0.0|:
+                for row in step * timing.batch..<(step + 1) * timing.batch:
+                    Matrices::add_scaled(gradient, owed[row * gradient.len:(row + 1) * gradient.len], held + timing.tau_r / timing.tau_m * (1.0 - held))
+                held <- held + leak_of(step_time(timing, step), timing.tau_m) * (1.0 - held)

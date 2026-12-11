@@ -1,0 +1,159 @@
+"""
+Arithmetic on rows of numbers: the sums, and the three matrix products a layer
+needs for its drives, the signals it sends to its inputs, and its weights'
+gradient. A matrix is stored row after row. Rows of weights belong to outputs,
+and rows of everything else to frames.
+"""
+
+module Matrices:
+    public:
+        """
+        Adds `row_count` rows of a matrix to `totals`, each scaled by its own
+        factor: row `r` starts at `rows[r * row_stride]` and its factor is
+        `scales[r * scale_stride]`. Long rows are added four at a time. Every
+        total takes its rows in order, so the bits match adding one row at a
+        time.
+        """
+        @inline(always)
+        def add_scaled_rows(totals: mutable view[f32], rows: view[f32], scales: view[f32], row_stride: usize, scale_stride: usize, row_count: usize) -> void:
+            requires row_count == 0 or (row_count - 1) * row_stride + totals.len <= rows.len
+            requires row_count == 0 or (row_count - 1) * scale_stride < scales.len
+            grouped: usize = row_count / 4 if totals.len >= SHORTEST_JOINED_ROW else 0
+            for group in 0..<grouped:
+                row: usize = 4 * group
+                add_four_scaled_rows(totals, rows[row * row_stride:(row + 3) * row_stride + totals.len], row_stride, scales[row * scale_stride], scales[(row + 1) * scale_stride], scales[(row + 2) * scale_stride], scales[(row + 3) * scale_stride])
+            for row in 4 * grouped..<row_count:
+                scale: f32 = scales[row * scale_stride]
+                offset: usize = row * row_stride
+                for position in 0..<totals.len:
+                    totals[position] <- totals[position] + rows[offset + position] * scale
+
+        # Writes each row's drives: its inputs times the weights, plus the biases.
+        def project_rows(inputs: view[f32], weights: view[f32], bias: view[f32], drives: mutable view[f32], threads: usize = 1) -> void:
+            requires bias.len > 0 and weights.len % bias.len == 0
+            outputs: usize = bias.len
+            width: usize = weights.len / outputs
+            rows: usize = inputs.len / width
+            size: SystemLibrary::ProductSize = SystemLibrary::ProductSize{rows: rows, columns: outputs, terms: width}
+            if SystemLibrary::takes(size):
+                repeat_row(bias, drives)
+                SystemLibrary::add_product(drives, outputs, SystemLibrary::Factor{values: inputs, stride: width, turned: false}, SystemLibrary::Factor{values: weights, stride: width, turned: true}, size)
+            elif rows < MatrixProducts::RUNS or outputs < MatrixProducts::NARROWEST:
+                for row in 0..<rows:
+                    for output in 0..<outputs:
+                        drives[row * outputs + output] <- bias[output] + dot_product(weights[output * width:(output + 1) * width], inputs[row * width:(row + 1) * width])
+            else:
+                transposed: mutable darray[f32] = []
+                transposed <- transposed.resize(weights.len)
+                transpose(weights, transposed[0:transposed.count], width)
+                repeat_row(bias, drives)
+                MatrixProducts::add_rows_fast(drives, transposed[0:transposed.count], inputs, MatrixProducts::RunShape{total_stride: outputs, row_stride: outputs, row_count: width, scale_stride: width, scale_step: 1}, rows, outputs, threads)
+
+        # Writes what each row's credits ask of the layer's inputs.
+        def carry_rows(credits: view[f32], weights: view[f32], outputs: usize, signals: mutable view[f32], threads: usize = 1) -> void:
+            requires outputs > 0
+            width: usize = weights.len / outputs
+            fill(signals, 0.0)
+            MatrixProducts::add_rows_fast(signals, weights, credits, MatrixProducts::RunShape{total_stride: width, row_stride: width, row_count: outputs, scale_stride: outputs, scale_step: 1}, credits.len / outputs, width, threads)
+
+        # Adds each weight's and then each bias's gradient, summed over the rows.
+        def gather_gradient(inputs: view[f32], credits: view[f32], outputs: usize, gradient: mutable view[f32], threads: usize = 1) -> void:
+            requires outputs > 0
+            rows: usize = credits.len / outputs
+            width: usize = inputs.len / rows
+            gather_weights(inputs, credits, outputs, gradient[0:outputs * width], threads)
+            for row in 0..<rows:
+                add_row(credits[row * outputs:(row + 1) * outputs], gradient[outputs * width:outputs * width + outputs])
+
+        # Adds each weight's gradient, summed over the rows.
+        def gather_weights(inputs: view[f32], credits: view[f32], outputs: usize, gradient: mutable view[f32], threads: usize = 1) -> void:
+            requires outputs > 0 and gradient.len % outputs == 0
+            width: usize = gradient.len / outputs
+            rows: usize = credits.len / outputs
+            MatrixProducts::add_rows_fast(gradient, inputs, credits, MatrixProducts::RunShape{total_stride: width, row_stride: width, row_count: rows, scale_stride: 1, scale_step: outputs}, outputs, width, threads)
+
+        # Copies a matrix with `columns` columns into one with as many rows, a small tile at a time.
+        def transpose(source: view[f32], destination: mutable view[f32], columns: usize) -> void:
+            requires columns > 0 and source.len == destination.len
+            rows: usize = source.len / columns
+            for row_tile in 0..<(rows + TILE - 1) / TILE:
+                for column_tile in 0..<(columns + TILE - 1) / TILE:
+                    transpose_tile(source, destination, rows, columns, row_tile * TILE, column_tile * TILE)
+
+        # Writes `source` into every row of `rows`.
+        def repeat_row(source: view[f32], rows: mutable view[f32]) -> void:
+            requires source.len > 0
+            for row in 0..<rows.len / source.len:
+                copy_row(source, rows[row * source.len:(row + 1) * source.len])
+
+        def copy_row(source: view[f32], destination: mutable view[f32]) -> void:
+            requires source.len == destination.len
+            for position in 0..<destination.len:
+                destination[position] <- source[position]
+
+        def add_row(source: view[f32], destination: mutable view[f32]) -> void:
+            requires source.len == destination.len
+            for position in 0..<destination.len:
+                destination[position] <- destination[position] + source[position]
+
+        def fill(values: mutable view[f32], value: f32) -> void:
+            for position in 0..<values.len:
+                values[position] <- value
+
+        # Adds a row, each value times `scale`.
+        def add_scaled(values: mutable view[f32], steps: view[f32], scale: f32) -> void:
+            requires values.len == steps.len
+            for position in 0..<values.len:
+                values[position] <- values[position] + scale * steps[position]
+
+        # Adds a row, each value times `scale` and times its own share.
+        def add_shared_out(values: mutable view[f32], steps: view[f32], scale: f32, shares: view[f32]) -> void:
+            requires values.len == steps.len and values.len == shares.len
+            for position in 0..<values.len:
+                values[position] <- values[position] + scale * shares[position] * steps[position]
+
+        # Adds two rows' products to a third.
+        def add_products(totals: mutable view[f32], left: view[f32], right: view[f32]) -> void:
+            requires totals.len == left.len and totals.len == right.len
+            for position in 0..<totals.len:
+                totals[position] <- totals[position] + left[position] * right[position]
+
+        # Multiplies a row by another, value by value.
+        def scale_by(values: mutable view[f32], factors: view[f32]) -> void:
+            requires values.len == factors.len
+            for position in 0..<values.len:
+                values[position] <- values[position] * factors[position]
+
+        # The sum of a row, in no particular order.
+        @fast_math
+        def total(values: view[f32]) -> f32:
+            for value in values |total: f32 = 0.0| -> total:
+                total <- total + value
+
+        # The sum of two rows' products, in no particular order.
+        @fast_math
+        def dot_product(left: view[f32], right: view[f32]) -> f32:
+            requires left.len == right.len
+            for position in 0..<left.len |total: f32 = 0.0| -> total:
+                total <- total + left[position] * right[position]
+
+    private:
+        # Rows shorter than this gain nothing from being added four at a time.
+        const SHORTEST_JOINED_ROW: usize = 16
+        # The side of the square tiles a transpose copies at a time, so that its reads and its writes each stay within a few cache lines.
+        const TILE: usize = 16
+
+        # Adds four scaled rows in turn, with each total kept in a register between them.
+        def add_four_scaled_rows(totals: mutable view[f32], rows: view[f32], row_stride: usize, first_scale: f32, second_scale: f32, third_scale: f32, fourth_scale: f32) -> void:
+            requires 3 * row_stride + totals.len <= rows.len
+            first: view[f32] = rows[0:totals.len]
+            second: view[f32] = rows[row_stride:row_stride + totals.len]
+            third: view[f32] = rows[2 * row_stride:2 * row_stride + totals.len]
+            fourth: view[f32] = rows[3 * row_stride:3 * row_stride + totals.len]
+            for position in 0..<totals.len:
+                totals[position] <- totals[position] + first[position] * first_scale + second[position] * second_scale + third[position] * third_scale + fourth[position] * fourth_scale
+
+        def transpose_tile(source: view[f32], destination: mutable view[f32], rows: usize, columns: usize, first_row: usize, first_column: usize) -> void:
+            for row in first_row..<(first_row + TILE if first_row + TILE < rows else rows):
+                for column in first_column..<(first_column + TILE if first_column + TILE < columns else columns):
+                    destination[column * rows + row] <- source[row * columns + column]

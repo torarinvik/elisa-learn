@@ -1,0 +1,355 @@
+"""Estimators of hidden states, behind one interface."""
+
+from __future__ import annotations
+
+from array import array
+from math import isnan, log
+from random import Random
+from typing import NamedTuple
+
+from .._layers import _cpu_backend
+
+
+class Belief(NamedTuple):
+    """What an estimator believes.
+
+    mean and variance are its best guess of each number of the state and how
+    unsure that is. probabilities holds one for each situation where there are
+    a few of those instead, and covariance how the numbers' errors go together
+    where that is known.
+    """
+
+    mean: tuple = ()
+    variance: tuple = ()
+    probabilities: tuple = ()
+    covariance: tuple = ()
+
+
+class Estimator:
+    """Follows something that cannot be seen outright.
+
+    predict() moves the belief on, after `action` and over `dt`. correct()
+    takes in an observation, or None where there was none, and returns its log
+    likelihood. Predicting without correcting leaves the belief less sure.
+    """
+
+    def predict(self, action=None, dt: float = 1.0) -> None:
+        raise NotImplementedError
+
+    def correct(self, observation) -> float:
+        raise NotImplementedError
+
+    def belief(self) -> Belief:
+        raise NotImplementedError
+
+
+def _matrix(rows, name, height=None, width=None):
+    rows = [tuple(map(float, row)) for row in rows]
+    found = len(rows[0]) if rows else 0
+    if not found or any(len(row) != found for row in rows) or (height or len(rows)) != len(rows) or (
+            width or found) != found:
+        raise ValueError(f"{name} has the wrong shape")
+    return array("d", (value for row in rows for value in row))
+
+
+def _diagonal(values):
+    """A square matrix from its rows, or from the numbers along its diagonal."""
+    values = list(values)
+    if values and not hasattr(values[0], "__iter__"):
+        values = [[float(value) if row == column else 0.0 for column in range(len(values))]
+                  for row, value in enumerate(values)]
+    return values
+
+
+class CategoricalFilter(Estimator):
+    """Which of a few situations one is in, by Bayes' rule.
+
+    transition[i][j] is the probability of going from situation i to j, or a
+    mapping from each action to such a matrix. chances[i][o] is the
+    probability of observing o in situation i, or a mapping from actions too,
+    where what is seen depends on the action just taken.
+    """
+
+    def __init__(self, transition, chances, prior=None):
+        self._transitions = transition if isinstance(transition, dict) else {None: transition}
+        self._chances = chances if isinstance(chances, dict) else {None: chances}
+        size = len(next(iter(self._chances.values())))
+        self._prior = array("d", [1.0 / size] * size if prior is None else prior)
+        self._transitions = {key: _matrix(rows, "transition", size, size) for key, rows in self._transitions.items()}
+        self._chances = {key: [tuple(map(float, row)) for row in rows] for key, rows in self._chances.items()}
+        if abs(sum(self._prior) - 1.0) > 1e-6 or len(self._prior) != size:
+            raise ValueError("prior must give every situation a probability")
+        self._action = None
+        self.reset()
+
+    def reset(self) -> None:
+        self._belief = self._prior[:]
+        self._history = []
+
+    def predict(self, action=None, dt: float = 1.0) -> None:
+        if dt != int(dt) or dt < 0:
+            raise ValueError("situations change in whole steps")
+        self._action = action
+        transition = _of(self._transitions, action)
+        for _ in range(int(dt)):
+            _cpu_backend().advance_belief(self._belief, transition)
+
+    def correct(self, observation) -> float:
+        if observation is None:
+            return 0.0
+        return self.weigh([row[observation] for row in _of(self._chances, self._action)])
+
+    def weigh(self, likelihoods) -> float:
+        """Take in how likely each situation made what was seen, and return the log likelihood of it."""
+        found = _cpu_backend().weigh_belief(self._belief, array("d", likelihoods))
+        if isnan(found):
+            raise ValueError("no situation allows this observation")
+        return found
+
+    def belief(self) -> Belief:
+        return Belief(probabilities=tuple(self._belief))
+
+    def entropy(self) -> float:
+        """How undecided the belief is, in nats."""
+        return _cpu_backend().belief_entropy(self._belief)
+
+    def smooth(self, observations, actions=None) -> list[tuple]:
+        """The probabilities of each step's situation given every observation, before and after it."""
+        observations = list(observations)
+        actions = [None] * len(observations) if actions is None else list(actions)
+        size = len(self._belief)
+        self.reset()
+        forward = []
+        for step, (action, observation) in enumerate(zip(actions, observations)):
+            if step:
+                self.predict(action)
+            else:
+                self._action = action
+            self.correct(observation)
+            forward.append(tuple(self._belief))
+        later, smoothed = [1.0] * size, [None] * len(observations)
+        for step in reversed(range(len(observations))):
+            both = [own * rest for own, rest in zip(forward[step], later)]
+            smoothed[step] = tuple(value / sum(both) for value in both)
+            seen = later
+            if observations[step] is not None:
+                seen = [rest * row[observations[step]]
+                        for rest, row in zip(later, _of(self._chances, actions[step]))]
+            move = _of(self._transitions, actions[step])
+            later = [sum(move[own * size + next_] * seen[next_] for next_ in range(size)) for own in range(size)]
+            later = [value / (max(later) or 1.0) for value in later]
+        return smoothed
+
+
+def _of(matrices, action):
+    return matrices[action] if action in matrices else matrices[None]
+
+
+class ExtendedKalmanFilter(Estimator):
+    """A state that moves and is seen by functions that are nearly straight.
+
+    move(mean, action, dt) returns where the state goes and the matrix of how
+    each number of that changes with each number of the state, and may return
+    the noise of the move as a third; see(mean) returns the same two for what
+    is observed. noise and observation_noise are covariances, or the
+    variances along one. A number of an observation that is None or not a
+    number is missing.
+    """
+
+    def __init__(self, move, see, *, mean, covariance, noise, observation_noise):
+        self._move, self._see = move, see
+        self._start = [float(value) for value in mean]
+        size = len(self._start)
+        self._start_covariance = _matrix(_diagonal(covariance), "covariance", size, size)
+        self._noise = _matrix(_diagonal(noise), "noise", size, size)
+        self._observation_noise = _matrix(_diagonal(observation_noise), "observation_noise")
+        self.reset()
+
+    def reset(self) -> None:
+        self._state = dict(mean=array("d", self._start), covariance=self._start_covariance[:])
+        self._history = dict(mean=array("d"), covariance=array("d")), dict(mean=array("d"), covariance=array("d"))
+        self._moves = array("d")
+        self._moved = None
+
+    def predict(self, action=None, dt: float = 1.0) -> None:
+        size = len(self._start)
+        self._keep()
+        mean, transition, *noise = self._move(tuple(self._state["mean"]), action, dt)
+        self._moved = _matrix(transition, "transition", size, size)
+        growth = _matrix(_diagonal(noise[0]), "noise", size, size) if noise else (
+            self._noise if dt == 1.0 else array("d", (value * dt for value in self._noise)))
+        self._state["mean"] = array("d", mean)
+        if len(self._state["mean"]) != size or not _cpu_backend().kalman_spread(self._state, self._moved, growth):
+            raise ValueError("move must return the state's size")
+        self._expected = {name: values[:] for name, values in self._state.items()}
+
+    def correct(self, observation) -> float:
+        if observation is None:
+            return 0.0
+        expected, seen = self._see(tuple(self._state["mean"]))
+        wanted = [float("nan") if value is None else float(value) for value in observation]
+        if len(wanted) != len(expected):
+            raise ValueError("an observation has the size that see returns")
+        miss = array("d", (value - guess for value, guess in zip(wanted, expected)))
+        found = _cpu_backend().kalman_correct(self._state, miss, _matrix(seen, "seen", len(miss), len(self._start)),
+                                              self._observation_noise)
+        if isnan(found):
+            raise ValueError("observation_noise must be a covariance of the observation's size")
+        return found
+
+    def belief(self) -> Belief:
+        size, covariance = len(self._start), self._state["covariance"]
+        rows = tuple(tuple(covariance[row * size:(row + 1) * size]) for row in range(size))
+        return Belief(tuple(self._state["mean"]), tuple(rows[place][place] for place in range(size)),
+                      covariance=rows)
+
+    def _keep(self):
+        """Note the step that ends here, for smooth()."""
+        own, expected = self._history
+        before = self._state if self._moved is None else self._expected
+        size = len(self._start)
+        self._moves.extend(array("d", bytes(8 * size * size)) if self._moved is None else self._moved)
+        for name in ("mean", "covariance"):
+            own[name].extend(self._state[name])
+            expected[name].extend(before[name])
+
+    def smooth(self) -> list[Belief]:
+        """What each state since reset() was, given everything seen before and after it."""
+        history, expected = ({name: values[:] for name, values in kept.items()} for kept in self._history)
+        moves, size = self._moves[:], len(self._start)
+        last = self._state if self._moved is None else self._expected
+        for name in ("mean", "covariance"):
+            history[name].extend(self._state[name])
+            expected[name].extend(last[name])
+        moves.extend(array("d", bytes(8 * size * size)) if self._moved is None else self._moved)
+        if not _cpu_backend().kalman_smooth(history, expected, moves, size):
+            raise ValueError("a step's covariance is not one, so its state cannot be smoothed")
+        beliefs = []
+        for step in range(len(history["mean"]) // size):
+            square = history["covariance"][step * size * size:(step + 1) * size * size]
+            rows = tuple(tuple(square[row * size:(row + 1) * size]) for row in range(size))
+            beliefs.append(Belief(tuple(history["mean"][step * size:(step + 1) * size]),
+                                  tuple(rows[place][place] for place in range(size)), covariance=rows))
+        return beliefs
+
+
+class KalmanFilter(ExtendedKalmanFilter):
+    """A state that moves and is seen in straight lines, with normal noise.
+
+    The state moves by `transition`, plus `control` times the action where
+    there is one, and is seen through `observation`. transition may be a
+    function of dt, for steps of any length.
+    """
+
+    def __init__(self, transition, observation, *, mean, covariance, noise, observation_noise, control=None):
+        seen = [tuple(map(float, row)) for row in observation]
+
+        def move(state, action, dt):
+            matrix = transition(dt) if callable(transition) else transition
+            moved = _apply(matrix, state)
+            if action is not None and control is not None:
+                moved = [own + pushed for own, pushed in zip(moved, _apply(control, action))]
+            return moved, matrix
+
+        super().__init__(move, lambda state: (_apply(seen, state), seen), mean=mean, covariance=covariance,
+                         noise=noise, observation_noise=observation_noise)
+
+
+def _apply(matrix, values):
+    return [sum(map(float.__mul__, map(float, row), map(float, values))) for row in matrix]
+
+
+class ParticleFilter(Estimator):
+    """A belief of any shape, held as many guesses of the state.
+
+    move(guess, action, dt, random) returns where one guess goes, drawn at
+    random, and likelihood(observation, guess) the log likelihood of what was
+    seen. Guesses are drawn anew from the likelier ones once only the share
+    `renew` of them still counts.
+    """
+
+    def __init__(self, guesses, move, likelihood, *, renew: float = 0.5, seed: int = 0):
+        self._guesses = [tuple(map(float, guess)) for guess in guesses]
+        if not self._guesses or not 0.0 <= renew <= 1.0:
+            raise ValueError("ParticleFilter needs guesses, and renew in [0, 1]")
+        self._move, self._likelihood, self._renew = move, likelihood, renew
+        self._random = Random(seed)
+        self._weights = array("d", [1.0 / len(self._guesses)]) * len(self._guesses)
+
+    def predict(self, action=None, dt: float = 1.0) -> None:
+        self._guesses = [tuple(self._move(guess, action, dt, self._random)) for guess in self._guesses]
+
+    def correct(self, observation) -> float:
+        if observation is None:
+            return 0.0
+        logs = array("d", (log(weight) + self._likelihood(observation, guess) if weight > 0.0 else float("-inf")
+                           for weight, guess in zip(self._weights, self._guesses)))
+        found = _cpu_backend().normalise_weights(logs)
+        if isnan(found):
+            raise ValueError("no guess allows this observation")
+        self._weights = logs
+        chosen = array("I", bytes(4 * len(logs)))
+        worth = _cpu_backend().resample_guesses(logs, self._random.random(), chosen)
+        if worth < self._renew * len(logs):
+            self._guesses = [self._guesses[place] for place in chosen]
+            self._weights = array("d", [1.0 / len(logs)]) * len(logs)
+        return found
+
+    def belief(self) -> Belief:
+        columns = list(zip(*self._guesses))
+        mean = tuple(sum(map(float.__mul__, column, self._weights)) for column in columns)
+        return Belief(mean, tuple(sum(weight * (value - middle) ** 2 for value, weight in zip(column, self._weights))
+                                  for column, middle in zip(columns, mean)))
+
+    @property
+    def guesses(self):
+        """The guesses and their weights."""
+        return tuple(zip(self._guesses, self._weights))
+
+
+class MixtureEstimator(Estimator):
+    """Several estimators of the same thing, trusted by how well each has expected what came.
+
+    switch is the chance, at each step, that another of them is the right one
+    from now on.
+    """
+
+    def __init__(self, estimators, *, prior=None, switch: float = 0.0):
+        self.estimators = list(estimators)
+        count = len(self.estimators)
+        if not count or not 0.0 <= switch < 1.0:
+            raise ValueError("MixtureEstimator needs estimators, and switch in [0, 1)")
+        self._trust = array("d", [1.0 / count] * count if prior is None else prior)
+        self._switch = switch
+
+    @property
+    def trust(self) -> tuple:
+        """How likely each estimator is to be the right one."""
+        return tuple(self._trust)
+
+    def predict(self, action=None, dt: float = 1.0) -> None:
+        count = len(self.estimators)
+        if count > 1:
+            self._trust = array("d", ((1.0 - self._switch) * own + self._switch * (1.0 - own) / (count - 1)
+                                      for own in self._trust))
+        for estimator in self.estimators:
+            estimator.predict(action, dt)
+
+    def correct(self, observation) -> float:
+        logs = array("d", (estimator.correct(observation) + (log(own) if own > 0.0 else float("-inf"))
+                           for estimator, own in zip(self.estimators, self._trust)))
+        found = _cpu_backend().normalise_weights(logs)
+        self._trust = logs
+        return found
+
+    def belief(self) -> Belief:
+        """The estimators' beliefs, averaged by trust. Where they differ, that adds to the variance."""
+        beliefs = [estimator.belief() for estimator in self.estimators]
+
+        def average(rows):
+            return tuple(sum(map(float.__mul__, column, self._trust)) for column in zip(*rows))
+
+        mean = average([belief.mean for belief in beliefs])
+        variance = average([[own + (guess - middle) ** 2 for own, guess, middle in
+                             zip(belief.variance, belief.mean, mean)] for belief in beliefs])
+        return Belief(mean, variance, average([belief.probabilities for belief in beliefs]))

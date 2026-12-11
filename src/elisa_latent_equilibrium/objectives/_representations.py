@@ -1,0 +1,148 @@
+"""What a learned representation should be like."""
+
+from __future__ import annotations
+
+from array import array
+from random import Random
+
+from .._arguments import _finite_fp32
+from ._objective import Objective, PairedObjective
+from ._outcomes import _positive
+
+
+class VarianceFloor(Objective):
+    """Every neuron should vary: its standard deviation over the block should reach `floor`.
+
+    Together with Decorrelation, it keeps a network that learns its own
+    targets from collapsing to the same answer for everything.
+    """
+
+    def __init__(self, weight: float = 1.0, *, floor: float = 1.0):
+        super().__init__(weight)
+        self.floor = _positive(floor, "floor")
+
+    def _add(self, backend, block, signals, weight):
+        return backend.variance_signals(block.rates, block.width, self.floor, weight, signals)
+
+
+class Decorrelation(Objective):
+    """Different neurons should say different things: their covariances should be zero.
+
+    group compares the neurons only within random groups of that many, drawn
+    anew for each block, so that a wide layer costs far less.
+    """
+
+    def __init__(self, weight: float = 1.0, *, group: int | None = None, seed: int = 0):
+        super().__init__(weight)
+        self.group = 0 if group is None else int(group)
+        if group is not None and self.group < 2:
+            raise ValueError("a group has at least two neurons")
+        self._random = Random(seed)
+
+    def _add(self, backend, block, signals, weight):
+        order = array("I")
+        if 0 < self.group < block.width:
+            order = list(range(block.width))
+            self._random.shuffle(order)
+            order = array("I", order)
+        return backend.decorrelation_signals(block.rates, block.width, order, self.group, weight, signals)
+
+
+class Sparsity(Objective):
+    """Rates should be small unless they are needed."""
+
+    def _add(self, backend, block, signals, weight):
+        return backend.sparsity_signals(block.rates, block.width, weight, signals)
+
+
+class Invariance(PairedObjective):
+    """Two views of the same thing should look the same: the two halves of each step's batch."""
+
+    def _compare(self, backend, block, step, rows, rates, signals, weight):
+        none, (left, right) = array("f"), rates
+        loss = backend.squared_signals(left, right, none, block.width, weight, signals[0])
+        backend.squared_signals(right, left, none, block.width, weight, signals[1])
+        return loss
+
+
+class _Alike(PairedObjective):
+    def __init__(self, weight: float = 1.0, *, margin: float):
+        super().__init__(weight)
+        self.margin = _finite_fp32(margin, "margin")
+
+    def _compare(self, backend, block, step, rows, rates, signals, weight):
+        alike = memoryview(block.input("alike"))
+        # One mark per pair, for every step or once for all of them.
+        marks = alike if len(alike) == rows else alike[step * rows:(step + 1) * rows]
+        return getattr(backend, self._kernel)(*rates, marks, self.margin, weight, *signals)
+
+
+class DistanceContrast(_Alike):
+    """Pairs marked one in `alike` should be close, and the others at least `margin` apart.
+
+    The two halves of each step's batch make the pairs. Things are alike when
+    they lead to the same consequences, not only when they look the same.
+    """
+
+    _kernel = "distance_signals"
+
+    def __init__(self, weight: float = 1.0, *, margin: float = 1.0):
+        super().__init__(weight, margin=margin)
+
+
+class CosineContrast(_Alike):
+    """Pairs marked one in `alike` should point the same way; the others' cosine should stay below `margin`."""
+
+    _kernel = "cosine_signals"
+
+    def __init__(self, weight: float = 1.0, *, margin: float = 0.0):
+        super().__init__(weight, margin=margin)
+
+
+class TripletContrast(PairedObjective):
+    """Each row of the batch's first third should be nearer to its row of the second than of the third, by `margin`."""
+
+    parts = 3
+
+    def __init__(self, weight: float = 1.0, *, margin: float = 1.0):
+        super().__init__(weight)
+        self.margin = _finite_fp32(margin, "margin")
+
+    def _compare(self, backend, block, step, rows, rates, signals, weight):
+        return backend.triplet_signals(*rates, rows, self.margin, weight, *signals)
+
+
+class Recognition(PairedObjective):
+    """Each row of the batch's first half should tell its partner in the second half from all the others.
+
+    This is InfoNCE. A lower temperature cares more about the closest mistakes.
+    """
+
+    def __init__(self, weight: float = 1.0, *, temperature: float = 0.1):
+        super().__init__(weight)
+        self.temperature = _positive(temperature, "temperature")
+
+    def _compare(self, backend, block, step, rows, rates, signals, weight):
+        return backend.recognition_signals(*rates, rows, self.temperature, weight, *signals)
+
+
+class Consequences(Objective):
+    """Two situations should look as different as their consequences are, and no more.
+
+    Rows of `rates` should differ as much as their `rewards` do plus gamma
+    times how much the rows `following` them differ, which a slow copy of the
+    network supplies. This is a bisimulation objective: it lets a narrow layer
+    drop what never matters.
+    """
+
+    def __init__(self, weight: float = 1.0, *, gamma: float = 0.9, seed: int = 0):
+        super().__init__(weight)
+        self.gamma = _finite_fp32(gamma, "gamma")
+        if not 0.0 <= self.gamma < 1.0:
+            raise ValueError("gamma must be in [0, 1)")
+        self._random = Random(seed)
+
+    def _add(self, backend, block, signals, weight):
+        apart = self._random.randrange(1, block.rows) if block.rows > 1 else 1
+        return backend.consequence_signals(block.rates, block.input("following"), block.input("rewards"), self.gamma,
+                                           apart, weight, signals)

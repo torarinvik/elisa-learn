@@ -8,18 +8,19 @@ Apply the accumulated parameter gradient after reversing the whole block.
 extend DenseLayer:
     public:
         def train_prediction_block(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], targets: view[f32], batch: usize, steps: usize, dt: f32, tau_m: f32, tau_r: f32, eta: f32, momentum: f32, adam: AdamRule) -> f64:
-            prediction_block(layers, models, inputs, targets, inputs[0:0], block_rule(dt, tau_m, tau_r, eta, momentum, adam), batch, steps, steps)
+            prediction_block(layers, models, inputs, targets, inputs[0:0], block_rule(dt, tau_m, tau_r, eta, momentum, adam, inputs[0:0]), batch, steps, steps)
 
         def train_composed_prediction_block(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], targets: view[f32], action_coefficients: view[f32], batch: usize, steps: usize, dt: f32, tau_m: f32, tau_r: f32, eta: f32, momentum: f32, adam: AdamRule) -> f64:
             return -1.0 if action_coefficients.len == 0
-            prediction_block(layers, models, inputs, targets, action_coefficients, block_rule(dt, tau_m, tau_r, eta, momentum, adam), batch, steps, steps)
+            prediction_block(layers, models, inputs, targets, action_coefficients, block_rule(dt, tau_m, tau_r, eta, momentum, adam, inputs[0:0]), batch, steps, steps)
 
         def train_checkpointed_prediction_block(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], targets: view[f32], action_coefficients: view[f32], batch: usize, steps: usize, checkpoint_steps: usize, dt: f32, tau_m: f32, tau_r: f32, eta: f32, momentum: f32, adam: AdamRule) -> f64:
-            prediction_block(layers, models, inputs, targets, action_coefficients, block_rule(dt, tau_m, tau_r, eta, momentum, adam), batch, steps, checkpoint_steps)
+            prediction_block(layers, models, inputs, targets, action_coefficients, block_rule(dt, tau_m, tau_r, eta, momentum, adam, inputs[0:0]), batch, steps, checkpoint_steps)
 
     private:
-        def block_rule(dt: f32, tau_m: f32, tau_r: f32, eta: f32, momentum: f32, adam: AdamRule) -> Rule:
-            Rule{dt: dt, tau_m: tau_m, tau_r: tau_r, eta: eta, eta_backward: 0.0, weight_keep: 1.0, momentum: momentum, nesterov: false, adam: adam, vectorized: false, supervised: true, alignment: quiet_alignment()}
+        # How a block learns, trusting every feature alike: `none` is any empty view.
+        def block_rule(dt: f32, tau_m: f32, tau_r: f32, eta: f32, momentum: f32, adam: AdamRule, none: view[f32]) -> Rule:
+            Rule{dt: dt, tau_m: tau_m, tau_r: tau_r, eta: eta, eta_backward: 0.0, weight_keep: 1.0, momentum: momentum, nesterov: false, adam: adam, vectorized: false, supervised: true, precision: none, alignment: quiet_alignment()}
 
         def prediction_block(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], targets: view[f32], mix: view[f32], rule: Rule, batch: usize, steps: usize, checkpoint_steps: usize) -> f64:
             return -1.0 if layers.count == 0 or batch == 0 or steps == 0 or checkpoint_steps == 0
@@ -169,6 +170,11 @@ extend DenseLayer:
                 return false if model.backward.len != 0 or model.activation == Activation::Kind.Softmax
             true
 
+        # How far to trust the error of the feature that output `neuron` predicts. Each group of outputs predicts every feature once.
+        @inline(always)
+        def trust(rule: Rule, neuron: usize) -> f32:
+            1.0 if rule.precision.len == 0 else rule.precision[neuron % rule.precision.len]
+
         def residual(target: f32, rate: f32) -> f32:
             0.0 if target != target else target - rate
 
@@ -208,9 +214,9 @@ extend DenseLayer:
                 output: usize = neuron % outputs
                 shown: f32 =
                     if projected:
-                        projected_credit(mix, residuals, neuron, outputs, chunk.batch)
+                        trust(chunk.rule, neuron) * projected_credit(mix, residuals, neuron, outputs, chunk.batch)
                     elif terminal:
-                        residual(targets[neuron], layer.rates[neuron])
+                        trust(chunk.rule, neuron) * residual(targets[neuron], layer.rates[neuron])
                     else:
                         0.0
                 advance_trace(layer.error_state, layer.errors, neuron, Activation::slope(model.activation, layer.rates[neuron]) * shown, chunk.rule.dt, time_of(model.tau_r, output, chunk.rule.tau_r), time_of(model.tau_m, output, chunk.rule.tau_m))
@@ -282,7 +288,7 @@ extend DenseLayer:
                 sample: usize = relative / outputs
                 (prediction_signal(part, frame, tape.credits, index, relative, sample, output, above_outputs, terminal), output, sample)
             loss: f64 = shown.f64() * shown.f64() if terminal and frame.mix.len == 0 else 0.0
-            record_prediction_credit(layer, model, frame, part, tape, index, output, sample, width, shown)
+            record_prediction_credit(layer, model, frame, part, tape, index, output, sample, width, shown * (trust(frame.rule, output) if terminal else 1.0))
             loss
 
         def prediction_signal(part: ReverseLayer, frame: ReverseFrame, credits: view[f32], index: usize, relative: usize, sample: usize, output: usize, above_outputs: usize, terminal: bool) -> f32:
@@ -319,14 +325,7 @@ extend DenseLayer:
 
         def step_prediction(layers: darray[LayerBuffers], gradients: view[f32], rule: Rule, batch: Dimension, loss: f64) -> f64:
             for position in 0..<layers.count |offset: usize = 0|:
-                layer: LayerBuffers = layers[position]
-                end: usize = offset + layer.weights.len + layer.bias.len
-                descent: Descent = descent_at(scaled_rule(rule, layer.eta_scale), 0)
-                if rule.adam.stepping and layer.velocity.len != 0:
-                    apply_prediction_gradient[2](layer, gradients[offset:end], descent, batch)
-                else:
-                    apply_prediction_gradient[0](layer, gradients[offset:end], descent, batch)
-                offset <- end
+                offset <- offset + descend_layer(layers[position], gradients[offset:gradients.len], rule, rule.adam.stepping, batch)
             loss
 
         def apply_prediction_gradient[Carries: usize](layer: LayerBuffers, gradients: view[f32], descent: Descent, batch: Dimension) -> void:

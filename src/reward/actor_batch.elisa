@@ -1,0 +1,169 @@
+"""
+Step many environments' actor and critic in one call. One network of
+batch N holds one environment per row. Each call resets the rows whose
+episodes ended, advances every row over its next observation, applies the
+TD updates in row order, and then draws every row's next action.
+"""
+
+extend DenseLayer:
+    public:
+        struct ActorBatch:
+            features: mutable view[f64]
+            next_features: mutable view[f64]
+            probabilities: mutable view[f64]
+            actions: mutable view[u32]
+            errors: mutable view[f64]
+            menu: view[u32]
+
+        struct ActorFeedback:
+            # One reward per critic for each row in turn, and how many discounted steps each row's transition took, or empty where all took one.
+            rewards: view[f64]
+            elapsed: view[f64]
+            critic_errors: mutable view[f64]
+            terminated: view[u32]
+            pending: bool
+            seed: usize
+            step: usize
+
+        def step_actor_batch(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], observation: ActorObservation, heads: ActorHeads, batch: ActorBatch, feedback: ActorFeedback, rates: ActorRates) -> bool can[Unsafe.PointerCast]:
+            return false if not actor_batch_valid(layers, models, inputs, observation, heads, batch, feedback, rates)
+            if feedback.pending:
+                reset_ended_rows(layers, models, feedback.terminated, batch.actions.len)
+            return false if not advance_actor_rows(layers, models, inputs, observation, batch.actions.len)
+            record_actor_rows(layers[observation.layer].rates, batch.next_features, batch.actions.len)
+            if feedback.pending:
+                credit_actor_rows(heads, batch, feedback, rates)
+            choose_actor_rows(heads, batch, feedback)
+
+        # Steps every row as `step_actor_batch` does, and teaches the hidden layers from the rows' errors in row order.
+        def step_hidden_actor_batch(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], observation: ActorObservation, heads: ActorHeads, batch: ActorBatch, feedback: ActorFeedback, rates: ActorRates, hidden: HiddenCredit) -> bool can[Unsafe.PointerCast]:
+            return false if not actor_batch_valid(layers, models, inputs, observation, heads, batch, feedback, rates)
+            return false if not hidden_credit_fits(layers, models, hidden, batch.actions.len)
+            if feedback.pending:
+                reset_ended_rows(layers, models, feedback.terminated, batch.actions.len)
+                forget_ended_rows(hidden, feedback.terminated, batch.actions.len, false)
+            return false if not advance_hidden_rows(layers, models, inputs, observation, hidden, batch.actions.len)
+            record_actor_rows(layers[observation.layer].rates, batch.next_features, batch.actions.len)
+            if feedback.pending:
+                credit_actor_rows(heads, batch, feedback, rates)
+                for row in 0..<batch.actions.len:
+                    teach_hidden_row(layers, hidden, row, batch.actions.len, batch.errors[row])
+                forget_ended_rows(hidden, feedback.terminated, batch.actions.len, true)
+            return false if not choose_actor_rows(heads, batch, feedback)
+            credit_hidden_choice(layers, models, heads.actor, HiddenChoice{probabilities: batch.probabilities, actions: batch.actions, elapsed: feedback.elapsed, shared: false}, hidden)
+
+        # The uniform draw that row `row` selects with at step `step` of a batch seeded with `seed`.
+        def actor_draw(seed: usize, step: usize, row: usize) -> f64:
+            Noise::fraction(Noise::key(seed.u32(), step.u32(), 0), row.u32()).f64()
+
+    private:
+        # Every shape and reward is checked before any activity or weight moves.
+        def actor_batch_valid(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], observation: ActorObservation, heads: ActorHeads, batch: ActorBatch, feedback: ActorFeedback, rates: ActorRates) -> bool:
+            return false if not actor_network_fits(layers, models, inputs, observation, batch.actions.len)
+            return false if not actor_heads_fit(heads, batch, batch.actions.len, layers[observation.layer].rates.len / batch.actions.len + 1, batch.menu.len, rates.gamma.len)
+            return false if rates.critic_lambda.len != rates.gamma.len or rates.critic_rate.len != rates.gamma.len or rates.critic_weight.len != rates.gamma.len
+            actor_feedback_fits(batch, feedback, batch.actions.len, batch.menu.len, rates.gamma.len)
+
+        def actor_network_fits(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], observation: ActorObservation, rows: usize) -> bool:
+            return false if rows == 0 or layers.count == 0 or observation.layer >= layers.count
+            return false if not models_valid(layers, models) or not actor_times_valid(models, observation.dt)
+            frame: usize = layers[0].feedback.len
+            return false if frame == 0 or inputs.len == 0 or inputs.len % frame != 0
+            sequence_shape_valid(layers, inputs[0:frame], layers[layers.count - 1].rates, rows)
+
+        def actor_heads_fit(heads: ActorHeads, batch: ActorBatch, rows: usize, width: usize, choices: usize, critics: usize) -> bool:
+            return false if choices == 0 or critics == 0 or batch.probabilities.len != rows * choices
+            return false if batch.features.len != rows * width or batch.next_features.len != rows * width or batch.errors.len != rows
+            return false if heads.critic.len != critics * width or heads.critic_trace.len != rows * critics * width
+            return false if heads.actor.len != choices * width or heads.actor_trace.len != rows * choices * width
+            for choice in 0..<choices:
+                return false if batch.menu[choice].usize() != choice
+            true
+
+        def actor_feedback_fits(batch: ActorBatch, feedback: ActorFeedback, rows: usize, choices: usize, critics: usize) -> bool:
+            return feedback.rewards.len == 0 and feedback.terminated.len == 0 if not feedback.pending
+            return false if feedback.rewards.len != rows * critics or feedback.critic_errors.len != rows * critics
+            return false if (feedback.elapsed.len != 0 and feedback.elapsed.len != rows) or (feedback.terminated.len != 0 and feedback.terminated.len != rows)
+            for reward in feedback.rewards:
+                return false if not (reward <= 1.7976931348623157e308 and reward >= -1.7976931348623157e308)
+            for row in 0..<rows:
+                return false if batch.actions[row].usize() >= choices
+            true
+
+        def row_ended(terminated: view[u32], row: usize) -> bool:
+            terminated.len != 0 and terminated[row] != 0
+
+        def reset_ended_rows(layers: darray[LayerBuffers], models: darray[LayerModel], terminated: view[u32], rows: usize) -> void:
+            for row in 0..<rows:
+                if row_ended(terminated, row):
+                    for position in 0..<layers.count:
+                        clear_actor_row(layers[position].soma, row, rows)
+                        clear_actor_row(layers[position].error_state, row, rows)
+                        clear_actor_row(layers[position].rates, row, rows)
+                        clear_actor_row(layers[position].errors, row, rows)
+                        clear_actor_row(layers[position].feedback, row, rows)
+                    for position in 0..<models.count:
+                        clear_actor_row(models[position].error_slope, row, rows)
+
+        # An ended row's membranes start its next episode from rest; its traces are kept until its last reward is in.
+        def forget_ended_rows(hidden: HiddenCredit, terminated: view[u32], rows: usize, rewarded: bool) -> void:
+            for row in 0..<rows:
+                if row_ended(terminated, row):
+                    if rewarded:
+                        Matrices::fill(hidden.eligibility[row * (hidden.eligibility.len / rows):(row + 1) * (hidden.eligibility.len / rows)], 0.0)
+                    else:
+                        forget_hidden_row(hidden, row, rows, false)
+
+        def clear_actor_row(values: mutable view[f32], row: usize, rows: usize) -> void:
+            for position in row * (values.len / rows)..<(row + 1) * (values.len / rows):
+                values[position] <- 0.0
+
+        def advance_actor_rows(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], observation: ActorObservation, rows: usize) -> bool can[Unsafe.PointerCast]:
+            steps: Dimension = inputs.len / layers[0].feedback.len
+            silence: mutable darray[f32] = []
+            silence <- silence.resize(steps * layers[layers.count - 1].rates.len)
+            rule: Rule =
+                base: Rule = block_rule(observation.dt, observation.tau_m, observation.tau_r, 0.0, 0.0, quiet_adam(), inputs[0:0])
+                Rule{..base, supervised: false}
+            sequence(layers, models, inputs, silence[0:silence.count], layers[0].rates[0:0], layers.count, rows, steps, rule, observation.threads) >= 0.0
+
+        # Each row's recorded rates followed by the constant one that the bias weights read.
+        def record_actor_rows(recorded: view[f32], features: mutable view[f64], rows: usize) -> void:
+            hidden: usize = recorded.len / rows
+            for row in 0..<rows:
+                for feature in 0..<hidden:
+                    features[row * (hidden + 1) + feature] <- recorded[row * hidden + feature].f64()
+                features[row * (hidden + 1) + hidden] <- 1.0
+
+        def credit_actor_rows(heads: ActorHeads, batch: ActorBatch, feedback: ActorFeedback, rates: ActorRates) -> void:
+            for row in 0..<batch.actions.len:
+                batch.errors[row] <- update_actor(row_heads(heads, row, batch.actions.len), row_transition(batch, feedback, row, heads.critic.len / rates.gamma.len, rates.gamma.len), rates)
+
+        # The heads every row shares, with row `row`'s own traces.
+        def row_heads(heads: ActorHeads, row: usize, rows: usize) -> ActorHeads:
+            requires rows > 0
+            actor: usize = heads.actor_trace.len / rows
+            critic: usize = heads.critic_trace.len / rows
+            ActorHeads{actor: heads.actor, critic: heads.critic, actor_trace: heads.actor_trace[row * actor:(row + 1) * actor], critic_trace: heads.critic_trace[row * critic:(row + 1) * critic]}
+
+        def row_transition(batch: ActorBatch, feedback: ActorFeedback, row: usize, width: usize, critics: usize) -> ActorTransition:
+            ended: bool = row_ended(feedback.terminated, row)
+            choices: usize = batch.menu.len
+            ActorTransition{features: batch.features[row * width:(row + 1) * width], next_features: batch.next_features[row * width:(row + 1) * width], probabilities: batch.probabilities[row * choices:(row + 1) * choices], effect_gradient: batch.features[0:0], action: batch.actions[row].usize(), rewards: feedback.rewards[row * critics:(row + 1) * critics], errors: feedback.critic_errors[row * critics:(row + 1) * critics], elapsed: row_elapsed(feedback, row), shared: false, terminated: ended, clear: ended}
+
+        def row_elapsed(feedback: ActorFeedback, row: usize) -> f64:
+            1.0 if feedback.elapsed.len == 0 else feedback.elapsed[row]
+
+        def choose_actor_rows(heads: ActorHeads, batch: ActorBatch, feedback: ActorFeedback) -> bool:
+            for row in 0..<batch.actions.len:
+                return false if not choose_actor_row(heads, batch, feedback, row, batch.features.len / batch.actions.len, batch.menu.len)
+            true
+
+        # The decision's features stay with the row until its reward arrives.
+        def choose_actor_row(heads: ActorHeads, batch: ActorBatch, feedback: ActorFeedback, row: usize, width: usize, choices: usize) -> bool:
+            for feature in row * width..<(row + 1) * width:
+                batch.features[feature] <- batch.next_features[feature]
+            chosen: i64 = actor_policy(heads.actor, batch.features[row * width:(row + 1) * width], batch.features[0:0], batch.menu, batch.probabilities[row * choices:(row + 1) * choices], batch.next_features[0:0], actor_draw(feedback.seed, feedback.step, row))
+            if chosen >= 0:
+                batch.actions[row] <- chosen.u32()
+            chosen >= 0

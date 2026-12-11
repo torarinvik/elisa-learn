@@ -1,0 +1,285 @@
+"""Dense FP32 latent-equilibrium layers and the buffers they share with the backends."""
+
+from array import array
+from itertools import count
+from operator import attrgetter, index
+
+from ._arguments import (_buffer, _check_time_constants, _eta_scale, _matrix, _plasticity, _step_parameters,
+                         _time_constants)
+from ._initialization import InitializedLayer
+
+_STATE_FIELDS = ("weights", "bias", "soma", "error_state", "rates", "errors", "feedback")
+# The activations a layer can use, in the order the CPU backend numbers them.
+_ACTIVATIONS = ("linear", "tanh", "logistic", "relu", "softmax", "leaky_relu", "elu", "softplus")
+
+
+# The CPU backend, once something has asked for it.
+_cpu = None
+
+
+def _cpu_backend():
+    global _cpu
+    if _cpu is None:
+        try:
+            from . import _cpu as backend
+        except ImportError as error:
+            raise RuntimeError("unable to load the CPU backend; build it with make") from error
+        _cpu = backend
+    return _cpu
+
+
+# Every change to any layer's settings or buffers takes the next number, and _latest_change holds the last one taken.
+_CHANGES, _latest_change = count(1), [0]
+
+
+class DenseGLE(InitializedLayer):
+    """One GLE layer with persistent FP32 state.
+
+    Weights have shape (outputs, inputs) and bias has length outputs.
+    The constructor copies both so each layer owns its parameters.
+
+    A plain layer is linear, takes its time constants from each call, and
+    sends errors to its inputs through its transposed weights. activation
+    names another rate function: "tanh", "logistic", "relu", "leaky_relu",
+    "elu", "softplus", or "softmax" for a last layer trained on targets. tau_m and tau_r give each neuron
+    its own membrane and prospective time constant. backward_weights, of
+    shape (inputs, outputs), carry the errors instead of the transposed
+    weights, and learn to follow them when a call sets eta_backward.
+    aligned_weights, of the same shape, are what Phaseless Alignment
+    Learning aligns to the forward weights; they start as a copy of the
+    backward weights unless given. eta_scale multiplies the learning rate
+    and the weight decay of the layer's forward weights and bias; 0 freezes
+    them. A layer trained with momentum keeps a velocity for each forward
+    weight and bias in `velocity`, the weights' first; it is empty until then.
+    Under Adam the velocities are the first moments, and `second_moment`
+    holds the second moments in the same order.
+
+    learns_time_constants=True lets a call's eta_tau move the layer's own
+    tau_m and tau_r, which it then requires, toward a lower loss. The layer
+    keeps what that learning needs in `time_state`, for each sample and
+    neuron, and in `time_moments`, for each neuron; both are None otherwise.
+
+    plasticity is the share of every step that the forward weights and
+    biases take, as MultilayerGLE.set_plasticity() describes; empty where
+    all of them take whole steps.
+    """
+
+    def __init__(self, batch, inputs, outputs, weights, *, bias=None, activation="linear",
+                 tau_m=None, tau_r=None, backward_weights=None, aligned_weights=None, eta_scale=1.0,
+                 learns_time_constants=False, plasticity=None):
+        self.batch, self.inputs, self.outputs = map(index, (batch, inputs, outputs))
+        if min(self.batch, self.inputs, self.outputs) < 1:
+            raise ValueError("layer dimensions must be positive")
+        if activation not in _ACTIVATIONS:
+            raise ValueError(f"unknown activation {activation!r}; choose one of {', '.join(_ACTIVATIONS)}")
+        batch, inputs, outputs = self.batch, self.inputs, self.outputs
+        self.weights = _matrix(weights, outputs, inputs, "weights")
+        self.activation = activation
+        self.eta_scale = _eta_scale(eta_scale)
+        self.tau_m = None if tau_m is None else _time_constants(tau_m, outputs, "tau_m")
+        self.tau_r = None if tau_r is None else _time_constants(tau_r, outputs, "tau_r")
+        self.backward_weights = (None if backward_weights is None
+                                 else array("f", _matrix(backward_weights, inputs, outputs, "backward_weights")))
+        if aligned_weights is not None and backward_weights is None:
+            raise ValueError("aligned_weights belong to a layer with backward_weights")
+        self.aligned_weights = (None if backward_weights is None
+                                else array("f", self.backward_weights) if aligned_weights is None
+                                else array("f", _matrix(aligned_weights, inputs, outputs, "aligned_weights")))
+        self.error_slope = None if backward_weights is None else array("f", [0]) * (batch * outputs)
+        zeros = array("f", [0])
+        if learns_time_constants and (self.tau_m is None or self.tau_r is None):
+            raise ValueError("a layer that learns its time constants needs its own tau_m and tau_r")
+        self.time_state = zeros * (_TIME_STATE_PARTS * batch * outputs) if learns_time_constants else None
+        self.time_moments = zeros * (_TIME_MOMENT_PARTS * outputs) if learns_time_constants else None
+        self.bias = zeros * outputs if bias is None else _buffer(bias, outputs, "bias")
+        self.soma = zeros * (batch * outputs)
+        self.error_state = zeros * (batch * outputs)
+        self.rates = zeros * (batch * outputs)
+        self.errors = zeros * (batch * outputs)
+        self.feedback = zeros * (batch * inputs)
+        self.velocity = array("f")
+        self.second_moment = array("f")
+        self.plasticity = _plasticity(plasticity, outputs, inputs)
+
+    def __setattr__(self, name, value):
+        object.__setattr__(self, name, value)
+        _latest_change[0] = next(_CHANGES)
+
+    def __repr__(self):
+        return (f"DenseGLE(batch={self.batch}, inputs={self.inputs}, outputs={self.outputs}, "
+                f"activation={self.activation!r})")
+
+    @property
+    def is_plain(self):
+        """Whether the layer is linear, shares the call's time constants, and has no backward weights."""
+        return (self.activation == "linear" and self.tau_m is None and self.tau_r is None
+                and self.backward_weights is None)
+
+    @property
+    def learns_time_constants(self):
+        """Whether a call's eta_tau moves the layer's time constants."""
+        return self.time_state is not None
+
+    def _model(self, dt, eta_tau=0.0):
+        """What sets the layer apart from a plain one, as the CPU backend takes it."""
+        empty = array("f")
+        _check_time_constants(self, dt)
+        learns = self.time_state is not None
+        return {"activation": _ACTIVATIONS.index(self.activation),
+                "tau_m": empty if self.tau_m is None else self.tau_m,
+                "tau_r": empty if self.tau_r is None else self.tau_r,
+                "backward": empty if self.backward_weights is None else self.backward_weights,
+                "error_slope": empty if self.error_slope is None else self.error_slope,
+                "aligned": empty if self.aligned_weights is None else self.aligned_weights,
+                "time_rate": eta_tau if learns else 0.0,
+                "time_state": self.time_state if learns else empty,
+                "time_moments": self.time_moments if learns else empty}
+
+    @property
+    def rates_view(self):
+        """Live, read-only FP32 matrix of shape (batch, outputs)."""
+        return memoryview(self.rates).cast("B").cast("f", (self.batch, self.outputs)).toreadonly()
+
+    @property
+    def feedback_view(self):
+        """Live, read-only FP32 matrix of shape (batch, inputs)."""
+        return memoryview(self.feedback).cast("B").cast("f", (self.batch, self.inputs)).toreadonly()
+
+    def reset_state(self):
+        """Start a new trajectory with the current weights and bias."""
+        backend = globals().get("_cpu")
+        for field in (self.soma, self.error_state, self.rates, self.errors, self.feedback, self.error_slope,
+                      self.time_state):
+            if field is None:
+                continue
+            if backend is None:
+                field[:] = array("f", [0]) * len(field)
+            else:
+                backend.fill_values(field, 0.0)
+
+    def _state_buffers(self):
+        state = tuple(getattr(self, name) for name in _STATE_FIELDS)
+        if len({id(x) for x in state}) != len(state) or any(
+            type(x) is not array or x.typecode != "f" for x in state
+        ):
+            raise ValueError("state buffers must be independent FP32 arrays")
+        return state
+
+    def advance(self, inputs, signals, *, steps=1, dt, tau_m, tau_r, eta):
+        """Advance with fixed inputs and incoming errors. Eta is the SGD gain per step.
+
+        Inputs have shape (batch, inputs) and signals have shape (batch, outputs).
+        Pass flat numeric iterables or two-dimensional native FP32 buffers.
+        Contiguous FP32 views backed by independent Python arrays can be borrowed
+        for this call. Inputs sharing layer state are snapshotted before stepping.
+        """
+        *timing, eta = _step_parameters(steps, dt, tau_m, tau_r, eta)
+        if len(self.plasticity):
+            raise ValueError("a layer with plasticity gates learns in a MultilayerGLE")
+        parameters = (*timing, eta * self.eta_scale)
+        b, i, o = self.batch, self.inputs, self.outputs
+        state = self._state_buffers()
+        input_values = _matrix(inputs, b, i, "inputs", state=state, borrow=True)
+        signal_values = _matrix(signals, b, o, "signals", state=state, borrow=True)
+        if not _cpu_backend().advance(*state, input_values, signal_values,
+                            b, i, o, *parameters):
+            raise ValueError("state buffers must match the layer dimensions")
+
+
+def _sequence_buffer(values, rows, columns, name):
+    """Normalize a sequence of matrices into one native FP32 buffer."""
+    try:
+        view = memoryview(values)
+    except TypeError:
+        view = None
+    if view is not None and view.ndim == 3:
+        if view.shape[1:] != (rows, columns):
+            raise ValueError(f"{name} expects shape (steps, {rows}, {columns}), received {view.shape}")
+        if view.format != "f":
+            raise TypeError(f"{name} expects native FP32, received format {view.format!r}; convert to float32")
+        if not view.nbytes:
+            return array("f")
+        if view.c_contiguous and type(view.obj) is bytes:
+            return view.cast("B").cast("f")
+        packed = array("f")
+        packed.frombytes(view.cast("B") if view.c_contiguous else view.tobytes())
+        return packed
+
+    packed = array("f")
+    for position, frame in enumerate(values):
+        if type(frame) is array and frame.typecode == "f" and len(frame) == rows * columns:
+            packed.extend(frame)
+        else:
+            matrix = _matrix(frame, rows, columns, f"{name}[{position}]", borrow=True)
+            packed.frombytes(memoryview(matrix).cast("B"))
+    return packed
+
+
+def _frozen_rates(model, inputs, record_layer, **timing):
+    """Record a layer with silent signals and bulk-packed inputs."""
+    first, last = model._layers[0], model._layers[-1]
+    frames = _sequence_buffer(inputs, first.batch, first.inputs, "inputs")
+    steps = len(frames) // (first.batch * first.inputs)
+    if not steps:
+        raise ValueError("inputs must contain at least one frame")
+    # Immutable backing lets run borrow both packed buffers without revisiting
+    # their frames in Python.
+    frames = memoryview(frames.tobytes()).cast("f", (steps, first.batch, first.inputs))
+    silence = memoryview(bytes(4 * steps * first.batch * last.outputs)).cast(
+        "f", (steps, first.batch, last.outputs))
+    return model.run(frames, silence, eta=0.0, record_layer=record_layer, **timing)
+
+
+_MODEL_FIELDS = ("activation", "tau_m", "tau_r", "backward_weights", "aligned_weights", "eta_scale",
+                 "learns_time_constants", "plasticity")
+# How many values a layer that learns its time constants keeps for each sample and neuron, and for each neuron.
+_TIME_STATE_PARTS, _TIME_MOMENT_PARTS = 5, 6
+# The parts of a layer's state that only some layers have, in the order checkpoints list them.
+_MODEL_PARTS = ("tau_m", "tau_r", "backward_weights", "error_slope", "aligned_weights", "velocity", "second_moment",
+                "time_state", "time_moments", "plasticity")
+# What a CPU layer lends a native call. Any change to these names a different binding.
+_LAYOUT = attrgetter("batch", "inputs", "outputs", "activation", "eta_scale")
+_BOUND = attrgetter(*_STATE_FIELDS, *_MODEL_PARTS)
+
+
+def _borrowed(buffer):
+    """The buffer itself, for a checkpoint that a constructor, which copies every buffer, takes at once."""
+    return buffer
+
+
+def _layer_checkpoint(layer, parts, detach=list):
+    """One layer's checkpoint entry from its buffers followed by its model parts, None where absent.
+
+    detach turns each buffer into the entry's value: a list, the entry's
+    own copy, for a checkpoint that may be kept or written out, or
+    `_borrowed` for one that only builds another network.
+    """
+    entry = {"batch": layer.batch, "inputs": layer.inputs, "outputs": layer.outputs,
+             **{name: detach(buffer) for name, buffer in zip(_STATE_FIELDS, parts)}}
+    model = dict(zip(_MODEL_PARTS, parts[len(_STATE_FIELDS):]))
+    # A plain layer adds nothing, so its checkpoint reads the same as before layers had models.
+    if layer.activation != "linear" or any(part is not None for part in model.values()):
+        entry["activation"] = layer.activation
+        entry.update((name, detach(part)) for name, part in model.items() if part is not None)
+    if layer.eta_scale != 1.0:
+        entry["eta_scale"] = layer.eta_scale
+    if model["time_state"] is not None:
+        entry["learns_time_constants"] = True
+    return entry
+
+
+def _record(layer, state):
+    """A CPU layer's buffers, learning-rate scale and moments, as the CPU backend takes them."""
+    return {**dict(zip(_STATE_FIELDS, state)), "eta_scale": layer.eta_scale, "velocity": layer.velocity,
+            "second_moment": layer.second_moment, "plasticity": layer.plasticity}
+
+
+def _model_part(layer, name):
+    """A layer's part `name` of _MODEL_PARTS, or None where it has none, as moments have until used."""
+    part = getattr(layer, name)
+    return None if part is None or not len(part) else part
+
+
+def _host_parts(layer, state):
+    """A CPU layer's buffers followed by its model parts."""
+    return (*state, *(_model_part(layer, name) for name in _MODEL_PARTS))

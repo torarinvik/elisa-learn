@@ -166,7 +166,10 @@ loss = predictor.train_blocks(
 
 `passes` repeats the same block order inside Elisa and returns the mean
 squared error over all observed targets and passes. Use separate calls
-when you want to reshuffle between passes. For continuous histories,
+when you want to reshuffle between passes. `precision` weighs each
+feature's errors by how far to trust them, such as
+[`NoiseEstimate.precision()`](estimation.md#find-out-how-far-to-trust-a-number)
+finds them. For continuous histories,
 omit `reset_each_block`. Activity then carries between blocks, and
 `start=True` resets it at the beginning of each pass. GPU training can
 group independent histories with [device replay](device_prediction_replay.md).
@@ -187,7 +190,7 @@ success stays at or above 80% through the last evaluation, decision latency,
 peak RSS, and EVLE-owned device bytes. It compares a direct actor with a
 shared actor that scores predicted effects. The `reward_trained` arm skips
 prediction and lets
-[rewards teach the hidden layer](delayed_rewards.md#let-rewards-teach-the-hidden-layer),
+[rewards teach the hidden layer](delayed_rewards.md#let-rewards-teach-the-hidden-layers),
 also during transfer. The success curves are indexed
 by both interactions and training time.
 Evaluation time is excluded from training time. Transfer trains a fresh actor

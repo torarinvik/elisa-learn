@@ -1,0 +1,223 @@
+"""Learning how to act from whole rollouts."""
+from array import array
+from math import exp, log
+from random import Random
+import unittest
+
+from elisa_latent_equilibrium import DenseGLE, MultilayerGLE, PolicyTrainer
+from elisa_latent_equilibrium._layers import _cpu_backend
+from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
+
+INSTANT = dict(dt=0.1, tau_m=0.1, tau_r=0.1)
+AIMS = dict(gamma=0.9, reach=0.8, entropy=0.1, guess=0.5, limit=0.0, even=False, continuing=False)
+
+
+def network(environments, inputs, actions, hidden=16, device=None, seed=1):
+    model = MultilayerGLE([DenseGLE.initialized(environments, inputs, hidden, activation="tanh", seed=seed),
+                           DenseGLE.initialized(environments, hidden, actions + 1, seed=seed + 1)])
+    return model if device is None else MultilayerGLE.from_state_dict(model.state_dict(), device=device)
+
+
+class KernelTests(unittest.TestCase):
+    def rollout(self, steps=4, batch=2, seed=3, **changes):
+        generator = Random(seed)
+        size = steps * batch
+        return dict(dict(rates=array("f", (generator.gauss(0, 1) for _ in range((size + batch) * 4))),
+                         actions=array("I", (generator.randrange(3) for _ in range(size))),
+                         rewards=array("f", (generator.gauss(0, 1) for _ in range(size))),
+                         ended=array("I", [0] * size), elapsed=array("f"), batch=batch), **changes)
+
+    def judge(self, rollout, **aims):
+        size = len(rollout["rewards"])
+        judged = [array("f", bytes(4 * size)) for _ in range(3)]
+        return _cpu_backend().judge_rollout(rollout, dict(AIMS, **aims), *judged), judged
+
+    def test_advantages_look_past_the_next_guess(self):
+        rollout = self.rollout(steps=3, batch=1)
+        guesses, rewards = rollout["rates"][3::4], rollout["rewards"]
+        count, (advantages, returns, _) = self.judge(rollout)
+        self.assertEqual(count, 3)
+        later = 0.0
+        for step in (2, 1, 0):
+            later = rewards[step] + 0.9 * guesses[step + 1] - guesses[step] + 0.9 * 0.8 * later
+            self.assertAlmostEqual(advantages[step], later, places=5)
+            self.assertAlmostEqual(returns[step], later + guesses[step], places=5)
+
+    def test_an_end_stops_credit_and_then_the_row_stops_counting(self):
+        rollout = self.rollout(steps=3, batch=1, ended=array("I", [0, 1, 0]))
+        guesses, rewards = rollout["rates"][3::4], rollout["rewards"]
+        count, (advantages, _, counts) = self.judge(rollout)
+        self.assertEqual((count, counts.tolist()), (2, [1.0, 1.0, 0.0]))
+        self.assertAlmostEqual(advantages[1], rewards[1] - guesses[1], places=6)
+        self.assertEqual(advantages[2], 0.0)
+        count, (_, _, counts) = self.judge(rollout, continuing=True)
+        self.assertEqual((count, counts.tolist()), (3, [1.0] * 3))
+
+    def test_longer_steps_discount_more(self):
+        rollout = self.rollout(steps=1, batch=1, elapsed=array("f", [3.0]))
+        _, (advantages, _, _) = self.judge(rollout)
+        guesses = rollout["rates"][3::4]
+        self.assertAlmostEqual(advantages[0], rollout["rewards"][0] + 0.9 ** 3 * guesses[1] - guesses[0], places=6)
+
+    def test_signals_are_the_slopes_of_the_policys_aims(self):
+        for limit in (0.0, 0.3):
+            rollout = self.rollout(ended=array("I", [0, 0, 0, 1, 0, 0, 0, 0]))
+            aims = dict(AIMS, limit=limit)
+            _, judged = self.judge(rollout)
+            chances = array("f", [-1.1] * 8)
+
+            def value():
+                total = 0.0
+                for row in range(8):
+                    *scores, guess = rollout["rates"][4 * row:4 * row + 4]
+                    whole = sum(map(exp, scores))
+                    likely = [exp(score) / whole for score in scores]
+                    chance, advantage = likely[rollout["actions"][row]], judged[0][row]
+                    if limit:
+                        change = chance / exp(chances[row])
+                        gain = min(change * advantage, min(max(change, 1 - limit), 1 + limit) * advantage)
+                    else:
+                        gain = advantage * log(chance)
+                    entropy = -sum(share * log(share) for share in likely)
+                    total += judged[2][row] * (gain + 0.1 * entropy - 0.25 * (judged[1][row] - guess) ** 2)
+                return total * 2 / sum(judged[2])
+
+            signals = array("f", bytes(4 * len(rollout["rates"])))
+            self.assertTrue(_cpu_backend().teach_rollout(rollout, aims, *judged, chances, array("d", bytes(32)),
+                                                         signals))
+            for position, signal in enumerate(signals):
+                before = rollout["rates"][position]
+                rollout["rates"][position] = before + 1e-3
+                up = value()
+                rollout["rates"][position] = before - 1e-3
+                down = value()
+                rollout["rates"][position] = before
+                self.assertAlmostEqual(signal, (up - down) / 2e-3, places=2)
+
+    def test_advantages_share_one_scale(self):
+        count, (advantages, _, counts) = self.judge(self.rollout(steps=20, ended=array("I", [0] * 20 + [1] + [0] * 19)),
+                                                    even=True)
+        kept = [value for value, counted in zip(advantages, counts) if counted]
+        self.assertEqual(len(kept), count)
+        self.assertAlmostEqual(sum(kept) / count, 0.0, places=5)
+        self.assertAlmostEqual(sum(value * value for value in kept) / count, 1.0, places=3)
+
+    def test_choices_follow_the_scores(self):
+        rates = array("f", [0.0, log(3.0), 9.0] * 4000)
+        actions, chances = array("I", [0] * 4000), array("f", bytes(16000))
+        _cpu_backend().choose_actions(rates, 4000, 7, 1, actions, chances)
+        self.assertAlmostEqual(sum(actions) / 4000, 0.75, delta=0.03)
+        self.assertAlmostEqual(chances[actions.index(1)], log(0.75), places=5)
+
+    def test_shapes_that_do_not_fit_are_refused(self):
+        for changes in (dict(actions=array("I", [3] * 8)), dict(ended=array("I", [0] * 7)), dict(batch=3)):
+            count, _ = self.judge(dict(self.rollout(), **changes))
+            self.assertEqual(count, 0)
+
+
+class PolicyTests(unittest.TestCase):
+    def play(self, device=None, rounds=40, **options):
+        """Choose the action whose input is lit; the reward comes only after an unlit wait."""
+        environments, generator = 16, Random(2)
+        model = network(environments, 3, 2, device=device)
+        trainer = PolicyTrainer(model, **INSTANT, gamma=0.9, optimizer="adam", **options)
+        scores = []
+        for _ in range(rounds):
+            lit = [generator.randrange(2) for _ in range(environments)]
+            first = trainer.start([[float(k == 0), float(k == 1), 1.0] for k in lit])
+            good = [float(action == k) for action, k in zip(first, lit)]
+            trainer.step([0.0] * environments, [[0.0, 0.0, 0.0]] * environments)
+            trainer.step(good, [[0.0] * 3] * environments, [True] * environments)
+            scores.append(sum(good) / environments)
+            self.assertEqual(trainer.steps, 2)
+            report = trainer.learn(0.02, passes=3 if options.get("clip") else 1)
+        self.assertLessEqual(report.entropy, log(2) + 1e-6)
+        return sum(scores[-5:]) / 5, report
+
+    def test_it_learns_what_pays_later(self):
+        self.assertGreater(self.play()[0], 0.9)
+
+    def test_a_limit_allows_several_passes(self):
+        score, report = self.play(clip=0.2)
+        self.assertGreater(score, 0.9)
+        self.assertGreaterEqual(report.held, 0.0)
+
+    @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
+    def test_a_gpu_learns_it_too(self):
+        self.assertGreater(self.play(device=BLOCK_DEVICE)[0], 0.9)
+
+    def test_membranes_carry_what_was_seen(self):
+        """The cue shows once; only a network whose membranes linger can act on it a step later."""
+        scores = []
+        for timing in (INSTANT, dict(dt=0.1, tau_m=0.4, tau_r=0.1)):
+            generator, environments = Random(4), 32
+            trainer = PolicyTrainer(network(environments, 2, 2), **timing, gamma=0.5, optimizer="adam")
+            for _ in range(80):
+                lit = [generator.randrange(2) for _ in range(environments)]
+                trainer.start([[float(k == 0), float(k == 1)] for k in lit])
+                action = trainer.step([0.0] * environments, [[0.0, 0.0]] * environments)
+                good = [float(a == k) for a, k in zip(action, lit)]
+                trainer.step(good, [[0.0, 0.0]] * environments, [True] * environments)
+                trainer.learn(0.02)
+            scores.append(sum(good) / environments)
+        self.assertLess(scores[0], 0.8)
+        self.assertGreater(scores[1], 0.9)
+
+    def taught(self, timing, lengths=(3, 20, 5, 5), between=lambda trainer: None, remembers=None, **options):
+        """The weights after rollouts of some lengths, where `between` may meddle before each learn()."""
+        environments, generator = 4, Random(6)
+        trainer = PolicyTrainer(network(environments, 3, 2), **timing, optimizer="adam", **options)
+
+        def seen():
+            return array("f", (generator.gauss(0, 1) for _ in range(3 * environments)))
+
+        for length in lengths:
+            trainer.start(seen())
+            for _ in range(length):
+                trainer.step([generator.gauss(0, 1) for _ in range(environments)], seen(),
+                             [generator.random() < 0.1 for _ in range(environments)])
+            self.assertEqual(trainer.steps, length)
+            between(trainer)
+            if remembers is not None:
+                self.assertEqual(trainer._remembered(), remembers)
+            trainer.learn(0.02, passes=2 if options.get("clip") else 1)
+        return [value for layer in trainer.network.layers for part in (layer.weights, layer.bias) for value in part]
+
+    def test_what_acting_found_need_not_be_found_again(self):
+        def forget(trainer):
+            trainer._alone = False
+
+        for timing in (INSTANT, dict(dt=0.1, tau_m=0.4, tau_r=0.2)):
+            for options in (dict(), dict(clip=0.2), dict(continuing=True)):
+                with self.subTest(**timing, **options):
+                    remembered = self.taught(timing, remembers=True, **options)
+                    rerun = self.taught(timing, between=forget, remembers=False, **options)
+                    for value, wanted in zip(remembered, rerun):
+                        self.assertAlmostEqual(value, wanted, places=4)
+
+    def test_what_acting_found_is_dropped_once_the_network_moves(self):
+        def run(trainer):
+            trainer.network.run([[[0.0] * 3] * 4], [[[0.0] * 3] * 4], eta=0.0, **INSTANT)
+
+        def push(trainer):
+            trainer.network.layers[0].weights[0] += 0.01
+
+        self.taught(INSTANT, between=run, remembers=False)
+        self.taught(INSTANT, between=push, remembers=False)
+        self.taught(INSTANT, remembers=False, credit="traces")
+
+    def test_order_of_calls(self):
+        trainer = PolicyTrainer(network(1, 2, 2), **INSTANT)
+        with self.assertRaisesRegex(RuntimeError, "start"):
+            trainer.step([0.0], [[0.0, 0.0]])
+        with self.assertRaisesRegex(RuntimeError, "start"):
+            trainer.learn(0.1)
+        trainer.start([[0.0, 0.0]])
+        with self.assertRaisesRegex(ValueError, "each environment"):
+            trainer.step([0.0, 1.0], [[0.0, 0.0]])
+        with self.assertRaisesRegex(ValueError, "gamma"):
+            PolicyTrainer(network(1, 2, 2), **INSTANT, gamma=1.5)
+
+
+if __name__ == "__main__":
+    unittest.main()

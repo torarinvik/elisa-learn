@@ -1,0 +1,106 @@
+"""Learning from many examples in one native call."""
+from array import array
+from random import Random
+import unittest
+
+from elisa_latent_equilibrium import DenseGLE, MultilayerGLE, RowTrainer
+from elisa_latent_equilibrium._credit._buffers import frames_view
+from elisa_latent_equilibrium.objectives import (ChoiceLikelihood, MixtureLikelihood, NormalLikelihood, Sparsity,
+                                                 SquaredError, YesNoLikelihood)
+
+EXAMPLES, INPUTS = 20, 3
+
+
+def network(outputs, seed=1):
+    return MultilayerGLE([DenseGLE.initialized(8, INPUTS, 10, activation="tanh", seed=seed),
+                          DenseGLE.initialized(8, 10, outputs, seed=seed + 1)])
+
+
+def parameters(model):
+    return [value for layer in model.layers for values in (layer.weights, layer.bias) for value in values]
+
+
+def step_by_step(trainer, inputs, targets, objective, *, eta, epochs, batch, name="targets"):
+    """What fit() should do, where it keeps the examples in order."""
+    losses, width, wanted = [], trainer.network.layers[-1].outputs, len(targets) // EXAMPLES
+    for _ in range(epochs):
+        total = 0.0
+        for first in range(0, EXAMPLES, batch):
+            rows = min(batch, EXAMPLES - first)
+            answers = trainer.rows(inputs[first * INPUTS:(first + rows) * INPUTS])
+            total += rows / EXAMPLES * objective.add(frames_view(answers, (rows, width)), trainer.signals,
+                                                     **{name: targets[first * wanted:(first + rows) * wanted]})
+            trainer.learn(eta)
+        losses.append(total)
+    return losses
+
+
+class PracticeTests(unittest.TestCase):
+    def setUp(self):
+        self.random = Random(5)
+        self.inputs = self.numbers(EXAMPLES * INPUTS)
+
+    def numbers(self, size):
+        return array("f", (self.random.gauss(0, 1) for _ in range(size)))
+
+    def assert_same_steps(self, objective, outputs, targets, name="targets", **options):
+        """fit() must learn as steps taken one at a time would."""
+        slow, quick = (RowTrainer(network(outputs), **options) for _ in range(2))
+        how = dict(eta=0.02, epochs=3, batch=6)
+        expected = step_by_step(slow, self.inputs, targets, objective, name=name, **how)
+        losses = quick.fit(self.inputs, targets, objective, shuffled=False, **how)
+        for loss, wanted in zip(losses, expected):
+            self.assertAlmostEqual(loss, wanted, places=5)
+        for value, wanted in zip(parameters(quick.network), parameters(slow.network)):
+            self.assertAlmostEqual(value, wanted, places=5)
+        self.assertEqual(quick.network._adam_steps, slow.network._adam_steps)
+
+    def test_steps_are_those_taken_one_at_a_time(self):
+        for options in (dict(), dict(momentum=0.9, nesterov=True, weight_decay=0.01), dict(optimizer="adam")):
+            with self.subTest(**options):
+                self.assert_same_steps(SquaredError(), 2, self.numbers(EXAMPLES * 2), **options)
+
+    def test_every_aim_teaches_as_it_does_alone(self):
+        chosen = array("f", (float(place % 4 == row % 4) for row in range(EXAMPLES) for place in range(4)))
+        shared = array("f", [0.5, 0.0, 0.5, 0.0] * EXAMPLES)
+        for objective, outputs, targets, name in (
+                (SquaredError(0.5, precision=[1.0, 2.0]), 2, self.numbers(EXAMPLES * 2), "targets"),
+                (NormalLikelihood(even=0.5), 4, self.numbers(EXAMPLES * 2), "targets"),
+                (MixtureLikelihood(3), 15, self.numbers(EXAMPLES * 2), "targets"),
+                (ChoiceLikelihood(), 4, chosen, "answers"),
+                (ChoiceLikelihood(any_right=True), 4, shared, "answers"),
+                (YesNoLikelihood(), 4, chosen, "targets")):
+            with self.subTest(objective=type(objective).__name__):
+                self.assert_same_steps(objective, outputs, targets, name)
+
+    def test_a_new_order_each_time_still_learns(self):
+        inputs = self.numbers(400 * INPUTS)
+        targets = array("f", (inputs[INPUTS * row] - inputs[INPUTS * row + 1] for row in range(400)))
+        trainer = RowTrainer(network(1), optimizer="adam")
+        losses = trainer.fit(inputs, targets, SquaredError(), eta=0.01, epochs=30)
+        self.assertLess(losses[-1], 0.02 * losses[0])
+        again = RowTrainer(network(1), optimizer="adam")
+        self.assertEqual(again.fit(inputs, targets, SquaredError(), eta=0.01, epochs=30), losses)
+        other = RowTrainer(network(1), optimizer="adam")
+        self.assertNotEqual(other.fit(inputs, targets, SquaredError(), eta=0.01, epochs=30, seed=1), losses)
+
+    def test_what_does_not_fit_is_refused(self):
+        trainer = RowTrainer(network(2))
+        before = parameters(trainer.network)
+        for inputs, targets in ((self.inputs[1:], self.numbers(EXAMPLES * 2)), (self.inputs, self.numbers(EXAMPLES)),
+                                (array("f"), array("f")), (self.inputs, self.numbers(EXAMPLES * 2 + 1))):
+            with self.assertRaises(ValueError):
+                trainer.fit(inputs, targets, SquaredError(), eta=0.1)
+        targets = self.numbers(EXAMPLES * 2)
+        for options in (dict(batch=0), dict(epochs=0)):
+            with self.assertRaises(ValueError):
+                trainer.fit(self.inputs, targets, SquaredError(), eta=0.1, **options)
+        with self.assertRaisesRegex(TypeError, "Sparsity"):
+            trainer.fit(self.inputs, targets, Sparsity(), eta=0.1)
+        with self.assertRaisesRegex(ValueError, "reverse"):
+            RowTrainer(network(2), credit="traces").fit(self.inputs, targets, SquaredError(), eta=0.1)
+        self.assertEqual(parameters(trainer.network), before)
+
+
+if __name__ == "__main__":
+    unittest.main()

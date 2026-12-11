@@ -13,11 +13,12 @@ if sys.version_info >= (3, 11):
 else:
     from typing_extensions import NotRequired
 
-from ._actor_batch import BatchActorCritic as BatchActorCritic
-from ._context_recognition import ContextBelief as ContextBelief, SuccessorContextFilter as SuccessorContextFilter
+from ._credit import LoopTrainer as LoopTrainer, RowTrainer as RowTrainer, SignalTrainer as SignalTrainer, SlowCopy as SlowCopy
+from ._reward import ActionDecision as ActionDecision, ActorCritic as ActorCritic, BatchActorCritic as BatchActorCritic, Critic as Critic, PolicyReport as PolicyReport, PolicyTrainer as PolicyTrainer, QuantileCritic as QuantileCritic
+from ._prediction._context_recognition import ContextBelief as ContextBelief, SuccessorContextFilter as SuccessorContextFilter
 from ._gpu_training._prediction_replay import ReplayBatches as ReplayBatches, SuccessorReplay as SuccessorReplay
 from ._schedules import cosine_decay as cosine_decay, cosine_restarts as cosine_restarts, exponential_decay as exponential_decay, linear_decay as linear_decay, reduce_on_plateau as reduce_on_plateau, step_decay as step_decay, warmup as warmup
-from ._outcome_successor import EncodedOutcomes as EncodedOutcomes, OutcomeReplay as OutcomeReplay, OutcomeSuccessor as OutcomeSuccessor, SuccessorEvent as SuccessorEvent
+from ._prediction._outcome_successor import EncodedOutcomes as EncodedOutcomes, OutcomeReplay as OutcomeReplay, OutcomeSuccessor as OutcomeSuccessor, SuccessorEvent as SuccessorEvent
 _Matrix = Iterable[float] | Sequence[Sequence[float]] | Buffer
 _Initialization = Literal["glorot", "he", "uniform"]
 _Activation = Literal["linear", "tanh", "logistic", "relu", "softmax", "leaky_relu", "elu", "softplus"]
@@ -43,6 +44,7 @@ class DenseGLE:
     error_slope: array[float] | None
     aligned_weights: array[float] | None
     eta_scale: float
+    plasticity: array[float]
     velocity: array[float]
     second_moment: array[float]
     time_state: array[float] | None
@@ -53,7 +55,7 @@ class DenseGLE:
                  activation: _Activation = "linear", tau_m: Iterable[float] | None = None,
                  tau_r: Iterable[float] | None = None, backward_weights: _Matrix | None = None,
                  aligned_weights: _Matrix | None = None, eta_scale: float = 1.0,
-                 learns_time_constants: bool = False) -> None: ...
+                 learns_time_constants: bool = False, plasticity: float | Iterable[float] | None = None) -> None: ...
     @classmethod
     def initialized(cls, batch: SupportsIndex, inputs: SupportsIndex, outputs: SupportsIndex, *,
                     initialization: _Initialization = "glorot", scale: float | None = None,
@@ -249,6 +251,7 @@ class MultilayerGLE:
     def load(cls, path: str | os.PathLike[str], *, device: _Device = "cpu") -> MultilayerGLE: ...
     def load_state_dict(self, checkpoint: _Checkpoint) -> None: ...
     def set_eta_scale(self, layer: SupportsIndex, scale: float) -> None: ...
+    def set_plasticity(self, layer: SupportsIndex, shares: float | Iterable[float] | None) -> None: ...
     def summary(self) -> str: ...
     @classmethod
     def from_widths(cls, batch: SupportsIndex, widths: Iterable[SupportsIndex], *, activation: _Activation = "tanh",
@@ -449,32 +452,6 @@ def read_csv(path: str | os.PathLike[str], *, label_column: SupportsIndex = -1, 
 def encode_labels(labels: Iterable[_Label],
                   classes: Iterable[_Label] | None = None) -> tuple[list[int], list[_Label]]: ...
 
-class ActionDecision(NamedTuple):
-    action: int
-    probabilities: tuple[float, ...]
-
-class ActorCritic:
-    def __init__(self, model: MultilayerGLE, actions: SupportsIndex, *, dt: float, tau_m: float, tau_r: float,
-                 actor_learning_rate: float, critic_learning_rate: float, gamma: float = 0.99,
-                 lambda_actor: float = 0.0, lambda_critic: float = 0.0, record_layer: SupportsIndex = -2,
-                 block: SupportsIndex | None = None, environments: SupportsIndex = 1, seed: int = 0,
-                 action_features: Callable[[tuple[float, ...], tuple[int, ...]], Iterable[Iterable[float]]]
-                 | SupportsIndex | None = None, action_feature_width: SupportsIndex | None = None,
-                 hidden_learning_rate: float = 0.0, lambda_hidden: float = 0.0) -> None: ...
-    @property
-    def actor_weights(self) -> tuple[tuple[float, ...], ...]: ...
-    @property
-    def critic_weights(self) -> tuple[float, ...]: ...
-    def select_action(self, inputs: Iterable[_Matrix] | Buffer | None = None, *,
-                      available_actions: Iterable[SupportsIndex] | None = None,
-                      environment: SupportsIndex = 0) -> ActionDecision: ...
-    def policy_probabilities(self, hidden: Iterable[float], *, available_actions: Iterable[SupportsIndex] | None = None,
-                             effects: Iterable[Iterable[float]] | None = None) -> tuple[float, ...]: ...
-    def decision_features(self, *, environment: SupportsIndex = 0) -> tuple[float, ...]: ...
-    def report_reward(self, reward: float, next_inputs: Iterable[_Matrix] | Buffer | None = None, *,
-                      terminated: bool = False, truncated: bool = False,
-                      environment: SupportsIndex = 0) -> float: ...
-
 class SuccessorPredictor:
     def __init__(self, batch: SupportsIndex, observation_width: SupportsIndex, hidden_widths: Iterable[SupportsIndex],
                  actions: SupportsIndex, feature_width: SupportsIndex, *, dt: float, tau_m: float, tau_r: float,
@@ -503,7 +480,8 @@ class SuccessorPredictor:
                      *, block: SupportsIndex, eta: float, optimizer: Literal["adam", "sgd"] = "adam",
                      matrix_precision: str = "single", start: bool = False,
                      checkpoint_steps: SupportsIndex | None = None,
-                     temporal_credit: Literal["reverse", "forward"] = "reverse", reset_each_block: bool = False, passes: SupportsIndex = 1) -> float: ...
+                     temporal_credit: Literal["reverse", "forward"] = "reverse", reset_each_block: bool = False, passes: SupportsIndex = 1,
+                     precision: Iterable[float] | None = None) -> float: ...
 
 def build_fingerprint(device: str) -> str: ...
 

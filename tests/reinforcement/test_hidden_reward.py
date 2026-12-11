@@ -169,10 +169,8 @@ class HiddenReward(unittest.TestCase):
             learner(hidden=own_times)
         with self.assertRaisesRegex(ValueError, "hidden_learning_rate"):
             learner(action_features=lambda hidden, available: [(1.0,)] * len(available), action_feature_width=1)
-        deep = MultilayerGLE.from_widths(1, (2, 3, 3, 1))
-        with self.assertRaisesRegex(ValueError, "hidden_learning_rate"):
-            ActorCritic(deep, 2, **TIMING, actor_learning_rate=0.1, critic_learning_rate=0.1,
-                        hidden_learning_rate=0.1)
+        with self.assertRaisesRegex(ValueError, "hidden_update_limit"):
+            learner(hidden_update_limit=-1.0)
         with self.assertRaisesRegex(ValueError, "hidden_learning_rate"):
             learner(hidden_learning_rate=-0.1)
         with self.assertRaisesRegex(ValueError, "lambda_hidden"):

@@ -82,7 +82,7 @@ extend DenseLayer:
 
         # `rule` for a piece whose first step is step `first` of the chunk, so that the piece draws the noise and takes the Adam steps the chunk would.
         def rule_from(rule: Rule, first: usize) -> Rule:
-            Rule{dt: rule.dt, tau_m: rule.tau_m, tau_r: rule.tau_r, eta: rule.eta, eta_backward: rule.eta_backward, weight_keep: rule.weight_keep, momentum: rule.momentum, nesterov: rule.nesterov, adam: AdamRule{stepping: rule.adam.stepping, second_decay: rule.adam.second_decay, epsilon: rule.adam.epsilon, first_step: rule.adam.first_step + first.u32()}, vectorized: rule.vectorized, supervised: rule.supervised, alignment: Alignment{deviation: rule.alignment.deviation, rate: rule.alignment.rate, decay: rule.alignment.decay, seed: rule.alignment.seed, first_step: rule.alignment.first_step + first.u32()}}
+            Rule{..rule, adam: AdamRule{..rule.adam, first_step: rule.adam.first_step + first.u32()}, alignment: Alignment{..rule.alignment, first_step: rule.alignment.first_step + first.u32()}}
 
         # The `count` frames from step `first` of network `network`'s share of `values`, which hold `steps` frames per network.
         def piece_of(values: view[f32], network: usize, network_count: Dimension, steps: Dimension, first: usize, count: usize) -> view[f32]:

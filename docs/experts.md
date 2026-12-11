@@ -1,0 +1,107 @@
+# Divide work among experts
+
+One network that has to do everything gets in its own way. Learning one
+task undoes another, and every answer costs as much as the hardest one.
+`elisa_latent_equilibrium.experts` divides the work: a **router** decides
+which **expert** answers, and the others do not run at all.
+
+| You have | Use |
+| --- | --- |
+| Networks that answer rows of inputs | `ExpertNetwork` |
+| The same, and no idea who should do what, or how many are needed | `SpecialisingExperts` |
+| Learners that act, one step after another | `ExpertTeam` |
+
+## Experts that answer questions
+
+```python
+from array import array
+from random import Random
+from elisa_latent_equilibrium import MultilayerGLE
+from elisa_latent_equilibrium.experts import ExpertNetwork, SpecialisingExperts
+
+def make(*widths, seed):
+    return MultilayerGLE.from_widths(32, widths, seed=seed)
+
+experts = ExpertNetwork([make(2, 12, 1, seed=1), make(2, 12, 1, seed=2)], make(2, 8, 2, seed=3),
+                        keep=1, optimizer="adam")
+answers = experts.rows(array("f", [0.5, -1.0, 1.0, 0.0]))    # two rows of two inputs
+print(experts.chosen)                                        # who answered each row
+```
+
+The router scores every expert, and for each row the `keep` best answer.
+Teach them in either way, or in both at once:
+
+- **By signals** at the answers, as with
+  [`RowTrainer`](signals.md#choose-a-trainer): fill in `experts.signals`
+  and call `experts.learn(eta)`. They teach the experts that answered.
+- **By rewards**, which teach the router whom to choose. Let it try things
+  out with `rows(inputs, explore=True)`, and call
+  `experts.learn(eta, rewards=...)` with a reward for each row.
+
+`price` makes each reward smaller by what the chosen expert costs to run,
+so the router learns to send easy questions to a small expert. An expert
+may itself be an `ExpertNetwork`, with a router and experts of its own.
+
+`sleep(expert)` keeps an expert from being chosen until `wake(expert)`.
+`split(expert)` adds a slightly different copy of one, and
+`remove(expert)` takes one out.
+
+## Let them find their own specialities
+
+`SpecialisingExperts` lets the experts compete for every row. Whoever
+misses least learns most from it, and the router learns who that was.
+Where the error stops falling and is not `good` yet, it splits the expert
+that misses most in two, and takes the copy out again if that did not
+help.
+
+```python
+random = Random(0)
+team = SpecialisingExperts(experts, good=0.002, most=4)
+
+def lesson():
+    inputs, targets = array("f"), array("f")
+    for _ in range(64):
+        side, value = random.choice((-1.0, 1.0)), random.gauss(0, 1)
+        inputs.extend((side, value))
+        targets.append(side * value)       # one rule or its opposite, and the first input says which
+    return inputs, targets
+
+for _ in range(1500):
+    error = team.learn(0.01, *lesson())
+print(error < 0.01)     # True
+```
+
+## Learners that take turns
+
+Every expert of an `ExpertTeam` is an
+[`ActorCritic`](delayed_rewards.md), and so is the router, whose actions
+are the experts.
+
+```python
+from elisa_latent_equilibrium import ActorCritic
+from elisa_latent_equilibrium.experts import ExpertTeam
+
+def learner(actions, seed):
+    return ActorCritic(MultilayerGLE.from_widths(1, (2, 8, 1), seed=seed), actions, dt=0.1, tau_m=0.1, tau_r=0.1,
+                       actor_learning_rate=0.2, critic_learning_rate=0.2, gamma=0.9, lambda_actor=0.9, seed=seed)
+
+team = ExpertTeam([learner(3, seed=1), learner(3, seed=2)], router=learner(2, seed=3), sleep="reset")
+decision = team.select_action([[1.0, 0.0]])
+print(team.acting(), decision.action)                   # which expert acts, and what it does
+team.report_reward(1.0, [[0.0, 1.0]])
+```
+
+Use it as you would one `ActorCritic`. An expert that is not acting
+**sleeps**, at almost no cost. A reward that comes while it sleeps still
+teaches what it did before. `sleep` says what becomes of its memory
+meanwhile:
+
+| `sleep` | When the expert wakes |
+| --- | --- |
+| `"freeze"` | It goes on as if no time had passed |
+| `"reset"` | It starts from rest |
+| `"decay"` | It remembers less the longer it slept. Half is left after `half_life` steps. |
+| `"slow"` | It has watched all along, at every `slowdown`th step |
+
+`wake={1: alarm}` gives expert 1 a function of what is seen. Where the
+function returns `True`, the router has to choose among those that did.

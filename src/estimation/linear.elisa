@@ -1,0 +1,71 @@
+"""
+Small dense matrices in FP64, row by row, for estimating hidden states.
+"""
+
+module Linear:
+    public:
+        # The product of two matrices that share `inner`, or of the first with the second transposed.
+        def multiply(left: view[f64], right: view[f64], inner: usize, product: mutable view[f64]) -> void:
+            requires inner > 0
+            for row in 0..<left.len / inner |columns: usize = right.len / inner, product|:
+                for column in 0..<columns:
+                    product[row * columns + column] <- for step in 0..<inner |total: f64 = 0.0| -> total:
+                        total <- total + left[row * inner + step] * right[step * columns + column]
+
+        def multiply_transposed(left: view[f64], right: view[f64], inner: usize, product: mutable view[f64]) -> void:
+            requires inner > 0
+            for row in 0..<left.len / inner |columns: usize = right.len / inner, product|:
+                for column in 0..<columns:
+                    product[row * columns + column] <- for step in 0..<inner |total: f64 = 0.0| -> total:
+                        total <- total + left[row * inner + step] * right[column * inner + step]
+
+        # Makes a nearly symmetric matrix exactly so.
+        def symmetrise(matrix: mutable view[f64], size: usize) -> void:
+            for row in 0..<size:
+                for column in 0..<row:
+                    middle: f64 = 0.5 * (matrix[row * size + column] + matrix[column * size + row])
+                    matrix[row * size + column] <- middle
+                    matrix[column * size + row] <- middle
+
+        # Replaces a positive definite matrix by its lower Cholesky factor. Returns the log of its determinant, or NaN where it has none.
+        def factor(matrix: mutable view[f64], size: usize) -> f64:
+            for column in 0..<size |log_size: f64 = 0.0, matrix| -> log_size:
+                for row in column..<size:
+                    rest: f64 = matrix[row * size + column] - shared(matrix, row, column, size)
+                    if row == column:
+                        return 0.0 / 0.0 if not rest > 0.0
+                        matrix[row * size + column] <- sqrt(rest)
+                        log_size <- log_size + log(rest)
+                    else:
+                        matrix[row * size + column] <- rest / matrix[column * size + column]
+
+        # Factors a matrix as `factor` does, and returns whether it could.
+        def factors(matrix: mutable view[f64], size: usize) -> bool:
+            log_size: f64 = factor(matrix, size)
+            log_size == log_size
+
+        # Solves a system with a factored matrix for each row of `rows`, in place.
+        def solve(lower: view[f64], size: usize, rows: mutable view[f64]) -> void:
+            requires size > 0
+            for first in 0..<rows.len / size:
+                solve_row(lower, size, rows[first * size:(first + 1) * size])
+
+    private:
+        def solve_row(lower: view[f64], size: usize, line: mutable view[f64]) -> void:
+            for place in 0..<size:
+                line[place] <- (line[place] - above(lower, line, place, size)) / lower[place * size + place]
+            for turn in 0..<size:
+                back: usize = size - 1 - turn
+                line[back] <- (line[back] - below(lower, line, back, size)) / lower[back * size + back]
+
+        def shared(matrix: view[f64], row: usize, column: usize, size: usize) -> f64:
+            for step in 0..<column |total: f64 = 0.0| -> total:
+                total <- total + matrix[row * size + step] * matrix[column * size + step]
+
+        def above(lower: view[f64], line: view[f64], place: usize, size: usize) -> f64:
+            for step in 0..<place |total: f64 = 0.0| -> total:
+                total <- total + lower[place * size + step] * line[step]
+
+        def below(lower: view[f64], line: view[f64], place: usize, size: usize) -> f64:
+            for step in place + 1..<size |total: f64 = 0.0| -> total:
+                total <- total + lower[step * size + place] * line[step]

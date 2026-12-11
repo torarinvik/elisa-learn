@@ -1,0 +1,134 @@
+"""
+Activations over whole buffers, written so that the compiler can work on
+several neurons at once. The polynomials in place of the math library stay
+within two parts in ten million of it.
+"""
+
+extend Activation:
+    public:
+        # Turns every potential in `values` into its rate. A softmax layer is finished by `normalise`.
+        def apply(kind: Kind, values: mutable view[f32]) -> void:
+            match kind:
+                Kind.HyperbolicTangent: each_hyperbolic_tangent(values)
+                Kind.Logistic: each_logistic(values)
+                Kind.Rectifier: each_rate(Kind.Rectifier, values)
+                Kind.LeakyRectifier: each_rate(Kind.LeakyRectifier, values)
+                Kind.ExponentialLinear: each_exponential_linear(values)
+                Kind.Softplus: each_softplus(values)
+                _: pass
+
+        # Multiplies each value by the slope of the activation at the neuron whose rate is at the same place.
+        def scale_by_slope(kind: Kind, rates: view[f32], values: mutable view[f32]) -> void:
+            requires rates.len == values.len
+            match kind:
+                Kind.HyperbolicTangent: each_slope(Kind.HyperbolicTangent, rates, values)
+                Kind.Logistic: each_slope(Kind.Logistic, rates, values)
+                Kind.Rectifier: each_slope(Kind.Rectifier, rates, values)
+                Kind.LeakyRectifier: each_slope(Kind.LeakyRectifier, rates, values)
+                Kind.ExponentialLinear: each_slope(Kind.ExponentialLinear, rates, values)
+                Kind.Softplus: each_softplus_slope(rates, values)
+                _: pass
+
+        # e to a potential that is not positive, less one: that of a small part of the potential, doubled five times over.
+        @inline(always)
+        def fast_exponential(potential: f32) -> f32:
+            small: f32 =
+                part: f32 = (potential if potential > FAINTEST else FAINTEST) * 0.03125
+                part * (1.0 + part * (0.5 + part * (0.166666478 + part * (0.0416645594 + part * (0.00832221936 + part * (0.00135854073 + part * 0.000156418711))))))
+            for doubling in 0..<5 |less_one: f32 = small| -> less_one:
+                less_one <- less_one * (2.0 + less_one)
+
+        # e to a potential that is not positive, right to four digits, or to two of one below 1e-15.
+        @inline(always)
+        def fast_exponential_of(potential: f32) -> f32:
+            part: f32 = 1.0 + fast_exponential((potential if potential > LEAST_POTENTIAL else LEAST_POTENTIAL) * 0.125)
+            for doubling in 0..<3 |whole: f32 = part| -> whole:
+                whole <- whole * whole
+
+        # The logarithm of one plus a value from zero to one.
+        @inline(always)
+        def fast_logarithm(value: f32) -> f32:
+            value * (0.999999881 + value * (-0.499985099 + value * (0.333032638 + value * (-0.247384429 + value * (0.187501654 + value * (-0.129839242 + value * (0.0708788857 + value * (-0.0253001619 + value * 0.00424306793))))))))
+
+        # The logarithm of any positive value.
+        @inline(always)
+        def fast_logarithm_of(value: f32) -> f32:
+            # The size of the logarithm, which is the same for a value and for one over it.
+            size: f32 =
+                scaled: Scaled = halved(halved(halved(halved(halved(halved(halved(Scaled{value: value if value > 1.0 else 1.0 / value, twos: 0.0}, 1.8446744e19, 64.0), 4294967296.0, 32.0), 65536.0, 16.0), 256.0, 8.0), 16.0, 4.0), 4.0, 2.0), 2.0, 1.0)
+                fast_logarithm(scaled.value - 1.0) + scaled.twos * 0.69314718056
+            size if value > 1.0 else -size
+
+    private:
+        # e to a potential no higher than this is lost beside one in single precision.
+        const FAINTEST: f32 = -17.4
+
+        # e to a potential lower than this is too small for single precision.
+        const LEAST_POTENTIAL: f32 = -87.0
+
+        # A value that takes `twos` doublings to be the one it stands for.
+        struct Scaled:
+            value: f32
+            twos: f32
+
+        # Divides by `power`, which is two `twos` times over, what that leaves at one or above.
+        @inline(always)
+        def halved(scaled: Scaled, power: f32, twos: f32) -> Scaled:
+            large: bool = scaled.value >= power
+            Scaled{value: scaled.value * (1.0 / power) if large else scaled.value, twos: scaled.twos + twos if large else scaled.twos}
+
+        # Where the hyperbolic tangent reaches one in single precision.
+        const TANGENT_LIMIT: f32 = 7.90531110763549805
+
+        @inline(always)
+        def fast_tangent(potential: f32) -> f32:
+            numerator, denominator =
+                bounded: f32 =
+                    floored: f32 = potential if potential > -TANGENT_LIMIT else -TANGENT_LIMIT
+                    floored if floored < TANGENT_LIMIT else TANGENT_LIMIT
+                square: f32 = bounded * bounded
+                (bounded * tangent_numerator(square), tangent_denominator(square))
+            numerator / denominator
+
+        @inline(always)
+        def tangent_numerator(square: f32) -> f32:
+            4.89352455891786e-03 + square * (6.37261928875436e-04 + square * (1.48572235717979e-05 + square * (5.12229709037114e-08 + square * (-8.60467152213735e-11 + square * (2.00018790482477e-13 + square * -2.76076847742355e-16)))))
+
+        @inline(always)
+        def tangent_denominator(square: f32) -> f32:
+            4.89352518554385e-03 + square * (2.26843463243900e-03 + square * (1.18534705686654e-04 + square * 1.19825839466702e-06))
+
+        def each_exponential_linear(values: mutable view[f32]) -> void:
+            for position in 0..<values.len:
+                below: f32 = fast_exponential(values[position])
+                values[position] <- values[position] if values[position] > 0.0 else below
+
+        def each_softplus(values: mutable view[f32]) -> void:
+            for position in 0..<values.len:
+                potential: f32 = values[position]
+                beside_one: f32 = 1.0 + fast_exponential(-potential if potential > 0.0 else potential)
+                values[position] <- (potential if potential > 0.0 else 0.0) + fast_logarithm(beside_one)
+
+        def each_softplus_slope(rates: view[f32], values: mutable view[f32]) -> void:
+            requires rates.len == values.len
+            for position in 0..<values.len:
+                values[position] <- values[position] * (0.0 - fast_exponential(-rates[position]))
+
+        def each_hyperbolic_tangent(values: mutable view[f32]) -> void:
+            for position in 0..<values.len:
+                values[position] <- fast_tangent(values[position])
+
+        # The logistic function is the hyperbolic tangent of half the potential, moved onto zero to one.
+        def each_logistic(values: mutable view[f32]) -> void:
+            for position in 0..<values.len:
+                values[position] <- 0.5 + 0.5 * fast_tangent(0.5 * values[position])
+
+        @inline(always)
+        def each_rate(kind: Kind, values: mutable view[f32]) -> void:
+            for position in 0..<values.len:
+                values[position] <- rate(kind, values[position])
+
+        @inline(always)
+        def each_slope(kind: Kind, rates: view[f32], values: mutable view[f32]) -> void:
+            for position in 0..<values.len:
+                values[position] <- values[position] * slope(kind, rates[position])

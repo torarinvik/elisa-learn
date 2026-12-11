@@ -1,0 +1,212 @@
+"""World models that go on from what they last saw, and planning with them."""
+from math import sin
+from random import Random
+import unittest
+
+from elisa_latent_equilibrium.estimation import KalmanFilter
+from elisa_latent_equilibrium.models import BeliefPlanner, WorldModel
+
+BATCH = 16
+
+
+class VanishingTests(unittest.TestCase):
+    """Something swings from side to side and is sometimes out of sight."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.random = Random(2)
+        cls.model = WorldModel(1, actions=1, state=12, hidden=(48,), batch=BATCH, withhold=0.4, seed=3)
+        for _ in range(700):
+            paths = [cls.path(16) for _ in range(BATCH)]
+            cls.model.learn([[[path[step]] for path in paths] for step in range(16)], [0] * (15 * BATCH), eta=0.004)
+
+    @classmethod
+    def path(cls, steps):
+        start = cls.random.uniform(0, 6.3)
+        return [sin(start + 0.5 * step) + cls.random.gauss(0, 0.02) for step in range(steps)]
+
+    def follow(self, path, shown):
+        self.model.reset()
+        misses, unsure = [], []
+        for step, place in enumerate(path):
+            if step:
+                self.model.predict(0)
+                belief = self.model.belief()
+                misses.append(abs(belief.mean[0] - place))
+                unsure.append(belief.variance[0])
+            self.model.correct([place] if step < shown else None)
+        return misses[shown - 1:], unsure[shown - 1:]
+
+    def test_it_follows_what_it_cannot_see(self):
+        gone, still, unsure = [0.0] * 5, 0.0, [0.0] * 5
+        for _ in range(30):
+            path = self.path(13)
+            misses, spreads = self.follow(path, 8)
+            for step in range(5):
+                gone[step] += misses[step] / 30
+                unsure[step] += spreads[step] / 30
+                still += abs(path[8 + step] - path[7]) / 150
+        self.assertLess(sum(gone) / 5, 0.4 * still)
+        self.assertGreater(unsure[4], unsure[0])
+
+    def test_likelihoods_tell_what_fits(self):
+        path = self.path(6)
+        self.model.reset()
+        self.assertEqual(self.model.correct([path[0]]), 0.0)
+        for place in path[1:5]:
+            self.model.predict(0)
+            self.model.correct([place])
+        self.model.predict(0)
+        self.assertGreater(self.model.correct([path[5]]), self.model.correct([path[5] + 1.0]))
+        self.assertEqual(self.model.correct(None), 0.0)
+        self.assertAlmostEqual(self.model.belief().mean[0], path[5] + 1.0, places=5)
+
+    def test_imagining_moves_nothing(self):
+        path = self.path(10)
+        self.model.reset()
+        for step in range(6):
+            if step:
+                self.model.predict(0)
+            self.model.correct([path[step]])
+        imagined = self.model.imagine([[0, 0, 0]] * 2)
+        self.assertEqual(imagined.observations.shape, (3, 2, 1))
+        self.assertEqual(imagined.observations.tolist()[0][0], imagined.observations.tolist()[0][1])
+        self.model.predict(0)
+        self.assertAlmostEqual(self.model.belief().mean[0], imagined.observations.tolist()[0][0][0], places=5)
+        self.model.predict(0)
+        self.assertAlmostEqual(self.model.belief().mean[0], imagined.observations.tolist()[1][0][0], places=5)
+
+    def test_it_comes_near_the_filter_that_knows_the_rule(self):
+        """A Kalman filter that was told how the thing swings is the best there can be."""
+        turn = 2 - 0.25
+        own = best = 0.0
+        for _ in range(20):
+            path = self.path(13)
+            exact = KalmanFilter([[turn, -1.0], [1.0, 0.0]], [[1.0, 0.0]], mean=[0.0, 0.0], covariance=[1.0, 1.0],
+                                 noise=[1e-6, 1e-6], observation_noise=[4e-4])
+            for step, place in enumerate(path):
+                if step:
+                    exact.predict()
+                if step >= 8:
+                    best += abs(exact.belief().mean[0] - place) / 100
+                elif step:
+                    exact.correct([place])
+            own += sum(self.follow(path, 8)[0]) / 100
+        self.assertLess(best, own)
+        self.assertLess(own, 0.25)
+
+
+class ChoosingTests(unittest.TestCase):
+    """Two buttons: the first moves a light, the second pays if the light is on."""
+
+    @staticmethod
+    def play(lit, action):
+        return (not lit, 0.0) if action == 0 else (lit, float(lit))
+
+    @classmethod
+    def experience(cls, generator, steps=6):
+        lit = [generator.random() < 0.5 for _ in range(BATCH)]
+        observations, actions, rewards = [[[float(light)] for light in lit]], [], []
+        for _ in range(steps):
+            taken = [generator.randrange(2) for _ in lit]
+            results = [cls.play(light, action) for light, action in zip(lit, taken)]
+            lit = [light for light, _ in results]
+            observations.append([[float(light)] for light in lit])
+            actions.extend(taken)
+            rewards.extend(reward for _, reward in results)
+        return observations, actions, rewards
+
+    @classmethod
+    def setUpClass(cls):
+        generator = Random(1)
+        cls.models = [WorldModel(1, actions=2, state=4, hidden=(24,), batch=BATCH, seed=seed) for seed in (1, 2)]
+        for _ in range(250):
+            observations, actions, rewards = cls.experience(generator)
+            for model in cls.models:
+                losses = model.learn(observations, actions, rewards=rewards, ended=[0.0] * len(actions), eta=0.01)
+        cls.losses = losses
+
+    def test_it_learned_the_rules(self):
+        self.assertLess(self.losses["reward"], 0.02)
+        self.assertLess(self.losses["ended"], 0.1)
+
+    def test_plans_that_pay_are_found(self):
+        for start, wanted in ((1.0, [1, 1, 1]), (0.0, [0, 1, 1])):
+            planner = BeliefPlanner(self.models, seed=2)
+            for model in self.models:
+                model.reset()
+            planner.correct([start])
+            plan = planner.plan(3)
+            self.assertEqual(plan.actions, wanted)
+            self.assertEqual(len(plan.expected), 2)
+            planner.predict(plan.actions[0])
+            planner.correct([1.0])
+            self.assertAlmostEqual(sum(planner.belief.trust), 1.0)
+
+    def test_curiosity_prefers_what_the_models_disagree_on(self):
+        stranger = WorldModel(1, actions=2, state=4, hidden=(24,), batch=BATCH, seed=9)
+        generator = Random(5)
+        for _ in range(250):
+            observations, actions, rewards = self.experience(generator)
+            # This one never saw what the second button does.
+            hidden = [None if action == 1 else action for action in actions]
+            for step in range(len(actions) // BATCH):
+                for row in range(BATCH):
+                    if hidden[step * BATCH + row] is None:
+                        observations[step + 1][row] = [None]
+            stranger.learn(observations, hidden, eta=0.01)
+        planner = BeliefPlanner([self.models[0], stranger], curiosity=1.0, score=lambda seen: [0.0] * 2)
+        for model in planner.models:
+            model.reset()
+        planner.correct([1.0])
+        known, unknown = planner.scores([[0], [1]])
+        self.assertGreater(unknown, known)
+
+
+class VariantTests(unittest.TestCase):
+    def test_several_futures(self):
+        """A coin lands on either side: one guess in the middle would never come true."""
+        generator, scores = Random(3), []
+        for futures in (1, 2):
+            model = WorldModel(1, action_width=1, state=2, hidden=(16,), batch=BATCH, futures=futures, seed=2)
+            for _ in range(300):
+                coins = [[[generator.choice((-1.0, 1.0)) + generator.gauss(0, 0.05)] for _ in range(BATCH)]
+                         for _ in range(4)]
+                model.learn(coins, [0.0] * (3 * BATCH), eta=0.01)
+            model.predict([0.0])
+            scores.append(model.correct([1.0]))
+            self.assertAlmostEqual(model._expected(model._latest)[0][0], 0.0, delta=0.3)
+            self.assertEqual(model.imagine([[[0.0]] * 2]).observations.shape, (2, 1, 1))
+        self.assertGreater(scores[1], scores[0] + 1.0)
+
+    def test_time_between_looks(self):
+        """Something moves steadily; only the time that passed says how far."""
+        generator = Random(4)
+        model = WorldModel(1, actions=1, state=4, hidden=(24,), batch=BATCH, timed=True, seed=1)
+        for _ in range(400):
+            lengths = [generator.choice((0.5, 1.0, 2.0)) for _ in range(5)]
+            rows = [[generator.uniform(-1, 1)] for _ in range(BATCH)]
+            observations = [[list(row) for row in rows]]
+            for length in lengths:
+                rows = [[place + 0.2 * length] for place, in rows]
+                observations.append(rows)
+            model.learn(observations, [0] * (5 * BATCH), eta=0.005, elapsed=lengths)
+        for length in (0.5, 2.0):
+            model.reset()
+            model.correct([0.1])
+            model.predict(0, dt=length)
+            self.assertAlmostEqual(model.belief().mean[0], 0.1 + 0.2 * length, delta=0.08)
+
+    def test_bad_arguments_are_refused(self):
+        with self.assertRaisesRegex(ValueError, "withhold"):
+            WorldModel(1, actions=1, withhold=1.0)
+        model = WorldModel(2, actions=1, batch=1, hidden=(4,))
+        with self.assertRaisesRegex(ValueError, "every environment"):
+            model.learn([[[0.0, 0.0]]], [], eta=0.1)
+        with self.assertRaisesRegex(ValueError, "equally long"):
+            model.imagine([[0], [0, 0]])
+        self.assertEqual(model.belief().variance, (float("inf"),) * 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

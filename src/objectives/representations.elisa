@@ -1,0 +1,184 @@
+"""
+What makes a learned representation useful, as signals for exact block
+credit: neurons that keep varying, that do not repeat one another, and that
+stay quiet when they have nothing to say.
+
+As in `Outcomes`, each function adds to `signals` how fast every row's loss
+falls as each of its rates rises, and returns the loss. A loss about the
+whole block counts as the mean of its rows' shares.
+"""
+
+module Representations:
+    public:
+        # How far each neuron's spread over the rows falls short of `floor`, averaged over the neurons.
+        def variance_floor(rates: view[f32], width: usize, floor: f32, weight: f32, signals: mutable view[f32]) -> f64:
+            return 0.0 / 0.0 if not rows_fit(rates, width, signals)
+            total: f64 = for neuron in 0..<width |total: f64 = 0.0, rows: usize = rates.len / width| -> total:
+                total <- total + neuron_floor(rates, neuron, width, rows, floor, weight, signals)
+            total / width.f64()
+
+        """
+        How strongly neurons vary together: the squared covariances of different
+        neurons, summed and divided by the neurons. Only neurons of one group are
+        compared: each `group` of them in turn in `order`, or all of them where
+        `order` is empty. A new order each time samples every pair in the end.
+        """
+        def decorrelation(rates: view[f32], width: usize, order: view[u32], group: usize, weight: f32, signals: mutable view[f32]) -> f64:
+            return 0.0 / 0.0 if not rows_fit(rates, width, signals) or (order.len != 0 and (group == 0 or order.len != width))
+            for neuron in order:
+                return 0.0 / 0.0 if neuron.usize() >= width
+            group_losses(rates, width, order, width if order.len == 0 or group > width else group, weight, signals) / width.f64()
+
+        # The mean size of the rates.
+        def sparsity(rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64:
+            return 0.0 / 0.0 if not rows_fit(rates, width, signals)
+            total: f64 = for position in 0..<rates.len |total: f64 = 0.0, share: f32 = weight / width.f32(), signals| -> total:
+                signals[position] <- signals[position] - share * (1.0 if rates[position] > 0.0 else (-1.0 if rates[position] < 0.0 else 0.0))
+                total <- total + fabsf(rates[position]).f64()
+            total / rates.len.f64()
+
+        """
+        Three measurements of a block of rates: how many dimensions the rows use,
+        the share of neurons whose spread is below `quiet`, and the mean squared
+        correlation between different neurons.
+        """
+        def measure(rates: view[f32], width: usize, quiet: f32, found: mutable view[f64]) -> bool:
+            return false if width == 0 or rates.len < 2 * width or rates.len % width != 0 or found.len != 3
+            _ =
+                covariance: mutable darray[f32] = []
+                covariance <- covariance.resize(width * width)
+                fill_covariance(rates, width, covariance[0:covariance.count])
+                summarise(covariance[0:covariance.count], width, quiet, found)
+            true
+
+    private:
+        # Some neurons of a representation: `count` of them from place `first` of `order`, or of the neurons themselves where that is empty.
+        struct Group:
+            order: view[u32]
+            first: usize
+            count: usize
+            width: usize
+
+        # What keeps a spread's slope finite where a neuron never varies.
+        const SMALLEST_VARIANCE: f32 = 1.0e-4
+
+        def rows_fit(rates: view[f32], width: usize, signals: view[f32]) -> bool:
+            width > 0 and rates.len >= 2 * width and rates.len % width == 0 and signals.len == rates.len
+
+        def group_losses(rates: view[f32], width: usize, order: view[u32], size: usize, weight: f32, signals: mutable view[f32]) -> f64:
+            requires size > 0
+            for part in 0..<(width + size - 1) / size |total: f64 = 0.0| -> total:
+                stop: usize = (part + 1) * size if (part + 1) * size < width else width
+                total <- total + group_decorrelation(rates, Group{order: order, first: part * size, count: stop - part * size, width: width}, weight, signals)
+
+        def neuron_mean(rates: view[f32], neuron: usize, width: usize) -> f32:
+            total: f32 = for row in 0..<rates.len / width |total: f32 = 0.0| -> total:
+                total <- total + rates[row * width + neuron]
+            total / (rates.len / width).f32()
+
+        def neuron_floor(rates: view[f32], neuron: usize, width: usize, rows: usize, floor: f32, weight: f32, signals: mutable view[f32]) -> f64:
+            mean: f32 = neuron_mean(rates, neuron, width)
+            spread: f32 =
+                total: f32 = for row in 0..<rows |total: f32 = 0.0| -> total:
+                    total <- total + (rates[row * width + neuron] - mean) * (rates[row * width + neuron] - mean)
+                sqrtf(total / (rows - 1).f32() + SMALLEST_VARIANCE)
+            if spread < floor:
+                spread_neuron(rates, neuron, width, mean, weight * rows.f32() / ((rows - 1) * width).f32() / spread, signals)
+                (floor - spread).f64()
+            else:
+                0.0
+
+        # Pushes every row's rate of one neuron away from its mean.
+        def spread_neuron(rates: view[f32], neuron: usize, width: usize, mean: f32, push: f32, signals: mutable view[f32]) -> void:
+            for row in 0..<rates.len / width:
+                signals[row * width + neuron] <- signals[row * width + neuron] + push * (rates[row * width + neuron] - mean)
+
+        @inline(always)
+        def member(group: Group, place: usize) -> usize:
+            group.first + place if group.order.len == 0 else group.order[group.first + place].usize()
+
+        def group_decorrelation(rates: view[f32], group: Group, weight: f32, signals: mutable view[f32]) -> f64:
+            centered: mutable darray[f32] = []
+            centered <- centered.resize(rates.len / group.width * group.count)
+            covariance: mutable darray[f32] = []
+            covariance <- covariance.resize(group.count * group.count)
+            center(rates, group, centered[0:centered.count])
+            gram(centered[0:centered.count], group.count, covariance[0:covariance.count])
+            for neuron in 0..<group.count:
+                covariance[neuron * group.count + neuron] <- 0.0
+            push_apart(centered[0:centered.count], covariance[0:covariance.count], group, push_of(rates.len / group.width, group.width, weight), signals)
+            squares(covariance[0:covariance.count])
+
+        def push_of(rows: usize, width: usize, weight: f32) -> f32:
+            requires rows > 1 and width > 0
+            -4.0 * weight * rows.f32() / ((rows - 1) * width).f32()
+
+        # Every row of the group's neurons, less their means.
+        def center(rates: view[f32], group: Group, centered: mutable view[f32]) -> void:
+            for place in 0..<group.count:
+                neuron: usize = member(group, place)
+                mean: f32 = neuron_mean(rates, neuron, group.width)
+                for row in 0..<rates.len / group.width:
+                    centered[row * group.count + place] <- rates[row * group.width + neuron] - mean
+
+        # The covariance of centered rows.
+        def gram(centered: view[f32], width: usize, covariance: mutable view[f32]) -> void:
+            rows: usize = centered.len / width
+            for neuron in 0..<width |scale: f32 = 1.0 / (rows - 1).f32()|:
+                line: mutable view[f32] = covariance[neuron * width:(neuron + 1) * width]
+                Matrices::fill(line, 0.0)
+                Matrices::add_scaled_rows(line, centered, centered[neuron:centered.len], width, width, rows)
+                for other in 0..<width:
+                    line[other] <- line[other] * scale
+
+        # Each row asks its neurons to undo what the others' covariances with them predict.
+        def push_apart(centered: view[f32], covariance: view[f32], group: Group, push: f32, signals: mutable view[f32]) -> void:
+            asked: mutable darray[f32] = []
+            asked <- asked.resize(group.count)
+            for row in 0..<centered.len / group.count:
+                Matrices::fill(asked[0:group.count], 0.0)
+                Matrices::add_scaled_rows(asked[0:group.count], covariance, centered[row * group.count:(row + 1) * group.count], group.count, 1, group.count)
+                for place in 0..<group.count:
+                    position: usize = row * group.width + member(group, place)
+                    signals[position] <- signals[position] + push * asked[place]
+
+        def squares(values: view[f32]) -> f64:
+            for value in values |total: f64 = 0.0| -> total:
+                total <- total + (value * value).f64()
+
+        # The covariance of every neuron with every other.
+        def fill_covariance(rates: view[f32], width: usize, covariance: mutable view[f32]) -> void:
+            centered: mutable darray[f32] = []
+            centered <- centered.resize(rates.len)
+            center_every(rates, width, centered[0:centered.count])
+            gram(centered[0:centered.count], width, covariance)
+
+        def center_every(rates: view[f32], width: usize, centered: mutable view[f32]) -> void:
+            nobody: mutable darray[u32] = []
+            center(rates, Group{order: nobody[0:0], first: 0, count: width, width: width}, centered)
+
+        def summarise(covariance: view[f32], width: usize, quiet: f32, found: mutable view[f64]) -> void:
+            found[0] <- dimensions_used(covariance, width)
+            found[1] <- quiet_share(covariance, width, quiet)
+            found[2] <- shared_variance(covariance, width)
+
+        # A representation uses as many dimensions as equally strong, unrelated ones would need for the same covariance.
+        def dimensions_used(covariance: view[f32], width: usize) -> f64:
+            trace: f64 = for neuron in 0..<width |trace: f64 = 0.0| -> trace:
+                trace <- trace + covariance[neuron * width + neuron].f64()
+            energy: f64 = squares(covariance)
+            trace * trace / energy if energy > 0.0 else 0.0
+
+        def quiet_share(covariance: view[f32], width: usize, quiet: f32) -> f64:
+            count: usize = for neuron in 0..<width |count: usize = 0| -> count:
+                count <- count + (1 if covariance[neuron * width + neuron] < quiet * quiet else 0)
+            count.f64() / width.f64()
+
+        def shared_variance(covariance: view[f32], width: usize) -> f64:
+            return 0.0 if width < 2
+            total: f64 = for position in 0..<covariance.len |total: f64 = 0.0| -> total:
+                row: usize = position / width
+                column: usize = position % width
+                scale: f32 = covariance[row * width + row] * covariance[column * width + column]
+                total <- total + ((covariance[position] * covariance[position] / scale).f64() if row != column and scale > 0.0 else 0.0)
+            total / (width * (width - 1)).f64()

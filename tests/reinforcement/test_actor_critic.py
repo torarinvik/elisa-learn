@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
 from elisa_latent_equilibrium import ActorCritic, DenseGLE, MultilayerGLE
-from elisa_latent_equilibrium._native_actor import NativeActor
+from elisa_latent_equilibrium._reward._native_actor import NativeActor
 
 TIMING = dict(dt=0.125, tau_m=0.125, tau_r=0.125)
 CHOICE = [(0.0,), (0.0,), (1.0,)]

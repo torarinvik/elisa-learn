@@ -1,0 +1,115 @@
+"""
+A team of networks without memory, each of which answers some rows. The rows
+of one follow those of the one before, and so do its rates, signals and
+gradients.
+"""
+
+extend DenseLayer:
+    public:
+        struct Team:
+            # How many layers each network has, or none for one that runs elsewhere.
+            depths: view[u32]
+            # Which row each network's rows start at, and then how many rows there are.
+            starts: view[u32]
+            # How many threads may share the matrix products.
+            threads: usize
+
+        # Lets every network answer its rows of `inputs`. `rates` receives what all of its layers say, and `answers` what its last one does.
+        def run_team(layers: darray[LayerBuffers], models: darray[LayerModel], team: Team, inputs: view[f32], rates: mutable view[f32], answers: mutable view[f32]) -> bool:
+            return false if not team_fits(layers, models, team)
+            for network in 0..<team.depths.len:
+                return false if not run_member(member_of(layers, models, team, network), team, inputs, rates, answers)
+            true
+
+        """
+        Adds to `gradients` how fast each weight and bias raises the sum of the
+        answers weighted by `signals` and by `share`. Where `input_signals` is not
+        empty, it receives what the signals alone ask of the inputs. `signals` is
+        overwritten, and the rates are those that `run_team` left.
+        """
+        def reverse_team(layers: darray[LayerBuffers], models: darray[LayerModel], team: Team, inputs: view[f32], rates: view[f32], signals: mutable view[f32], share: f32, gradients: mutable view[f32], input_signals: mutable view[f32]) -> bool:
+            return false if not team_fits(layers, models, team) or parameter_count(layers) != gradients.len
+            for network in 0..<team.depths.len:
+                return false if not reverse_member(member_of(layers, models, team, network), team, inputs, rates, signals, share, gradients, input_signals)
+            true
+
+        # Moves the weights of every network that answered along their gradients, and clears those. `steps` counts the Adam steps each took before.
+        def step_team(layers: darray[LayerBuffers], team: Team, gradients: mutable view[f32], steps: view[u32], eta: f32, weight_keep: f32, momentum: f32, nesterov: bool, adam: AdamRule) -> bool:
+            return false if not team_fits(layers, [], team) or parameter_count(layers) != gradients.len or steps.len != team.depths.len
+            for network in 0..<team.depths.len:
+                member: Member = member_of(layers, [], team, network)
+                if member.runs:
+                    return false if not step_block(member.layers, weights_part(gradients, member), 1, eta, weight_keep, momentum, nesterov, AdamRule{..adam, first_step: steps[network]})
+            true
+
+    private:
+        # A network of the team, its place there, and where what its layers say and its gradient start.
+        struct Member:
+            layers: darray[LayerBuffers]
+            models: darray[LayerModel]
+            network: usize
+            rows: usize
+            # Whether it has layers and any rows to answer.
+            runs: bool
+            first_rate: usize
+            first_weight: usize
+
+        def team_fits(layers: darray[LayerBuffers], models: darray[LayerModel], team: Team) -> bool:
+            return false if team.starts.len != team.depths.len + 1 or (models.count != 0 and models.count != layers.count)
+            count: usize = for network in 0..<team.depths.len |count: usize = 0| -> count:
+                return false if team.starts[network] > team.starts[network + 1]
+                count <- count + team.depths[network].usize()
+            count == layers.count and team.starts[team.depths.len] != 0
+
+        def member_of(layers: darray[LayerBuffers], models: darray[LayerModel], team: Team, network: usize) -> Member:
+            first, first_rate, first_weight = for before in 0..<network |first: usize = 0, first_rate: usize = 0, first_weight: usize = 0| -> (first, first_rate, first_weight):
+                for position in first..<first + team.depths[before].usize():
+                    first_rate <- first_rate + layers[position].bias.len * row_count(team, before)
+                    first_weight <- first_weight + layers[position].weights.len + layers[position].bias.len
+                first <- first + team.depths[before].usize()
+            depth: usize = team.depths[network].usize()
+            Member{layers: [layers[first + position] for position in 0..<depth], models: [models[first + position] for position in 0..<(depth if models.count != 0 else 0)], network: network, rows: row_count(team, network), runs: depth != 0 and row_count(team, network) != 0, first_rate: first_rate, first_weight: first_weight}
+
+        def run_member(member: Member, team: Team, inputs: view[f32], rates: mutable view[f32], answers: mutable view[f32]) -> bool:
+            return true if not member.runs
+            return false if not rates_fit(member, rates)
+            said: mutable view[f32] = rates_part(rates, member)
+            return false if not run_block(member.layers, member.models, rows_part(inputs, team, member), said, member_timing(member, team, inputs))
+            _ =
+                last: mutable view[f32] = rows_part(answers, team, member)
+                return false if last.len > said.len
+                Matrices::copy_row(said[said.len - last.len:said.len], last)
+            true
+
+        def reverse_member(member: Member, team: Team, inputs: view[f32], rates: view[f32], signals: mutable view[f32], share: f32, gradients: mutable view[f32], input_signals: mutable view[f32]) -> bool:
+            return true if not member.runs
+            return false if not rates_fit(member, rates)
+            asked: mutable view[f32] = rows_part(signals, team, member)
+            below: mutable view[f32] = rows_part(input_signals, team, member)
+            no_gates: mutable darray[f32] = []
+            Amounts::scale(asked, share)
+            return false if not reverse_block(member.layers, member.models, rows_part(inputs, team, member), rates_part(rates, member), asked, weights_part(gradients, member), below, no_gates[0:no_gates.count], member_timing(member, team, inputs))
+            Amounts::scale(below, 1.0 / share)
+            true
+
+        def row_count(team: Team, network: usize) -> usize:
+            (team.starts[network + 1] - team.starts[network]).usize()
+
+        def rates_fit(member: Member, rates: view[f32]) -> bool:
+            member.first_rate + neuron_count(member.layers) * member.rows <= rates.len
+
+        # What a network's layers say, out of what all of them do.
+        def rates_part(rates: mutable view[f32], member: Member) -> mutable view[f32]:
+            rates[member.first_rate:member.first_rate + neuron_count(member.layers) * member.rows]
+
+        # A network's gradient, out of all of them.
+        def weights_part(gradients: mutable view[f32], member: Member) -> mutable view[f32]:
+            gradients[member.first_weight:member.first_weight + parameter_count(member.layers)]
+
+        # A network's rows, out of all of them.
+        def rows_part(values: mutable view[f32], team: Team, member: Member) -> mutable view[f32]:
+            width: usize = values.len / team.starts[team.depths.len].usize()
+            values[team.starts[member.network].usize() * width:team.starts[member.network + 1].usize() * width]
+
+        def member_timing(member: Member, team: Team, inputs: view[f32]) -> BlockTiming:
+            BlockTiming{batch: member.rows, steps: 1, dt: 1.0, tau_m: 1.0, tau_r: 1.0, elapsed: inputs[0:0], gates: inputs[0:0], threads: team.threads, fresh: false}

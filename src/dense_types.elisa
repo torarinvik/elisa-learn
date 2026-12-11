@@ -18,6 +18,8 @@ extend DenseLayer:
             velocity: mutable view[f32]
             # Each forward weight's and then each bias's average squared gradient, which Adam keeps; empty where the layer keeps none.
             second_moment: mutable view[f32]
+            # The share of each step that every forward weight and then every bias takes, so zero keeps one where it is; empty where all take whole steps.
+            plasticity: view[f32]
 
         """
         What sets a layer apart from the plain one: linear neurons, the same time
@@ -129,6 +131,8 @@ extend DenseLayer:
             vectorized: bool
             # Whether the last layer is trained on targets instead of driven by error signals.
             supervised: bool
+            # How far to trust each predicted feature's error, or empty to trust them alike. Only block prediction reads it.
+            precision: view[f32]
             alignment: Alignment
 
         """

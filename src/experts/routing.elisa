@@ -1,0 +1,210 @@
+"""
+Networks of experts: a router scores the experts for each row, a few of them
+are chosen, and only those run. A place is one choice of one row: choice
+`slot` of row `row` has place `row * kept + slot`.
+"""
+
+module Routing:
+    public:
+        struct Choice:
+            # The chosen expert at each place, and how much its answer counts.
+            chosen: mutable view[u32]
+            shares: mutable view[f32]
+            kept: usize
+            # Each expert's places in turn. Those of expert `e` start at `starts[e]` and end where the next one's start.
+            places: mutable view[u32]
+            starts: mutable view[u32]
+
+        # What a router is taught by.
+        struct Lesson:
+            # One where an expert is awake.
+            awake: view[u32]
+            # What it costs to run each expert once.
+            costs: view[f32]
+            # What rows earn on average, which tells a good reward from a bad one.
+            baseline: f32
+            # How much an undecided router counts for.
+            entropy: f32
+
+        """
+        Chooses the experts of each row that is scored highest, or where
+        `exploring`, draws them one after another as likely as the softmax of
+        their scores says. Their shares are the softmax over those chosen. Then
+        lists each expert's places.
+        """
+        def choose(scores: view[f32], awake: view[u32], choice: Choice, exploring: bool, seed: usize, step: usize) -> bool:
+            return false if choice.kept == 0 or choice.chosen.len != choice.shares.len or not choice_fits(scores.len, awake.len, choice)
+            return false if choice.places.len != choice.chosen.len or choice.starts.len != awake.len + 1
+            return false if awake_count(awake) < choice.kept
+            if exploring:
+                tried: mutable darray[f32] = []
+                tried <- tried.resize(scores.len)
+                add_luck(scores, Noise::key(seed.u32(), step.u32(), 0), tried[0:tried.count])
+                choose_best(scores, tried[0:tried.count], awake, choice)
+            else:
+                choose_best(scores, scores, awake, choice)
+            list_places(choice.chosen, choice.starts, choice.places)
+            true
+
+        # Copies the rows of some places next to each other.
+        def gather(values: view[f32], places: view[u32], kept: usize, rows: mutable view[f32]) -> bool:
+            return false if not rows_fit(values, places, kept, rows)
+            for position in 0..<places.len |width: usize = rows.len / places.len|:
+                row: usize = places[position].usize() / kept
+                Matrices::copy_row(values[row * width:(row + 1) * width], rows[position * width:(position + 1) * width])
+            true
+
+        # Adds the rows of some places to the rows they came from, each times its place's share where `shares` holds any.
+        def put_back(rows: view[f32], places: view[u32], kept: usize, shares: view[f32], total: mutable view[f32]) -> bool:
+            return false if not rows_fit(total, places, kept, rows)
+            for position in 0..<places.len |width: usize = rows.len / places.len|:
+                row: usize = places[position].usize() / kept
+                Matrices::add_scaled(total[row * width:(row + 1) * width], rows[position * width:(position + 1) * width], 1.0 if shares.len == 0 else shares[places[position].usize()])
+            true
+
+        """
+        Turns the signals at mixed answers into those at one expert's own answers,
+        and leaves at its places in `worth` how far a larger share would have gone
+        the way the signals ask.
+        """
+        def credit_expert(signals: view[f32], answers: view[f32], places: view[u32], choice: Choice, own: mutable view[f32], worth: mutable view[f32]) -> bool:
+            return false if not rows_fit(signals, places, choice.kept, answers) or own.len != answers.len or worth.len != choice.shares.len
+            for position in 0..<places.len |width: usize = answers.len / places.len|:
+                place: usize = places[position].usize()
+                asked: view[f32] = signals[place / choice.kept * width:(place / choice.kept + 1) * width]
+                worth[place] <- Matrices::dot_product(asked, answers[position * width:(position + 1) * width])
+                Matrices::fill(own[position * width:(position + 1) * width], 0.0)
+                Matrices::add_scaled(own[position * width:(position + 1) * width], asked, choice.shares[place])
+            true
+
+        # Adds to the signals at the router's scores what the mixed answers ask of them.
+        def credit_shares(choice: Choice, worth: view[f32], signals: mutable view[f32], experts: usize) -> bool:
+            return false if worth.len != choice.shares.len or not choice_fits(signals.len, experts, choice)
+            for row in 0..<signals.len / experts:
+                places: usize = row * choice.kept
+                mean: f32 = Matrices::dot_product(choice.shares[places:places + choice.kept], worth[places:places + choice.kept])
+                for place in places..<places + choice.kept:
+                    score: usize = row * experts + choice.chosen[place].usize()
+                    signals[score] <- signals[score] + choice.shares[place] * (worth[place] - mean)
+            true
+
+        """
+        Adds to the signals at the router's scores what each row's reward, less the
+        cost of the experts that ran, says of the choices drawn. Returns what the
+        rows earned on average.
+        """
+        def credit_rewards(scores: view[f32], choice: Choice, rewards: view[f32], lesson: Lesson, signals: mutable view[f32]) -> f64:
+            experts: usize = lesson.awake.len
+            return 0.0 / 0.0 if not choice_fits(scores.len, experts, choice) or signals.len != scores.len
+            return 0.0 / 0.0 if lesson.costs.len != experts or rewards.len * experts != scores.len
+            likely: mutable darray[f32] = []
+            likely <- likely.resize(experts)
+            credit_rows(scores, choice, rewards, lesson, likely[0:experts], signals)
+
+    private:
+        def choice_fits(scores: usize, experts: usize, choice: Choice) -> bool:
+            return false if experts == 0 or scores == 0 or scores % experts != 0 or choice.kept > experts
+            choice.chosen.len == scores / experts * choice.kept
+
+        def rows_fit(values: view[f32], places: view[u32], kept: usize, rows: view[f32]) -> bool:
+            return false if places.len == 0 or kept == 0 or rows.len == 0 or rows.len % places.len != 0
+            for place in places:
+                return false if (place.usize() / kept + 1) * (rows.len / places.len) > values.len
+            true
+
+        # Lists the places where each expert was chosen, as a Choice has them.
+        def list_places(chosen: view[u32], starts: mutable view[u32], places: mutable view[u32]) -> void:
+            for position in 0..<starts.len:
+                starts[position] <- 0
+            for place in 0..<chosen.len:
+                starts[chosen[place].usize() + 1] <- starts[chosen[place].usize() + 1] + 1
+            for position in 1..<starts.len:
+                starts[position] <- starts[position] + starts[position - 1]
+            # Filling moves each start up to the next one's, so they are moved back down at the end.
+            for place in 0..<chosen.len:
+                places[starts[chosen[place].usize()].usize()] <- place.u32()
+                starts[chosen[place].usize()] <- starts[chosen[place].usize()] + 1
+            for turn in 1..<starts.len:
+                starts[starts.len - turn] <- starts[starts.len - turn - 1]
+            starts[0] <- 0
+
+        def awake_count(awake: view[u32]) -> usize:
+            for expert in awake |count: usize = 0| -> count:
+                count <- count + expert.usize()
+
+        def taken(chosen: view[u32], expert: usize) -> bool:
+            for other in chosen:
+                return true if other.usize() == expert
+            false
+
+        # Chooses each row's experts that are `tried` highest, and shares the row out among them by their `scores`.
+        def choose_best(scores: view[f32], tried: view[f32], awake: view[u32], choice: Choice) -> void:
+            for row in 0..<scores.len / awake.len |experts: usize = awake.len|:
+                for slot in 0..<choice.kept:
+                    expert: usize = best_left(tried[row * experts:(row + 1) * experts], awake, choice.chosen[row * choice.kept:row * choice.kept + slot])
+                    choice.chosen[row * choice.kept + slot] <- expert.u32()
+                    choice.shares[row * choice.kept + slot] <- scores[row * experts + expert]
+                soften(choice.shares[row * choice.kept:(row + 1) * choice.kept])
+
+        # The expert that is scored best among those awake and not chosen yet.
+        def best_left(scores: view[f32], awake: view[u32], chosen: view[u32]) -> usize:
+            best, _ = for expert in 0..<scores.len |best: usize = scores.len, highest: f32 = 0.0| -> (best, highest):
+                if awake[expert] != 0 and not taken(chosen, expert) and (best == scores.len or scores[expert] > highest):
+                    best <- expert
+                    highest <- scores[expert]
+            best
+
+        """
+        Adds to each score a draw from the standard Gumbel distribution. The highest
+        of scores that each got one is each as likely as their softmax says.
+        """
+        def add_luck(scores: view[f32], stream: u32, tried: mutable view[f32]) -> void:
+            requires scores.len == tried.len
+            for place in 0..<scores.len:
+                rarity: f32 =
+                    draw: f32 = Noise::fraction(stream, place.u32())
+                    0.0 - Activation::fast_logarithm_of(draw if draw > LEAST_DRAW else LEAST_DRAW)
+                tried[place] <- scores[place] - Activation::fast_logarithm_of(rarity if rarity > LEAST_DRAW else LEAST_DRAW)
+
+        # The smallest draw above zero, and as far as draws stay below one.
+        const LEAST_DRAW: f32 = 5.9604645e-08
+
+        # Turns scores into their softmax, where a lone one is all there is.
+        def soften(scores: mutable view[f32]) -> void:
+            if scores.len == 1:
+                scores[0] <- 1.0
+            else:
+                _ = Outcomes::probabilities_in_place(scores)
+
+        def cost_of(chosen: view[u32], costs: view[f32]) -> f32:
+            for expert in chosen |total: f32 = 0.0| -> total:
+                total <- total + costs[expert.usize()]
+
+        # Credits every row as `credit_rewards` does. `likely` has room for a chance of each expert.
+        def credit_rows(scores: view[f32], choice: Choice, rewards: view[f32], lesson: Lesson, likely: mutable view[f32], signals: mutable view[f32]) -> f64:
+            for row in 0..<rewards.len |earned: f64 = 0.0, experts: usize = likely.len| -> earned:
+                gain: f32 = rewards[row] - cost_of(choice.chosen[row * choice.kept:(row + 1) * choice.kept], lesson.costs)
+                credit_row(scores[row * experts:(row + 1) * experts], choice.chosen[row * choice.kept:(row + 1) * choice.kept], lesson, gain - lesson.baseline, likely, signals[row * experts:(row + 1) * experts])
+                earned <- earned + gain.f64() / rewards.len.f64()
+
+        # Each choice was drawn from those not chosen before it.
+        def credit_row(scores: view[f32], chosen: view[u32], lesson: Lesson, gain: f32, likely: mutable view[f32], signals: mutable view[f32]) -> void:
+            for slot in 0..<chosen.len:
+                fill_chances(scores, lesson.awake, chosen[0:slot], likely)
+                entropy: f32 = undecided(likely) if slot == 0 and lesson.entropy > 0.0 else 0.0
+                for expert in 0..<scores.len:
+                    wanted: f32 = gain * ((1.0 if expert == chosen[slot].usize() else 0.0) - likely[expert])
+                    spread: f32 = 0.0 - lesson.entropy * likely[expert] * (logarithm(likely[expert]) + entropy) if slot == 0 else 0.0
+                    signals[expert] <- signals[expert] + wanted + spread
+
+        def fill_chances(scores: view[f32], awake: view[u32], chosen: view[u32], likely: mutable view[f32]) -> void:
+            for expert in 0..<scores.len:
+                likely[expert] <- scores[expert] if awake[expert] != 0 and not taken(chosen, expert) else 0.0 - 1e30
+            soften(likely)
+
+        def undecided(likely: view[f32]) -> f32:
+            for chance in likely |total: f32 = 0.0| -> total:
+                total <- total - chance * logarithm(chance)
+
+        def logarithm(chance: f32) -> f32:
+            log(chance.f64() if chance > 1e-30 else 1e-30).f32()

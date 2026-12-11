@@ -32,5 +32,6 @@ namespaces = false
 include-package-data = false
 
 [tool.setuptools.package-data]
-elisa_latent_equilibrium = ["__init__.pyi", "py.typed"]
+"*" = ["*.pyi"]
+elisa_latent_equilibrium = ["py.typed"]
 "elisa_latent_equilibrium._quickstart" = ["assets/*.html", "assets/*.css", "assets/*.js"]

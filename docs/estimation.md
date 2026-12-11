@@ -1,0 +1,81 @@
+# Estimate what cannot be seen
+
+A ball rolls behind a box. A sensor drops out. A camera is blurred. The
+tools in `elisa_latent_equilibrium.estimation` keep a **belief** about
+what is really so: a best guess, and how unsure it is.
+
+## Follow something you cannot see
+
+Every estimator works in the same two steps:
+
+- `predict(action, dt)` moves the belief on, as time passes and something
+  is done. The belief becomes less sure.
+- `correct(observation)` takes in what was seen, and the belief becomes
+  surer. Pass `None` where nothing was seen.
+
+`belief()` returns the guess at any time.
+
+```python
+from elisa_latent_equilibrium.estimation import KalmanFilter
+
+ball = KalmanFilter([[1.0, 1.0], [0.0, 1.0]], [[1.0, 0.0]], mean=[0.0, 0.0],
+                    covariance=[1.0, 1.0], noise=[1e-4, 1e-4], observation_noise=[0.01])
+for place in (0.0, 0.5, 1.0, 1.5, None, None):      # it rolls behind a box
+    ball.predict()
+    ball.correct(None if place is None else [place])
+print(ball.belief().mean)        # near [2.5, 0.5]: where it must be by now, and how fast it rolls
+```
+
+| Estimator | Use it where |
+| --- | --- |
+| `KalmanFilter` | Things move and are seen in straight lines |
+| `ExtendedKalmanFilter` | You have functions for both that are nearly straight |
+| `ParticleFilter` | You have any functions, and the belief may be several guesses at once |
+| `CategoricalFilter` | There are a few situations, and the question is which of them it is |
+| `MixtureEstimator` | Several estimators might be right, and the question is which to trust |
+| [`WorldModel`](world_models.md) | You have none of these functions, and they have to be learned |
+
+The first four are also what to compare a learned estimator with: where
+their assumptions hold, nothing does better. `smooth()` looks back over
+everything that was seen, before and after each step.
+
+## Find out how far to trust a number
+
+```python
+from random import Random
+from elisa_latent_equilibrium.estimation import ChangeDetector, NoiseEstimate
+
+random = Random(0)
+noise = NoiseEstimate(2)
+for _ in range(500):
+    noise.observe([random.gauss(0, 0.1), random.gauss(0, 2.0)])
+print(noise.precision())       # the first feature counts for nearly everything
+
+watch = ChangeDetector()
+for step in range(400):
+    change = watch.observe([random.gauss(0 if step < 300 else 1.5, 1.0)])
+    if change:
+        print(step, change.features)     # soon after step 300, {0: 'size'}
+        break
+```
+
+- `NoiseEstimate` keeps the mean and variance of each feature's errors.
+  Its `precision()` fits `SquaredError(precision=...)` and
+  `SuccessorPredictor.train_blocks(precision=...)`, which then learn less
+  from features that are mostly noise.
+- `ChangeDetector` tells a lasting change from a wild value. Give it
+  prediction errors, and it notices when the world has changed.
+- `Calibration` learns whether the variances that a model predicts are
+  the errors it then makes.
+- `UncertaintyReport` keeps one calibrated figure for each kind of
+  uncertainty: where things stand now, how they change, the sensors, the
+  situation, and the forecast.
+- `disagreement(predictions)` compares several models. Where they differ,
+  there is something left to learn. Where they agree and are all wrong,
+  it was chance.
+
+Four questions are easy to mix up, and each has a setting of its own.
+*Can I trust it?* is precision. *Should I change?* is
+[plasticity](plasticity.md). *Is it worth working out?* is an expert
+[router's price](experts.md). *Does it matter to the goal?* is for your
+program to say.

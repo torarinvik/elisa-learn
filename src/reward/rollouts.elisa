@@ -1,0 +1,201 @@
+"""
+Learn how to act from whole rollouts: many environments, each a row, for some
+steps. The last layer's row holds a score for each choice and then a guess of
+the reward still to come. Signals from here train a network through exact
+block credit, on any device, from what it did and what came of it.
+"""
+
+module Rollouts:
+    public:
+        # What happened. `rates` has one step more than the rest: the one after the last reward.
+        struct Rollout:
+            rates: view[f32]
+            actions: view[u32]
+            rewards: view[f32]
+            # One where a step's reward ended its episode.
+            ended: view[u32]
+            # How many discounted steps each step took, or empty where all took one.
+            elapsed: view[f32]
+            batch: usize
+
+        # What to aim for.
+        struct Aims:
+            gamma: f32
+            # How far past one step's error an advantage looks, from zero to one.
+            reach: f32
+            # How much undecided choices and good guesses of the reward count.
+            entropy: f32
+            guess: f32
+            # How far one learning may change a choice's probability, as a share of it, or zero for any change.
+            limit: f32
+            # Whether advantages are put on one scale, and whether a row goes on with another episode after one ends.
+            even: bool
+            continuing: bool
+
+        """
+        Works out how much better than guessed each choice turned out, and what
+        should have been guessed. `counts` marks the rows that have anything to
+        teach, and the number of those is returned.
+        """
+        def judge(rollout: Rollout, aims: Aims, advantages: mutable view[f32], returns: mutable view[f32], counts: mutable view[f32]) -> usize:
+            return 0 if not rollout_fits(rollout) or advantages.len != rollout.rewards.len or returns.len != rollout.rewards.len or counts.len != rollout.rewards.len
+            for environment in 0..<rollout.batch:
+                mark_row(rollout, aims, environment, counts)
+                judge_row(rollout, aims, environment, advantages, returns, counts)
+            number: f32 = total(counts)
+            if aims.even and number > 1.0:
+                put_on_one_scale(advantages, counts, number)
+            number.usize()
+
+        """
+        Adds to `signals` what each output should have been more or less of.
+        `chances` holds each choice's log probability when it was made, or is empty
+        where `limit` is zero. `found` receives the mean reward, the mean entropy, the
+        mean squared miss of the guesses, and the share of choices held back by the
+        limit.
+        """
+        def teach(rollout: Rollout, aims: Aims, advantages: view[f32], returns: view[f32], counts: view[f32], chances: view[f32], found: mutable view[f64], signals: mutable view[f32]) -> bool:
+            return false if not rollout_fits(rollout) or advantages.len != rollout.rewards.len or returns.len != rollout.rewards.len or counts.len != rollout.rewards.len
+            return false if found.len != 4 or signals.len != rollout.rates.len or (aims.limit > 0.0 and chances.len != rollout.rewards.len)
+            _ =
+                likely: mutable darray[f32] = []
+                likely <- likely.resize(width_of(rollout) - 1)
+                teach_rows(rollout, aims, Judgement{advantages: advantages, returns: returns, counts: counts, chances: chances, share: 1.0 / total(counts)}, likely[0:likely.count], found, signals)
+            true
+
+        # Draws each row's choice from its scores, and records the log probability it had.
+        def choose(rates: view[f32], rows: usize, seed: usize, step: usize, actions: mutable view[u32], chances: mutable view[f32]) -> bool:
+            return false if rows == 0 or rates.len % rows != 0 or rates.len < 2 * rows or actions.len != rows or chances.len != rows
+            _ =
+                likely: mutable darray[f32] = []
+                likely <- likely.resize(rates.len / rows - 1)
+                for row in 0..<rows |width: usize = rates.len / rows|:
+                    Matrices::copy_row(rates[row * width:(row + 1) * width - 1], likely[0:width - 1])
+                    whole: f32 = Outcomes::probabilities_in_place(likely[0:width - 1])
+                    choice: usize = drawn(likely[0:width - 1], DenseLayer::actor_draw(seed, step, row).f32())
+                    actions[row] <- choice.u32()
+                    chances[row] <- logarithm(Choices{likely: likely[0:width - 1], scores: rates[row * width:(row + 1) * width - 1], whole: whole}, choice)
+            true
+
+    private:
+        struct Judgement:
+            advantages: view[f32]
+            returns: view[f32]
+            counts: view[f32]
+            chances: view[f32]
+            # One over the number of rows that count.
+            share: f32
+
+        def width_of(rollout: Rollout) -> usize:
+            rollout.rates.len / (rollout.rewards.len + rollout.batch)
+
+        def rollout_fits(rollout: Rollout) -> bool:
+            return false if not sizes_fit(rollout, rollout.rewards.len)
+            for action in rollout.actions:
+                return false if action.usize() + 1 >= width_of(rollout)
+            width_of(rollout) > 1
+
+        def sizes_fit(rollout: Rollout, size: usize) -> bool:
+            return false if rollout.batch == 0 or size == 0 or size % rollout.batch != 0 or rollout.actions.len != size or rollout.ended.len != size
+            (rollout.elapsed.len == 0 or rollout.elapsed.len == size) and rollout.rates.len % (size + rollout.batch) == 0
+
+        def total(values: view[f32]) -> f32:
+            for value in values |total: f32 = 0.0| -> total:
+                total <- total + value
+
+        def drawn(likely: view[f32], draw: f32) -> usize:
+            found, _ = for choice in 0..<likely.len |found: usize = likely.len - 1, passed: f32 = 0.0| -> (found, passed):
+                found <- choice if found + 1 == likely.len and draw >= passed and draw < passed + likely[choice] else found
+                passed <- passed + likely[choice]
+            found
+
+        # A row stops counting once its episode has ended, unless another follows in its place.
+        def mark_row(rollout: Rollout, aims: Aims, environment: usize, counts: mutable view[f32]) -> void:
+            for step in 0..<rollout.rewards.len / rollout.batch |live: f32 = 1.0, counts|:
+                counts[step * rollout.batch + environment] <- live
+                live <- 0.0 if rollout.ended[step * rollout.batch + environment] != 0 and not aims.continuing else live
+
+        def guess_at(rollout: Rollout, row: usize) -> f32:
+            rollout.rates[(row + 1) * width_of(rollout) - 1]
+
+        def kept(rollout: Rollout, aims: Aims, row: usize) -> f32:
+            return 0.0 if rollout.ended[row] != 0
+            aims.gamma if rollout.elapsed.len == 0 or rollout.elapsed[row] == 1.0 else pow(aims.gamma.f64(), rollout.elapsed[row].f64()).f32()
+
+        def judge_row(rollout: Rollout, aims: Aims, environment: usize, advantages: mutable view[f32], returns: mutable view[f32], counts: view[f32]) -> void:
+            for turn in 0..<rollout.rewards.len / rollout.batch |later: f32 = 0.0, advantages, returns|:
+                row: usize = rollout.rewards.len - (turn + 1) * rollout.batch + environment
+                later <-
+                    keep: f32 = kept(rollout, aims, row)
+                    counts[row] * (rollout.rewards[row] + keep * guess_at(rollout, row + rollout.batch) - guess_at(rollout, row) + keep * aims.reach * later)
+                advantages[row] <- later
+                returns[row] <- later + guess_at(rollout, row)
+
+        def put_on_one_scale(advantages: mutable view[f32], counts: view[f32], number: f32) -> void:
+            mean: f32 = total(advantages) / number
+            scale: f32 =
+                squares: f32 = for row in 0..<advantages.len |sum: f32 = 0.0| -> sum:
+                    sum <- sum + counts[row] * (advantages[row] - mean) * (advantages[row] - mean)
+                1.0 / (sqrtf(squares / number) + 1.0e-6)
+            for row in 0..<advantages.len:
+                advantages[row] <- counts[row] * (advantages[row] - mean) * scale
+
+        # One row's choices: each one's probability, and the score it has it from. A score less `whole` is its probability's logarithm.
+        struct Choices:
+            likely: view[f32]
+            scores: view[f32]
+            whole: f32
+
+        def teach_rows(rollout: Rollout, aims: Aims, judgement: Judgement, likely: mutable view[f32], found: mutable view[f64], signals: mutable view[f32]) -> void:
+            for place in 0..<found.len:
+                found[place] <- 0.0
+            for row in 0..<rollout.rewards.len |scale: f32 = judgement.share * rollout.batch.f32()|:
+                if judgement.counts[row] != 0.0:
+                    found[0] <- found[0] + (judgement.share * rollout.rewards[row]).f64()
+                    found[1] <- found[1] + (judgement.share * teach_choice(rollout, aims, judgement, row, scale, likely, found, signals)).f64()
+                    found[2] <- found[2] + (judgement.share * teach_guess(rollout, judgement, row, scale * aims.guess, signals)).f64()
+
+        # Teaches one row's choice and returns its entropy.
+        def teach_choice(rollout: Rollout, aims: Aims, judgement: Judgement, row: usize, scale: f32, likely: mutable view[f32], found: mutable view[f64], signals: mutable view[f32]) -> f32:
+            first: usize = row * (likely.len + 1)
+            choices: Choices =
+                scores: view[f32] = rollout.rates[first:first + likely.len]
+                Matrices::copy_row(scores, likely)
+                Choices{likely: likely, scores: scores, whole: Outcomes::probabilities_in_place(likely)}
+            push: f32 = choice_push(rollout, aims, judgement, choices, row)
+            found[3] <- found[3] + (judgement.share if push == 0.0 else 0.0).f64()
+            teach_row(choices, rollout.actions[row].usize(), push, aims.entropy, scale, signals[first:first + likely.len])
+
+        # Teaches one row's guess of the reward to come and returns its squared miss.
+        def teach_guess(rollout: Rollout, judgement: Judgement, row: usize, scale: f32, signals: mutable view[f32]) -> f32:
+            gap: f32 = judgement.returns[row] - guess_at(rollout, row)
+            signals[(row + 1) * width_of(rollout) - 1] <- signals[(row + 1) * width_of(rollout) - 1] + scale * gap
+            gap * gap
+
+        # How much more of its choice a row should have had: nothing once its probability has changed as far as the limit lets it.
+        def choice_push(rollout: Rollout, aims: Aims, judgement: Judgement, choices: Choices, row: usize) -> f32:
+            return judgement.advantages[row] if not aims.limit > 0.0
+            change: f32 = expf(logarithm(choices, rollout.actions[row].usize()) - judgement.chances[row])
+            return 0.0 if (judgement.advantages[row] > 0.0 and change > 1.0 + aims.limit) or (judgement.advantages[row] < 0.0 and change < 1.0 - aims.limit)
+            change * judgement.advantages[row]
+
+        # The logarithm of a choice's probability, or a floor under it.
+        @inline(always)
+        def logarithm(choices: Choices, choice: usize) -> f32:
+            exact: f32 = choices.scores[choice] - choices.whole
+            exact if exact > LOWEST_LOGARITHM else LOWEST_LOGARITHM
+
+        const LOWEST_LOGARITHM: f32 = -69.07755
+
+        def entropy_of(choices: Choices) -> f32:
+            for choice in 0..<choices.likely.len |sum: f32 = 0.0| -> sum:
+                sum <- sum - choices.likely[choice] * logarithm(choices, choice)
+
+        # Asks for more of the choice made, and for choices less decided than they were. Returns how undecided they were.
+        def teach_row(choices: Choices, action: usize, push: f32, entropy: f32, scale: f32, signals: mutable view[f32]) -> f32:
+            undecided: f32 = entropy_of(choices)
+            for choice in 0..<choices.likely.len:
+                likely: f32 = choices.likely[choice]
+                chosen: f32 = push * ((1.0 if choice == action else 0.0) - likely)
+                signals[choice] <- signals[choice] + scale * (chosen - entropy * likely * (logarithm(choices, choice) + undecided))
+            undecided

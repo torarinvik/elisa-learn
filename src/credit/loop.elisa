@@ -1,0 +1,99 @@
+"""
+Networks that read some of their own outputs back a step later, which lets
+them keep a state of their own and carry on from their own predictions where
+nothing was observed. An input that is not a number is filled in from the
+output that stands for it, as it was a step before.
+"""
+
+extend DenseLayer:
+    public:
+        struct Loop:
+            # One more than the output that each input is filled in from, or zero where it has none.
+            partners: view[u32]
+            # For each input of each row, the partner that filled it in, or zero.
+            filled: mutable view[u32]
+
+        # Runs a block as `run_block` does, filling in the missing inputs as it goes: with zeros where they have no partner.
+        def run_loop(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: mutable view[f32], loop: Loop, rates: mutable view[f32], timing: BlockTiming) -> bool:
+            return false if not block_fits(layers, models, inputs, rates, timing) or timing.gates.len != 0 or not loop_fits(layers, inputs, loop)
+            if timing.fresh:
+                rest(layers, models)
+            for step in 0..<timing.steps:
+                fill_frame(inputs, loop, layers[layers.count - 1].rates, step, timing)
+                run_step(layers, models, inputs, rates, step, timing)
+            true
+
+        # Adds to `gradients` as `reverse_block` does, through every input that was filled in.
+        def reverse_loop(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], loop: Loop, rates: view[f32], signals: mutable view[f32], gradients: mutable view[f32], timing: BlockTiming) -> bool:
+            return false if not block_fits(layers, models, inputs, rates, timing) or timing.gates.len != 0 or not loop_fits(layers, inputs, loop)
+            return false if not reverse_fits(layers, inputs, signals, gradients, inputs[0:0], timing)
+            reverse_steps(layers, models, BlockTape{inputs: inputs, rates: rates, gradients: gradients, input_signals: gradients[0:0], gate_signals: gradients[0:0]}, loop, signals, timing)
+            true
+
+    private:
+        def loop_fits(layers: darray[LayerBuffers], inputs: view[f32], loop: Loop) -> bool:
+            return false if loop.filled.len != inputs.len or loop.partners.len != layers[0].weights.len / layers[0].bias.len
+            for partner in loop.partners:
+                return false if partner.usize() > layers[layers.count - 1].bias.len
+            true
+
+        # `latest` holds the last layer's rates a step before.
+        def fill_frame(inputs: mutable view[f32], loop: Loop, latest: view[f32], step: usize, timing: BlockTiming) -> void:
+            for position in step * (inputs.len / timing.steps)..<(step + 1) * (inputs.len / timing.steps) |outputs: usize = latest.len / timing.batch|:
+                loop.filled[position] <- 0
+                if inputs[position] != inputs[position]:
+                    partner: u32 = loop.partners[position % loop.partners.len]
+                    inputs[position] <- latest[position / loop.partners.len % timing.batch * outputs + partner.usize() - 1] if partner != 0 else 0.0
+                    loop.filled[position] <- partner if step != 0 else 0
+
+        def one_step(timing: BlockTiming, step: usize) -> BlockTiming:
+            BlockTiming{batch: timing.batch, steps: 1, dt: step_time(timing, step), tau_m: timing.tau_m, tau_r: timing.tau_r, elapsed: timing.elapsed[0:0], gates: timing.gates, threads: 1, fresh: false}
+
+        def run_step(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], rates: mutable view[f32], step: usize, timing: BlockTiming) -> void:
+            for position in 0..<layers.count |first: usize = 0|:
+                _ =
+                    size: usize = timing.batch * layers[position].bias.len
+                    below: view[f32] = inputs[step * (inputs.len / timing.steps):(step + 1) * (inputs.len / timing.steps)] if position == 0 else layers[position - 1].rates
+                    run_layer(layers[position], model_of(models, layers, position), below, rates[first + step * size:first + (step + 1) * size], one_step(timing, step))
+                first <- first + timing.batch * timing.steps * layers[position].bias.len
+
+        def reverse_steps(layers: darray[LayerBuffers], models: darray[LayerModel], tape: BlockTape, loop: Loop, signals: mutable view[f32], timing: BlockTiming) -> void:
+            scratch: mutable darray[f32] = []
+            scratch <- scratch.resize(timing.batch * (2 * most_read(layers) + neuron_count(layers)))
+            room: ReverseRoom =
+                widest: usize = timing.batch * most_read(layers)
+                ReverseRoom{upper: scratch[0:widest], lower: scratch[widest:2 * widest], owed: scratch[2 * widest:scratch.count]}
+            for turn in 1..<timing.steps + 1:
+                reverse_step(layers, models, tape, loop, room, signals, timing.steps - turn, timing)
+
+        # The most values that any layer reads in one row.
+        def most_read(layers: darray[LayerBuffers]) -> usize:
+            for layer in layers |most: usize = 0| -> most:
+                read: usize = layer.weights.len / layer.bias.len
+                most <- read if read > most else most
+
+        # Reverses every layer at one step, the last one first, and hands what the first asks of its inputs to the step before.
+        def reverse_step(layers: darray[LayerBuffers], models: darray[LayerModel], tape: BlockTape, loop: Loop, room: ReverseRoom, last_signals: mutable view[f32], step: usize, timing: BlockTiming) -> void:
+            for turn in 0..<layers.count |unpaid: usize = room.owed.len, frame: usize = last_signals.len / timing.steps|:
+                position: usize = layers.count - turn - 1
+                part: BlockLayer = step_of_layer(block_layer(layers, models, tape, position, timing.batch * timing.steps), step, timing.steps)
+                signals: mutable view[f32] = last_signals[step * frame:(step + 1) * frame] if turn == 0 else turn_buffer(room, turn - 1, part.rates.len)
+                credit_drives(part, signals, room.owed[unpaid - signals.len:unpaid], one_step(timing, step))
+                unpaid <- unpaid - signals.len
+                below: mutable view[f32] = turn_buffer(room, turn, part.inputs.len)
+                reverse_layer(part, signals, below, one_step(timing, step))
+                if position == 0 and step != 0:
+                    hand_back(loop.filled[step * below.len:(step + 1) * below.len], below, last_signals[(step - 1) * frame:step * frame], timing.batch)
+
+        def step_of_layer(part: BlockLayer, step: usize, steps: usize) -> BlockLayer:
+            requires steps > 0
+            inputs: usize = part.inputs.len / steps
+            rates: usize = part.rates.len / steps
+            BlockLayer{layer: part.layer, model: part.model, inputs: part.inputs[step * inputs:(step + 1) * inputs], rates: part.rates[step * rates:(step + 1) * rates], gradient: part.gradient}
+
+        def hand_back(filled: view[u32], asked: view[f32], earlier: mutable view[f32], batch: usize) -> void:
+            requires batch > 0
+            for position in 0..<filled.len |inputs: usize = filled.len / batch, outputs: usize = earlier.len / batch|:
+                if filled[position] != 0:
+                    place: usize = position / inputs * outputs + filled[position].usize() - 1
+                    earlier[place] <- earlier[place] + asked[position]

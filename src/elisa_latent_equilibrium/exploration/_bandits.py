@@ -1,0 +1,176 @@
+"""Choosing among a few options by how they have turned out."""
+
+from __future__ import annotations
+
+from array import array
+from collections.abc import Mapping
+from math import inf, log, sqrt
+from random import Random
+
+from .._layers import _cpu_backend
+
+
+class Bandit:
+    """Chooses one of `arms` options again and again, and learns from what each brought.
+
+    discount below one forgets old results, for options that change. With
+    cost_limit, only options whose cost may well be within it are chosen, or
+    the cheapest where none may.
+    """
+
+    def __init__(self, arms: int, *, discount: float = 1.0, cost_limit: float | None = None, seed: int = 0):
+        if arms < 1 or not 0.0 < discount <= 1.0:
+            raise ValueError("a bandit needs arms, and a discount in (0, 1]")
+        self.arms, self._discount, self._cost_limit = int(arms), discount, cost_limit
+        self._random = Random(seed)
+        self.counts, self._sums = [0.0] * arms, [0.0] * arms
+        self._squares, self._costs = [0.0] * arms, [0.0] * arms
+
+    def choose(self, context=None, *, available=None) -> int:
+        """The option to take now, among the available ones."""
+        allowed = list(range(self.arms) if available is None else available)
+        if not allowed:
+            raise ValueError("there must be an option to choose")
+        allowed = self._affordable(allowed)
+        untried = [arm for arm in allowed if not self.counts[arm]]
+        if untried:
+            return self._random.choice(untried)
+        scores = [self._score(arm, context) for arm in allowed]
+        best = max(scores)
+        return self._random.choice([arm for arm, score in zip(allowed, scores) if score == best])
+
+    def learn(self, arm: int, reward: float, *, cost: float = 0.0, context=None) -> None:
+        """Take in what an option brought."""
+        if self._discount < 1.0:
+            for values in (self.counts, self._sums, self._squares, self._costs):
+                values[:] = (value * self._discount for value in values)
+        self.counts[arm] += 1.0
+        self._sums[arm] += reward
+        self._squares[arm] += reward * reward
+        self._costs[arm] += cost
+
+    def mean(self, arm: int) -> float:
+        """What an option has brought on average, or zero before its first try."""
+        return self._sums[arm] / self.counts[arm] if self.counts[arm] else 0.0
+
+    def best(self) -> int:
+        """The option that has brought the most on average."""
+        return max(range(self.arms), key=lambda arm: self.mean(arm) if self.counts[arm] else -inf)
+
+    def _score(self, arm, context):
+        raise NotImplementedError
+
+    def _affordable(self, allowed):
+        if self._cost_limit is None:
+            return allowed
+        total = max(2.0, sum(self.counts))
+
+        def least(arm):
+            count = self.counts[arm]
+            return self._costs[arm] / count - abs(self._cost_limit) * sqrt(0.5 * log(total) / count) if count else -inf
+
+        within = [arm for arm in allowed if least(arm) <= self._cost_limit]
+        return within or [min(allowed, key=least)]
+
+    def _noise(self):
+        """How much one option's results vary, over all of them."""
+        total = sum(self.counts)
+        spread = sum(square - added * added / count for square, added, count in
+                     zip(self._squares, self._sums, self.counts) if count)
+        return sqrt(max(spread, 0.0) / max(1.0, total - sum(1 for count in self.counts if count))) or 1e-3
+
+
+class UCB(Bandit):
+    """Takes each option for as good as it may well be: its average, and more the less it was tried."""
+
+    def __init__(self, arms: int, *, confidence: float = 2.0, **options):
+        super().__init__(arms, **options)
+        self._confidence = confidence
+
+    def _score(self, arm, context):
+        total = max(2.0, sum(self.counts))
+        return self.mean(arm) + self._confidence * self._noise() * sqrt(log(total) / self.counts[arm])
+
+
+class ThompsonSampling(Bandit):
+    """Draws how good each option is from what is known of it, and takes the best draw."""
+
+    def _score(self, arm, context):
+        return self._random.gauss(self.mean(arm), self._noise() / sqrt(self.counts[arm]))
+
+
+class LinearBandit(Bandit):
+    """Chooses by context: each option's results are expected to follow `features` numbers in a straight line.
+
+    confidence is how many standard deviations of doubt count for an option.
+    Where options change, doubt about them grows by `drift` at each result.
+    """
+
+    def __init__(self, arms: int, features: int, *, confidence: float = 1.0, noise: float = 1.0, prior: float = 1.0,
+                 drift: float = 0.0, **options):
+        super().__init__(arms, **options)
+        size = features
+        self._confidence, self._noise_variance, self._drift = confidence, array("d", [noise]), drift
+        self._lines = [dict(mean=array("d", bytes(8 * size)),
+                            covariance=array("d", (prior * (row == column) for row in range(size)
+                                                   for column in range(size)))) for _ in range(arms)]
+
+    def choose(self, context=None, *, available=None) -> int:
+        allowed = self._affordable(list(range(self.arms) if available is None else available))
+        scores = [self._score(arm, context) for arm in allowed]
+        best = max(scores)
+        return self._random.choice([arm for arm, score in zip(allowed, scores) if score == best])
+
+    def _score(self, arm, context):
+        line, size = self._lines[arm], len(context)
+        mean = sum(map(float.__mul__, line["mean"], map(float, context)))
+        doubt = sum(own * other * line["covariance"][row * size + column]
+                    for row, own in enumerate(context) for column, other in enumerate(context))
+        return mean + self._confidence * sqrt(max(doubt, 0.0))
+
+    def learn(self, arm: int, reward: float, *, cost: float = 0.0, context=None) -> None:
+        super().learn(arm, reward, cost=cost)
+        line, row = self._lines[arm], array("d", context)
+        if len(row) != len(line["mean"]):
+            raise ValueError("a context has as many numbers as the bandit has features")
+        if self._drift:
+            for own in self._lines:
+                for place in range(len(row)):
+                    own["covariance"][place * (len(row) + 1)] += self._drift
+        miss = array("d", [reward - sum(map(float.__mul__, line["mean"], row))])
+        _cpu_backend().kalman_correct(line, miss, row, self._noise_variance)
+
+
+class Tuner:
+    """Finds settings that work, such as learning rates, optimizers or time constants.
+
+    options names each choice and holds its settings. choose() picks one, and
+    report() says how well it did, by a score that does not depend on the
+    settings themselves.
+    """
+
+    def __init__(self, options: Mapping, bandit: Bandit | None = None):
+        self.options = dict(options)
+        self._names = tuple(self.options)
+        self.bandit = ThompsonSampling(len(self._names)) if bandit is None else bandit
+        if self.bandit.arms != len(self._names):
+            raise ValueError("the bandit must have an arm for each option")
+        self._chosen = None
+
+    def choose(self, context=None):
+        """The name and settings to use now."""
+        self._chosen = self.bandit.choose(context), context
+        name = self._names[self._chosen[0]]
+        return name, self.options[name]
+
+    def report(self, score: float, *, cost: float = 0.0) -> None:
+        """Say how well the latest choice did."""
+        if self._chosen is None:
+            raise RuntimeError("choose() before reporting a score")
+        arm, context = self._chosen
+        self.bandit.learn(arm, score, cost=cost, context=context)
+
+    @property
+    def best(self):
+        """The name of the option that has done best on average."""
+        return self._names[self.bandit.best()]

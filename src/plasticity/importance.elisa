@@ -1,0 +1,110 @@
+"""
+How much each weight matters: what a signal at the network's output asks of
+it, sample by sample, as squares or as sizes. Squares of what the network's
+own likelihood asks are the diagonal of its Fisher information, and sizes of
+what longer outputs ask are how sensitive those are to the weight.
+"""
+
+extend DenseLayer:
+    public:
+        # Adds the squares, or with `sizes` the sizes, of every sample's gradient to `importance`, laid out as a gradient. `signals` is overwritten.
+        def weigh_parameters(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], rates: view[f32], signals: mutable view[f32], importance: mutable view[f32], sizes: bool, timing: BlockTiming) -> bool:
+            return false if not block_fits(layers, models, inputs, rates, timing) or timing.gates.len != 0
+            return false if not reverse_fits(layers, inputs, signals, importance, inputs[0:0], timing)
+            _ =
+                scratch: mutable darray[f32] = []
+                scratch <- scratch.resize(2 * timing.batch * timing.steps * widest_layer(layers))
+                half: usize = scratch.count / 2
+                weigh_layers(layers, models, BlockTape{inputs: inputs, rates: rates, gradients: importance, input_signals: importance[0:0], gate_signals: importance[0:0]}, ReverseRoom{upper: scratch[0:half], lower: scratch[half:scratch.count], owed: importance[0:0]}, signals, sizes, timing)
+            true
+
+        """
+        Fills in what answers drawn from a network's predictions ask of its
+        outputs. Where those are scores, `choices`, an answer is one of them. Where
+        they are means of unit variance, an answer lies one below or above: the
+        squares come to the same on average as with draws from the normal
+        distribution, and are less noisy.
+        """
+        def draw_signals(rates: view[f32], width: usize, choices: bool, seed: usize, step: usize, signals: mutable view[f32]) -> bool:
+            return false if width == 0 or rates.len % width != 0 or signals.len != rates.len
+            if choices:
+                for row in 0..<rates.len / width:
+                    draw_choice(rates[row * width:(row + 1) * width], actor_draw(seed, step, row).f32(), signals[row * width:(row + 1) * width])
+            else:
+                draw_signs(Noise::key(seed.u32(), step.u32(), 0), signals)
+            true
+
+    private:
+        def weigh_layers(layers: darray[LayerBuffers], models: darray[LayerModel], tape: BlockTape, room: ReverseRoom, last_signals: mutable view[f32], sizes: bool, timing: BlockTiming) -> void:
+            for turn in 0..<layers.count:
+                position: usize = layers.count - turn - 1
+                part: BlockLayer = block_layer(layers, models, tape, position, timing.batch * timing.steps)
+                signals: mutable view[f32] = last_signals if turn == 0 else turn_buffer(room, turn - 1, part.rates.len)
+                credit_whole(part, signals, timing)
+                if timing.steps == 1:
+                    weigh_rows(part, signals, sizes, timing)
+                else:
+                    weigh_samples(part, signals, sizes, timing)
+                if position != 0:
+                    Matrices::carry_rows(signals, part.layer.weights, part.layer.bias.len, turn_buffer(room, turn, part.inputs.len))
+
+        # Turns the signals at a layer's rates over a whole block into credits at its drives.
+        def credit_whole(part: BlockLayer, signals: mutable view[f32], timing: BlockTiming) -> void:
+            owed: mutable darray[f32] = []
+            owed <- owed.resize(signals.len / timing.steps)
+            credit_drives(part, signals, owed[0:owed.count], timing)
+
+        # A row's gradient is what it reads times what it is asked for, so the size of one is that of both.
+        def weigh_rows(part: BlockLayer, credits: view[f32], sizes: bool, timing: BlockTiming) -> void:
+            read: mutable darray[f32] = []
+            read <- read.resize(part.inputs.len)
+            asked: mutable darray[f32] = []
+            asked <- asked.resize(credits.len)
+            take_sizes(part.inputs, read[0:read.count], sizes)
+            take_sizes(credits, asked[0:asked.count], sizes)
+            Matrices::gather_gradient(read[0:read.count], asked[0:asked.count], part.layer.bias.len, part.gradient, timing.threads)
+
+        def take_sizes(values: view[f32], own: mutable view[f32], sizes: bool) -> void:
+            requires values.len == own.len
+            for position in 0..<values.len:
+                own[position] <- fabsf(values[position]) if sizes else values[position] * values[position]
+
+        # A sample's gradient is gathered from its own steps alone.
+        def weigh_samples(part: BlockLayer, credits: view[f32], sizes: bool, timing: BlockTiming) -> void:
+            own: mutable darray[f32] = []
+            own <- own.resize(part.gradient.len)
+            read: mutable darray[f32] = []
+            read <- read.resize(part.inputs.len / timing.batch)
+            asked: mutable darray[f32] = []
+            asked <- asked.resize(credits.len / timing.batch)
+            for sample in 0..<timing.batch:
+                take_sample(part.inputs, sample, timing, read[0:read.count])
+                take_sample(credits, sample, timing, asked[0:asked.count])
+                Matrices::fill(own[0:own.count], 0.0)
+                Matrices::gather_gradient(read[0:read.count], asked[0:asked.count], part.layer.bias.len, own[0:own.count])
+                add_importance(part.gradient, own[0:own.count], sizes)
+
+        def take_sample(values: view[f32], sample: usize, timing: BlockTiming, own: mutable view[f32]) -> void:
+            for step in 0..<timing.steps |width: usize = own.len / timing.steps|:
+                row: usize = step * timing.batch + sample
+                Matrices::copy_row(values[row * width:(row + 1) * width], own[step * width:(step + 1) * width])
+
+        def add_importance(importance: mutable view[f32], gradient: view[f32], sizes: bool) -> void:
+            requires importance.len == gradient.len
+            for position in 0..<gradient.len:
+                importance[position] <- importance[position] + (fabsf(gradient[position]) if sizes else gradient[position] * gradient[position])
+
+        def draw_choice(scores: view[f32], draw: f32, signals: mutable view[f32]) -> void:
+            Matrices::copy_row(scores, signals)
+            _ = Outcomes::probabilities_in_place(signals)
+            chosen, _ = for option in 0..<signals.len |chosen: usize = signals.len - 1, left: f32 = draw| -> (chosen, left):
+                if left >= 0.0 and left < signals[option]:
+                    chosen <- option
+                left <- left - signals[option]
+            for option in 0..<signals.len:
+                signals[option] <- (1.0 if option == chosen else 0.0) - signals[option]
+
+        # Fills in plus or minus one, each as often.
+        def draw_signs(stream: u32, signs: mutable view[f32]) -> void:
+            for place in 0..<signs.len:
+                signs[place] <- 1.0 if Noise::fraction(stream, place.u32()) < 0.5 else -1.0

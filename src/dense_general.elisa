@@ -67,8 +67,8 @@ extend DenseLayer:
         # Writes one sample's drives into `drives`, each summed over its own row of the weights, four rows together where they round each product.
         def project_each(weights: view[f32], bias: view[f32], inputs: view[f32], drives: mutable view[f32], sample: usize, input_count: usize, output_count: usize, vectorized: bool) -> void:
             grouped: usize = 0 if reassociates(vectorized, input_count) else grouped_count(output_count)
-            for group in 0..<grouped / BLOCK_RUNS:
-                project_four(weights, bias, inputs, drives, sample, input_count, output_count, BLOCK_RUNS * group)
+            for group in 0..<grouped / MatrixProducts::RUNS:
+                project_four(weights, bias, inputs, drives, sample, input_count, output_count, MatrixProducts::RUNS * group)
             for output in grouped..<output_count:
                 drives[sample * output_count + output] <- project_rate(weights, inputs, bias[output], output * input_count, sample * input_count, input_count, vectorized)
 
@@ -78,17 +78,17 @@ extend DenseLayer:
         side by side, so none waits on another.
         """
         def project_four(weights: view[f32], bias: view[f32], inputs: view[f32], drives: mutable view[f32], sample: usize, input_count: usize, output_count: usize, output: usize) -> void:
-            requires output + BLOCK_RUNS <= output_count
-            sums: f32[BLOCK_RUNS] =
+            requires output + MatrixProducts::RUNS <= output_count
+            sums: f32[MatrixProducts::RUNS] =
                 first_row: usize = output * input_count
                 input_offset: usize = sample * input_count
-                for feature in 0..<input_count |totals: f32[BLOCK_RUNS] = [bias[output], bias[output + 1], bias[output + 2], bias[output + 3]]| -> totals:
+                for feature in 0..<input_count |totals: f32[MatrixProducts::RUNS] = [bias[output], bias[output + 1], bias[output + 2], bias[output + 3]]| -> totals:
                     value: f32 = inputs[input_offset + feature]
                     totals[0] <- with_rounded_product(totals[0], weights[first_row + feature], value)
                     totals[1] <- with_rounded_product(totals[1], weights[first_row + input_count + feature], value)
                     totals[2] <- with_rounded_product(totals[2], weights[first_row + 2 * input_count + feature], value)
                     totals[3] <- with_rounded_product(totals[3], weights[first_row + 3 * input_count + feature], value)
-            for lane in 0..<BLOCK_RUNS:
+            for lane in 0..<MatrixProducts::RUNS:
                 drives[sample * output_count + output + lane] <- sums[lane]
 
         def activate(rates: mutable view[f32], position: usize, kind: Activation::Kind) -> void:
@@ -248,7 +248,7 @@ extend DenseLayer:
         def learn_backward(work: LayerStep&, first: usize, stop: usize) -> void:
             if learns_backward(work):
                 if work.outputs >= 64:
-                    learn_weights[128, 0](work.model.backward, work.transposed[0:0], Moments{velocity: work.scratch.rate_change[0:0], second: work.scratch.input_noise[0:0]}, work.scratch.pull, work.scratch.corrected_m, work.batch, work.outputs, work.width, first, stop, Descent{learning_rate: work.rule.eta_backward, keep: 1.0, momentum: 0.0, nesterov: false, adam: quiet_adam_step()})
+                    learn_weights[128, 0](work.model.backward, work.transposed[0:0], Moments{velocity: work.scratch.rate_change[0:0], second: work.scratch.input_noise[0:0], plasticity: work.inputs[0:0]}, work.scratch.pull, work.scratch.corrected_m, work.batch, work.outputs, work.width, first, stop, Descent{learning_rate: work.rule.eta_backward, keep: 1.0, momentum: 0.0, nesterov: false, adam: quiet_adam_step()})
                 else:
-                    learn_weights[32, 0](work.model.backward, work.transposed[0:0], Moments{velocity: work.scratch.rate_change[0:0], second: work.scratch.input_noise[0:0]}, work.scratch.pull, work.scratch.corrected_m, work.batch, work.outputs, work.width, first, stop, Descent{learning_rate: work.rule.eta_backward, keep: 1.0, momentum: 0.0, nesterov: false, adam: quiet_adam_step()})
+                    learn_weights[32, 0](work.model.backward, work.transposed[0:0], Moments{velocity: work.scratch.rate_change[0:0], second: work.scratch.input_noise[0:0], plasticity: work.inputs[0:0]}, work.scratch.pull, work.scratch.corrected_m, work.batch, work.outputs, work.width, first, stop, Descent{learning_rate: work.rule.eta_backward, keep: 1.0, momentum: 0.0, nesterov: false, adam: quiet_adam_step()})
             learn_aligned(work, first, stop)

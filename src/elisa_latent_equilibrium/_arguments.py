@@ -155,6 +155,32 @@ def _eta_scale(value, name="eta_scale"):
     return scale
 
 
+def _plasticity(shares, outputs, inputs):
+    """The share of its step that each of a layer's weights and then each of its biases takes, or nothing for None.
+
+    One number holds for the whole layer, and one for each neuron for its
+    bias and the weights into it.
+    """
+    size = outputs * inputs + outputs
+    if shares is None:
+        return array("f")
+    if isinstance(shares, (int, float)):
+        values = array("f", [shares]) * size
+    else:
+        values = array("f", shares)
+        if len(values) == outputs:
+            weights = array("f")
+            for share in values:
+                weights.extend(array("f", [share]) * inputs)
+            values = weights + values
+    if len(values) != size:
+        raise ValueError(f"plasticity expects a number, one for each of {outputs} neurons, or one for each of {size} "
+                         "weights and biases")
+    if not all(isfinite(value) and value >= 0.0 for value in values):
+        raise ValueError("plasticity must be finite and not negative")
+    return values
+
+
 def _weight_keep(eta, weight_decay):
     """What each step multiplies the forward weights by: one less eta times the weight decay.
 

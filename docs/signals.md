@@ -1,0 +1,192 @@
+# Teach a network from any signal
+
+`network.train()` learns from targets: what each output should have been.
+Often you know something else instead, such as that two outputs should
+differ, or that an answer was one of several good ones. A **signal** says
+it for one output at a time: how much better things would be if that
+output were a little larger. A positive signal asks for more, a negative
+one for less, and zero for no change.
+
+`SignalTrainer` runs the network, hands you its outputs, and learns from
+the signals you give back.
+
+```python
+from elisa_latent_equilibrium import MultilayerGLE, SignalTrainer
+
+network = MultilayerGLE.from_widths(1, (2, 16, 1), seed=0)
+trainer = SignalTrainer(network, dt=0.1, tau_m=0.1, tau_r=0.1, optimizer="adam")
+
+inputs = [[[0.5, -1.0]], [[1.0, 0.0]], [[-0.5, 0.5]]]   # three steps of a batch of one
+targets = [0.2, 0.6, -0.1]
+for _ in range(300):
+    outputs = trainer.forward(inputs)
+    for step, target in enumerate(targets):
+        trainer.signals[step] = target - outputs[step, 0, 0]
+    trainer.learn(0.01)
+```
+
+`target - output` is the signal of half the squared error, so this loop
+does what `train_blocks()` would. Any other signals work the same way.
+
+- `forward(inputs)` runs a block of steps and returns the last layer's
+  rates, with shape `(steps, batch, outputs)`. It starts from rest, or
+  with `fresh=False` goes on from where the network was.
+- `signals` is an empty buffer of the same shape, laid out flat. Fill it
+  in, or pass a buffer of your own to `learn()`.
+- `learn(eta)` moves every weight of every layer by its share of the
+  signals. It is `backward()`, which works the shares out, and then
+  `step(eta)`, which moves the weights. Call the two yourself to add up
+  several blocks first, or to pass `input_signals=True` and learn what the
+  block's inputs should have been.
+
+The optimizers are those of `train()`: `momentum=`, `optimizer="adam"` and
+`weight_decay=` mean the same here.
+
+## Choose a trainer
+
+| Your network | Use |
+| --- | --- |
+| Has a memory, or runs on a GPU | `SignalTrainer` |
+| Answers each row of its inputs on its own | `RowTrainer`. It is simpler and faster: there is no time, and any number of rows may come at once. |
+| Should keep a state of its own, or often misses some inputs | `LoopTrainer`, which feeds the network's outputs back to its inputs. |
+
+```python
+from array import array
+from elisa_latent_equilibrium import RowTrainer
+
+rows = RowTrainer(MultilayerGLE.from_widths(32, (2, 16, 1), seed=0), optimizer="adam")
+answers = rows.rows(array("f", [0.5, -1.0, 1.0, 0.0]))   # two rows of two inputs
+rows.signals[0], rows.signals[1] = 0.2 - answers[0], 0.6 - answers[1]
+rows.learn(0.01)
+```
+
+When all the examples are at hand, `fit()` learns from them in small steps
+without coming back to Python in between:
+
+```python
+from elisa_latent_equilibrium.objectives import SquaredError
+
+examples = array("f", [0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0])   # four rows of two inputs
+targets = array("f", [0.0, 1.0, 1.0, 0.0])                        # one for each row
+losses = rows.fit(examples, targets, SquaredError(), eta=0.03, epochs=300, batch=2)
+print(losses[-1])     # close to 0
+```
+
+Each of the `epochs` goes through all the rows in a new order, `batch` of
+them at a time, and `fit()` returns each epoch's mean loss. Any objective
+that says [what the outputs should say](#ready-made-objectives) will do,
+except `QuantileError`.
+
+`LoopTrainer(network, feedback, ...)` takes a mapping from inputs to
+outputs. An input that is not a number is filled in with the output it is
+mapped to, as it was one step before. Give the network NaN for an input
+that is always fed back, and for one that was not seen this time.
+
+`SlowCopy(network)` is a copy whose weights follow the network's a little
+at a time, each time you call `follow()`. Its outputs make steady targets
+for a network that learns from its own predictions.
+
+## Learn without looking back
+
+By default the trainer reverses the whole block to find each weight's
+exact share. `credit="traces"` keeps one fading trace for each weight's
+input instead, so a network could learn this way without ever storing the
+past. The shares are exact for a network that remembers nothing, with
+`trace_decay=0`, and only roughly right otherwise. `trace_decay` says how
+much of a trace is left after each step, as one number or one for each
+neuron.
+
+Credit by traces runs on the CPU. On a GPU, `SignalTrainer` reverses
+blocks.
+
+## Let only part of the input through
+
+`forward(inputs, gates={layer: values})` multiplies what a layer reads by
+a number for each of its inputs, or for each one in each row. Gates can
+mask inputs, or change how a network works from one situation to the
+next. After `backward()`, `gate_signals(layer)` says what the signals ask
+of the gates, so that they can be learned too, as
+[`FeatureGates` and `ContextAdapters`](plasticity.md#give-each-situation-its-own-gates)
+do.
+
+## Ready-made objectives
+
+`elisa_latent_equilibrium.objectives` turns common aims into signals.
+`Objectives` adds several up under names of your own:
+
+```python
+from elisa_latent_equilibrium.objectives import Decorrelation, Objectives, SquaredError, VarianceFloor
+
+network = MultilayerGLE.from_widths(8, (2, 16, 4), seed=0)
+trainer = SignalTrainer(network, dt=0.1, tau_m=0.1, tau_r=0.1)
+aims = Objectives(error=SquaredError(), variety=VarianceFloor(0.1), difference=Decorrelation(0.1))
+
+inputs = array("f", (0.1 * place for place in range(5 * 8 * 2)))    # five steps
+targets = array("f", [0.5]) * (5 * 8 * 4)
+loss = aims.add(trainer.forward(inputs), trainer.signals, targets=targets)
+trainer.learn(0.05)
+print(aims.losses, aims.sizes)
+```
+
+The first number of each is its weight. `losses` then holds what each aim
+found, and `sizes` how strongly it pulls, so each can be judged alone. Set
+`aims["variety"].weight = 0` to turn one off.
+
+**What the outputs should say.** Pass `targets` unless noted.
+
+| Objective | The network learns to say |
+| --- | --- |
+| `SquaredError` | One value. `precision=` weighs each feature by how far its errors can be trusted. A NaN target is missing. |
+| `NormalLikelihood` | A value and how uncertain it is. The last layer has twice as many outputs: all the values, and then all the spreads. |
+| `MixtureLikelihood(parts)` | Several values that are each possible, and how likely each is. |
+| `QuantileError(quantiles)` | How the values are spread out. |
+| `ChoiceLikelihood` | Which of several answers is right. Pass `answers`: the probability each should get. With `any_right=True` several may be right, and any of them will do. |
+| `YesNoLikelihood` | Yes or no, for each output on its own. |
+
+`probabilities(scores)` and `variances(spreads)` read what such outputs
+stand for, and `NormalLikelihood` keeps every variance above a `floor`, so
+that no network can claim to be certain.
+
+**What an inner representation should be like.** Use these on a layer
+that other networks read. The first two keep one that learns its own
+targets from giving the same answer to everything.
+
+| Objective | Asks that |
+| --- | --- |
+| `VarianceFloor` | Every neuron varies |
+| `Decorrelation` | Different neurons say different things |
+| `Invariance` | Two views of the same thing look the same |
+| `DistanceContrast`, `CosineContrast`, `TripletContrast`, `Recognition` | Alike things are closer together than unlike ones |
+| `Consequences` | Two situations differ as much as what follows them does |
+| `Sparsity` | Neurons stay quiet unless they are needed |
+| `LocalObjective` | Neurons vary, differ and stay quiet, by rules that each can follow on its own, one step at a time |
+
+Those that compare things split each step's batch in equal parts: row one
+of the first half goes with row one of the second, and so on.
+
+`measure(rates)` says how a representation is doing: how many dimensions
+it really uses, how many neurons hardly vary, and how much they repeat
+one another.
+
+`teach(network, inputs, objectives, method=..., ...)` teaches one block by
+any of four ways of finding each weight's share, `"reverse"`, `"traces"`,
+`"forward"` and `"dynamics"`, so that they can be compared.
+
+## How it runs
+
+On a CPU, a trainer runs each layer's whole block as a few large matrix
+products. Small ones stay on one thread, and a large one is cut into four
+shares for several. On a Mac, large ones go to Accelerate, the system's
+own library, which is faster than any number of threads. `backward()`
+takes a long block a few hundred rows at a time, the last rows first, so
+that what one layer asks of the next stays in the processor's cache.
+
+Inputs and outputs are not copied. A buffer you pass to `forward()` must
+stay as it is until `backward()` is done, and the rates you get back
+change with the next `forward()`. Calls that train on thousands of rows
+at once spend about one part in a hundred in Python, and small calls
+more. So gather rows into large blocks where you can, and where small
+steps learn better, let `RowTrainer.fit()` take many of them in one call.
+
+`threads=` never changes a result. A Mac's results can differ from another
+machine's in the last bits.

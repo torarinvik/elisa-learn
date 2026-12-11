@@ -1,0 +1,146 @@
+"""
+What two representations should have to do with each other, as signals for
+both of them. Row `r` of `left` and row `r` of `right` make a pair.
+
+As in `Outcomes`, each function adds to the signals how fast a pair's loss
+falls as each rate rises, and returns the loss averaged over the pairs.
+"""
+
+module Pairs:
+    public:
+        """
+        Draws the pairs marked one in `alike` together and pushes the others
+        apart: half the squared distance of the first, and half the square of what
+        the others' distance lacks of `margin`.
+        """
+        def distances(left: view[f32], right: view[f32], alike: view[f32], margin: f32, weight: f32, left_signals: mutable view[f32], right_signals: mutable view[f32]) -> f64:
+            return 0.0 / 0.0 if not pairs_fit(left, right, alike.len, left_signals, right_signals)
+            total: f64 = for row in 0..<alike.len |total: f64 = 0.0, width: usize = left.len / alike.len| -> total:
+                gap: f32 = sqrtf(squared_distance(left, right, row, width))
+                total <- total + keep_distance(left, right, row, width, gap, gap if alike[row] > 0.5 else (gap - margin if gap < margin else 0.0), weight, left_signals, right_signals)
+            total / alike.len.f64()
+
+        # Turns the pairs marked one in `alike` the same way, and keeps the others' cosine below `margin`.
+        def cosines(left: view[f32], right: view[f32], alike: view[f32], margin: f32, weight: f32, left_signals: mutable view[f32], right_signals: mutable view[f32]) -> f64:
+            return 0.0 / 0.0 if not pairs_fit(left, right, alike.len, left_signals, right_signals)
+            total: f64 = for row in 0..<alike.len |total: f64 = 0.0, width: usize = left.len / alike.len| -> total:
+                cosine: f32 = row_cosine(left, right, row, row, width)
+                wanted: bool = alike[row] > 0.5
+                if wanted or cosine > margin:
+                    turn(left, right, Turn{left_row: row, right_row: row, width: width, cosine: cosine, push: weight if wanted else -weight}, left_signals, right_signals)
+                total <- total + (1.0 - cosine if wanted else (cosine - margin if cosine > margin else 0.0)).f64()
+            total / alike.len.f64()
+
+        # Brings each row of `left` nearer to its row of `near` than to its row of `far`, by `margin` in squared distance.
+        def triplets(left: view[f32], near: view[f32], far: view[f32], rows: usize, margin: f32, weight: f32, left_signals: mutable view[f32], near_signals: mutable view[f32], far_signals: mutable view[f32]) -> f64:
+            return 0.0 / 0.0 if not pairs_fit(left, near, rows, left_signals, near_signals) or not pairs_fit(left, far, rows, left_signals, far_signals)
+            total: f64 = for row in 0..<rows |total: f64 = 0.0, width: usize = left.len / rows| -> total:
+                lack: f32 = squared_distance(left, near, row, width) - squared_distance(left, far, row, width) + margin
+                if lack > 0.0:
+                    pull(left, near, row, width, 2.0 * weight, left_signals, near_signals)
+                    pull(left, far, row, width, -2.0 * weight, left_signals, far_signals)
+                    total <- total + lack.f64()
+            total / rows.f64()
+
+        """
+        Asks each row of `left` to tell its own partner from every other row of
+        `right`, by their cosines over `temperature`: the negative log of the
+        probability it gives its partner.
+        """
+        def recognition(left: view[f32], right: view[f32], rows: usize, temperature: f32, weight: f32, left_signals: mutable view[f32], right_signals: mutable view[f32]) -> f64:
+            return 0.0 / 0.0 if rows < 2 or not temperature > 0.0 or not pairs_fit(left, right, rows, left_signals, right_signals)
+            likely: mutable darray[f32] = []
+            likely <- likely.resize(2 * rows)
+            total: f64 = recognise_rows(left, right, rows, temperature, weight, likely[0:likely.count], left_signals, right_signals)
+            total / rows.f64()
+
+        """
+        Makes distance mean difference in consequence. Rows `apart` places from
+        each other should differ, on average per neuron, as much as their rewards
+        do plus `gamma` times how much the rows that followed them differ.
+        `following` is taken as given.
+        """
+        def consequences(rates: view[f32], following: view[f32], rewards: view[f32], gamma: f32, apart: usize, weight: f32, signals: mutable view[f32]) -> f64:
+            return 0.0 / 0.0 if rewards.len < 2 or rates.len == 0 or rates.len % rewards.len != 0 or following.len != rates.len or signals.len != rates.len
+            total: f64 = for row in 0..<rewards.len |total: f64 = 0.0, width: usize = rates.len / rewards.len| -> total:
+                other: usize = (row + apart) % rewards.len
+                wanted: f32 = fabsf(rewards[row] - rewards[other]) + gamma * mean_gap(following, row, other, width)
+                total <- total + match_gap(rates, row, other, width, wanted, weight, signals)
+            total / rewards.len.f64()
+
+    private:
+        # How a pair's cosine should change: `push` is how much a little more of it is worth.
+        struct Turn:
+            left_row: usize
+            right_row: usize
+            width: usize
+            cosine: f32
+            push: f32
+
+        def pairs_fit(left: view[f32], right: view[f32], rows: usize, left_signals: view[f32], right_signals: view[f32]) -> bool:
+            rows > 0 and left.len > 0 and left.len % rows == 0 and right.len == left.len and left_signals.len == left.len and right_signals.len == left.len
+
+        def squared_distance(left: view[f32], right: view[f32], row: usize, width: usize) -> f32:
+            for position in row * width..<(row + 1) * width |total: f32 = 0.0| -> total:
+                total <- total + (left[position] - right[position]) * (left[position] - right[position])
+
+        # Moves a pair `gap` apart along the line between its rows by `lack` of it.
+        def keep_distance(left: view[f32], right: view[f32], row: usize, width: usize, gap: f32, lack: f32, weight: f32, left_signals: mutable view[f32], right_signals: mutable view[f32]) -> f64:
+            pull(left, right, row, width, weight * lack / (gap if gap > 1.0e-12 else 1.0e-12), left_signals, right_signals)
+            0.5 * (lack * lack).f64()
+
+        # Brings two rows' mean gap to what is wanted.
+        def match_gap(rates: view[f32], row: usize, other: usize, width: usize, wanted: f32, weight: f32, signals: mutable view[f32]) -> f64:
+            lack: f32 = mean_gap(rates, row, other, width) - wanted
+            narrow(rates, row, other, width, weight * lack / width.f32(), signals)
+            0.5 * (lack * lack).f64()
+
+        # Draws a pair together by `strength` times the way between its rows.
+        def pull(left: view[f32], right: view[f32], row: usize, width: usize, strength: f32, left_signals: mutable view[f32], right_signals: mutable view[f32]) -> void:
+            for position in row * width..<(row + 1) * width:
+                left_signals[position] <- left_signals[position] + strength * (right[position] - left[position])
+                right_signals[position] <- right_signals[position] + strength * (left[position] - right[position])
+
+        def length_of(rates: view[f32], row: usize, width: usize) -> f32:
+            line: view[f32] = rates[row * width:(row + 1) * width]
+            sqrtf(Matrices::dot_product(line, line)) + 1.0e-8
+
+        def row_cosine(left: view[f32], right: view[f32], left_row: usize, right_row: usize, width: usize) -> f32:
+            Matrices::dot_product(left[left_row * width:(left_row + 1) * width], right[right_row * width:(right_row + 1) * width]) / (length_of(left, left_row, width) * length_of(right, right_row, width))
+
+        # Adds `push` times how the pair's cosine rises with each rate.
+        def turn(left: view[f32], right: view[f32], change: Turn, left_signals: mutable view[f32], right_signals: mutable view[f32]) -> void:
+            for feature in 0..<change.width |left_length: f32 = length_of(left, change.left_row, change.width), right_length: f32 = length_of(right, change.right_row, change.width)|:
+                a: usize = change.left_row * change.width + feature
+                b: usize = change.right_row * change.width + feature
+                left_signals[a] <- left_signals[a] + change.push * (right[b] / right_length - change.cosine * left[a] / left_length) / left_length
+                right_signals[b] <- right_signals[b] + change.push * (left[a] / left_length - change.cosine * right[b] / right_length) / right_length
+
+        # `room` holds one row's cosines and then the probabilities they give.
+        def recognise_rows(left: view[f32], right: view[f32], rows: usize, temperature: f32, weight: f32, room: mutable view[f32], left_signals: mutable view[f32], right_signals: mutable view[f32]) -> f64:
+            for row in 0..<rows |total: f64 = 0.0, width: usize = left.len / rows| -> total:
+                fill_likelihoods(left, right, row, width, temperature, room)
+                for other in 0..<rows:
+                    turn(left, right, Turn{left_row: row, right_row: other, width: width, cosine: room[other], push: weight * ((1.0 if other == row else 0.0) - room[rows + other]) / temperature}, left_signals, right_signals)
+                total <- total - log((room[rows + row] if room[rows + row] > 1.0e-30 else 1.0e-30).f64())
+
+        def fill_likelihoods(left: view[f32], right: view[f32], row: usize, width: usize, temperature: f32, room: mutable view[f32]) -> void:
+            for other in 0..<room.len / 2:
+                room[other] <- row_cosine(left, right, row, other, width)
+                room[room.len / 2 + other] <- room[other] / temperature
+            _ = Outcomes::probabilities_in_place(room[room.len / 2:room.len])
+
+        # The mean distance per neuron between two rows.
+        def mean_gap(rates: view[f32], row: usize, other: usize, width: usize) -> f32:
+            total: f32 = for feature in 0..<width |total: f32 = 0.0| -> total:
+                total <- total + fabsf(rates[row * width + feature] - rates[other * width + feature])
+            total / width.f32()
+
+        # Brings two rows together by `strength` along each neuron.
+        def narrow(rates: view[f32], row: usize, other: usize, width: usize, strength: f32, signals: mutable view[f32]) -> void:
+            for feature in 0..<width:
+                step: f32 =
+                    way: f32 = rates[other * width + feature] - rates[row * width + feature]
+                    strength if way > 0.0 else (-strength if way < 0.0 else 0.0)
+                signals[row * width + feature] <- signals[row * width + feature] + step
+                signals[other * width + feature] <- signals[other * width + feature] - step

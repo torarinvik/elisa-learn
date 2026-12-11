@@ -1,0 +1,168 @@
+"""How far to trust an error, and whether things have changed."""
+from array import array
+from random import Random
+import unittest
+
+from elisa_latent_equilibrium import SuccessorPredictor
+from elisa_latent_equilibrium.estimation import (Calibration, ChangeDetector, NoiseEstimate, UncertaintyReport,
+                                                 disagreement)
+from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
+
+TIMING = dict(dt=0.1, tau_m=0.1, tau_r=0.1)
+
+
+class NoiseTests(unittest.TestCase):
+    def test_running_estimates_match_the_sample(self):
+        generator = Random(1)
+        rows = [[generator.gauss(1, 2), generator.gauss(-3, 0.5)] for _ in range(50)]
+        noise = NoiseEstimate(2, rate=0.001)
+        for row in rows[:20]:
+            noise.observe(row)
+        noise.observe(array("f", [value for row in rows[20:] for value in row]))
+        for feature in range(2):
+            values = [row[feature] for row in rows]
+            mean = sum(values) / 50
+            self.assertAlmostEqual(noise.mean[feature], mean, places=5)
+            self.assertAlmostEqual(noise.variance[feature], sum((v - mean) ** 2 for v in values) / 50, places=5)
+
+    def test_old_values_are_forgotten_and_missing_ones_skipped(self):
+        noise = NoiseEstimate(1, rate=0.1)
+        noise.observe([0.0] * 100 + [5.0] * 100 + [float("nan")])
+        self.assertAlmostEqual(noise.mean[0], 5.0, places=3)
+        self.assertEqual(noise.count[0], 200)
+
+    def test_precision_trusts_quiet_features_more(self):
+        noise = NoiseEstimate(2)
+        noise.observe([1.0, 0.1, -1.0, -0.1] * 10)
+        trust = noise.precision(floor=0.01)
+        self.assertAlmostEqual(sum(trust), 2.0, places=5)
+        self.assertAlmostEqual(trust[1] / trust[0], 1.01 / 0.02, places=2)
+        self.assertAlmostEqual(noise.precision(floor=0.01, even=False)[1], 50.0, places=3)
+        with self.assertRaises(ValueError):
+            noise.precision(floor=0.0)
+        with self.assertRaises(ValueError):
+            noise.observe([1.0])
+
+
+class PrecisionTests(unittest.TestCase):
+    """SuccessorPredictor weighs each feature's error by its precision."""
+
+    OBSERVATIONS = [[[0.4, -0.7]], [[0.1, 0.9]], [[-0.5, 0.2]]]
+    ACTIONS, FEATURES = [(0,), (1,), (0,)], [[[1.0, 2.0]], [[-1.0, 0.5]], [[0.3, -0.4]]]
+
+    def trained(self, precision, device="cpu", **options):
+        descriptors = options.pop("action_descriptors", None)
+        model = SuccessorPredictor(1, 2, (3,), 2, 2, device=device, seed=4, action_descriptors=descriptors, **TIMING)
+        loss = model.train_blocks(self.OBSERVATIONS, self.ACTIONS, self.FEATURES, block=3, eta=0.1, optimizer="sgd",
+                                  start=True, precision=precision, **options)
+        return loss, [value for layer in model.network.state_dict()["layers"]
+                      for name in ("weights", "bias") for value in layer[name]], model
+
+    def test_precision_mixes_the_features_updates(self):
+        """The update is linear in the precisions, so it equals the weighted sum of the features' own."""
+        for options in (dict(), dict(temporal_credit="forward"), dict(checkpoint_steps=1),
+                        dict(action_descriptors=[(0.5,), (-1.0,)])):
+            with self.subTest(**options):
+                start = [value for layer in SuccessorPredictor(
+                    1, 2, (3,), 2, 2, seed=4, action_descriptors=options.get("action_descriptors"),
+                    **TIMING).network.state_dict()["layers"] for name in ("weights", "bias") for value in layer[name]]
+                plain, even = self.trained(None, **options), self.trained([1.0, 1.0], **options)
+                self.assertEqual(plain[:2], even[:2])
+                alone = [self.trained(weights, **options)[1] for weights in ([1.0, 0.0], [0.0, 1.0])]
+                mixed = self.trained([3.0, 0.5], **options)
+                self.assertAlmostEqual(mixed[0], plain[0], places=6)
+                for new, first, second, old in zip(mixed[1], *alone, start):
+                    self.assertAlmostEqual(new - old, 3.0 * (first - old) + 0.5 * (second - old), places=5)
+
+    @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
+    def test_a_gpu_follows_the_cpu(self):
+        own, other = self.trained([3.0, 0.5]), self.trained([3.0, 0.5], device=BLOCK_DEVICE)
+        self.assertAlmostEqual(own[0], other[0], places=4)
+        for left, right in zip(own[1], other[1]):
+            self.assertAlmostEqual(left, right, places=4)
+        with self.assertRaisesRegex(ValueError, "one block"):
+            other[2].train_blocks(self.OBSERVATIONS, self.ACTIONS, self.FEATURES, block=1, eta=0.1, start=True,
+                                  precision=[1.0, 1.0])
+
+    def test_bad_precision_is_refused(self):
+        for precision in ([1.0], [1.0, -1.0], [1.0, float("inf")]):
+            with self.assertRaisesRegex(ValueError, "precision"):
+                self.trained(precision)
+
+
+class ChangeTests(unittest.TestCase):
+    def detect(self, after, *, before=300, seed=3):
+        generator, detector = Random(seed), ChangeDetector()
+        self.assertIsNone(detector.observe([generator.gauss(0, 1) for _ in range(before)]))
+        return detector.observe([after(generator) for _ in range(120)])
+
+    def test_a_shift_and_a_spread_are_told_apart(self):
+        shift = self.detect(lambda g: g.gauss(2, 1))
+        self.assertEqual(shift.features, {0: "size"})
+        self.assertLess(shift.row, 30)
+        self.assertEqual(self.detect(lambda g: g.gauss(0, 4)).features, {0: "spread"})
+        self.assertEqual(self.detect(lambda g: g.gauss(0, 0.05)).features, {0: "spread"})
+
+    def test_noise_and_single_spikes_are_no_change(self):
+        alarms = sum(self.detect(lambda g: g.gauss(0, 1), before=1500, seed=seed) is not None for seed in range(20, 30))
+        self.assertLessEqual(alarms, 1)
+        detector, generator = ChangeDetector(), Random(1)
+        detector.observe([generator.gauss(0, 1) for _ in range(300)])
+        self.assertIsNone(detector.observe([1000.0]))
+
+    def test_it_settles_on_what_is_usual_now(self):
+        generator, detector = Random(5), ChangeDetector(2)
+        rows = [[generator.gauss(0, 1), generator.gauss(0, 1)] for _ in range(200)]
+        rows += [[generator.gauss(0, 1), generator.gauss(6, 1)] for _ in range(300)]
+        found = []
+        values, first = [value for row in rows for value in row], 0
+        while True:
+            change = detector.observe(values[2 * first:])
+            if change is None:
+                break
+            first += change.row + 1
+            found.append((first, change.features))
+        self.assertEqual([features for _, features in found], [{1: "size"}])
+        self.assertAlmostEqual(detector.usual[1], 6.0, delta=0.5)
+
+    def test_bad_settings_are_refused(self):
+        for options in (dict(rate=0.0), dict(spike=20.0), dict(settle=1), dict(features=0)):
+            with self.assertRaises(ValueError):
+                ChangeDetector(**options)
+
+
+class UncertaintyTests(unittest.TestCase):
+    def test_calibration_learns_how_wrong_a_variance_was(self):
+        calibration, generator = Calibration(rate=0.01), Random(2)
+        for _ in range(3000):
+            variance = generator.uniform(0.5, 2.0)
+            calibration.observe(variance, generator.gauss(0, (4.0 * variance) ** 0.5))
+        self.assertAlmostEqual(calibration.scale, 4.0, delta=0.8)
+        self.assertAlmostEqual(calibration.calibrated(0.5), 2.0, delta=0.4)
+        self.assertAlmostEqual(calibration.coverage, 0.95, delta=0.04)
+
+    def test_kinds_stay_apart(self):
+        report = UncertaintyReport()
+        report.set("sensor", 0.5)
+        report.set("model", 0.1)
+        for _ in range(50):
+            report.learned("sensor", 2.0)
+        self.assertGreater(report["sensor"], 1.0)
+        self.assertAlmostEqual(report["model"], 0.1)
+        self.assertIsNone(report["state"])
+        self.assertLess(report.precision("sensor"), report.precision("model"))
+        self.assertEqual(set(report.report()), {"sensor", "model"})
+        with self.assertRaisesRegex(ValueError, "state, model"):
+            report.set("mood", 1.0)
+        with self.assertRaisesRegex(ValueError, "set the state"):
+            report.learned("state", 1.0)
+
+    def test_models_disagree_where_they_have_not_learned(self):
+        mean, variance = disagreement([[1.0, 5.0], [1.0, 1.0], [1.0, 3.0]])
+        self.assertEqual(list(mean), [1.0, 3.0])
+        self.assertAlmostEqual(variance[0], 0.0)
+        self.assertAlmostEqual(variance[1], 8 / 3, places=6)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -25,7 +25,7 @@ class _LayerScratch:
             soma[start:start + self.outputs] = saved
         return dict(weights=live.weights, bias=live.bias, soma=soma, error_state=error, rates=rates, errors=errors,
                     feedback=self._feedback[:len(states) * self.inputs], eta_scale=0.0, velocity=_EMPTY,
-                    second_moment=_EMPTY)
+                    second_moment=_EMPTY, plasticity=_EMPTY)
 
     def state(self, row):
         offset = row * self.outputs
@@ -38,7 +38,7 @@ class _LayerScratch:
 
 class _RolloutBatch:
     def __init__(self, network, beam_width, timing, *, capture_hidden=False):
-        from .. import _cpu_backend
+        from .._layers import _cpu_backend
 
         self._backend = _cpu_backend()
         self._network = network

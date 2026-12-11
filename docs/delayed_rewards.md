@@ -6,7 +6,9 @@ discounted future reward. Both heads read the final rates of a hidden
 layer for each observation. The network's activity evolves as usual, and
 by default reward updates change only the heads. You can supply a network
 trained with the existing supervised API, use fixed initial weights, or
-[let rewards teach the hidden layer](#let-rewards-teach-the-hidden-layer).
+[let rewards teach the hidden layers](#let-rewards-teach-the-hidden-layers).
+To learn from whole episodes of many environments at a time, see
+[learning from rollouts](rollouts.md).
 
 ## Select an action and report its reward
 
@@ -67,11 +69,11 @@ heads. When the learner uses the ordinary CPU forward path,
 in a single native call. GPU models continue to advance observations on
 their own backend.
 
-## Let rewards teach the hidden layer
+## Let rewards teach the hidden layers
 
-The heads can only use what the hidden layer shows them. If it ignores
-the one input that matters, no amount of reward will help them. Set
-`hidden_learning_rate` to let rewards change the hidden layer too:
+The heads can only use what the hidden layers show them. If those ignore
+the one input that matters, no amount of reward will help. Set
+`hidden_learning_rate` to let rewards change the hidden layers too:
 
 ```python
 agent = ActorCritic(model, 2, dt=0.05, tau_m=0.1, tau_r=0.05,
@@ -94,11 +96,12 @@ is. With a positive rate:
 
 - The weights of the model you passed change in place. Environments share
   them, and each keeps its own traces.
-- The network must run on the CPU, and the actor must read its first
-  layer. Pass `record_layer=0` if the network has several hidden layers.
-- That layer must take its time constants from the call, and the policy
-  must act on its rates directly, without `action_features`.
+- Every layer up to the one the actor reads learns. They must run on the
+  CPU, take their time constants from the call, and not be softmax layers.
+- The policy may read a layer of `action_features` too, but not a function.
 - A layer's `eta_scale` multiplies the rate, and zero freezes it.
+- `hidden_update_limit` caps how far one reward may move all of these
+  weights together, so that a single surprise cannot undo much.
 - The first reward moves only the heads. They start at zero, so until then
   no hidden weight affects the choice.
 
@@ -117,6 +120,35 @@ PYTHONPATH=src python3 -m benchmarks.hidden_reward
 PYTHONPATH=src python3 -m benchmarks.prediction.delayed_cue \
   --arm reward_trained --actor-rate 0.1 --episodes 6144
 ```
+
+## Look ahead by several distances
+
+`gamma` sets how far ahead the critic looks: at 0.9 about ten decisions,
+and at 0.99 about a hundred. You can add critics that look ahead by other
+distances, or that add up rewards of another kind, such as curiosity.
+All of them read the same hidden layer:
+
+```python
+from elisa_latent_equilibrium import Critic
+
+agent = ActorCritic(model, 2, dt=0.05, tau_m=0.1, tau_r=0.05,
+                    actor_learning_rate=0.1, critic_learning_rate=0.05, gamma=0.9,
+                    critics={"patient": Critic(0.99),
+                             "curiosity": Critic(0.9, weight=0.5, stream="curiosity")})
+agent.select_action([(1.0, 0.0)])
+agent.report_reward(0.0, [(0.0, 1.0)], streams={"curiosity": 0.2})
+print(agent.critic_errors)                # what each critic had not expected
+agent.set_critic_mix({"patient": 1.0})    # let it teach the policy too
+```
+
+A critic's `weight` says how much its error counts in what teaches the
+policy, and with a weight of zero it only watches. `stream` names the
+rewards it adds up. `HorizonChooser`, in
+[exploration](exploration.md#choose-among-options), learns which critic
+should teach.
+
+Where decisions take different lengths of time, pass `elapsed=` to
+`report_reward()`, counted in the steps that `gamma` discounts.
 
 ## Step many environments in one call
 
@@ -152,11 +184,12 @@ number of environments grows.
 Pass packed buffers to keep Python out of the loop: one FP32 buffer for
 the observations, doubles for the rewards and unsigned integers for
 `terminated`. Arrays and NumPy arrays of those types are read without
-copying. The policy acts on the network's rates directly, over all
-actions. Use `ActorCritic` for action features, restricted action menus,
-time-limit truncation, GPU networks or a hidden layer that learns.
+copying. Rewards can teach the hidden layers here too, and `critics`,
+`streams` and `elapsed` work as above. The policy acts on the network's
+rates directly, over all actions. Use `ActorCritic` for action features,
+restricted action menus, time-limit truncation or GPU networks.
 
-## How the heads and the hidden layer update
+## How the heads and the hidden layers update
 
 ```text
 delta        = reward + gamma * next_value - value
@@ -169,9 +202,10 @@ Both values use the critic's weights before the update. The actor
 gradient uses the hidden rates and action probabilities saved when the
 action was sampled. Each head adds its own learning rate times
 `delta * trace` to its weights, and so does a hidden layer that learns.
-The hidden gradient follows each weight's influence on the layer's
-activity since the episode began. It is exact as long as the hidden
-weights stay the same, and close while they change slowly. The critic
+The hidden gradient follows each weight's influence on its layer's
+activity since the episode began. While the weights change only slowly,
+it is exact for the layer the actor reads. For layers beneath that one it
+is exact where `tau_r` equals `tau_m`, and roughly right elsewhere. The critic
 supplies `delta` but its own error does not train the hidden layer.
 Each lambda defaults to zero, which
 keeps that head's current gradient and gives earlier decisions no direct

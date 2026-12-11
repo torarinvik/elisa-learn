@@ -1,0 +1,46 @@
+"""Choosing how far ahead to look."""
+
+from __future__ import annotations
+
+from ._bandits import Bandit, ThompsonSampling, Tuner
+
+
+class HorizonChooser:
+    """Learn which of a learner's critics should teach its policy now.
+
+    The critics look ahead by different discounts. Whichever teaches, every
+    choice is scored by the same return, discounted by `gamma`, so learning
+    to look less far ahead can never pass for doing better. Call begin() at
+    the start of an episode, reward() for each reward, and end() at its end.
+    """
+
+    def __init__(self, learner, names=None, *, gamma: float = 0.99, bandit: Bandit | None = None):
+        self._learner, self._gamma = learner, gamma
+        self.names = tuple(learner.critic_mix if names is None else names)
+        unknown = [name for name in self.names if name not in learner.critic_mix]
+        if not self.names or unknown:
+            raise ValueError("names must be some of the learner's critics")
+        bandit = ThompsonSampling(len(self.names), discount=0.98) if bandit is None else bandit
+        self.tuner = Tuner({name: {other: float(other == name) for other in self.names} for name in self.names}, bandit)
+        self._total = None
+
+    def begin(self) -> str:
+        """Choose a critic for the next episode and return its name."""
+        name, mix = self.tuner.choose()
+        self._learner.set_critic_mix(mix)
+        self._total, self._scale = 0.0, 1.0
+        return name
+
+    def reward(self, reward: float, *, elapsed: float = 1.0) -> None:
+        if self._total is None:
+            raise RuntimeError("begin() an episode before its rewards")
+        self._total += self._scale * reward
+        self._scale *= self._gamma ** elapsed
+
+    def end(self) -> float:
+        """Score the choice by the episode's return, and return that."""
+        if self._total is None:
+            raise RuntimeError("begin() an episode before ending it")
+        total, self._total = self._total, None
+        self.tuner.report(total)
+        return total

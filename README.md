@@ -29,10 +29,17 @@ covers installing a prebuilt CPU wheel and running from a checkout.
 | What do you want to do? | Start here |
 | --- | --- |
 | Fit a model to observations and targets | [Train a model](#train-a-model) |
+| Teach a network from objectives of your own | [Signals](docs/signals.md) |
 | Teach a policy with rewards | [Delayed rewards](docs/delayed_rewards.md) |
+| Teach a policy in many environments at once | [Rollouts](docs/rollouts.md) |
 | Learn what actions change | [Predictive learning](docs/predictive_learning.md) |
+| Learn how a whole world works, and plan in it | [World models](docs/world_models.md) |
 | Learn and plan around uncertain outcomes | [Outcome successors](docs/outcome_successors.md) |
 | Plan with learned effects | [Successor planning](docs/successor_planning.md) |
+| Follow what cannot be seen, and know how sure you are | [Estimation](docs/estimation.md) |
+| Decide what is worth trying | [Exploration](docs/exploration.md) |
+| Divide work among several networks | [Experts](docs/experts.md) |
+| Keep what was learned while learning on | [Plasticity](docs/plasticity.md) |
 | Use a GPU or build from source | [Installation and backends](docs/quickstart.md#build-from-source) |
 
 Elisa Learn supports the latent-equilibrium family, phaseless alignment
@@ -361,10 +368,12 @@ explains.
 
 `ActorCritic` can learn a discrete policy and a value estimate from EVLE's
 hidden activity. The network's weights stay fixed unless you let rewards
-teach its hidden layer too. Eligibility traces carry credit across agent
+teach its hidden layers too. Eligibility traces carry credit across agent
 decisions and EVLE block boundaries.
 See [delayed rewards](docs/delayed_rewards.md) for the action and reward
 API and a runnable comparison with traces turned off and on.
+`PolicyTrainer` teaches every layer from many environments at once, as
+[rollouts](docs/rollouts.md) describes.
 
 ## Learn what actions change
 
@@ -457,6 +466,28 @@ stream. With it, processes that each train on part of a batch add their
 gradients before any of them steps; `first_sample=` and `whole_batch=` say
 where the part lies, so noise is drawn per sample as in the whole batch.
 [Block learning](docs/block_learning.md#between-the-gradient-and-the-step) describes both.
+
+## Learn from signals of your own
+
+`train()` learns from targets. `SignalTrainer` learns from any signals at
+the outputs, and the `objectives` package turns common aims into signals,
+such as saying how uncertain an answer is or telling things apart:
+
+```python
+from elisa_latent_equilibrium import MultilayerGLE, SignalTrainer
+from elisa_latent_equilibrium.objectives import Objectives, SquaredError
+
+model = MultilayerGLE.from_widths(1, (2, 16, 1), seed=0)
+trainer = SignalTrainer(model, dt=0.1, tau_m=0.1, tau_r=0.1, optimizer="adam")
+aims = Objectives(error=SquaredError())
+loss = aims.add(trainer.forward([[[0.5, -1.0]]]), trainer.signals, targets=[0.2])
+trainer.learn(0.01)
+```
+
+[Signals](docs/signals.md) describes the trainers and objectives. Built on
+them are [world models](docs/world_models.md),
+[networks of experts](docs/experts.md) and
+[ways to keep what was learned](docs/plasticity.md).
 
 ## Activations, time constants and learned feedback
 

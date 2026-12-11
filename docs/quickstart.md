@@ -61,6 +61,8 @@ that has actually ended, report `terminated=True`.
 | Train against labels or fixed targets | [MultilayerGLE](../README.md#train-a-model) |
 | Train a policy from discrete actions and rewards | [ActorCritic](delayed_rewards.md) |
 | Train EVLE to predict the effects of executed actions | [SuccessorPredictor](predictive_learning.md) |
+| Train a network from your own objectives | [SignalTrainer](signals.md) |
+| Train a policy in many environments at once | [PolicyTrainer](rollouts.md) |
 | Learn several possible results of an action | [OutcomeSuccessor](outcome_successors.md) |
 | Search over predicted effects or gather information | [SuccessorPlanner](successor_planning.md) |
 | Compare quality, memory, and compute with matched seeds | [Benchmarks](../benchmarks/README.md) |

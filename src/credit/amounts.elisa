@@ -1,0 +1,139 @@
+"""
+What training needs between its kernels: sums over whole buffers, and buffers
+whose rows hold several things side by side.
+"""
+
+module Amounts:
+    public:
+        # Adds one buffer of signals to another and returns the added signals' root mean square.
+        def add_signals(total: mutable view[f32], added: view[f32]) -> f64:
+            return 0.0 / 0.0 if total.len != added.len or added.len == 0
+            Matrices::add_row(added, total)
+            squares: f64 = for value in added |sum: f64 = 0.0| -> sum:
+                sum <- sum + (value * value).f64()
+            sqrt(squares / added.len.f64())
+
+        @inline(always)
+        def between(value: f32, least: f32, most: f32) -> f32:
+            least if value < least else (most if value > most else value)
+
+        # Moves every value `share` of the way to `other`.
+        def blend(values: mutable view[f32], other: view[f32], share: f32) -> bool:
+            return false if values.len != other.len
+            for position in 0..<values.len:
+                values[position] <- values[position] + share * (other[position] - values[position])
+            true
+
+        """
+        Replaces each target that is a number by the rate plus the share of its
+        miss that its feature's `precision` trusts. A plain squared error toward
+        these has the trusted error's gradient. Returns the sum of squared misses.
+        """
+        def trust_targets(targets: mutable view[f32], rates: view[f32], precision: view[f32]) -> f64:
+            return 0.0 / 0.0 if targets.len != rates.len or precision.len == 0 or targets.len % precision.len != 0
+            for position in 0..<targets.len |squares: f64 = 0.0, targets| -> squares:
+                if targets[position] == targets[position]:
+                    miss: f32 = targets[position] - rates[position]
+                    targets[position] <- rates[position] + precision[position % precision.len] * miss
+                    squares <- squares + (miss * miss).f64()
+
+        def scale(values: mutable view[f32], factor: f32) -> void:
+            for position in 0..<values.len:
+                values[position] <- values[position] * factor
+
+        # Copies `factor` times a buffer to the front of one at least as long, and clears the rest of that.
+        def copy_scaled(source: view[f32], target: mutable view[f32], factor: f32) -> bool:
+            return false if source.len > target.len
+            for position in 0..<source.len:
+                target[position] <- source[position] * factor
+            Matrices::fill(target[source.len:target.len], 0.0)
+            true
+
+        # Adds `factor` times one buffer to another.
+        def add_scaled(total: mutable view[f32], added: view[f32], factor: f32) -> bool:
+            return false if total.len != added.len
+            Matrices::add_scaled(total, added, factor)
+            true
+
+        # Copies rows of `source` into columns of the rows of `target`, from column `first`.
+        def put_columns(source: view[f32], source_width: usize, target: mutable view[f32], target_width: usize, first: usize) -> bool:
+            return false if not columns_fit(source, source_width, target, target_width, first)
+            for row in 0..<source.len / source_width:
+                Matrices::copy_row(source[row * source_width:(row + 1) * source_width], target[row * target_width + first:row * target_width + first + source_width])
+            true
+
+        # Adds rows of `source` to columns of the rows of `target`.
+        def add_columns(source: view[f32], source_width: usize, target: mutable view[f32], target_width: usize, first: usize) -> bool:
+            return false if not columns_fit(source, source_width, target, target_width, first)
+            for row in 0..<source.len / source_width:
+                Matrices::add_row(source[row * source_width:(row + 1) * source_width], target[row * target_width + first:row * target_width + first + source_width])
+            true
+
+        # Copies columns of the rows of `source` into the rows of `target`.
+        def take_columns(source: view[f32], source_width: usize, first: usize, target: mutable view[f32], target_width: usize) -> bool:
+            return false if not columns_fit(target, target_width, source, source_width, first)
+            for row in 0..<target.len / target_width:
+                Matrices::copy_row(source[row * source_width + first:row * source_width + first + target_width], target[row * target_width:(row + 1) * target_width])
+            true
+
+        # Writes one in the column that each row's index names, counted from one, and zero in all others. An index of zero names none.
+        def mark(indices: view[u32], marks: mutable view[f32]) -> bool:
+            return false if indices.len == 0 or marks.len % indices.len != 0
+            Matrices::fill(marks, 0.0)
+            for row in 0..<indices.len |width: usize = marks.len / indices.len|:
+                return false if indices[row].usize() > width
+                if indices[row] != 0:
+                    marks[row * width + indices[row].usize() - 1] <- 1.0
+            true
+
+        # Marks the values that are numbers with one, and the missing ones with zero.
+        def present(values: view[f32], marks: mutable view[f32]) -> bool:
+            return false if values.len != marks.len
+            for position in 0..<values.len:
+                marks[position] <- 1.0 if values[position] == values[position] else 0.0
+            true
+
+        # Marks each row of values with one if all of them are numbers, else with zero.
+        def known_rows(values: view[f32], known: mutable view[u32]) -> bool:
+            return false if known.len == 0 or values.len % known.len != 0
+            for row in 0..<known.len |width: usize = values.len / known.len|:
+                whole: bool = for value in values[row * width:(row + 1) * width] |whole: bool = true| -> whole:
+                    whole <- whole and value == value
+                known[row] <- 1 if whole else 0
+            true
+
+        # Raises choices counted from zero by one, so that zero can stand for none. False if one of them is not below `count`.
+        def choices_from_one(choices: mutable view[u32], count: usize) -> bool:
+            allowed: bool = for choice in choices |allowed: bool = true| -> allowed:
+                allowed <- allowed and choice.usize() < count
+            for position in 0..<choices.len:
+                choices[position] <- choices[position] + 1
+            allowed
+
+        # Puts zeros where values are missing.
+        def fill_missing(values: mutable view[f32]) -> void:
+            for position in 0..<values.len:
+                values[position] <- values[position] if values[position] == values[position] else 0.0
+
+        # Makes about `share` of the rows missing, drawn by `seed` and `step`, sparing the first `spared` of them.
+        def withhold(values: mutable view[f32], width: usize, spared: usize, share: f32, seed: usize, step: usize) -> bool:
+            return false if width == 0 or values.len % width != 0
+            for row in spared..<values.len / width:
+                if DenseLayer::actor_draw(seed, step, row).f32() < share:
+                    Matrices::fill(values[row * width:(row + 1) * width], 0.0 / 0.0)
+            true
+
+        # Copies the rows whose index is not zero, and makes the others missing.
+        def copy_known_rows(indices: view[u32], values: view[f32], copy: mutable view[f32]) -> bool:
+            return false if indices.len == 0 or values.len % indices.len != 0 or copy.len != values.len
+            for row in 0..<indices.len |width: usize = values.len / indices.len|:
+                if indices[row] == 0:
+                    Matrices::fill(copy[row * width:(row + 1) * width], 0.0 / 0.0)
+                else:
+                    Matrices::copy_row(values[row * width:(row + 1) * width], copy[row * width:(row + 1) * width])
+            true
+
+    private:
+        def columns_fit(narrow: view[f32], narrow_width: usize, wide: view[f32], wide_width: usize, first: usize) -> bool:
+            return false if narrow_width == 0 or wide_width == 0 or first + narrow_width > wide_width
+            narrow.len % narrow_width == 0 and wide.len == narrow.len / narrow_width * wide_width

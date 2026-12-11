@@ -1,0 +1,123 @@
+"""
+Which of some situations one is in, as probabilities, and which of many
+guesses of a hidden state are worth keeping.
+"""
+
+module Beliefs:
+    public:
+        # Moves a belief on by the probabilities of going from each situation, a row, to each other.
+        def advance(belief: mutable view[f64], transition: view[f64]) -> bool:
+            return false if belief.len == 0 or transition.len != belief.len * belief.len
+            _ =
+                before: mutable darray[f64] = []
+                before <- before.resize(belief.len)
+                for place in 0..<belief.len:
+                    before[place] <- belief[place]
+                Linear::multiply(before[0:before.count], transition, belief.len, belief)
+            true
+
+        # Weighs a belief by how likely each situation made what was seen. Returns the log likelihood, or NaN where nothing allows it.
+        def weigh(belief: mutable view[f64], likelihoods: view[f64]) -> f64:
+            return 0.0 / 0.0 if belief.len == 0 or likelihoods.len != belief.len
+            total: f64 = for place in 0..<belief.len |total: f64 = 0.0| -> total:
+                total <- total + belief[place] * likelihoods[place]
+            return 0.0 / 0.0 if not total > 0.0
+            for place in 0..<belief.len:
+                belief[place] <- belief[place] * likelihoods[place] / total
+            log(total)
+
+        # How undecided a belief is, in nats.
+        def entropy(belief: view[f64]) -> f64:
+            for share in belief |total: f64 = 0.0| -> total:
+                total <- total - (share * log(share) if share > 0.0 else 0.0)
+
+        """
+        How much each action would tell about the situation: how undecided its
+        outcome is, less how undecided it would be if the situation were known.
+        `chances` holds, for each action and then each situation, the probability
+        of each outcome. Noise that no situation explains tells nothing.
+        """
+        def information(belief: view[f64], chances: view[f64], outcomes: usize, gains: mutable view[f64]) -> bool:
+            return false if outcomes == 0 or belief.len == 0 or chances.len != gains.len * belief.len * outcomes
+            for action in 0..<gains.len |size: usize = belief.len * outcomes|:
+                gains[action] <- action_information(belief, chances[action * size:(action + 1) * size], outcomes)
+            true
+
+        """
+        How much the best plan of `depth` actions, each chosen after seeing what
+        came of the last, is expected to tell in all. `transitions` holds one
+        matrix per action, or nothing where the situation stays.
+        """
+        def foresight(belief: view[f64], chances: view[f64], transitions: view[f64], outcomes: usize, depth: usize, gains: mutable view[f64]) -> bool:
+            return false if outcomes == 0 or belief.len == 0 or depth == 0 or chances.len != gains.len * belief.len * outcomes
+            return false if transitions.len != 0 and transitions.len != gains.len * belief.len * belief.len
+            for action in 0..<gains.len:
+                gains[action] <- plan_information(belief, Probe{chances: chances, transitions: transitions, outcomes: outcomes, actions: gains.len}, action, depth)
+            true
+
+        # Draws guesses evenly by their weights into `chosen`, after a shared start `draw` in [0, 1). Returns how many guesses' worth the weights were.
+        def resample(weights: view[f64], draw: f64, chosen: mutable view[u32]) -> f64:
+            return 0.0 / 0.0 if weights.len == 0 or chosen.len == 0
+            for guess in 0..<chosen.len |place: usize = 0, passed: f64 = weights[0]|:
+                while place + 1 < weights.len and passed < (guess.f64() + draw) / chosen.len.f64():
+                    place <- place + 1
+                    passed <- passed + weights[place]
+                chosen[guess] <- place.u32()
+            squares: f64 = for weight in weights |total: f64 = 0.0| -> total:
+                total <- total + weight * weight
+            1.0 / squares
+
+        # Turns log weights into weights that add up to one, and returns the log of what they added up to.
+        def normalise(logs: mutable view[f64]) -> f64:
+            return 0.0 / 0.0 if logs.len == 0
+            highest: f64 = for value in logs |highest: f64 = logs[0]| -> highest:
+                highest <- value if value > highest else highest
+            return 0.0 / 0.0 if not highest > -1.0 / 0.0
+            total: f64 = for value in logs |total: f64 = 0.0| -> total:
+                total <- total + exp(value - highest)
+            for place in 0..<logs.len:
+                logs[place] <- exp(logs[place] - highest) / total
+            highest + log(total)
+
+    private:
+        struct Probe:
+            chances: view[f64]
+            transitions: view[f64]
+            outcomes: usize
+            actions: usize
+
+        def action_information(belief: view[f64], chances: view[f64], outcomes: usize) -> f64:
+            undecided: f64 = for outcome in 0..<outcomes |total: f64 = 0.0| -> total:
+                chance: f64 = outcome_chance(belief, chances, outcomes, outcome)
+                total <- total - (chance * log(chance) if chance > 0.0 else 0.0)
+            for situation in 0..<belief.len |gain: f64 = undecided| -> gain:
+                gain <- gain - belief[situation] * entropy(chances[situation * outcomes:(situation + 1) * outcomes])
+
+        def outcome_chance(belief: view[f64], chances: view[f64], outcomes: usize, outcome: usize) -> f64:
+            for situation in 0..<belief.len |chance: f64 = 0.0| -> chance:
+                chance <- chance + belief[situation] * chances[situation * outcomes + outcome]
+
+        def plan_information(belief: view[f64], probe: Probe, action: usize, depth: usize) -> f64:
+            chances: view[f64] = probe.chances[action * (belief.len * probe.outcomes):(action + 1) * (belief.len * probe.outcomes)]
+            now: f64 = action_information(belief, chances, probe.outcomes)
+            return now if depth == 1
+            after: mutable darray[f64] = []
+            after <- after.resize(belief.len)
+            for outcome in 0..<probe.outcomes |total: f64 = now, after| -> total:
+                chance: f64 = settle_outcome(belief, chances, probe, action, outcome, after[0:belief.len])
+                total <- total + (chance * best_plan(after[0:belief.len], probe, depth - 1) if chance > 1.0e-12 else 0.0)
+
+        # The belief after an outcome and the action's move, and how likely the outcome was.
+        def settle_outcome(belief: view[f64], chances: view[f64], probe: Probe, action: usize, outcome: usize, after: mutable view[f64]) -> f64:
+            chance: f64 = outcome_chance(belief, chances, probe.outcomes, outcome)
+            if chance > 1.0e-12:
+                for situation in 0..<belief.len:
+                    after[situation] <- belief[situation] * chances[situation * probe.outcomes + outcome] / chance
+                if probe.transitions.len != 0:
+                    _ = advance(after, probe.transitions[action * belief.len * belief.len:(action + 1) * belief.len * belief.len])
+            chance
+
+        def best_plan(belief: view[f64], probe: Probe, depth: usize) -> f64:
+            for action in 0..<probe.actions |best: f64 = 0.0| -> best:
+                value: f64 = plan_information(belief, probe, action, depth)
+                best <- value if value > best else best

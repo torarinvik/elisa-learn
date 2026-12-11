@@ -1,0 +1,140 @@
+"""
+What keeps a network's parameters in check between its steps. A buffer of
+parameters, or of anything there is one of for each, lists every layer's
+weights and then its biases, the first layer's first.
+"""
+
+extend DenseLayer:
+    public:
+        def read_parameters(layers: darray[LayerBuffers], values: mutable view[f32]) -> bool:
+            return false if values.len != parameter_count(layers)
+            for position in 0..<layers.count |first: usize = 0|:
+                first <- first + read_layer(layers[position], values[first:values.len])
+            true
+
+        """
+        Pulls every parameter toward its anchor as hard as it is important. This
+        is the exact step for a penalty of half the importance times the squared
+        distance, so no strength makes it overshoot.
+        """
+        def pull_parameters(layers: darray[LayerBuffers], anchors: view[f32], importance: view[f32], strength: f32) -> bool:
+            return false if anchors.len != parameter_count(layers) or importance.len != anchors.len
+            for position in 0..<layers.count |first: usize = 0|:
+                first <- first + pull_layer(layers[position], anchors[first:anchors.len], importance[first:importance.len], strength)
+            true
+
+        # Adds to `path` how much the parameters' moves since `before` gained along the gradient they were made by.
+        def follow_path(layers: darray[LayerBuffers], before: view[f32], gradients: view[f32], count: usize, path: mutable view[f32]) -> bool:
+            return false if count == 0 or before.len != parameter_count(layers) or gradients.len != before.len or path.len != before.len
+            for position in 0..<layers.count |first: usize = 0|:
+                first <- first + follow_layer(layers[position], before[first:before.len], gradients[first:gradients.len], count, path[first:path.len])
+            true
+
+        # Shortens the parameters' move since `before` to `limit` where it is longer, and returns how long it was.
+        def limit_change(layers: darray[LayerBuffers], before: view[f32], limit: f32) -> f64:
+            return 0.0 / 0.0 if before.len != parameter_count(layers)
+            squares, _ = for position in 0..<layers.count |squares: f64 = 0.0, first: usize = 0| -> (squares, first):
+                squares <- squares + squared_distance(layers[position].weights, before[first:first + layers[position].weights.len])
+                first <- first + layers[position].weights.len
+                squares <- squares + squared_distance(layers[position].bias, before[first:first + layers[position].bias.len])
+                first <- first + layers[position].bias.len
+            if sqrt(squares) > limit.f64():
+                for position in 0..<layers.count |first: usize = 0, kept: f32 = limit / sqrt(squares).f32()|:
+                    first <- first + shorten_layer(layers[position], before[first:before.len], kept)
+            sqrt(squares)
+
+        struct Agreement:
+            # How much the latest gradient counts in the averages.
+            rate: f32
+            # The share of their size that gradients of nothing but noise would keep.
+            floor: f32
+            # The least that a weight may move, and the share at which it may move wholly.
+            least: f32
+            full: f32
+
+        """
+        Lets the weights into each of a layer's neurons move as freely as the
+        neuron's gradients agree from step to step, which is how much of their
+        size their average keeps. `means` holds that average, and `powers` each
+        neuron's average squared length.
+        """
+        def weigh_agreement(gradient: view[f32], means: mutable view[f32], powers: mutable view[f32], plasticity: mutable view[f32], agreement: Agreement) -> bool:
+            return false if powers.len == 0 or gradient.len == 0 or gradient.len % powers.len != 0 or means.len != gradient.len or plasticity.len != gradient.len
+            for neuron in 0..<powers.len |width: usize = gradient.len / powers.len - 1|:
+                share: f32 = |powers|
+                    squares, kept = average_neuron(gradient, means, neuron, powers.len, agreement.rate)
+                    powers[neuron] <- powers[neuron] + agreement.rate * (squares - powers[neuron])
+                    agreed_share(kept, powers[neuron], agreement)
+                Matrices::fill(plasticity[neuron * width:(neuron + 1) * width], share)
+                plasticity[powers.len * width + neuron] <- share
+            true
+
+    private:
+        # Each of these handles one layer, whose part starts its buffers, and returns how many parameters it has.
+        def read_layer(layer: LayerBuffers, values: mutable view[f32]) -> usize:
+            size: usize = layer.weights.len + layer.bias.len
+            Matrices::copy_row(layer.weights, values[0:layer.weights.len])
+            Matrices::copy_row(layer.bias, values[layer.weights.len:size])
+            size
+
+        def pull_layer(layer: LayerBuffers, anchors: view[f32], importance: view[f32], strength: f32) -> usize:
+            size: usize = layer.weights.len + layer.bias.len
+            pull_row(layer.weights, anchors[0:layer.weights.len], importance[0:layer.weights.len], strength)
+            pull_row(layer.bias, anchors[layer.weights.len:size], importance[layer.weights.len:size], strength)
+            size
+
+        def follow_layer(layer: LayerBuffers, before: view[f32], gradients: view[f32], count: usize, path: mutable view[f32]) -> usize:
+            size: usize = layer.weights.len + layer.bias.len
+            follow_row(layer.weights, before[0:layer.weights.len], gradients[0:layer.weights.len], count, path[0:layer.weights.len])
+            follow_row(layer.bias, before[layer.weights.len:size], gradients[layer.weights.len:size], count, path[layer.weights.len:size])
+            size
+
+        def shorten_layer(layer: LayerBuffers, before: view[f32], kept: f32) -> usize:
+            size: usize = layer.weights.len + layer.bias.len
+            shorten_row(layer.weights, before[0:layer.weights.len], kept)
+            shorten_row(layer.bias, before[layer.weights.len:size], kept)
+            size
+
+        def pull_row(values: mutable view[f32], anchors: view[f32], importance: view[f32], strength: f32) -> void:
+            requires values.len == anchors.len and values.len == importance.len
+            for position in 0..<values.len:
+                pull: f32 = strength * importance[position]
+                values[position] <- (values[position] + pull * anchors[position]) / (1.0 + pull)
+
+        def follow_row(values: view[f32], before: view[f32], gradients: view[f32], count: usize, path: mutable view[f32]) -> void:
+            requires values.len == before.len and values.len == gradients.len and values.len == path.len and count > 0
+            for position in 0..<values.len:
+                path[position] <- path[position] + gradients[position] / count.f32() * (values[position] - before[position])
+
+        def shorten_row(values: mutable view[f32], before: view[f32], kept: f32) -> void:
+            requires values.len == before.len
+            for position in 0..<values.len:
+                values[position] <- before[position] + kept * (values[position] - before[position])
+
+        def squared_distance(left: view[f32], right: view[f32]) -> f64:
+            requires left.len == right.len
+            for position in 0..<left.len |total: f64 = 0.0| -> total:
+                apart: f64 = (left[position] - right[position]).f64()
+                total <- total + apart * apart
+
+        # Takes a neuron's gradient into its average, and returns the squared lengths of the gradient and of the average.
+        def average_neuron(gradient: view[f32], means: mutable view[f32], neuron: usize, neurons: usize, rate: f32) -> (squares: f32, kept: f32):
+            squares, kept =
+                width: usize = gradient.len / neurons - 1
+                average_row(gradient[neuron * width:(neuron + 1) * width], means[neuron * width:(neuron + 1) * width], rate)
+            bias_squares, bias_kept =
+                bias: usize = gradient.len - neurons + neuron
+                average_row(gradient[bias:bias + 1], means[bias:bias + 1], rate)
+            (squares + bias_squares, kept + bias_kept)
+
+        def average_row(gradient: view[f32], means: mutable view[f32], rate: f32) -> (squares: f32, kept: f32):
+            requires gradient.len == means.len
+            for position in 0..<gradient.len |squares: f32 = 0.0, kept: f32 = 0.0, means| -> (squares, kept):
+                means[position] <- means[position] + rate * (gradient[position] - means[position])
+                squares <- squares + gradient[position] * gradient[position]
+                kept <- kept + means[position] * means[position]
+
+        def agreed_share(kept: f32, power: f32, agreement: Agreement) -> f32:
+            return 1.0 if not power > 0.0
+            beyond: f32 = (kept / power - agreement.floor) / (1.0 - agreement.floor)
+            agreement.least + (1.0 - agreement.least) * Amounts::between(beyond / agreement.full, 0.0, 1.0)

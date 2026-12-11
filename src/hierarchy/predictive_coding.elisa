@@ -1,0 +1,376 @@
+"""
+Hierarchies that explain what they see. Each level's activity predicts the
+level beneath it, and the lowest level is what is observed. Seeing is to find
+the activities whose predictions miss least, each miss weighed by how
+precise its unit is known to be. Learning makes those misses smaller, and
+finds out how large each unit's still are.
+"""
+
+module PredictiveCoding:
+    public:
+        # One level that is predicted from the one above it. Rows follow each other in the last two buffers.
+        struct Level:
+            # A row of weights for each unit of this level, with a column for each unit of the next.
+            weights: mutable view[f32]
+            bias: mutable view[f32]
+            # The variance of each unit's misses.
+            variance: mutable view[f32]
+            # What each unit is. At the lowest level, a value that is not a number was not seen.
+            values: mutable view[f32]
+            # How far that is from what the level above predicts, and zero where it was not seen.
+            misses: mutable view[f32]
+
+        # The topmost activity, which nothing predicts, how precisely it is known to be zero, and how many times to go through all levels.
+        struct Search:
+            top: mutable view[f32]
+            prior: f32
+            rounds: usize
+
+        # How fast to learn: what share of the way the weights and the variances go, and the smallest a variance may be.
+        struct Teaching:
+            eta: f32
+            spread_rate: f32
+            floor: f32
+
+        """
+        Moves the activities above the lowest level downhill, one level at a
+        time, and leaves every level's misses. `surprise` receives, for each row,
+        how unlikely each level's misses are, as a negative log likelihood, and
+        lastly how unlikely the topmost activity is.
+        """
+        def see(levels: darray[Level], search: Search, surprise: mutable view[f32]) -> bool:
+            return false if not hierarchy_fits(levels, search) or surprise.len != rows_of(levels[0]) * (levels.count + 1)
+            settle_all(levels, search)
+            for position in 0..<levels.count:
+                weigh_level(levels[position], position, levels.count + 1, surprise)
+            weigh_top(search, levels.count, levels.count + 1, surprise)
+            true
+
+        """
+        Moves every weight and bias to make the misses smaller, and the variances
+        to what the misses are expected to be, which is more than what they are
+        since nobody is sure of the activities.
+        """
+        def learn(levels: darray[Level], search: Search, teaching: Teaching) -> bool:
+            return false if not hierarchy_fits(levels, search) or not search.prior > 0.0 or not teaching.floor > 0.0
+            for turn in 0..<levels.count:
+                learn_level(levels, search, levels.count - turn - 1, teaching)
+            true
+
+        # What a level is predicted to be from the activity of the one above it.
+        def predict(level: Level, above: view[f32], predicted: mutable view[f32]) -> bool:
+            return false if width_above(level) == 0 or above.len % width_above(level) != 0 or predicted.len != above.len / width_above(level) * level.bias.len
+            _ =
+                active: mutable darray[f32] = []
+                active <- active.resize(above.len)
+                squash(above, active[0:active.count])
+                Matrices::project_rows(active[0:active.count], level.weights, level.bias, predicted)
+            true
+
+    private:
+        def rows_of(level: Level) -> usize:
+            level.values.len / level.bias.len
+
+        def width_above(level: Level) -> usize:
+            return 0 if level.bias.len == 0 or level.weights.len % level.bias.len != 0
+            level.weights.len / level.bias.len
+
+        def values_above(levels: darray[Level], search: Search, position: usize) -> mutable view[f32]:
+            return search.top if position + 1 == levels.count
+            levels[position + 1].values
+
+        def hierarchy_fits(levels: darray[Level], search: Search) -> bool:
+            return false if levels.count == 0
+            for level in levels:
+                return false if width_above(level) == 0 or level.variance.len != level.bias.len or level.values.len == 0 or level.values.len % level.bias.len != 0 or level.misses.len != level.values.len
+            for position in 0..<levels.count:
+                return false if values_above(levels, search, position).len != rows_of(levels[0]) * width_above(levels[position])
+            true
+
+        def most_values(levels: darray[Level], search: Search) -> usize:
+            for level in levels |most: usize = search.top.len| -> most:
+                most <- most if most > level.values.len else level.values.len
+
+        # How many units there are between the lowest level and the one above `position`.
+        def units_before(levels: darray[Level], position: usize) -> usize:
+            for lower in 0..<position |count: usize = 0| -> count:
+                count <- count + width_above(levels[lower])
+
+        # A level and the activity above it, with what every round needs to know of both.
+        struct Stage:
+            level: Level
+            above: mutable view[f32]
+            # How active the level above is.
+            active: mutable view[f32]
+            # One over the variance of each unit's misses.
+            trust: mutable view[f32]
+            # How far each unit above moves for what is asked of it.
+            stride: mutable view[f32]
+
+        # What the levels ask of one, and of the one above it: room for the largest.
+        struct Requests:
+            credits: mutable view[f32]
+            pull: mutable view[f32]
+
+        def settle_all(levels: darray[Level], search: Search) -> void:
+            room: mutable darray[f32] = []
+            room <- room.resize(2 * most_values(levels, search) + (rows_of(levels[0]) + 2) * units_before(levels, levels.count) + levels[0].bias.len)
+            most: usize = most_values(levels, search)
+            stages: darray[Stage] = [stage_in(levels, search, position, room[2 * most:room.count]) for position in 0..<levels.count]
+            for position in 0..<levels.count:
+                prepare(levels, search, position, stages[position])
+            go_through(stages, search, Requests{credits: room[0:most], pull: room[most:2 * most]})
+
+        # Goes through all levels round by round, from the lowest up.
+        def go_through(stages: darray[Stage], search: Search, requests: Requests) -> void:
+            for round in 0..<search.rounds:
+                miss_all(stages)
+                for position in 0..<stages.count:
+                    settle(stages, position, search.prior, requests)
+            miss_all(stages)
+
+        # The activities of all levels above another come first in `room`, then their strides, and then how all levels but the topmost are trusted.
+        def stage_in(levels: darray[Level], search: Search, position: usize, room: mutable view[f32]) -> Stage:
+            rows: usize = rows_of(levels[0])
+            first: usize = units_before(levels, position)
+            last: usize = units_before(levels, position + 1)
+            strides: usize = rows * units_before(levels, levels.count)
+            trusts: usize =
+                all: usize = strides + units_before(levels, levels.count)
+                all if position == 0 else all + levels[0].bias.len + units_before(levels, position - 1)
+            Stage{level: levels[position], above: values_above(levels, search, position), active: room[rows * first:rows * last], trust: room[trusts:trusts + levels[position].bias.len], stride: room[strides + first:strides + last]}
+
+        # Works out what stays the same through all rounds.
+        def prepare(levels: darray[Level], search: Search, position: usize, stage: Stage) -> void:
+            fill_steepness(levels, search, position, stage.stride)
+            invert(stage.stride)
+            Matrices::copy_row(stage.level.variance, stage.trust)
+            invert(stage.trust)
+
+        def invert(values: mutable view[f32]) -> void:
+            for place in 0..<values.len:
+                values[place] <- 1.0 / values[place]
+
+        # An upper bound on how steep the weighed misses become as one unit of the level above `position` moves, for each of them.
+        def fill_steepness(levels: darray[Level], search: Search, position: usize, steepness: mutable view[f32]) -> void:
+            for unit in 0..<steepness.len:
+                steepness[unit] <- own_precision(levels, search, position, unit)
+            for unit in 0..<levels[position].bias.len |width: usize = steepness.len|:
+                add_steepness(levels[position].weights[unit * width:(unit + 1) * width], levels[position].variance[unit], steepness)
+
+        # How precisely a unit of the level above `position` is predicted itself.
+        def own_precision(levels: darray[Level], search: Search, position: usize, unit: usize) -> f32:
+            return search.prior if position + 1 == levels.count
+            1.0 / levels[position + 1].variance[unit]
+
+        def add_steepness(weights: view[f32], variance: f32, steepness: mutable view[f32]) -> void:
+            requires weights.len == steepness.len
+            reach: f32 = for weight in weights |sum: f32 = 0.0| -> sum:
+                sum <- sum + fabsf(weight)
+            for unit in 0..<weights.len:
+                steepness[unit] <- steepness[unit] + fabsf(weights[unit]) * reach / variance
+
+        def miss_all(stages: darray[Stage]) -> void:
+            for stage in stages:
+                squash(stage.above, stage.active)
+                Matrices::project_rows(stage.active, stage.level.weights, stage.level.bias, stage.level.misses)
+                miss(stage.level.values, stage.level.misses)
+
+        # Turns what was predicted into how far off it was, which is nothing where a value was not seen.
+        def miss(values: view[f32], misses: mutable view[f32]) -> void:
+            requires values.len == misses.len
+            for place in 0..<misses.len:
+                off: f32 = values[place] - misses[place]
+                misses[place] <- off if off == off else 0.0
+
+        # Moves the level above `position` to where it predicts this one better without straying far from its own prediction.
+        def settle(stages: darray[Stage], position: usize, prior: f32, requests: Requests) -> void:
+            stage: Stage = stages[position]
+            pull: mutable view[f32] = requests.pull[0:stage.above.len]
+            pull_up(stage, requests.credits[0:stage.level.misses.len], pull)
+            if position + 1 == stages.count:
+                Matrices::add_scaled(pull, stage.above, 0.0 - prior)
+                scale_rows(pull, stage.stride)
+            else:
+                draw_back(stages[position + 1], stage.stride, pull)
+            Matrices::add_row(pull, stage.above)
+
+        # What a level's misses ask of the one above it.
+        def pull_up(stage: Stage, credits: mutable view[f32], pull: mutable view[f32]) -> void:
+            for row in 0..<credits.len / stage.trust.len |width: usize = stage.trust.len|:
+                write_products(stage.level.misses[row * width:(row + 1) * width], stage.trust, credits[row * width:(row + 1) * width])
+            Matrices::carry_rows(credits, stage.level.weights, stage.level.bias.len, pull)
+            Activation::scale_by_slope(Activation::Kind.HyperbolicTangent, stage.active, pull)
+
+        # Turns what is asked of a level into how far it moves, which its own misses will grow by.
+        def draw_back(stage: Stage, stride: view[f32], pull: mutable view[f32]) -> void:
+            for row in 0..<pull.len / stride.len |width: usize = stride.len|:
+                draw_back_row(stage.level.misses[row * width:(row + 1) * width], stage.trust, stride, pull[row * width:(row + 1) * width])
+
+        def draw_back_row(misses: mutable view[f32], trust: view[f32], stride: view[f32], pull: mutable view[f32]) -> void:
+            requires misses.len == pull.len and trust.len == pull.len and stride.len == pull.len
+            for unit in 0..<pull.len:
+                moved: f32 = (pull[unit] - misses[unit] * trust[unit]) * stride[unit]
+                pull[unit] <- moved
+                misses[unit] <- misses[unit] + moved
+
+        def write_products(left: view[f32], right: view[f32], products: mutable view[f32]) -> void:
+            requires left.len == products.len and right.len == products.len
+            for place in 0..<products.len:
+                products[place] <- left[place] * right[place]
+
+        # Multiplies every row by another, value by value.
+        def scale_rows(values: mutable view[f32], factors: view[f32]) -> void:
+            for row in 0..<values.len / factors.len |width: usize = factors.len|:
+                Matrices::scale_by(values[row * width:(row + 1) * width], factors)
+
+        def squash(values: view[f32], active: mutable view[f32]) -> void:
+            Matrices::copy_row(values, active)
+            Activation::apply(Activation::Kind.HyperbolicTangent, active)
+
+        # Writes how unlikely a level's misses are, for every row.
+        def weigh_level(level: Level, position: usize, stride: usize, surprise: mutable view[f32]) -> void:
+            sizes: darray[f32] = [logf(6.2831855 * variance) for variance in level.variance]
+            unlikely: mutable darray[f32] = []
+            unlikely <- unlikely.resize(level.bias.len)
+            for row in 0..<rows_of(level) |width: usize = level.bias.len|:
+                weigh_row(level.values[row * width:(row + 1) * width], level.misses[row * width:(row + 1) * width], level.variance, sizes[0:width], unlikely[0:width])
+                surprise[row * stride + position] <- Matrices::total(unlikely[0:width])
+
+        # Writes how unlikely each unit's miss is, where `sizes` are the logarithms of how far all misses spread.
+        def weigh_row(values: view[f32], misses: view[f32], variance: view[f32], sizes: view[f32], unlikely: mutable view[f32]) -> void:
+            requires values.len == unlikely.len and misses.len == unlikely.len and variance.len == unlikely.len and sizes.len == unlikely.len
+            for unit in 0..<unlikely.len:
+                cost: f32 = 0.5 * (misses[unit] * misses[unit] / variance[unit] + sizes[unit])
+                unlikely[unit] <- cost if values[unit] == values[unit] else 0.0
+
+        # Writes how unlikely the topmost activity is, for every row.
+        def weigh_top(search: Search, position: usize, stride: usize, surprise: mutable view[f32]) -> void:
+            for row in 0..<surprise.len / stride |width: usize = search.top.len / (surprise.len / stride), size: f32 = logf(6.2831855 / search.prior)|:
+                top: view[f32] = search.top[row * width:(row + 1) * width]
+                surprise[row * stride + position] <- 0.5 * (Matrices::dot_product(top, top) * search.prior + width.f32() * size)
+
+        # What a level learns from.
+        struct LevelLesson:
+            # The squares of its weights.
+            squares: mutable view[f32]
+            # How active the level above is, and how much the doubt about that makes the activity vary.
+            active: mutable view[f32]
+            spread: mutable view[f32]
+            # How much each miss may be off, and how much of that comes from the level above.
+            doubt: mutable view[f32]
+            inherited: mutable view[f32]
+
+        def learn_level(levels: darray[Level], search: Search, position: usize, teaching: Teaching) -> void:
+            room: mutable darray[f32] = []
+            room <- room.resize(levels[position].weights.len + 2 * (values_above(levels, search, position).len + levels[position].values.len))
+            lesson: LevelLesson = lesson_in(room[0:room.count], levels[position], values_above(levels, search, position))
+            fill_doubt(levels, search, position, lesson.spread)
+            if position != 0:
+                fill_doubt(levels, search, position - 1, lesson.doubt)
+            squash(values_above(levels, search, position), lesson.active)
+            Activation::scale_by_slope(Activation::Kind.HyperbolicTangent, lesson.active, lesson.spread)
+            Activation::scale_by_slope(Activation::Kind.HyperbolicTangent, lesson.active, lesson.spread)
+            fill_squares(levels[position].weights, lesson.squares)
+            _ =
+                nothing: mutable darray[f32] = []
+                nothing <- nothing.resize(levels[position].bias.len)
+                Matrices::project_rows(lesson.spread, lesson.squares, nothing[0:nothing.count], lesson.inherited)
+            Matrices::add_row(lesson.inherited, lesson.doubt)
+            learn_variances(levels[position], lesson.doubt, teaching)
+            learn_weights(levels[position], lesson, teaching.eta)
+
+        def lesson_in(room: mutable view[f32], level: Level, above: view[f32]) -> LevelLesson:
+            active: usize = level.weights.len
+            spread: usize = active + above.len
+            doubt: usize = spread + above.len
+            inherited: usize = doubt + level.values.len
+            LevelLesson{squares: room[0:active], active: room[active:spread], spread: room[spread:doubt], doubt: room[doubt:inherited], inherited: room[inherited:room.len]}
+
+        # How unsure the activities of the level above `position` are, as variances.
+        def fill_doubt(levels: darray[Level], search: Search, position: usize, doubt: mutable view[f32]) -> void:
+            room: mutable darray[f32] = []
+            room <- room.resize(levels[position].values.len + levels[position].weights.len + doubt.len)
+            pull_on(levels[position], values_above(levels, search, position), trial_in(room[0:room.count], levels[position]), doubt)
+            own: darray[f32] = [own_precision(levels, search, position, unit) for unit in 0..<width_above(levels[position])]
+            for row in 0..<doubt.len / own.count |width: usize = own.count|:
+                become_variances(doubt[row * width:(row + 1) * width], own[0:width])
+
+        # Turns how precisely values are told by others into how much they vary, where they are known as precisely as `own` says besides.
+        def become_variances(values: mutable view[f32], own: view[f32]) -> void:
+            requires values.len == own.len
+            for unit in 0..<values.len:
+                values[unit] <- 1.0 / (own[unit] + values[unit])
+
+        struct Trial:
+            trust: mutable view[f32]
+            squares: mutable view[f32]
+            active: mutable view[f32]
+
+        def trial_in(room: mutable view[f32], level: Level) -> Trial:
+            squares: usize = level.values.len
+            active: usize = squares + level.weights.len
+            Trial{trust: room[0:squares], squares: room[squares:active], active: room[active:room.len]}
+
+        # How precisely a level's own values tell each activity above it.
+        def pull_on(level: Level, above: view[f32], trial: Trial, precision: mutable view[f32]) -> void:
+            for row in 0..<rows_of(level) |width: usize = level.bias.len|:
+                trust_seen(level.values[row * width:(row + 1) * width], level.variance, trial.trust[row * width:(row + 1) * width])
+            fill_squares(level.weights, trial.squares)
+            Matrices::carry_rows(trial.trust, trial.squares, level.bias.len, precision)
+            squash(above, trial.active)
+            Activation::scale_by_slope(Activation::Kind.HyperbolicTangent, trial.active, precision)
+            Activation::scale_by_slope(Activation::Kind.HyperbolicTangent, trial.active, precision)
+
+        def fill_squares(values: view[f32], squares: mutable view[f32]) -> void:
+            requires values.len == squares.len
+            for place in 0..<values.len:
+                squares[place] <- values[place] * values[place]
+
+        # How precise each value is: not at all where it was not seen.
+        def trust_seen(values: view[f32], variance: view[f32], trust: mutable view[f32]) -> void:
+            requires values.len == trust.len and variance.len == trust.len
+            for unit in 0..<trust.len:
+                precision: f32 = 1.0 / variance[unit]
+                trust[unit] <- precision if values[unit] == values[unit] else 0.0
+
+        # Moves each unit's variance to the mean square of the misses where it was seen.
+        def learn_variances(level: Level, doubt: view[f32], teaching: Teaching) -> void:
+            squares: mutable darray[f32] = []
+            squares <- squares.resize(level.bias.len)
+            seen: mutable darray[f32] = []
+            seen <- seen.resize(level.bias.len)
+            for row in 0..<rows_of(level) |width: usize = level.bias.len|:
+                count_squares(level.values[row * width:(row + 1) * width], level.misses[row * width:(row + 1) * width], doubt[row * width:(row + 1) * width], squares[0:width], seen[0:width])
+            for unit in 0..<level.bias.len:
+                if seen[unit] > 0.0:
+                    moved: f32 = level.variance[unit] + teaching.spread_rate * (squares[unit] / seen[unit] - level.variance[unit])
+                    level.variance[unit] <- moved if moved > teaching.floor else teaching.floor
+
+        # Adds a row's squared misses, with the doubt about them, and counts where it was seen.
+        def count_squares(values: view[f32], misses: view[f32], doubt: view[f32], squares: mutable view[f32], seen: mutable view[f32]) -> void:
+            requires values.len == seen.len and misses.len == seen.len and doubt.len == seen.len and squares.len == seen.len
+            for unit in 0..<seen.len:
+                here: f32 = 1.0 if values[unit] == values[unit] else 0.0
+                seen[unit] <- seen[unit] + here
+                squares[unit] <- squares[unit] + here * (misses[unit] * misses[unit] + doubt[unit])
+
+        # Steps toward the least squares that the misses could have, as far as the activities' size and doubt allow.
+        def learn_weights(level: Level, lesson: LevelLesson, eta: f32) -> void:
+            rate: f32 = eta / (rows_of(level).f32() + Matrices::dot_product(lesson.active, lesson.active) + Matrices::total(lesson.spread))
+            gradient: mutable darray[f32] = []
+            gradient <- gradient.resize(level.weights.len + level.bias.len)
+            Matrices::gather_gradient(lesson.active, level.misses, level.bias.len, gradient[0:gradient.count])
+            shrink(gradient[0:level.weights.len], level, lesson.spread)
+            Matrices::add_scaled(level.weights, gradient[0:level.weights.len], rate)
+            Matrices::add_scaled(level.bias, gradient[level.weights.len:gradient.count], rate)
+
+        # Takes from a gradient what doubt about the activities costs each weight, summed over the rows where its unit was seen.
+        def shrink(gradient: mutable view[f32], level: Level, spread: view[f32]) -> void:
+            costs: mutable darray[f32] = []
+            costs <- costs.resize(gradient.len)
+            _ =
+                seen: darray[f32] = [1.0 if value == value else 0.0 for value in level.values]
+                Matrices::gather_weights(spread, seen[0:seen.count], level.bias.len, costs[0:costs.count])
+            Matrices::scale_by(costs[0:costs.count], level.weights)
+            Matrices::add_scaled(gradient, costs[0:costs.count], -1.0)

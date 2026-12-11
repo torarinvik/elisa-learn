@@ -57,30 +57,33 @@ class DescriptionTests(unittest.TestCase):
                 source = import_module(reexports[name], package.__name__)
                 self.assertIs(getattr(package, name), getattr(source, name))
 
-    def test_the_stub_gives_each_method_the_defaults_it_has(self):
-        """Every default the stub writes as a literal is the default of the same parameter in the code."""
+    def test_the_stubs_give_each_method_the_defaults_it_has(self):
+        """Every default a stub writes as a literal is the default of the same parameter in the code."""
+        import ast
+        import elisa_latent_equilibrium as package
+        stubs = [path for path in Path(package.__file__).parent.rglob("*.pyi") if path.name != "_cpu.pyi"]
+        owners = (node for path in stubs for node in ast.parse(path.read_text()).body if isinstance(node, ast.ClassDef))
+        for owner in owners:
+            implementation = getattr(package, owner.name, None)
+            for method in (node for node in owner.body if isinstance(node, ast.FunctionDef)):
+                implemented = getattr(implementation, method.name, None)
+                if callable(implemented):
+                    self.check_defaults(f"{owner.name}.{method.name}", method.args, implemented)
+
+    def check_defaults(self, name, described, implemented):
         import ast
         import inspect
-        import elisa_latent_equilibrium as package
-        stub = ast.parse((Path(package.__file__).with_name("__init__.pyi")).read_text())
-        for owner in (node for node in stub.body if isinstance(node, ast.ClassDef) and hasattr(package, node.name)):
-            implementation = getattr(package, owner.name)
-            for method in (node for node in owner.body if isinstance(node, ast.FunctionDef)
-                           and callable(getattr(implementation, node.name, None))):
-                positional = list(zip(method.args.args[len(method.args.args) - len(method.args.defaults):],
-                                      method.args.defaults))
-                keyword = [(argument, default) for argument, default in zip(method.args.kwonlyargs, method.args.kw_defaults)
-                           if default is not None]
-                parameters = inspect.signature(getattr(implementation, method.name)).parameters
-                # A method that passes keyword options on checks them where it passes them.
-                forwarded = any(parameter.kind == parameter.VAR_KEYWORD for parameter in parameters.values())
-                for argument, default in positional + keyword:
-                    if forwarded and argument.arg not in parameters:
-                        continue
-                    with contextlib.suppress(ValueError):
-                        value = ast.literal_eval(default)
-                        self.assertEqual(parameters[argument.arg].default, value,
-                                         f"{owner.name}.{method.name}({argument.arg})")
+        positional = list(zip(described.args[len(described.args) - len(described.defaults):], described.defaults))
+        keyword = [(argument, default) for argument, default in zip(described.kwonlyargs, described.kw_defaults)
+                   if default is not None]
+        parameters = inspect.signature(implemented).parameters
+        # A method that passes keyword options on checks them where it passes them.
+        forwarded = any(parameter.kind == parameter.VAR_KEYWORD for parameter in parameters.values())
+        for argument, default in positional + keyword:
+            if forwarded and argument.arg not in parameters:
+                continue
+            with contextlib.suppress(ValueError):
+                self.assertEqual(parameters[argument.arg].default, ast.literal_eval(default), f"{name}({argument.arg})")
 
     def test_a_finalizer_releases_only_what_its_own_object_owns(self):
         """At shutdown Python finalizes objects in any order, so a native call in `__del__` may reach nothing but the
@@ -319,7 +322,6 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotEqual(history, unshuffled)
         with self.assertRaises(ValueError):
             network().fit(inputs, targets, epochs=1, eta=.05, shuffle=True, hold=3, **SETTINGS)
-
 
     def test_fit_stops_after_patience_and_restores_the_best_pass(self):
         trained = network()

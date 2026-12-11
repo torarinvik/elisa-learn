@@ -1,0 +1,29 @@
+"""
+A block that runs one step at a time, as it must where each step waits for the
+one before, such as when the network acts. What every layer did is left where
+`run_block` would have left it, so the block can be reversed straight away.
+"""
+
+extend DenseLayer:
+    public:
+        """
+        Runs step `step` of a block, whose other steps the timing need not know
+        of. `rates` has room for every layer's rates at all the block's steps,
+        the first layer's first.
+        """
+        def run_frame(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], rates: mutable view[f32], step: usize, timing: BlockTiming) -> bool:
+            _ =
+                # How many steps there is room for.
+                room: usize =
+                    frame: usize = neuron_count(layers) * timing.batch
+                    return false if timing.steps != 1 or timing.gates.len != 0 or frame == 0 or rates.len % frame != 0 or step >= rates.len / frame
+                    return false if not block_fits(layers, models, inputs, rates[0:frame], timing)
+                    rates.len / frame
+                if timing.fresh:
+                    rest(layers, models)
+                for position in 0..<layers.count |first: usize = 0, read: view[f32] = inputs|:
+                    size: usize = timing.batch * layers[position].bias.len
+                    run_layer(layers[position], model_of(models, layers, position), read, rates[first + step * size:first + (step + 1) * size], timing)
+                    read <- rates[first + step * size:first + (step + 1) * size]
+                    first <- first + room * size
+            true

@@ -1,0 +1,60 @@
+"""
+Gates on what layers read. A gate multiplies one value on its way into a
+layer, so gates on the first layer pick among the inputs, and gates on
+another scale the activity of the neurons beneath it. A block's gates list
+each layer's inputs in turn, the first layer's first, with one row for all of
+the block's rows or a row for each. They can learn too: a gate's signal is
+what the layer asks of the value it lets through, times the value.
+"""
+
+extend DenseLayer:
+    private:
+        # How many values the layers beneath `position` read in one row.
+        def values_read(layers: darray[LayerBuffers], position: usize) -> usize:
+            for lower in 0..<position |count: usize = 0| -> count:
+                count <- count + layers[lower].weights.len / layers[lower].bias.len
+
+        def gates_fit(layers: darray[LayerBuffers], timing: BlockTiming) -> bool:
+            row: usize = values_read(layers, layers.count)
+            timing.gates.len == 0 or timing.gates.len == row or timing.gates.len == row * timing.batch * timing.steps
+
+        # The part of the gates, or of their signals, that belongs to what layer `position` reads.
+        def layer_gates(layers: darray[LayerBuffers], gates: mutable view[f32], position: usize) -> mutable view[f32]:
+            return gates[0:0] if gates.len == 0
+            rows: usize = gates.len / values_read(layers, layers.count)
+            gates[rows * values_read(layers, position):rows * values_read(layers, position + 1)]
+
+        def run_gated_layer(layer: LayerBuffers, model: LayerModel, inputs: view[f32], gates: view[f32], rates: mutable view[f32], timing: BlockTiming) -> void:
+            if gates.len == 0:
+                run_layer(layer, model, inputs, rates, timing)
+            else:
+                read: mutable darray[f32] = []
+                read <- read.resize(inputs.len)
+                Matrices::copy_row(inputs, read[0:read.count])
+                let_through(read[0:read.count], gates)
+                run_layer(layer, model, read[0:read.count], rates, timing)
+
+        # Reverses a layer, adds to `gate_signals` what its gates are asked for and leaves in `below` what the values behind them are.
+        def reverse_gated_layer(part: BlockLayer, credits: view[f32], below: mutable view[f32], gates: view[f32], gate_signals: mutable view[f32], timing: BlockTiming) -> void:
+            requires gates.len != 0
+            asked: mutable darray[f32] = []
+            asked <- asked.resize(part.inputs.len)
+            reverse_read(part, credits, asked[0:asked.count], gates, timing)
+            for row in 0..<part.inputs.len / gates.len:
+                Matrices::add_products(gate_signals, asked[row * gates.len:(row + 1) * gates.len], part.inputs[row * gates.len:(row + 1) * gates.len])
+            if below.len != 0:
+                let_through(asked[0:asked.count], gates)
+                Matrices::copy_row(asked[0:asked.count], below)
+
+        # Reverses a layer that reads its inputs through gates, and leaves in `asked` what it asks of what it read.
+        def reverse_read(part: BlockLayer, credits: view[f32], asked: mutable view[f32], gates: view[f32], timing: BlockTiming) -> void:
+            read: mutable darray[f32] = []
+            read <- read.resize(part.inputs.len)
+            Matrices::copy_row(part.inputs, read[0:read.count])
+            let_through(read[0:read.count], gates)
+            reverse_layer(BlockLayer{..part, inputs: read[0:read.count]}, credits, asked, timing)
+
+        def let_through(values: mutable view[f32], gates: view[f32]) -> void:
+            requires gates.len != 0
+            for row in 0..<values.len / gates.len:
+                Matrices::scale_by(values[row * gates.len:(row + 1) * gates.len], gates)

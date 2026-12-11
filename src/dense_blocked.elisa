@@ -9,18 +9,6 @@ one in order, so the bits match the one-at-a-time path.
 
 extend DenseLayer:
     private:
-        # Where four runs of totals, the rows added to them and the rows' factors sit.
-        struct FourTotals:
-            # From the start of one run of totals to the next.
-            total_stride: usize
-            # From the start of one row to the next.
-            row_stride: usize
-            row_count: usize
-            # From the first factor of one run to the first factor of the next.
-            scale_stride: usize
-            # From one row's factor to the next row's, within a run.
-            scale_step: usize
-
         # Neighbouring outputs whose weights learn together, four or a panel of sixteen, and what they learn from.
         struct OutputGroup:
             weights: mutable view[f32]
@@ -37,70 +25,23 @@ extend DenseLayer:
             output: usize
             descent: Descent
 
-        # The most positions of each run the kernel keeps in registers.
-        const BLOCK_LANES: usize = 16
-        # How many runs share each row.
-        const BLOCK_RUNS: usize = 4
-        # The fewest positions worth taking four runs at a time; narrower rows go one run at a time.
-        const NARROWEST_BLOCK: usize = 4
-
-        """
-        Adds every row to `Lanes` positions of four runs, from `start`, and
-        stores the sums of lanes `first_stored` onward; `Size` is four times
-        `Lanes`. Run `k` starts at `totals[k * total_stride]` and adds row `r`,
-        which starts at `rows[r * row_stride]`, scaled by
-        `scales[k * scale_stride + r * scale_step]`.
-        """
-        def add_rows_to_four_runs[Lanes: usize, Size: usize](totals: mutable view[f32], rows: view[f32], scales: view[f32], shape: FourTotals, start: usize, first_stored: usize) -> void:
-            requires Size == BLOCK_RUNS * Lanes
+        # As `MatrixProducts::add_piece` storing every lane, rounding each product before adding it.
+        def add_rows_to_four_rounded_runs[Lanes: usize, Size: usize](totals: mutable view[f32], rows: view[f32], scales: view[f32], shape: MatrixProducts::RunShape, start: usize) -> void:
+            requires Size == MatrixProducts::RUNS * Lanes
             requires 3 * shape.total_stride + start + Lanes <= totals.len
             requires shape.row_count == 0 or (shape.row_count - 1) * shape.row_stride + start + Lanes <= rows.len
             requires shape.row_count == 0 or 3 * shape.scale_stride + (shape.row_count - 1) * shape.scale_step < scales.len
-            summed: f32[Size] = sums_of_four_runs[Lanes, Size](loaded_lanes[Lanes, Size](totals, shape, start), rows, scales, shape, start)
-            for lane in 0..<Size:
-                if lane % Lanes >= first_stored:
-                    totals[(lane / Lanes) * shape.total_stride + start + lane % Lanes] <- summed[lane]
-
-        # The starting totals of `Lanes` positions of four runs, from `start`.
-        def loaded_lanes[Lanes: usize, Size: usize](totals: view[f32], shape: FourTotals, start: usize) -> f32[Size]:
-            for lane in 0..<Size |sums: f32[Size] = zeroed| -> sums:
-                sums[lane] <- totals[(lane / Lanes) * shape.total_stride + start + lane % Lanes]
-
-        # The kernel's sums: each lane's starting total with every row added in order, kept in registers throughout.
-        def sums_of_four_runs[Lanes: usize, Size: usize](initial: f32[Size], rows: view[f32], scales: view[f32], shape: FourTotals, start: usize) -> f32[Size]:
-            for row in 0..<shape.row_count |sums: f32[Size] = initial| -> sums:
-                values: view[f32] =
-                    offset: usize = row * shape.row_stride + start
-                    rows[offset:offset + Lanes]
-                factors: f32[BLOCK_RUNS] =
-                    scale_at: usize = row * shape.scale_step
-                    [scales[scale_at], scales[shape.scale_stride + scale_at], scales[2 * shape.scale_stride + scale_at], scales[3 * shape.scale_stride + scale_at]]
-                for lane in 0..<Lanes:
-                    value: f32 = values[lane]
-                    sums[lane] <- sums[lane] + value * factors[0]
-                    sums[Lanes + lane] <- sums[Lanes + lane] + value * factors[1]
-                    sums[2 * Lanes + lane] <- sums[2 * Lanes + lane] + value * factors[2]
-                    sums[3 * Lanes + lane] <- sums[3 * Lanes + lane] + value * factors[3]
-
-        # As `add_rows_to_four_runs` storing every lane, rounding each product before adding it.
-        def add_rows_to_four_rounded_runs[Lanes: usize, Size: usize](totals: mutable view[f32], rows: view[f32], scales: view[f32], shape: FourTotals, start: usize) -> void:
-            requires Size == BLOCK_RUNS * Lanes
-            requires 3 * shape.total_stride + start + Lanes <= totals.len
-            requires shape.row_count == 0 or (shape.row_count - 1) * shape.row_stride + start + Lanes <= rows.len
-            requires shape.row_count == 0 or 3 * shape.scale_stride + (shape.row_count - 1) * shape.scale_step < scales.len
-            summed: f32[Size] = sums_of_four_rounded_runs[Lanes, Size](loaded_lanes[Lanes, Size](totals, shape, start), rows, scales, shape, start)
+            summed: f32[Size] = sums_of_four_rounded_runs[Lanes, Size](MatrixProducts::loaded_lanes[Lanes, Size](totals, shape, start), rows, scales, shape, start)
             for lane in 0..<Size:
                 totals[(lane / Lanes) * shape.total_stride + start + lane % Lanes] <- summed[lane]
 
-        # As `sums_of_four_runs`, with each product going through a local, so it is rounded before it is added.
-        def sums_of_four_rounded_runs[Lanes: usize, Size: usize](initial: f32[Size], rows: view[f32], scales: view[f32], shape: FourTotals, start: usize) -> f32[Size]:
+        # As `MatrixProducts::summed_lanes`, with each product going through a local, so it is rounded before it is added.
+        def sums_of_four_rounded_runs[Lanes: usize, Size: usize](initial: f32[Size], rows: view[f32], scales: view[f32], shape: MatrixProducts::RunShape, start: usize) -> f32[Size]:
             for row in 0..<shape.row_count |sums: f32[Size] = initial| -> sums:
                 values: view[f32] =
                     offset: usize = row * shape.row_stride + start
                     rows[offset:offset + Lanes]
-                factors: f32[BLOCK_RUNS] =
-                    scale_at: usize = row * shape.scale_step
-                    [scales[scale_at], scales[shape.scale_stride + scale_at], scales[2 * shape.scale_stride + scale_at], scales[3 * shape.scale_stride + scale_at]]
+                factors: f32[4] = MatrixProducts::factors_of_row(scales, shape, row)
                 for lane in 0..<Lanes:
                     value: f32 = values[lane]
                     sums[lane] <- with_rounded_product(sums[lane], value, factors[0])
@@ -113,40 +54,13 @@ extend DenseLayer:
             product: f32 = value * factor
             total + product
 
-        """
-        Adds every row to the first `width` positions of four runs, in the
-        widest pieces of sixteen, eight or four positions that `width` holds.
-        """
-        def add_rows_to_runs(totals: mutable view[f32], rows: view[f32], scales: view[f32], shape: FourTotals, width: usize) -> void:
-            requires NARROWEST_BLOCK <= width and width <= shape.total_stride and width <= shape.row_stride
-            if width >= BLOCK_LANES:
-                add_rows_in_pieces[16, 64](totals, rows, scales, shape, width)
-            elif width >= 8:
-                add_rows_in_pieces[8, 32](totals, rows, scales, shape, width)
-            else:
-                add_rows_in_pieces[4, 16](totals, rows, scales, shape, width)
-
-        """
-        Adds every row to the first `width` positions of four runs, `Lanes`
-        positions at a time. When `width` is not a multiple of `Lanes`, the
-        last `Lanes` positions go first and store only the lanes no other
-        piece covers: they still read every starting total before any piece
-        writes it, so each position adds its rows once, in order.
-        """
-        def add_rows_in_pieces[Lanes: usize, Size: usize](totals: mutable view[f32], rows: view[f32], scales: view[f32], shape: FourTotals, width: usize) -> void:
-            requires Lanes <= width
-            if width % Lanes != 0:
-                add_rows_to_four_runs[Lanes, Size](totals, rows, scales, shape, width - Lanes, Lanes - width % Lanes)
-            for piece in 0..<width / Lanes:
-                add_rows_to_four_runs[Lanes, Size](totals, rows, scales, shape, piece * Lanes, 0)
-
         # How many of `count` samples or outputs go four at a time.
         def grouped_count(count: usize) -> usize:
-            count / BLOCK_RUNS * BLOCK_RUNS
+            count / MatrixProducts::RUNS * MatrixProducts::RUNS
 
         # Whether four samples share rows: their drives sum by input or in any order, or their errors go back through the forward weights.
         def groups_samples(work: LayerStep&) -> bool:
-            work.transposed.len != 0 or reassociates(work.rule.vectorized, work.width) or (work.feeds_back and work.model.backward.len == 0 and work.width >= NARROWEST_BLOCK)
+            work.transposed.len != 0 or reassociates(work.rule.vectorized, work.width) or (work.feeds_back and work.model.backward.len == 0 and work.width >= MatrixProducts::NARROWEST)
 
         # Advances samples `sample` to `sample + 3` of a plain layer, from drives written into their rates first, and sends their errors to its inputs.
         def forward_four_plain_samples(work: LayerStep&, sample: usize) -> void:
@@ -157,7 +71,7 @@ extend DenseLayer:
                     project_four_reassociated(work, sample)
             else:
                 project_four_in_order(work, sample)
-            for member in sample..<sample + BLOCK_RUNS:
+            for member in sample..<sample + MatrixProducts::RUNS:
                 advance_plain_neurons(work, member, true)
             if work.feeds_back:
                 feed_back_through_weights(work, sample)
@@ -174,18 +88,18 @@ extend DenseLayer:
         # `project_four_in_order` on the layer's buffers.
         def write_four_drives_in_order(weights: view[f32], bias: view[f32], inputs: view[f32], rates: mutable view[f32], sample: usize, width: usize, output_count: usize) -> void:
             requires bias.len == output_count and output_count * width <= weights.len
-            requires (sample + BLOCK_RUNS) * width <= inputs.len and (sample + BLOCK_RUNS) * output_count <= rates.len
+            requires (sample + MatrixProducts::RUNS) * width <= inputs.len and (sample + MatrixProducts::RUNS) * output_count <= rates.len
             for output in 0..<output_count:
                 drives: f32[4] = four_sums_in_order(weights, inputs, bias[output], output * width, sample * width, width)
-                for member in 0..<BLOCK_RUNS:
+                for member in 0..<MatrixProducts::RUNS:
                     rates[(sample + member) * output_count + output] <- drives[member]
 
         # Each of four samples' drives over one row of the weights, from `bias`, as `project` sums it: every product is rounded, then added in order.
         def four_sums_in_order(weights: view[f32], inputs: view[f32], bias: f32, weight_offset: usize, input_offset: usize, width: usize) -> f32[4]:
-            requires weight_offset + width <= weights.len and input_offset + BLOCK_RUNS * width <= inputs.len
+            requires weight_offset + width <= weights.len and input_offset + MatrixProducts::RUNS * width <= inputs.len
             for feature in 0..<width |totals: f32[4] = [bias, bias, bias, bias]| -> totals:
                 weight: f32 = weights[weight_offset + feature]
-                for member in 0..<BLOCK_RUNS:
+                for member in 0..<MatrixProducts::RUNS:
                     product: f32 = weight * inputs[input_offset + member * width + feature]
                     totals[member] <- totals[member] + product
 
@@ -195,7 +109,7 @@ extend DenseLayer:
         are kept before any of the four drives overwrite them.
         """
         def forward_four_general_samples(work: LayerStep&, sample: usize) -> void:
-            for member in sample..<sample + BLOCK_RUNS:
+            for member in sample..<sample + MatrixProducts::RUNS:
                 if not work.supervised:
                     move_errors(work, member)
                 keep_rates(work, member)
@@ -204,9 +118,9 @@ extend DenseLayer:
             elif reassociates(work.rule.vectorized, work.width):
                 project_four_reassociated(work, sample)
             else:
-                for member in sample..<sample + BLOCK_RUNS:
+                for member in sample..<sample + MatrixProducts::RUNS:
                     project_sample(work, member)
-            for member in sample..<sample + BLOCK_RUNS:
+            for member in sample..<sample + MatrixProducts::RUNS:
                 settle_potentials(work, member)
                 if work.supervised:
                     store(work.squared_errors, member, target_squared_error(work, member))
@@ -217,10 +131,10 @@ extend DenseLayer:
             if work.model.backward.len == 0:
                 if work.feeds_back:
                     feed_back_through_weights(work, sample)
-                for member in sample..<sample + BLOCK_RUNS:
+                for member in sample..<sample + MatrixProducts::RUNS:
                     note_input_noise(work, member)
             else:
-                for member in sample..<sample + BLOCK_RUNS:
+                for member in sample..<sample + MatrixProducts::RUNS:
                     propagate_feedback_general(work, member)
 
         """
@@ -255,45 +169,45 @@ extend DenseLayer:
         add a wait at its barrier.
         """
         def projects_reassociated(work: LayerStep&) -> bool:
-            work.batch >= BLOCK_RUNS and work.transposed.len == 0 and reassociates(work.rule.vectorized, work.width) and is_plain(work.model) and not work.alignment.noisy and not work.sweeps
+            work.batch >= MatrixProducts::RUNS and work.transposed.len == 0 and reassociates(work.rule.vectorized, work.width) and is_plain(work.model) and not work.alignment.noisy and not work.sweeps
 
         # How many runs the drive phase of such a layer has: every four samples, block by block of outputs.
         def reassociated_run_count(work: LayerStep&) -> usize:
-            grouped_count(work.batch) / BLOCK_RUNS * ((work.outputs + PROJECTED_OUTPUTS - 1) / PROJECTED_OUTPUTS)
+            grouped_count(work.batch) / MatrixProducts::RUNS * ((work.outputs + PROJECTED_OUTPUTS - 1) / PROJECTED_OUTPUTS)
 
         # Writes the drives of runs `first` up to `stop`: run `r` holds block `r / groups` of the outputs for the four samples of group `r % groups`.
         def project_reassociated_runs(work: LayerStep&, first: usize, stop: usize) -> void:
             requires stop <= reassociated_run_count(work)
-            groups: usize = grouped_count(work.batch) / BLOCK_RUNS
+            groups: usize = grouped_count(work.batch) / MatrixProducts::RUNS
             for run in first..<stop:
                 first_output: usize = run / groups * PROJECTED_OUTPUTS
                 last_output: usize = first_output + PROJECTED_OUTPUTS if work.outputs - first_output > PROJECTED_OUTPUTS else work.outputs
-                project_four_reassociated_outputs(work, BLOCK_RUNS * (run % groups), first_output, last_output)
+                project_four_reassociated_outputs(work, MatrixProducts::RUNS * (run % groups), first_output, last_output)
 
         # Writes the four samples' drives of the `Outputs` outputs from `output`; lane `k` is sample `k % 4` of output `k / 4`.
         def write_four_reassociated_drives[Outputs: usize, Size: usize](weights: view[f32], bias: view[f32], inputs: view[f32], rates: mutable view[f32], sample: usize, output: usize, width: usize, output_count: usize) -> void:
-            requires Size == BLOCK_RUNS * Outputs and output + Outputs <= output_count and bias.len == output_count
-            requires (sample + BLOCK_RUNS) * output_count <= rates.len and (output + Outputs) * width <= weights.len and (sample + BLOCK_RUNS) * width <= inputs.len
+            requires Size == MatrixProducts::RUNS * Outputs and output + Outputs <= output_count and bias.len == output_count
+            requires (sample + MatrixProducts::RUNS) * output_count <= rates.len and (output + Outputs) * width <= weights.len and (sample + MatrixProducts::RUNS) * width <= inputs.len
             starts: f32[Size] = for lane in 0..<Size |values: f32[Size] = zeroed| -> values:
-                values[lane] <- bias[output + lane / BLOCK_RUNS]
+                values[lane] <- bias[output + lane / MatrixProducts::RUNS]
             drives: f32[Size] = reassociated_sums[Size](weights, inputs, starts, output * width, sample * width, width)
             for lane in 0..<Size:
-                rates[(sample + lane % BLOCK_RUNS) * output_count + output + lane / BLOCK_RUNS] <- drives[lane]
+                rates[(sample + lane % MatrixProducts::RUNS) * output_count + output + lane / MatrixProducts::RUNS] <- drives[lane]
 
         # Each lane's start plus its row of the weights, from `first_row`, times its sample's inputs, from `first_input`, in any order.
         @fast_math
         def reassociated_sums[Size: usize](weights: view[f32], inputs: view[f32], starts: f32[Size], first_row: usize, first_input: usize, width: usize) -> f32[Size]:
-            requires first_row + (Size / BLOCK_RUNS) * width <= weights.len and first_input + BLOCK_RUNS * width <= inputs.len
+            requires first_row + (Size / MatrixProducts::RUNS) * width <= weights.len and first_input + MatrixProducts::RUNS * width <= inputs.len
             for feature in 0..<width |sums: f32[Size] = starts| -> sums:
                 for lane in 0..<Size:
-                    sums[lane] <- sums[lane] + weights[first_row + (lane / BLOCK_RUNS) * width + feature] * inputs[first_input + (lane % BLOCK_RUNS) * width + feature]
+                    sums[lane] <- sums[lane] + weights[first_row + (lane / MatrixProducts::RUNS) * width + feature] * inputs[first_input + (lane % MatrixProducts::RUNS) * width + feature]
 
         # Sends the errors of samples `sample` to `sample + 3` back through the forward weights.
         def feed_back_through_weights(work: LayerStep&, sample: usize) -> void:
-            if work.width >= NARROWEST_BLOCK:
+            if work.width >= MatrixProducts::NARROWEST:
                 feed_back_four_samples(work.layer.weights, work.layer.errors, work.layer.feedback, sample, work.width, work.outputs)
             else:
-                for member in sample..<sample + BLOCK_RUNS:
+                for member in sample..<sample + MatrixProducts::RUNS:
                     propagate_feedback(work.layer.weights, work.layer.errors, work.layer.feedback, member, work.width, work.outputs)
 
         """
@@ -302,9 +216,9 @@ extend DenseLayer:
         panels, so they sit `padded_count` apart.
         """
         def take_drives(drives: view[f32], rates: mutable view[f32], sample: usize, output_count: usize, padded_count: usize) -> void:
-            requires output_count <= padded_count and (sample + BLOCK_RUNS) * padded_count <= drives.len
-            requires (sample + BLOCK_RUNS) * output_count <= rates.len
-            for member in sample..<sample + BLOCK_RUNS:
+            requires output_count <= padded_count and (sample + MatrixProducts::RUNS) * padded_count <= drives.len
+            requires (sample + MatrixProducts::RUNS) * output_count <= rates.len
+            for member in sample..<sample + MatrixProducts::RUNS:
                 for output in 0..<output_count:
                     rates[member * output_count + output] <- drives[member * padded_count + output]
 
@@ -313,7 +227,7 @@ extend DenseLayer:
 
         # How many panels of sixteen outputs cover `outputs`, the last padded when sixteen do not divide them.
         def panel_count(outputs: usize) -> usize:
-            (outputs + BLOCK_LANES - 1) / BLOCK_LANES
+            (outputs + MatrixProducts::LANES - 1) / MatrixProducts::LANES
 
         # Whether a layer keeps transposed weights a panel or more wide, so that it sums its drives and learns a panel at a time.
         def sums_by_panel(work: LayerStep&) -> bool:
@@ -338,8 +252,8 @@ extend DenseLayer:
         def take_four_drives(work: LayerStep&, sample: usize) -> void:
             if not projects_by_panel(work):
                 for panel in 0..<panel_count(work.outputs):
-                    project_panel(work.transposed, work.layer.bias, work.inputs, work.drives, sample, sample + BLOCK_RUNS, work.width, work.outputs, panel)
-            take_drives(work.drives, work.layer.rates, sample, work.outputs, panel_count(work.outputs) * BLOCK_LANES)
+                    project_panel(work.transposed, work.layer.bias, work.inputs, work.drives, sample, sample + MatrixProducts::RUNS, work.width, work.outputs, panel)
+            take_drives(work.drives, work.layer.rates, sample, work.outputs, panel_count(work.outputs) * MatrixProducts::LANES)
 
         """
         Writes into `drives` the drives of samples `first_sample` up to
@@ -352,46 +266,46 @@ extend DenseLayer:
         """
         def project_panel(transposed: view[f32], bias: view[f32], inputs: view[f32], drives: mutable view[f32], first_sample: usize, stop_sample: usize, input_count: usize, output_count: usize, panel: usize) -> void:
             requires panel < panel_count(output_count) and bias.len == output_count
-            requires first_sample <= stop_sample and first_sample % BLOCK_RUNS == 0 and stop_sample % BLOCK_RUNS == 0
-            requires transposed.len == panel_count(output_count) * BLOCK_LANES * input_count
-            requires stop_sample * input_count <= inputs.len and stop_sample * panel_count(output_count) * BLOCK_LANES <= drives.len
-            padded_count: usize = panel_count(output_count) * BLOCK_LANES
-            first_output: usize = BLOCK_LANES * panel
+            requires first_sample <= stop_sample and first_sample % MatrixProducts::RUNS == 0 and stop_sample % MatrixProducts::RUNS == 0
+            requires transposed.len == panel_count(output_count) * MatrixProducts::LANES * input_count
+            requires stop_sample * input_count <= inputs.len and stop_sample * panel_count(output_count) * MatrixProducts::LANES <= drives.len
+            padded_count: usize = panel_count(output_count) * MatrixProducts::LANES
+            first_output: usize = MatrixProducts::LANES * panel
             start_panel(bias, drives, first_sample, stop_sample, first_output, padded_count)
-            rows: view[f32] = transposed[panel * BLOCK_LANES * input_count:(panel + 1) * BLOCK_LANES * input_count]
+            rows: view[f32] = transposed[panel * MatrixProducts::LANES * input_count:(panel + 1) * MatrixProducts::LANES * input_count]
             for chunk in 0..<(input_count + PANEL_CHUNK - 1) / PANEL_CHUNK:
                 first_input: usize = PANEL_CHUNK * chunk
                 stop_input: usize = first_input + PANEL_CHUNK if first_input + PANEL_CHUNK < input_count else input_count
-                for group in first_sample / BLOCK_RUNS..<stop_sample / BLOCK_RUNS:
+                for group in first_sample / MatrixProducts::RUNS..<stop_sample / MatrixProducts::RUNS:
                     # The four samples' drives for the panel's outputs, from the first sample's first one.
-                    first_drive: usize = BLOCK_RUNS * group * padded_count + first_output
-                    add_chunk_to_four_samples(drives[first_drive:first_drive + (BLOCK_RUNS - 1) * padded_count + BLOCK_LANES], rows[first_input * BLOCK_LANES:stop_input * BLOCK_LANES], inputs[BLOCK_RUNS * group * input_count + first_input:(BLOCK_RUNS * group + BLOCK_RUNS) * input_count], FourTotals{total_stride: padded_count, row_stride: BLOCK_LANES, row_count: stop_input - first_input, scale_stride: input_count, scale_step: 1}, rounds_products(output_count))
+                    first_drive: usize = MatrixProducts::RUNS * group * padded_count + first_output
+                    add_chunk_to_four_samples(drives[first_drive:first_drive + (MatrixProducts::RUNS - 1) * padded_count + MatrixProducts::LANES], rows[first_input * MatrixProducts::LANES:stop_input * MatrixProducts::LANES], inputs[MatrixProducts::RUNS * group * input_count + first_input:(MatrixProducts::RUNS * group + MatrixProducts::RUNS) * input_count], MatrixProducts::RunShape{total_stride: padded_count, row_stride: MatrixProducts::LANES, row_count: stop_input - first_input, scale_stride: input_count, scale_step: 1}, rounds_products(output_count))
 
         # Adds a chunk of a panel's rows to the drives of four samples, rounding each product first when `rounded`.
-        def add_chunk_to_four_samples(totals: mutable view[f32], rows: view[f32], scales: view[f32], shape: FourTotals, rounded: bool) -> void:
+        def add_chunk_to_four_samples(totals: mutable view[f32], rows: view[f32], scales: view[f32], shape: MatrixProducts::RunShape, rounded: bool) -> void:
             if rounded:
                 add_rows_to_four_rounded_runs[16, 64](totals, rows, scales, shape, 0)
             else:
-                add_rows_to_four_runs[16, 64](totals, rows, scales, shape, 0, 0)
+                MatrixProducts::add_piece[16, 64](totals, rows, scales, shape, 0, 0)
 
         # Starts the drives of samples `first_sample` up to `stop_sample` for the sixteen outputs from `first_output` at their biases, and at zero past the last output.
         def start_panel(bias: view[f32], drives: mutable view[f32], first_sample: usize, stop_sample: usize, first_output: usize, padded_count: usize) -> void:
-            requires first_output + BLOCK_LANES <= padded_count and stop_sample * padded_count <= drives.len
+            requires first_output + MatrixProducts::LANES <= padded_count and stop_sample * padded_count <= drives.len
             for sample in first_sample..<stop_sample:
-                for lane in first_output..<first_output + BLOCK_LANES:
+                for lane in first_output..<first_output + MatrixProducts::LANES:
                     drives[sample * padded_count + lane] <- (bias[lane] if lane < bias.len else 0.0)
 
         # Sends the errors of samples `sample` to `sample + 3` to their inputs through the forward weights.
         def feed_back_four_samples(weights: view[f32], errors: view[f32], feedback: mutable view[f32], sample: usize, input_count: usize, output_count: usize) -> void:
             first: usize = sample * input_count
-            for position in first..<first + BLOCK_RUNS * input_count:
+            for position in first..<first + MatrixProducts::RUNS * input_count:
                 feedback[position] <- 0.0
-            add_rows_to_runs(feedback[first:first + BLOCK_RUNS * input_count], weights, errors[sample * output_count:(sample + BLOCK_RUNS) * output_count], FourTotals{total_stride: input_count, row_stride: input_count, row_count: output_count, scale_stride: output_count, scale_step: 1}, input_count)
+            MatrixProducts::add_rows_to_four(feedback[first:first + MatrixProducts::RUNS * input_count], weights, errors[sample * output_count:(sample + MatrixProducts::RUNS) * output_count], MatrixProducts::RunShape{total_stride: input_count, row_stride: input_count, row_count: output_count, scale_stride: output_count, scale_step: 1}, input_count)
 
         # Learns the weights of four outputs, in the widest pieces of sixteen, eight or four features their rows hold, moved the way `Carries` names.
         def learn_four_outputs[Carries: usize](group: OutputGroup) -> void:
-            requires NARROWEST_BLOCK <= group.input_count and group.output + BLOCK_RUNS <= group.output_count
-            if group.input_count >= BLOCK_LANES:
+            requires MatrixProducts::NARROWEST <= group.input_count and group.output + MatrixProducts::RUNS <= group.output_count
+            if group.input_count >= MatrixProducts::LANES:
                 learn_in_pieces[16, 64, Carries](group)
             elif group.input_count >= 8:
                 learn_in_pieces[8, 32, Carries](group)
@@ -418,9 +332,9 @@ extend DenseLayer:
         transposed weights.
         """
         def learn_four_output_lanes[Lanes: usize, Size: usize, Carries: usize](group: OutputGroup, feature: usize, first_learned: usize) -> void:
-            requires feature + Lanes <= group.input_count and first_learned < Lanes and group.output + BLOCK_RUNS <= group.output_count
-            gradients: f32[Size] = sums_of_four_runs[Lanes, Size](zeroed, group.inputs[feature:group.inputs.len], group.errors[group.output:group.errors.len], FourTotals{total_stride: Lanes, row_stride: group.input_count, row_count: group.batch_size, scale_stride: 1, scale_step: group.output_count}, 0)
-            for member in 0..<BLOCK_RUNS:
+            requires feature + Lanes <= group.input_count and first_learned < Lanes and group.output + MatrixProducts::RUNS <= group.output_count
+            gradients: f32[Size] = MatrixProducts::summed_lanes[Lanes, Size](zeroed, group.inputs[feature:group.inputs.len], group.errors[group.output:group.errors.len], MatrixProducts::RunShape{total_stride: Lanes, row_stride: group.input_count, row_count: group.batch_size, scale_stride: 1, scale_step: group.output_count}, 0)
+            for member in 0..<MatrixProducts::RUNS:
                 output: usize = group.output + member
                 learn_row_piece[Carries](group.weights, group.moments, gradients[member * Lanes + first_learned:(member + 1) * Lanes], output * group.input_count + feature + first_learned, group.descent, group.batch_size)
                 copy_to_transposed(group.weights, group.transposed, output, feature + first_learned, Lanes - first_learned, group.input_count, group.output_count)
@@ -434,17 +348,17 @@ extend DenseLayer:
 
         # Whether a layer learns a panel of sixteen outputs at a time, which needs its transposed weights and drive memory.
         def learns_by_panel(work: LayerStep&) -> bool:
-            sums_by_panel(work) and work.width >= NARROWEST_BLOCK
+            sums_by_panel(work) and work.width >= MatrixProducts::NARROWEST
 
         # Learns the weights, biases and time constants of panels `first` up to `stop`.
         def learn_panels(work: LayerStep&, first: usize, stop: usize) -> void:
-            requires learns_by_panel(work) and work.drives.len == work.batch * panel_count(work.outputs) * BLOCK_LANES
+            requires learns_by_panel(work) and work.drives.len == work.batch * panel_count(work.outputs) * MatrixProducts::LANES
             if work.rule.eta != 0.0:
                 for panel in first..<stop:
-                    first_output: usize = panel * BLOCK_LANES
-                    learn_panel(OutputGroup{weights: work.layer.weights, transposed: work.transposed, moments: weight_moments(work.layer), errors: work.layer.errors, inputs: work.inputs, batch_size: work.batch, input_count: work.width, output_count: work.outputs, output: first_output, descent: work.descent}, work.drives[panel * work.batch * BLOCK_LANES:(panel + 1) * work.batch * BLOCK_LANES], descent_mode(work))
-                    learn_bias(work.layer.bias, bias_moments(work.layer), work.layer.errors, work.batch, work.outputs, first_output, (first_output + BLOCK_LANES if first_output + BLOCK_LANES < work.outputs else work.outputs), work.descent, descent_mode(work))
-            learn_time_constants(work, first * BLOCK_LANES, (stop * BLOCK_LANES if stop * BLOCK_LANES < work.outputs else work.outputs))
+                    first_output: usize = panel * MatrixProducts::LANES
+                    learn_panel(OutputGroup{weights: work.layer.weights, transposed: work.transposed, moments: weight_moments(work.layer), errors: work.layer.errors, inputs: work.inputs, batch_size: work.batch, input_count: work.width, output_count: work.outputs, output: first_output, descent: work.descent}, work.drives[panel * work.batch * MatrixProducts::LANES:(panel + 1) * work.batch * MatrixProducts::LANES], descent_mode(work))
+                    learn_bias(work.layer.bias, bias_moments(work.layer), work.layer.errors, work.batch, work.outputs, first_output, (first_output + MatrixProducts::LANES if first_output + MatrixProducts::LANES < work.outputs else work.outputs), work.descent, descent_mode(work))
+            learn_time_constants(work, first * MatrixProducts::LANES, (stop * MatrixProducts::LANES if stop * MatrixProducts::LANES < work.outputs else work.outputs))
 
         """
         Learns the weights of the sixteen outputs from `group.output`, four
@@ -459,32 +373,38 @@ extend DenseLayer:
                 learn_panel_weights[0](group, gathered)
             elif mode == MOMENTUM_DESCENT:
                 learn_panel_weights[1](group, gathered)
-            else:
+            elif mode == ADAM_DESCENT:
                 learn_panel_weights[2](group, gathered)
+            elif mode == SHARED_OUT + PLAIN_DESCENT:
+                learn_panel_weights[3](group, gathered)
+            elif mode == SHARED_OUT + MOMENTUM_DESCENT:
+                learn_panel_weights[4](group, gathered)
+            else:
+                learn_panel_weights[5](group, gathered)
 
         # Learns the panel's weights as `learn_panel` describes, moved the way `Carries` names.
         def learn_panel_weights[Carries: usize](group: OutputGroup, gathered: mutable view[f32]) -> void:
-            requires gathered.len == group.batch_size * BLOCK_LANES and NARROWEST_BLOCK <= group.input_count
+            requires gathered.len == group.batch_size * MatrixProducts::LANES and MatrixProducts::NARROWEST <= group.input_count
             gather_panel_errors(group.errors, gathered, group.batch_size, group.output, group.output_count)
-            for piece in 0..<group.input_count / BLOCK_RUNS:
-                learn_panel_inputs[Carries](group, gathered, BLOCK_RUNS * piece, 0)
-            if group.input_count % BLOCK_RUNS != 0:
-                learn_panel_inputs[Carries](group, gathered, group.input_count - BLOCK_RUNS, BLOCK_RUNS - group.input_count % BLOCK_RUNS)
+            for piece in 0..<group.input_count / MatrixProducts::RUNS:
+                learn_panel_inputs[Carries](group, gathered, MatrixProducts::RUNS * piece, 0)
+            if group.input_count % MatrixProducts::RUNS != 0:
+                learn_panel_inputs[Carries](group, gathered, group.input_count - MatrixProducts::RUNS, MatrixProducts::RUNS - group.input_count % MatrixProducts::RUNS)
 
         # Copies the batch's errors of the sixteen outputs from `first_output` side by side, zero past the last output.
         def gather_panel_errors(errors: view[f32], gathered: mutable view[f32], batch_size: Dimension, first_output: usize, output_count: usize) -> void:
-            requires gathered.len == batch_size * BLOCK_LANES and errors.len == batch_size * output_count
+            requires gathered.len == batch_size * MatrixProducts::LANES and errors.len == batch_size * output_count
             for sample in 0..<batch_size:
-                for lane in 0..<BLOCK_LANES:
-                    gathered[sample * BLOCK_LANES + lane] <- (errors[sample * output_count + first_output + lane] if first_output + lane < output_count else 0.0)
+                for lane in 0..<MatrixProducts::LANES:
+                    gathered[sample * MatrixProducts::LANES + lane] <- (errors[sample * output_count + first_output + lane] if first_output + lane < output_count else 0.0)
 
         # Learns inputs `feature` to `feature + 3` of the panel's outputs, skipping the first `first_learned` of those inputs.
         def learn_panel_inputs[Carries: usize](group: OutputGroup, gathered: view[f32], feature: usize, first_learned: usize) -> void:
-            requires feature + BLOCK_RUNS <= group.input_count
-            gradients: f32[64] = sums_of_four_runs[16, 64](zeroed, gathered, group.inputs[feature:group.inputs.len], FourTotals{total_stride: BLOCK_LANES, row_stride: BLOCK_LANES, row_count: group.batch_size, scale_stride: 1, scale_step: group.input_count}, 0)
-            for lane in 0..<BLOCK_RUNS * BLOCK_LANES:
-                if lane / BLOCK_LANES >= first_learned and group.output + lane % BLOCK_LANES < group.output_count:
-                    store_learned_weight[Carries](group.weights, group.transposed, group.moments, group.output + lane % BLOCK_LANES, feature + lane / BLOCK_LANES, gradients[lane], group.descent, group.batch_size, group.input_count, group.output_count)
+            requires feature + MatrixProducts::RUNS <= group.input_count
+            gradients: f32[64] = MatrixProducts::summed_lanes[16, 64](zeroed, gathered, group.inputs[feature:group.inputs.len], MatrixProducts::RunShape{total_stride: MatrixProducts::LANES, row_stride: MatrixProducts::LANES, row_count: group.batch_size, scale_stride: 1, scale_step: group.input_count}, 0)
+            for lane in 0..<MatrixProducts::RUNS * MatrixProducts::LANES:
+                if lane / MatrixProducts::LANES >= first_learned and group.output + lane % MatrixProducts::LANES < group.output_count:
+                    store_learned_weight[Carries](group.weights, group.transposed, group.moments, group.output + lane % MatrixProducts::LANES, feature + lane / MatrixProducts::LANES, gradients[lane], group.descent, group.batch_size, group.input_count, group.output_count)
 
         # Learns one weight from its gradient, the way `Carries` names, and copies it into the transposed weights, when the layer keeps them.
         def store_learned_weight[Carries: usize](weights: mutable view[f32], transposed: mutable view[f32], moments: Moments, output: usize, feature: usize, gradient: f32, descent: Descent, batch_size: Dimension, input_count: usize, output_count: usize) -> void:

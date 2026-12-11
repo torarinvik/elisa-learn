@@ -9,7 +9,7 @@ extend DenseLayer:
     public:
         def train_forward_prediction_block(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], targets: view[f32], actions: view[u32], catalog: view[f32], batch: usize, steps: usize, dt: f32, tau_m: f32, tau_r: f32, eta: f32, momentum: f32, adam: AdamRule) -> f64:
             return -1.0 if layers.count != 2 or batch == 0 or steps == 0
-            rule: Rule = block_rule(dt, tau_m, tau_r, eta, momentum, adam)
+            rule: Rule = block_rule(dt, tau_m, tau_r, eta, momentum, adam, inputs[0:0])
             return -1.0 if not forward_credit_valid(layers, models, inputs, targets, actions, catalog, batch, steps, rule)
             chunk: Chunk = Chunk{inputs: inputs, signals: targets, trajectory: layers[0].rates[0:0], record_layer: layers.count, batch: batch, steps: steps, rule: rule}
             run_forward_credit(layers, models, chunk, actions, catalog) / targets.len.f64()
@@ -116,14 +116,14 @@ extend DenseLayer:
                     ForwardObservation{sample: sample, first_output: action * target.len, outputs: target.len, target: target, coefficients: memory.catalog}
                 else:
                     ForwardObservation{sample: sample, first_output: 0, outputs: layers[1].bias.len, target: target, coefficients: frame_of(memory.catalog, action, groups)}
-            loss: f64 = readout_residuals(layers[1], memory.residuals, observation)
+            loss: f64 = readout_residuals(layers[1], rule, memory.residuals, observation)
             _ =
                 hidden_parameters: usize = layers[0].weights.len + layers[0].bias.len
                 teach_readout(layers[1], layers[0].rates, memory, observation, memory.gradients[hidden_parameters:memory.gradients.len], rule.dt)
                 teach_hidden(layers[0], layers[1], model, memory, observation, memory.gradients[0:hidden_parameters])
             loss
 
-        def readout_residuals(head: LayerBuffers, residuals: mutable view[f32], observation: ForwardObservation) -> f64:
+        def readout_residuals(head: LayerBuffers, rule: Rule, residuals: mutable view[f32], observation: ForwardObservation) -> f64:
             rates: view[f32] = frame_of(head.rates, observation.sample, head.bias.len)
             for feature in 0..<observation.target.len |loss: f64 = 0.0, residuals| -> loss:
                 difference: f32 =
@@ -131,7 +131,7 @@ extend DenseLayer:
                         observation.target[feature] - rates[observation.first_output + feature]
                     else:
                         projected_residual(rates, observation.coefficients, observation.target[feature], 0, feature, observation.target.len, observation.coefficients.len)
-                residuals[feature] <- difference
+                residuals[feature] <- trust(rule, feature) * difference
                 loss <- loss + difference.f64() * difference.f64()
 
         def teach_readout(head: LayerBuffers, rates: view[f32], memory: ForwardCredit, observation: ForwardObservation, gradients: mutable view[f32], dt: f32) -> void:

@@ -1,0 +1,161 @@
+"""Curiosity is for what can be learned: every source of it must grow tired of noise."""
+from math import exp, log
+from random import Random
+import unittest
+
+from elisa_latent_equilibrium.estimation import CategoricalFilter
+from elisa_latent_equilibrium.exploration import (ExplorationRate, IntrinsicReward, LearningProgress,
+                                                  expected_information, gaussian_information, plan_information)
+
+
+class ProgressTests(unittest.TestCase):
+    def test_falling_errors_are_progress_and_steady_ones_are_not(self):
+        progress, generator = LearningProgress(), Random(1)
+        for step in range(400):
+            progress.observe(exp(-step / 100) + generator.gauss(0, 0.05), "new")
+            progress.observe(0.05 + generator.gauss(0, 0.05), "known")
+        self.assertGreater(progress.progress("new"), 0.01)
+        self.assertEqual(progress.progress("known"), 0.0)
+        self.assertEqual(progress.verdict("new", low=0.1), "learn")
+        self.assertEqual(progress.verdict("known", low=0.1), "preserve")
+        self.assertEqual(progress.verdict("unseen", low=0.1), "learn")
+        self.assertIsNone(progress.error("unseen"))
+        self.assertAlmostEqual(progress.noise("known"), 0.05, delta=0.02)
+
+    def test_a_noisy_screen_makes_no_progress(self):
+        progress, generator, total = LearningProgress(), Random(2), 0.0
+        for _ in range(3000):
+            total += progress.observe(abs(generator.gauss(0, 1)))
+        self.assertLess(total / 3000, 0.005)
+        self.assertEqual(progress.verdict(low=0.1), "doubt")
+
+    def test_many_errors_at_once_are_the_same(self):
+        generator = Random(3)
+        errors = [generator.random() for _ in range(50)]
+        one, many = LearningProgress(), LearningProgress()
+        for error in errors:
+            one.observe(error)
+        many.observe(errors)
+        self.assertAlmostEqual(one.error(), many.error(), places=6)
+        self.assertEqual(many.count(), 50)
+
+    def test_getting_worse_is_no_progress(self):
+        progress = LearningProgress()
+        progress.observe([step / 100 for step in range(100)])
+        self.assertEqual(progress.progress(), 0.0)
+
+
+class NoisyScreenTests(unittest.TestCase):
+    """One room has something to learn and the other shows static."""
+
+    def reward(self, name):
+        curious, generator = IntrinsicReward(**{name: 1.0}), Random(4)
+        earned = {"lesson": 0.0, "static": 0.0}
+        mind = CategoricalFilter([[1, 0], [0, 1]], {"lesson": [[0.6, 0.4], [0.4, 0.6]], "static": [[0.5, 0.5]] * 2})
+        for step in range(300):
+            for room in earned:
+                skill = exp(-step / 150)
+                error = skill + generator.gauss(0, 0.02) if room == "lesson" else abs(generator.gauss(0, 1))
+                blind = error + 0.5 if room == "lesson" else abs(generator.gauss(0, 1))
+                success = generator.random() > skill if room == "lesson" else generator.random() > 0.5
+                before = mind.entropy()
+                mind.predict(room)
+                mind.correct(int(generator.random() < (0.4 if room == "lesson" else 0.5)))
+                earned[room] += curious.reward(room, error=error, success=float(success), blind_error=blind,
+                                               entropy=(before, mind.entropy()))
+        return earned
+
+    def test_what_can_be_learned_pays_more_than_static(self):
+        for name in ("learning", "competence", "information", "controllability"):
+            with self.subTest(source=name):
+                earned = self.reward(name)
+                self.assertGreater(earned["lesson"], 0.1)
+                self.assertLess(max(0.0, earned["static"]), 0.2 * earned["lesson"])
+
+    def test_static_soon_stops_being_new(self):
+        curious = IntrinsicReward(novelty=1.0)
+        rewards = [curious.reward("static") for _ in range(400)]
+        self.assertEqual(rewards[0], 1.0)
+        self.assertLess(rewards[-1], 0.06)
+
+    def test_practice_that_helps_elsewhere_pays(self):
+        curious, generator = IntrinsicReward(transfer=1.0), Random(6)
+        earned = {"scales": 0.0, "static": 0.0}
+        for phase in earned:
+            for step in range(400):
+                helped = exp(-step / 100) if phase == "scales" else exp(-4)
+                curious.progress.observe(helped + generator.gauss(0, 0.02), "songs")
+                earned[phase] += curious.reward(phase, error=abs(generator.gauss(0, 1)))
+        self.assertGreater(earned["scales"], 4.0 * earned["static"])
+
+    def test_sources_are_kept_apart(self):
+        curious = IntrinsicReward(novelty=2.0, information=1.0)
+        total = curious.reward("here", entropy=(1.0, 0.25))
+        self.assertEqual(curious.latest, {"novelty": 2.0, "information": 0.75})
+        self.assertEqual(total, 2.75)
+        curious.reward("here", entropy=(0.25, 0.5))
+        self.assertAlmostEqual(curious.totals["information"], 0.5)
+        for weights in ({}, {"boredom": 1.0}):
+            with self.assertRaisesRegex(ValueError, "learning, competence"):
+                IntrinsicReward(**weights)
+
+
+class InformationTests(unittest.TestCase):
+    LOOK, STATIC = [[0.9, 0.1], [0.1, 0.9]], [[0.5, 0.5], [0.5, 0.5]]
+
+    def test_only_what_depends_on_the_situation_tells(self):
+        look, static = expected_information([0.5, 0.5], [self.LOOK, self.STATIC])
+        self.assertAlmostEqual(look, log(2) + 0.9 * log(0.9) + 0.1 * log(0.1))
+        self.assertAlmostEqual(static, 0.0)
+        self.assertAlmostEqual(expected_information([1.0, 0.0], [self.LOOK])[0], 0.0)
+
+    def test_planning_ahead_finds_what_one_step_misses(self):
+        """Walking to the window shows nothing itself, but from there one can look."""
+        # The situation is where one stands (door or window) and the weather outside.
+        blind, belief = [[0.5, 0.5]] * 4, [0.5, 0.5, 0.0, 0.0]
+        look = [[0.5, 0.5], [0.5, 0.5], [0.95, 0.05], [0.05, 0.95]]
+        stay = [[float(a == b) for b in range(4)] for a in range(4)]
+        walk = [[0, 0, 1, 0], [0, 0, 0, 1], [0, 0, 1, 0], [0, 0, 0, 1]]
+        for steps in (1, 2):
+            walking, looking = plan_information(belief, [blind, look], steps=steps, transitions=[walk, stay])
+            if steps == 1:
+                self.assertAlmostEqual(walking, looking)
+            else:
+                self.assertGreater(walking, looking + 0.3)
+        self.assertEqual(plan_information([0.5, 0.5], [self.LOOK], steps=1),
+                         expected_information([0.5, 0.5], [self.LOOK]))
+
+    def test_two_looks_tell_more_than_one_but_less_than_twice(self):
+        one, = plan_information([0.5, 0.5], [self.LOOK], steps=1)
+        two, = plan_information([0.5, 0.5], [self.LOOK], steps=2)
+        self.assertGreater(two, one)
+        self.assertLess(two, 2 * one)
+
+    def test_noise_hides_what_numbers_tell(self):
+        self.assertAlmostEqual(gaussian_information([1.0], [1.0]), 0.5 * log(2))
+        self.assertGreater(gaussian_information([1.0], [0.1]), gaussian_information([1.0], [10.0]))
+        with self.assertRaisesRegex(ValueError, "every outcome"):
+            expected_information([0.5, 0.5], [[[1.0]]])
+
+
+class RateTests(unittest.TestCase):
+    def test_it_falls_where_uncertainty_will_not(self):
+        rate = ExplorationRate()
+        noisy = [rate.update(1.0) for _ in range(300)]
+        self.assertGreater(noisy[50], 0.4)
+        self.assertLess(noisy[-1], 0.03)
+        self.assertGreater(rate.update(1.0, changed=True), 0.4)
+
+    def test_it_stays_up_while_learning_goes_on(self):
+        rate = ExplorationRate()
+        for step in range(300):
+            found = rate.update(1.0, progress=0.1)
+        self.assertGreater(found, 0.4)
+        for step in range(100):
+            found = rate.update(0.0, progress=0.1)
+        self.assertLess(found, 0.03)
+        self.assertAlmostEqual(sum(rate.mixed([1.0, 0.0])), 1.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

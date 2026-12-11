@@ -9,8 +9,10 @@ from operator import index
 from threading import Lock
 from typing import NamedTuple
 
+from .._prediction._successor import _action_coefficients
+from ._contingent import (ContingentDecision, ContingentPlan, ContingentSuccessorPlanner, ObservationBranch,
+                          ObservationOutcome)
 from ._rollout import _RolloutBatch
-from .._successor import _action_coefficients
 
 
 class PlannedSuccessor(NamedTuple):

@@ -1,0 +1,321 @@
+"""
+Exact credit for any signal at a network's output, over a block of frames.
+
+A layer's activity depends only on the layer below, so a block takes each
+layer through all of its frames before it starts the next, and takes the
+layers the other way round in reverse. Most of the work is then a few large
+matrix products. A row of a buffer holds one sample at one step, and a step's
+samples follow each other.
+"""
+
+extend DenseLayer:
+    public:
+        struct BlockTiming:
+            batch: usize
+            steps: usize
+            dt: f32
+            tau_m: f32
+            tau_r: f32
+            # How long each step lasts, or empty where every step lasts `dt`.
+            elapsed: view[f32]
+            # How much of each value the layers read, if not all of it, as `gates.elisa` lays it out.
+            gates: view[f32]
+            # How many threads may share the matrix products.
+            threads: usize
+            # Whether the layers start from rest, whatever they did before.
+            fresh: bool
+
+        """
+        Runs the network over the block and records every layer's rates in
+        `rates`, the first layer's rows first. The layers' live activity moves on
+        to the end of the block.
+        """
+        def run_block(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], rates: mutable view[f32], timing: BlockTiming) -> bool:
+            return false if not block_fits(layers, models, inputs, rates, timing)
+            if timing.fresh:
+                rest(layers, models)
+            run_layers(layers, models, inputs, rates, timing)
+            true
+
+        """
+        Adds to `gradients` how fast each weight and bias raises the sum of the
+        last layer's rates weighted by `signals`, the first layer's weights and
+        then its biases first. Where `input_signals` is not empty, it receives the
+        same for the block's inputs. `signals` is overwritten, and the rates are
+        those `run_block` recorded with the same weights. The layers' state at the
+        start of the block counts as given. `gate_signals` receives the same for
+        the block's gates.
+        """
+        def reverse_block(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], rates: view[f32], signals: mutable view[f32], gradients: mutable view[f32], input_signals: mutable view[f32], gate_signals: mutable view[f32], timing: BlockTiming) -> bool:
+            return false if not block_fits(layers, models, inputs, rates, timing) or gate_signals.len != timing.gates.len
+            return false if not reverse_fits(layers, inputs, signals, gradients, input_signals, timing)
+            Matrices::fill(gate_signals, 0.0)
+            reverse_layers(layers, models, BlockTape{inputs: inputs, rates: rates, gradients: gradients, input_signals: input_signals, gate_signals: gate_signals}, signals, timing)
+            true
+
+        """
+        Moves every weight and bias along its gradient divided by `count`, as the
+        rule says, and clears the gradients.
+        """
+        def step_block(layers: darray[LayerBuffers], gradients: mutable view[f32], count: usize, eta: f32, weight_keep: f32, momentum: f32, nesterov: bool, adam: AdamRule) -> bool:
+            return false if count == 0 or gradients.len != parameter_count(layers)
+            _ =
+                rule: Rule =
+                    base: Rule = block_rule(1.0, 1.0, 1.0, eta, momentum, adam, gradients[0:0])
+                    Rule{..base, weight_keep: weight_keep, nesterov: nesterov}
+                return false if not prediction_moments_valid(layers, rule)
+                for position in 0..<layers.count |first: usize = 0|:
+                    first <- first + descend_layer(layers[position], gradients[first:gradients.len], rule, true, count)
+            Matrices::fill(gradients, 0.0)
+            true
+
+    private:
+        struct BlockTape:
+            inputs: view[f32]
+            rates: view[f32]
+            gradients: mutable view[f32]
+            input_signals: mutable view[f32]
+            gate_signals: mutable view[f32]
+
+        # Two buffers that take turns to hold a layer's signals, and what the steps already reversed ask of every membrane, the first layer's first.
+        struct ReverseRoom:
+            upper: mutable view[f32]
+            lower: mutable view[f32]
+            owed: mutable view[f32]
+
+        """
+        Rows of a block that are reversed through all the layers together, few
+        enough for the caches to keep what one layer leaves for the next: some of
+        its steps, or some rows of its one step where every row stands alone.
+        """
+        struct Stretch:
+            first_row: usize
+            rows: usize
+            # The rows of the whole block.
+            all_rows: usize
+            timing: BlockTiming
+
+        # How many values of a layer's signals the caches hold. Two such buffers are small enough for the runtime to keep their memory from call to call.
+        const CACHED_SIGNALS: usize = 126976
+        # The fewest rows worth a matrix product of their own.
+        const FEWEST_ROWS: usize = 128
+
+        # One layer's part of a block: what it read, what it did, and where its gradient goes.
+        struct BlockLayer:
+            layer: LayerBuffers
+            model: LayerModel
+            inputs: view[f32]
+            rates: view[f32]
+            gradient: mutable view[f32]
+
+        # Takes the layers back to rest, with no activity and no errors left.
+        def rest(layers: darray[LayerBuffers], models: darray[LayerModel]) -> void:
+            for layer in layers:
+                for left in [layer.soma, layer.rates, layer.errors, layer.error_state, layer.feedback]:
+                    Matrices::fill(left, 0.0)
+            for model in models:
+                Matrices::fill(model.error_slope, 0.0)
+                Matrices::fill(model.time_state, 0.0)
+
+        def parameter_count(layers: darray[LayerBuffers]) -> usize:
+            for layer in layers |count: usize = 0| -> count:
+                count <- count + layer.weights.len + layer.bias.len
+
+        # The most neurons of any layer but the last, whose signals are the caller's.
+        def widest_layer(layers: darray[LayerBuffers]) -> usize:
+            for position in 0..<layers.count - 1 |widest: usize = 0| -> widest:
+                widest <- layers[position].bias.len if layers[position].bias.len > widest else widest
+
+        def block_fits(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], rates: view[f32], timing: BlockTiming) -> bool:
+            return false if layers.count == 0 or timing.batch == 0 or timing.steps == 0 or not models_valid(layers, models)
+            return false if inputs.len % timing.steps != 0 or (timing.elapsed.len != 0 and timing.elapsed.len != timing.steps)
+            return false if not stands_alone(layers, models, inputs, timing) and not sequence_shape_valid(layers, inputs[0:inputs.len / timing.steps], layers[layers.count - 1].rates, timing.batch)
+            rates.len == neuron_count(layers) * timing.batch * timing.steps and gates_fit(layers, timing)
+
+        # How many neurons the network has.
+        def neuron_count(layers: darray[LayerBuffers]) -> usize:
+            for layer in layers |count: usize = 0| -> count:
+                count <- count + layer.bias.len
+
+        # Whether every row can be answered on its own, so that a block may have any number of them.
+        def stands_alone(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], timing: BlockTiming) -> bool:
+            for position in 0..<layers.count:
+                return false if not settles_at_once(model_of(models, layers, position), timing)
+                return false if layers[position].bias.len == 0 or layers[position].weights.len == 0
+                values: usize = inputs.len if position == 0 else layers[position - 1].bias.len * timing.batch * timing.steps
+                return false if layers[position].weights.len * timing.batch * timing.steps != values * layers[position].bias.len
+            true
+
+        def reverse_fits(layers: darray[LayerBuffers], inputs: view[f32], signals: view[f32], gradients: view[f32], input_signals: view[f32], timing: BlockTiming) -> bool:
+            return false if signals.len != layers[layers.count - 1].bias.len * timing.batch * timing.steps
+            gradients.len == parameter_count(layers) and (input_signals.len == 0 or input_signals.len == inputs.len)
+
+        def run_layers(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], rates: mutable view[f32], timing: BlockTiming) -> void:
+            for position in 0..<layers.count |first: usize = 0|:
+                run_gated_layer(layers[position], model_of(models, layers, position), layer_inputs(layers, inputs, rates, position, first), layer_gates(layers, timing.gates, position), rates[first:first + timing.batch * timing.steps * layers[position].bias.len], timing)
+                first <- first + timing.batch * timing.steps * layers[position].bias.len
+
+        # What layer `position` reads, where its own recorded rates start at `first`: the layer below's rates, or the block's inputs.
+        def layer_inputs(layers: darray[LayerBuffers], inputs: view[f32], rates: view[f32], position: usize, first: usize) -> view[f32]:
+            return inputs if position == 0
+            below: LayerBuffers = layers[position - 1]
+            rates[first - inputs.len / (layers[0].weights.len / layers[0].bias.len) * below.bias.len:first]
+
+        def run_layer(layer: LayerBuffers, model: LayerModel, inputs: view[f32], rates: mutable view[f32], timing: BlockTiming) -> void:
+            Matrices::project_rows(inputs, layer.weights, layer.bias, rates, timing.threads)
+            if settles_at_once(model, timing):
+                keep_last(rates, layer.soma, timing)
+            else:
+                for step in 0..<timing.steps:
+                    settle_frame(layer.soma, rates[step * layer.soma.len:(step + 1) * layer.soma.len], model, layer.bias.len, timing, step_time(timing, step))
+            Activation::apply(model.activation, rates)
+            if model.activation == Activation::Kind.Softmax:
+                for row in 0..<timing.batch * timing.steps:
+                    Activation::normalise(rates, row * layer.bias.len, layer.bias.len)
+            keep_last(rates, layer.rates, timing)
+
+        # Leaves a block's last frame as a layer's activity, which rows that each stand alone need not have room for.
+        def keep_last(frames: view[f32], activity: mutable view[f32], timing: BlockTiming) -> void:
+            if activity.len * timing.steps == frames.len:
+                Matrices::copy_row(frames[frames.len - activity.len:frames.len], activity)
+
+        # Whether every membrane reaches its drive within a step and shows just that, so that no step knows of the ones before.
+        def settles_at_once(model: LayerModel, timing: BlockTiming) -> bool:
+            return false if model.tau_m.len != 0 or model.tau_r.len != 0 or timing.tau_r != timing.tau_m
+            return timing.dt >= timing.tau_m if timing.elapsed.len == 0
+            for length in timing.elapsed |outlasts: bool = true| -> outlasts:
+                outlasts <- outlasts and length >= timing.tau_m
+
+        def step_time(timing: BlockTiming, step: usize) -> f32:
+            timing.dt if timing.elapsed.len == 0 else timing.elapsed[step]
+
+        # The share of the way to its drive that a membrane moves in one step, all of it where the step outlasts its time constant.
+        @inline(always)
+        def leak_of(elapsed: f32, membrane: f32) -> f32:
+            elapsed / membrane if elapsed < membrane else 1.0
+
+        # Turns one step's drives into prospective potentials and moves the membranes on.
+        def settle_frame(soma: mutable view[f32], drives: mutable view[f32], model: LayerModel, outputs: usize, timing: BlockTiming, elapsed: f32) -> void:
+            requires soma.len == drives.len and outputs > 0
+            if model.tau_m.len == 0 and model.tau_r.len == 0:
+                settle_alike(soma, drives, leak_of(elapsed, timing.tau_m), timing.tau_r / timing.tau_m)
+            else:
+                for neuron in 0..<soma.len:
+                    membrane: f32 = time_of(model.tau_m, neuron % outputs, timing.tau_m)
+                    rise: f32 = drives[neuron] - soma[neuron]
+                    drives[neuron] <- soma[neuron] + time_of(model.tau_r, neuron % outputs, timing.tau_r) / membrane * rise
+                    soma[neuron] <- soma[neuron] + leak_of(elapsed, membrane) * rise
+
+        def settle_alike(soma: mutable view[f32], drives: mutable view[f32], leak: f32, lookahead: f32) -> void:
+            requires soma.len == drives.len
+            for neuron in 0..<soma.len:
+                rise: f32 = drives[neuron] - soma[neuron]
+                drives[neuron] <- soma[neuron] + lookahead * rise
+                soma[neuron] <- soma[neuron] + leak * rise
+
+        # Reverses the block a stretch at a time, the last first.
+        def reverse_layers(layers: darray[LayerBuffers], models: darray[LayerModel], tape: BlockTape, last_signals: mutable view[f32], timing: BlockTiming) -> void:
+            rows, owed_count =
+                alone: bool = timing.steps == 1 and stands_alone(layers, models, tape.inputs, timing)
+                (stretch_rows(layers, timing, alone), 0 if alone else timing.batch * neuron_count(layers))
+            scratch: mutable darray[f32] = []
+            scratch <- scratch.resize(2 * rows * widest_layer(layers) + owed_count)
+            room: ReverseRoom =
+                half: usize = rows * widest_layer(layers)
+                ReverseRoom{upper: scratch[0:half], lower: scratch[half:2 * half], owed: scratch[2 * half:scratch.count]}
+            for turn in 1..<(timing.batch * timing.steps + rows - 1) / rows + 1:
+                reverse_stretch(layers, models, tape, last_signals, room, stretch_of(timing, rows, (timing.batch * timing.steps + rows - 1) / rows - turn))
+
+        # How many rows of a block are reversed together.
+        def stretch_rows(layers: darray[LayerBuffers], timing: BlockTiming, alone: bool) -> usize:
+            return timing.batch * timing.steps if layers.count == 1
+            # The rows that cannot be parted.
+            least: usize = 1 if alone else timing.batch
+            fitting: usize =
+                cached: usize = CACHED_SIGNALS / widest_layer(layers)
+                (cached if cached > FEWEST_ROWS else FEWEST_ROWS) / least
+            return least if fitting == 0
+            least * fitting if least * fitting < timing.batch * timing.steps else timing.batch * timing.steps
+
+        # Stretch number `position` of a block cut into ones of `rows` rows.
+        def stretch_of(timing: BlockTiming, rows: usize, position: usize) -> Stretch:
+            all_rows: usize = timing.batch * timing.steps
+            first: usize = rows * position
+            count: usize = rows if all_rows - first > rows else all_rows - first
+            elapsed: view[f32] = timing.elapsed if rows < timing.batch or timing.elapsed.len == 0 else timing.elapsed[first / timing.batch:(first + count) / timing.batch]
+            own: BlockTiming =
+                batch: usize = count if rows < timing.batch else timing.batch
+                BlockTiming{..timing, batch: batch, steps: count / batch, elapsed: elapsed}
+            Stretch{first_row: first, rows: count, all_rows: all_rows, timing: own}
+
+        # A stretch's rows of one of the block's buffers.
+        def rows_in(stretch: Stretch, values: mutable view[f32]) -> mutable view[f32]:
+            width: usize = values.len / stretch.all_rows
+            values[stretch.first_row * width:(stretch.first_row + stretch.rows) * width]
+
+        # A stretch's rows of a layer's gates on `width` values, or all of them where every row has the same.
+        def gates_in(stretch: Stretch, gates: mutable view[f32], width: usize) -> mutable view[f32]:
+            gates if gates.len == width else rows_in(stretch, gates)
+
+        def reverse_stretch(layers: darray[LayerBuffers], models: darray[LayerModel], tape: BlockTape, last_signals: mutable view[f32], room: ReverseRoom, stretch: Stretch) -> void:
+            for turn in 0..<layers.count |unpaid: usize = room.owed.len|:
+                position: usize = layers.count - turn - 1
+                whole: BlockLayer = block_layer(layers, models, tape, position, stretch.all_rows)
+                part: BlockLayer = BlockLayer{..whole, inputs: rows_in(stretch, whole.inputs), rates: rows_in(stretch, whole.rates)}
+                signals: mutable view[f32] = rows_in(stretch, last_signals) if turn == 0 else turn_buffer(room, turn - 1, part.rates.len)
+                below: mutable view[f32] = turn_buffer(room, turn, part.inputs.len) if position != 0 else rows_in(stretch, tape.input_signals)
+                unpaid <- |signals|
+                    first_owed: usize = unpaid - stretch.timing.batch * part.layer.bias.len if unpaid != 0 else 0
+                    credit_drives(part, signals, room.owed[first_owed:unpaid], stretch.timing)
+                    first_owed
+                if stretch.timing.gates.len == 0:
+                    reverse_layer(part, signals, below, stretch.timing)
+                else:
+                    width: usize = whole.inputs.len / stretch.all_rows
+                    reverse_gated_layer(part, signals, below, gates_in(stretch, layer_gates(layers, stretch.timing.gates, position), width), gates_in(stretch, layer_gates(layers, tape.gate_signals, position), width), stretch.timing)
+
+        def block_layer(layers: darray[LayerBuffers], models: darray[LayerModel], tape: BlockTape, position: usize, rows: usize) -> BlockLayer:
+            first, first_gradient = for lower in 0..<position |first: usize = 0, first_gradient: usize = 0| -> (first, first_gradient):
+                first <- first + rows * layers[lower].bias.len
+                first_gradient <- first_gradient + layers[lower].weights.len + layers[lower].bias.len
+            layer: LayerBuffers = layers[position]
+            BlockLayer{layer: layer, model: model_of(models, layers, position), inputs: layer_inputs(layers, tape.inputs, tape.rates, position, first), rates: tape.rates[first:first + rows * layer.bias.len], gradient: tape.gradients[first_gradient:first_gradient + layer.weights.len + layer.bias.len]}
+
+        # Turns the credits at the layer's drives into its gradient and, where anything reads them, the signals `below` at its inputs.
+        def reverse_layer(part: BlockLayer, credits: view[f32], below: mutable view[f32], timing: BlockTiming) -> void:
+            Matrices::gather_gradient(part.inputs, credits, part.layer.bias.len, part.gradient, timing.threads)
+            if below.len != 0:
+                Matrices::carry_rows(credits, part.layer.weights, part.layer.bias.len, below, timing.threads)
+
+        def turn_buffer(room: ReverseRoom, turn: usize, size: usize) -> mutable view[f32]:
+            room.upper[0:size] if turn % 2 == 0 else room.lower[0:size]
+
+        # Turns the signals at a layer's rates into credits at its drives, from the last step to the first. `owed` holds what still later steps ask of its membranes.
+        def credit_drives(part: BlockLayer, signals: mutable view[f32], owed: mutable view[f32], timing: BlockTiming) -> void:
+            Activation::scale_by_slope(part.model.activation, part.rates, signals)
+            if not settles_at_once(part.model, timing):
+                for turn in 1..<timing.steps + 1 |frame: usize = owed.len|:
+                    owe_frame(owed, signals[(timing.steps - turn) * frame:(timing.steps - turn + 1) * frame], part.model, part.layer.bias.len, timing, step_time(timing, timing.steps - turn))
+
+        # `owed` holds what later frames ask of each membrane.
+        def owe_frame(owed: mutable view[f32], signals: mutable view[f32], model: LayerModel, outputs: usize, timing: BlockTiming, elapsed: f32) -> void:
+            requires owed.len == signals.len and outputs > 0
+            if model.tau_m.len == 0 and model.tau_r.len == 0:
+                owe_alike(owed, signals, leak_of(elapsed, timing.tau_m), timing.tau_r / timing.tau_m)
+            else:
+                for neuron in 0..<owed.len:
+                    membrane: f32 = time_of(model.tau_m, neuron % outputs, timing.tau_m)
+                    owe_neuron(owed, signals, neuron, leak_of(elapsed, membrane), time_of(model.tau_r, neuron % outputs, timing.tau_r) / membrane)
+
+        def owe_alike(owed: mutable view[f32], signals: mutable view[f32], leak: f32, lookahead: f32) -> void:
+            requires owed.len == signals.len
+            for neuron in 0..<owed.len:
+                owe_neuron(owed, signals, neuron, leak, lookahead)
+
+        @inline(always)
+        def owe_neuron(owed: mutable view[f32], signals: mutable view[f32], neuron: usize, leak: f32, lookahead: f32) -> void:
+            shown: f32 = signals[neuron]
+            later: f32 = owed[neuron]
+            signals[neuron] <- lookahead * shown + leak * later
+            owed[neuron] <- (1.0 - lookahead) * shown + (1.0 - leak) * later
+

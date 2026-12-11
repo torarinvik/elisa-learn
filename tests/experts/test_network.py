@@ -1,0 +1,202 @@
+"""Networks of experts: what runs, what learns, and what it costs."""
+from array import array
+from random import Random
+import unittest
+
+from elisa_latent_equilibrium import MultilayerGLE
+from elisa_latent_equilibrium.experts import ExpertNetwork
+
+ROWS, INPUTS, OUTPUTS = 12, 3, 2
+
+
+def network(*widths, batch=4, seed=0, **options):
+    return MultilayerGLE.from_widths(batch, widths, seed=seed, **options)
+
+
+def noise(count, seed=1):
+    generator = Random(seed)
+    return array("f", (generator.gauss(0, 1) for _ in range(count)))
+
+
+def team(keep=2, count=3, seed=5, **options):
+    return ExpertNetwork([network(INPUTS, 4, OUTPUTS, seed=seed + place) for place in range(count)],
+                         network(INPUTS, 5, count, seed=seed + 50), keep=keep, **options)
+
+
+def every_network(experts):
+    """The networks in an ExpertNetwork and those in it."""
+    for expert in (*experts.experts, experts.router):
+        yield from every_network(expert) if isinstance(expert, ExpertNetwork) else (expert.network,)
+
+
+def parameters(experts):
+    return [buffer for model in every_network(experts) for layer in model.layers
+            for buffer in (layer.weights, layer.bias)]
+
+
+class RunningTests(unittest.TestCase):
+    def test_the_best_experts_answer_and_the_rest_do_not_run(self):
+        experts = team(keep=1)
+        inputs = noise(ROWS * INPUTS)
+        answers = experts.rows(inputs)
+        scores = list(experts.router.rows(inputs))
+        self.assertEqual(sum(experts.usage), ROWS)
+        ran = {position for row in experts.chosen for position in row}
+        self.assertEqual(set(experts._ran), ran)
+        for row in range(ROWS):
+            own = scores[row * 3:row * 3 + 3]
+            best = max(range(3), key=own.__getitem__)
+            self.assertEqual(experts.chosen[row], [best])
+        experts.rows(inputs)
+        for row, (best,) in enumerate(experts.chosen):
+            alone = experts.experts[best].rows(inputs[row * INPUTS:(row + 1) * INPUTS])
+            for own, other in zip(alone, answers[row * OUTPUTS:(row + 1) * OUTPUTS]):
+                self.assertAlmostEqual(own, other, places=5)
+
+    def test_exploring_draws_by_the_scores(self):
+        experts = team(keep=1)
+        experts.router.network.layers[-1].weights[:] = array("f", [0.0] * 15)
+        experts.router.network.layers[-1].bias[:] = array("f", [0.0, 1.0, 2.0])
+        for _ in range(50):
+            experts.rows(noise(ROWS * 10 * INPUTS), explore=True)
+        for share, expected in zip(experts.usage, (0.0900, 0.2447, 0.6652)):
+            self.assertAlmostEqual(share / (ROWS * 10 * 50), expected, delta=0.02)
+
+    def test_sleeping_experts_are_not_chosen(self):
+        experts = team(keep=2)
+        experts.sleep(1)
+        experts.rows(noise(ROWS * INPUTS), explore=True)
+        self.assertEqual({position for row in experts.chosen for position in row}, {0, 2})
+        with self.assertRaisesRegex(ValueError, "awake"):
+            experts.sleep(0)
+        experts.wake(1)
+        experts.rows(noise(ROWS * 10 * INPUTS), explore=True)
+        self.assertGreater(experts.usage[1], 0)
+
+    def test_shapes_are_checked(self):
+        good = [network(INPUTS, OUTPUTS) for _ in range(2)]
+        for experts, router, keep in ((good, network(INPUTS, 3), 1), (good, network(2, 2), 1),
+                                      (good, network(INPUTS, 2), 3),
+                                      ([good[0], network(INPUTS, 3)], network(INPUTS, 2), 1)):
+            with self.assertRaises(ValueError):
+                ExpertNetwork(experts, router, keep=keep)
+
+
+class GradientTests(unittest.TestCase):
+    def check(self, build):
+        inputs, signals = noise(ROWS * INPUTS), noise(ROWS * OUTPUTS, 2)
+
+        def total(experts, values=inputs):
+            return sum(map(float.__mul__, experts.rows(values), signals)) / ROWS
+
+        experts = build()
+        total(experts)
+        before = [buffer[:] for buffer in parameters(experts)]
+        experts.signals[:] = signals
+        below = experts.backward(input_signals=True)
+        experts.step(1.0)
+        moved = parameters(experts)
+        nudged = build()
+        for which, (start, end) in enumerate(zip(before, moved)):
+            for place in range(0, len(start), 3):
+                buffer, totals = parameters(nudged)[which], []
+                for nudge in (1e-2, -1e-2):
+                    buffer[place] = start[place] + nudge
+                    totals.append(total(nudged))
+                buffer[place] = start[place]
+                self.assertAlmostEqual(end[place] - start[place], (totals[0] - totals[1]) / 2e-2, delta=2e-3)
+        for place in range(len(inputs)):
+            totals = []
+            for nudge in (1e-2, -1e-2):
+                values = inputs[:]
+                values[place] += nudge
+                totals.append(total(nudged, values))
+            self.assertAlmostEqual(below[place] / ROWS, (totals[0] - totals[1]) / 2e-2, delta=2e-3)
+
+    def test_one_answer(self):
+        self.check(lambda: team(keep=1))
+
+    def test_mixed_answers(self):
+        self.check(lambda: team(keep=2))
+        self.check(lambda: team(keep=3))
+
+    def test_networks_of_networks(self):
+        self.check(lambda: ExpertNetwork([team(seed=1), network(INPUTS, 4, OUTPUTS, seed=20), team(seed=30)],
+                                         network(INPUTS, 3, seed=40), keep=2))
+
+
+class RewardTests(unittest.TestCase):
+    def train(self, experts, updates, target, rewards=None, eta=0.02, size=ROWS * 2):
+        generator = Random(3)
+        for _ in range(updates):
+            rows = [[generator.uniform(-1, 1) for _ in range(INPUTS)] for _ in range(size)]
+            answers = experts.rows(array("f", (value for row in rows for value in row)), explore=True)
+            wanted = [value for row in rows for value in target(row)]
+            misses = array("f", (goal - answer for goal, answer in zip(wanted, answers)))
+            earned = [-sum(miss * miss for miss in misses[row * OUTPUTS:(row + 1) * OUTPUTS]) for row in range(size)]
+            experts.learn(eta, misses, rewards=earned)
+        return sum(earned) / size
+
+    def test_the_router_learns_who_knows(self):
+        """Two experts already know one half of the world each; only the rewards say which."""
+        experts = ExpertNetwork([network(INPUTS, OUTPUTS, seed=place) for place in range(2)], network(INPUTS, 8, 2),
+                                optimizer="adam")
+        for expert, sign in zip(experts.experts, (1.0, -1.0)):
+            expert.network.layers[0].weights[:] = array("f", [0.0, sign, 0.0, 0.0, 0.0, sign])
+            expert.network.layers[0].bias[:] = array("f", [0.0, 0.0])
+            expert.network.set_eta_scale(0, 0.0)
+
+        def target(row):
+            return (row[1], row[2]) if row[0] > 0 else (-row[1], -row[2])
+
+        self.train(experts, 600, target)
+        experts.rows(array("f", [0.8, 0.5, 0.5, -0.8, 0.5, 0.5]))
+        self.assertEqual(experts.chosen, [[0], [1]])
+
+    def test_costly_experts_are_kept_for_what_needs_them(self):
+        """Both could answer, but the large one costs more."""
+        used = []
+        for price in (0.0, 0.3):
+            experts = ExpertNetwork([network(INPUTS, 64, OUTPUTS, seed=1), network(INPUTS, OUTPUTS, seed=2)],
+                                    network(INPUTS, 2), price=price, optimizer="adam", seed=4)
+            self.train(experts, 400, lambda row: (row[0], row[1]))
+            start = experts.usage[:]
+            self.train(experts, 20, lambda row: (row[0], row[1]))
+            used.append((experts.usage[0] - start[0]) / sum(now - then for now, then in zip(experts.usage, start)))
+        self.assertLess(used[1], 0.1)
+        self.assertLess(used[1], used[0])
+
+    def test_indecision_can_be_kept_up(self):
+        chances = []
+        for entropy in (0.0, 1.0):
+            experts = team(keep=1, optimizer="adam", entropy=entropy)
+            for _ in range(300):
+                experts.rows(noise(ROWS * INPUTS), explore=True)
+                experts.learn(0.02, rewards=[float(row[0] == 1) for row in experts.chosen])
+            experts.usage[:] = [0] * 3
+            for _ in range(50):
+                experts.rows(noise(ROWS * INPUTS), explore=True)
+            chances.append(experts.usage[1] / sum(experts.usage))
+        self.assertGreater(chances[0], 0.9)
+        self.assertLess(chances[1], 0.9)
+        self.assertGreater(chances[1], 0.4)
+
+    def test_rewards_reach_the_routers_below(self):
+        """Only one expert, two routers down, is ever rewarded."""
+        inner = ExpertNetwork([network(INPUTS, OUTPUTS, seed=place) for place in range(2)], network(INPUTS, 2),
+                              optimizer="adam")
+        experts = ExpertNetwork([network(INPUTS, OUTPUTS, seed=7), inner], network(INPUTS, 2), optimizer="adam")
+        for _ in range(400):
+            experts.rows(noise(ROWS * INPUTS), explore=True)
+            asked = iter(inner.chosen) if 1 in experts._ran else iter(())
+            inside = [next(asked)[0] if row == [1] else None for row in experts.chosen]
+            experts.learn(0.02, rewards=[float(place == 1) for place in inside])
+        experts.rows(noise(ROWS * INPUTS))
+        self.assertEqual(experts.chosen, [[1]] * ROWS)
+        self.assertEqual(inner.chosen, [[1]] * ROWS)
+        with self.assertRaisesRegex(ValueError, "rewards"):
+            experts.reward([1.0])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -11,7 +11,7 @@ from operator import index
 
 from .._arguments import _finite_fp32, _step_parameters, _weight_keep
 from ._curvature import Curvature, preconditioner_for
-from .._descent import _QUIET_ADAM, _descent, _wanted_moments
+from .._descent import _descent, _wanted_moments
 from ._gpu import BlockPlan
 from ._pause import paused
 

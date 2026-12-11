@@ -1,0 +1,90 @@
+# Explore what is worth exploring
+
+A learner that only repeats what worked never finds anything better. One
+that looks for surprises may get stuck in front of a screen of static,
+which is always surprising and never teaches anything. Everything in
+`elisa_latent_equilibrium.exploration` is built to pass that test: noise
+that nobody can learn to predict does not stay interesting.
+
+## Follow progress, not errors
+
+`LearningProgress` watches how fast errors fall. A hard problem that is
+getting easier scores high. One that is solved scores zero, and so does
+noise.
+
+```python
+from random import Random
+from elisa_latent_equilibrium.exploration import LearningProgress
+
+random, progress = Random(0), LearningProgress()
+for step in range(200):
+    progress.observe(0.99 ** step + random.gauss(0, 0.02), "puzzle")
+    progress.observe(abs(random.gauss(0, 1.0)), "static")
+print(progress.progress("puzzle") > 0.0, progress.progress("static") == 0.0)   # True True
+```
+
+Give it errors made before learning from the things they were made on.
+Otherwise memorising looks like understanding. `verdict(key, low=0.1)`
+sums up what the errors call for: `"learn"`, `"preserve"` or `"doubt"`.
+
+## Reward curiosity
+
+`IntrinsicReward` turns progress, novelty and the like into a reward. Keep
+it apart from the task's reward, in a stream with a critic of its own, so
+that it can be turned down or off:
+
+```python
+from elisa_latent_equilibrium import ActorCritic, Critic, MultilayerGLE
+from elisa_latent_equilibrium.exploration import IntrinsicReward
+
+curious = IntrinsicReward(learning=1.0, novelty=0.1)
+agent = ActorCritic(MultilayerGLE.from_widths(1, (2, 8, 1), seed=0), 2, dt=0.1, tau_m=0.1, tau_r=0.1,
+                    actor_learning_rate=0.1, critic_learning_rate=0.1,
+                    critics={"curiosity": Critic(0.9, weight=0.5, stream="curiosity")})
+agent.select_action([[1.0, 0.0]])
+agent.report_reward(0.0, [[0.0, 1.0]], streams={"curiosity": curious.reward("room one", error=0.3)})
+```
+
+`curious.latest` shows what each source contributed.
+[Several critics](delayed_rewards.md#look-ahead-by-several-distances)
+explains the rest.
+
+## Ask the most telling question
+
+`expected_information(belief, chances)` says how much less undecided each
+action is expected to leave you, before you take it. `plan_information()`
+looks several actions ahead.
+
+```python
+from elisa_latent_equilibrium.exploration import expected_information
+
+belief = [0.5, 0.5]                        # behind the door is a cat or a dog
+knock = [[0.9, 0.1], [0.2, 0.8]]           # silence or a bark, if it is a cat, and if it is a dog
+wait = [[0.5, 0.5], [0.5, 0.5]]            # traffic noise or none, whichever it is
+print(expected_information(belief, [knock, wait]))    # knocking tells something, and waiting nothing
+```
+
+## Choose among options
+
+A **bandit** picks one of several options again and again and learns which
+is best, while still trying the others now and then. Use one to pick
+learning rates, optimizers or time constants:
+
+```python
+from elisa_latent_equilibrium.exploration import Tuner
+
+tuner = Tuner({"slow": 0.001, "medium": 0.01, "fast": 0.1})
+for _ in range(60):
+    name, rate = tuner.choose()
+    tuner.report(1.0 - 10 * abs(rate - 0.01))      # how well it went
+print(tuner.best)                                  # medium
+```
+
+`UCB` and `ThompsonSampling` are the bandits themselves, and
+`LinearBandit` chooses by what the situation looks like. All take
+`cost_limit=` for options that may cost too much, and `discount=` below
+one where options change.
+
+`HorizonChooser` uses a bandit to learn which of a learner's critics
+should teach it, and `ExplorationRate` says how often to explore at all:
+more when unsure and getting somewhere, less when neither.

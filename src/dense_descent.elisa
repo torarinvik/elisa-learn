@@ -5,7 +5,8 @@ learning loop is compiled once for each so that none tests the way per
 weight: plainly along the gradient, through velocities that momentum
 carries from step to step, or by Adam, which divides each parameter's first
 moment by the root of its second. The learning loops take the way as their
-`Carries` argument: zero, one or two. Adam's root is the standard math
+`Carries` argument: zero, one or two, or three more where the layer keeps how much of
+its step each parameter takes. Adam's root is the standard math
 module's `sqrtf`, which compiles to the processor's square root and so lets
 a row of weights take their roots together.
 """
@@ -18,15 +19,20 @@ extend DenseLayer:
             velocity: mutable view[f32]
             # Adam's average squared gradients.
             second: mutable view[f32]
+            # The share of its step that each parameter takes.
+            plasticity: view[f32]
 
         const PLAIN_DESCENT: usize = 0
         const MOMENTUM_DESCENT: usize = 1
         const ADAM_DESCENT: usize = 2
+        # What to add to a way of descending where each parameter takes its own share of the step.
+        const SHARED_OUT: usize = 3
 
         # How the step moves the layer's parameters: plainly where it keeps no velocities, by Adam where the chunk runs it, else by momentum.
         def descent_mode(work: LayerStep&) -> usize:
-            return PLAIN_DESCENT if work.layer.velocity.len == 0
-            ADAM_DESCENT if work.rule.adam.stepping and work.layer.second_moment.len != 0 else MOMENTUM_DESCENT
+            shared_out: usize = SHARED_OUT if work.layer.plasticity.len != 0 else 0
+            return shared_out + PLAIN_DESCENT if work.layer.velocity.len == 0
+            shared_out + (ADAM_DESCENT if work.rule.adam.stepping and work.layer.second_moment.len != 0 else MOMENTUM_DESCENT)
 
         # How `rule` moves a layer's forward weights and biases at step `step` of a chunk.
         def descent_at(rule: Rule, step: usize) -> Descent:
@@ -46,11 +52,11 @@ extend DenseLayer:
 
         # The moments of the layer's forward weights, none where it keeps none.
         def weight_moments(layer: LayerBuffers) -> Moments:
-            Moments{velocity: layer.velocity[0:(layer.weights.len if layer.velocity.len != 0 else 0)], second: layer.second_moment[0:(layer.weights.len if layer.second_moment.len != 0 else 0)]}
+            Moments{velocity: layer.velocity[0:(layer.weights.len if layer.velocity.len != 0 else 0)], second: layer.second_moment[0:(layer.weights.len if layer.second_moment.len != 0 else 0)], plasticity: layer.plasticity[0:(layer.weights.len if layer.plasticity.len != 0 else 0)]}
 
         # The moments of the layer's biases, which follow the weights', none where it keeps none.
         def bias_moments(layer: LayerBuffers) -> Moments:
-            Moments{velocity: layer.velocity[(layer.weights.len if layer.velocity.len != 0 else 0):layer.velocity.len], second: layer.second_moment[(layer.weights.len if layer.second_moment.len != 0 else 0):layer.second_moment.len]}
+            Moments{velocity: layer.velocity[(layer.weights.len if layer.velocity.len != 0 else 0):layer.velocity.len], second: layer.second_moment[(layer.weights.len if layer.second_moment.len != 0 else 0):layer.second_moment.len], plasticity: layer.plasticity[(layer.weights.len if layer.plasticity.len != 0 else 0):layer.plasticity.len]}
 
         # A weight after one update: scaled by `descent.keep`, which is one without weight decay, plus its step along the gradient.
         def learned_weight(weight: f32, gradient: f32, descent: Descent, batch_size: Dimension) -> f32:
@@ -86,15 +92,27 @@ extend DenseLayer:
         # Weight `position` after one update from its batch gradient, the way `Carries` names.
         def moved_weight[Carries: usize](weight: f32, moments: Moments, position: usize, gradient: f32, descent: Descent, batch_size: Dimension) -> f32:
             requires batch_size > 0
-            return learned_weight(weight, gradient, descent, batch_size) if Carries == PLAIN_DESCENT
-            return learned_weight(weight, momentum_direction(moments.velocity, position, gradient, descent), descent, batch_size) if Carries == MOMENTUM_DESCENT
-            weight * descent.keep + descent.learning_rate * adam_direction(moments, position, gradient / batch_size.f32(), descent)
+            moved: f32 = fully_moved_weight[Carries](weight, moments, position, gradient, descent, batch_size)
+            return moved if Carries < SHARED_OUT
+            weight + moments.plasticity[position] * (moved - weight)
 
         # Bias `position` after one update from its batch gradient, the way `Carries` names; weight decay leaves biases as they are.
         def moved_bias[Carries: usize](bias: f32, moments: Moments, position: usize, gradient: f32, descent: Descent, batch_size: Dimension) -> f32:
             requires batch_size > 0
-            return bias + descent.learning_rate * gradient / batch_size.f32() if Carries == PLAIN_DESCENT
-            return bias + descent.learning_rate * momentum_direction(moments.velocity, position, gradient, descent) / batch_size.f32() if Carries == MOMENTUM_DESCENT
+            moved: f32 = fully_moved_bias[Carries](bias, moments, position, gradient, descent, batch_size)
+            return moved if Carries < SHARED_OUT
+            bias + moments.plasticity[position] * (moved - bias)
+
+        def fully_moved_weight[Carries: usize](weight: f32, moments: Moments, position: usize, gradient: f32, descent: Descent, batch_size: Dimension) -> f32:
+            requires batch_size > 0
+            return learned_weight(weight, gradient, descent, batch_size) if Carries % SHARED_OUT == PLAIN_DESCENT
+            return learned_weight(weight, momentum_direction(moments.velocity, position, gradient, descent), descent, batch_size) if Carries % SHARED_OUT == MOMENTUM_DESCENT
+            weight * descent.keep + descent.learning_rate * adam_direction(moments, position, gradient / batch_size.f32(), descent)
+
+        def fully_moved_bias[Carries: usize](bias: f32, moments: Moments, position: usize, gradient: f32, descent: Descent, batch_size: Dimension) -> f32:
+            requires batch_size > 0
+            return bias + descent.learning_rate * gradient / batch_size.f32() if Carries % SHARED_OUT == PLAIN_DESCENT
+            return bias + descent.learning_rate * momentum_direction(moments.velocity, position, gradient, descent) / batch_size.f32() if Carries % SHARED_OUT == MOMENTUM_DESCENT
             bias + descent.learning_rate * adam_direction(moments, position, gradient / batch_size.f32(), descent)
 
         # Learns the biases of outputs `first_output` up to `stop_output` the way `mode` names.
@@ -103,8 +121,14 @@ extend DenseLayer:
                 learn_biases[0](bias, moments, errors, batch_size, output_count, first_output, stop_output, descent)
             elif mode == MOMENTUM_DESCENT:
                 learn_biases[1](bias, moments, errors, batch_size, output_count, first_output, stop_output, descent)
-            else:
+            elif mode == ADAM_DESCENT:
                 learn_biases[2](bias, moments, errors, batch_size, output_count, first_output, stop_output, descent)
+            elif mode == SHARED_OUT + PLAIN_DESCENT:
+                learn_biases[3](bias, moments, errors, batch_size, output_count, first_output, stop_output, descent)
+            elif mode == SHARED_OUT + MOMENTUM_DESCENT:
+                learn_biases[4](bias, moments, errors, batch_size, output_count, first_output, stop_output, descent)
+            else:
+                learn_biases[5](bias, moments, errors, batch_size, output_count, first_output, stop_output, descent)
 
         # Learns the biases as `learn_bias` describes, the way `Carries` names.
         def learn_biases[Carries: usize](bias: mutable view[f32], moments: Moments, errors: view[f32], batch_size: Dimension, output_count: usize, first_output: usize, stop_output: usize, descent: Descent) -> void:
@@ -117,9 +141,43 @@ extend DenseLayer:
         # Learns the weights of outputs `first` up to `stop` in blocks of `BlockWidth` features, compiled for the way the layer descends.
         def learn_weights_in_mode[BlockWidth: usize](work: LayerStep&, first: usize, stop: usize) -> void:
             mode: usize = descent_mode(work)
+            moments: Moments = weight_moments(work.layer)
             if mode == PLAIN_DESCENT:
-                learn_weights[BlockWidth, 0](work.layer.weights, work.transposed, weight_moments(work.layer), work.layer.errors, work.inputs, work.batch, work.width, work.outputs, first, stop, work.descent)
+                learn_weights[BlockWidth, 0](work.layer.weights, work.transposed, moments, work.layer.errors, work.inputs, work.batch, work.width, work.outputs, first, stop, work.descent)
             elif mode == MOMENTUM_DESCENT:
-                learn_weights[BlockWidth, 1](work.layer.weights, work.transposed, weight_moments(work.layer), work.layer.errors, work.inputs, work.batch, work.width, work.outputs, first, stop, work.descent)
+                learn_weights[BlockWidth, 1](work.layer.weights, work.transposed, moments, work.layer.errors, work.inputs, work.batch, work.width, work.outputs, first, stop, work.descent)
+            elif mode == ADAM_DESCENT:
+                learn_weights[BlockWidth, 2](work.layer.weights, work.transposed, moments, work.layer.errors, work.inputs, work.batch, work.width, work.outputs, first, stop, work.descent)
+            elif mode == SHARED_OUT + PLAIN_DESCENT:
+                learn_weights[BlockWidth, 3](work.layer.weights, work.transposed, moments, work.layer.errors, work.inputs, work.batch, work.width, work.outputs, first, stop, work.descent)
+            elif mode == SHARED_OUT + MOMENTUM_DESCENT:
+                learn_weights[BlockWidth, 4](work.layer.weights, work.transposed, moments, work.layer.errors, work.inputs, work.batch, work.width, work.outputs, first, stop, work.descent)
             else:
-                learn_weights[BlockWidth, 2](work.layer.weights, work.transposed, weight_moments(work.layer), work.layer.errors, work.inputs, work.batch, work.width, work.outputs, first, stop, work.descent)
+                learn_weights[BlockWidth, 5](work.layer.weights, work.transposed, moments, work.layer.errors, work.inputs, work.batch, work.width, work.outputs, first, stop, work.descent)
+
+        # Moves a layer along the sum of `count` gradients that starts `gradients`, with its moments where `carried`, and returns how many parameters it has.
+        def descend_layer(layer: LayerBuffers, gradients: view[f32], rule: Rule, carried: bool, count: Dimension) -> usize:
+            size: usize = layer.weights.len + layer.bias.len
+            apply_gradient(layer, gradients[0:size], descent_at(scaled_rule(rule, layer.eta_scale), 0), gradient_mode(layer, rule, carried), count)
+            size
+
+        # Moves a whole layer along the sum of `count` gradients, each weight's and then each bias's, the way `mode` names.
+        def apply_gradient(layer: LayerBuffers, gradients: view[f32], descent: Descent, mode: usize, count: Dimension) -> void:
+            if mode == PLAIN_DESCENT:
+                apply_prediction_gradient[0](layer, gradients, descent, count)
+            elif mode == MOMENTUM_DESCENT:
+                apply_prediction_gradient[1](layer, gradients, descent, count)
+            elif mode == ADAM_DESCENT:
+                apply_prediction_gradient[2](layer, gradients, descent, count)
+            elif mode == SHARED_OUT + PLAIN_DESCENT:
+                apply_prediction_gradient[3](layer, gradients, descent, count)
+            elif mode == SHARED_OUT + MOMENTUM_DESCENT:
+                apply_prediction_gradient[4](layer, gradients, descent, count)
+            else:
+                apply_prediction_gradient[5](layer, gradients, descent, count)
+
+        # How a summed gradient moves a layer: by Adam or by momentum, where `carried` and the layer keeps their moments, else plainly.
+        def gradient_mode(layer: LayerBuffers, rule: Rule, carried: bool) -> usize:
+            shared_out: usize = SHARED_OUT if layer.plasticity.len != 0 else 0
+            return shared_out + PLAIN_DESCENT if layer.velocity.len == 0 or not carried
+            shared_out + (ADAM_DESCENT if rule.adam.stepping else MOMENTUM_DESCENT)

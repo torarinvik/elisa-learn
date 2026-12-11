@@ -1,0 +1,57 @@
+"""
+Large matrix products by the system's own library, where there is one. On a
+Mac that is Accelerate, whose matrix units multiply many times faster than a
+core's vector units do.
+"""
+
+static if ELISA_TARGET_OS_MACOS:
+    # BLAS's C interface: adds `scale` times the product of two matrices to `kept` times a third.
+    @link_name("cblas_sgemm")
+    extern system_product(order: i32, left_order: i32, right_order: i32, rows: i32, columns: i32, shared: i32, scale: f32, left: uintptr, left_stride: i32, right: uintptr, right_stride: i32, kept: f32, totals: uintptr, total_stride: i32) -> void
+
+module SystemLibrary:
+    public:
+        # A matrix stored row after row with `stride` values between the starts of its rows, and whether its rows stand for its columns in a product.
+        struct Factor:
+            values: view[f32]
+            stride: usize
+            turned: bool
+
+        # How many rows and columns a product has, and how many terms each of its values sums.
+        struct ProductSize:
+            rows: usize
+            columns: usize
+            terms: usize
+
+        # Whether the library takes a product of this size, rather than the kernels in products.elisa, which are quicker at small ones.
+        def takes(size: ProductSize) -> bool:
+            static if ELISA_TARGET_OS_MACOS:
+                return size.rows * size.columns * size.terms >= FEWEST_PRODUCTS
+            static else:
+                return false
+
+        # Adds the product of `left` and `right` to `totals`, whose rows start `total_stride` apart.
+        def add_product(totals: mutable view[f32], total_stride: usize, left: Factor, right: Factor, size: ProductSize) -> void can[Unsafe.PointerCast]:
+            requires size.rows > 0 and size.columns > 0 and size.terms > 0
+            requires size.columns <= total_stride and (size.rows - 1) * total_stride + size.columns <= totals.len
+            requires holds(left, size.rows, size.terms) and holds(right, size.terms, size.columns)
+            static if ELISA_TARGET_OS_MACOS:
+                system_product(ROW_AFTER_ROW, order_of(left), order_of(right), size.rows.i32(), size.columns.i32(), size.terms.i32(), 1.0, (&left.values[0]).cast[uintptr], left.stride.i32(), (&right.values[0]).cast[uintptr], right.stride.i32(), 1.0, (&totals[0]).cast[uintptr], total_stride.i32())
+
+    private:
+        # How many terms a product must have in all before calling the library pays.
+        const FEWEST_PRODUCTS: usize = 32768
+
+        # What BLAS calls the orders of a matrix.
+        const ROW_AFTER_ROW: i32 = 101
+        const AS_STORED: i32 = 111
+        const TURNED: i32 = 112
+
+        def order_of(factor: Factor) -> i32:
+            TURNED if factor.turned else AS_STORED
+
+        # Whether a factor has every value of a matrix of `rows` rows and `columns` columns.
+        def holds(factor: Factor, rows: usize, columns: usize) -> bool:
+            lines: usize = columns if factor.turned else rows
+            length: usize = rows if factor.turned else columns
+            length <= factor.stride and (lines - 1) * factor.stride + length <= factor.values.len

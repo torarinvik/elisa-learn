@@ -5,6 +5,9 @@ include "std:elisacore_runtime_strings.elisa"
 include "std:elisacore_math.elisa"
 
 include "./noise.elisa"
+include "./matrices/system_library.elisa"
+include "./matrices/products.elisa"
+include "./matrices/matrices.elisa"
 include "./adam.elisa"
 include "./dense_types.elisa"
 include "./dense_descent.elisa"
@@ -19,9 +22,6 @@ include "./dense_population.elisa"
 include "./dense_prediction.elisa"
 include "./dense_forward_credit.elisa"
 include "./dense_indexed_prediction.elisa"
-include "./dense_actor_credit.elisa"
-include "./dense_actor_batch.elisa"
-include "./dense_hidden_credit.elisa"
 
 module DenseLayer:
     private:
@@ -71,40 +71,6 @@ module DenseLayer:
                 project_vectorized(weights, inputs, bias, weight_offset, input_offset, width)
             else:
                 project(weights, inputs, bias, weight_offset, input_offset, width)
-
-        # Rows shorter than this gain nothing from being added four at a time.
-        const SHORTEST_JOINED_ROW: usize = 16
-
-        # Adds four scaled rows in turn, with each total kept in a register between them.
-        def add_four_scaled_rows(totals: mutable view[f32], rows: view[f32], row_stride: usize, first_scale: f32, second_scale: f32, third_scale: f32, fourth_scale: f32) -> void:
-            requires 3 * row_stride + totals.len <= rows.len
-            first: view[f32] = rows[0:totals.len]
-            second: view[f32] = rows[row_stride:row_stride + totals.len]
-            third: view[f32] = rows[2 * row_stride:2 * row_stride + totals.len]
-            fourth: view[f32] = rows[3 * row_stride:3 * row_stride + totals.len]
-            for position in 0..<totals.len:
-                totals[position] <- totals[position] + first[position] * first_scale + second[position] * second_scale + third[position] * third_scale + fourth[position] * fourth_scale
-
-        """
-        Adds `row_count` rows of a matrix to `totals`, each scaled by its own
-        factor: row `r` starts at `rows[r * row_stride]` and its factor is
-        `scales[r * scale_stride]`. Long rows are added four at a time. Every
-        total takes its rows in order, so the bits match adding one row at a
-        time.
-        """
-        @inline(always)
-        def add_scaled_rows(totals: mutable view[f32], rows: view[f32], scales: view[f32], row_stride: usize, scale_stride: usize, row_count: usize) -> void:
-            requires row_count == 0 or (row_count - 1) * row_stride + totals.len <= rows.len
-            requires row_count == 0 or (row_count - 1) * scale_stride < scales.len
-            grouped: usize = row_count / 4 if totals.len >= SHORTEST_JOINED_ROW else 0
-            for group in 0..<grouped:
-                row: usize = 4 * group
-                add_four_scaled_rows(totals, rows[row * row_stride:(row + 3) * row_stride + totals.len], row_stride, scales[row * scale_stride], scales[(row + 1) * scale_stride], scales[(row + 2) * scale_stride], scales[(row + 3) * scale_stride])
-            for row in 4 * grouped..<row_count:
-                scale: f32 = scales[row * scale_stride]
-                offset: usize = row * row_stride
-                for position in 0..<totals.len:
-                    totals[position] <- totals[position] + rows[offset + position] * scale
 
         # Where the layer sums by input, the sample's rates hold its drives until they are rewritten here.
         def update_neurons(weights: view[f32], by_input: bool, bias: view[f32], inputs: view[f32], signals: view[f32], soma: mutable view[f32], error_state: mutable view[f32], rates: mutable view[f32], errors: mutable view[f32], sample: usize, input_count: usize, output_count: usize, time_step: f32, membrane_time: f32, rate_time: f32, vectorized: bool) -> void:
@@ -176,13 +142,13 @@ module DenseLayer:
             feedback_offset: usize = sample * input_count
             for feature in 0..<input_count:
                 feedback[feedback_offset + feature] <- 0.0
-            add_scaled_rows(feedback[feedback_offset:feedback_offset + input_count], weights, errors[sample * output_count:(sample + 1) * output_count], input_count, 1, output_count)
+            Matrices::add_scaled_rows(feedback[feedback_offset:feedback_offset + input_count], weights, errors[sample * output_count:(sample + 1) * output_count], input_count, 1, output_count)
 
         # Learns `count` neighbouring weights of one output from the batch's errors and inputs, as `descent` moves them the way `Carries` names.
         def learn_block[BlockWidth: usize, Carries: usize](weights: mutable view[f32], moments: Moments, errors: view[f32], inputs: view[f32], batch_size: Dimension, input_count: usize, output_count: usize, output: usize, first_feature: usize, count: usize, descent: Descent) -> void:
             requires batch_size > 0 and count <= BlockWidth
             gradients: mutable f32[BlockWidth] = zeroed
-            add_scaled_rows(gradients[0:count], inputs[first_feature:inputs.len], errors[output:errors.len], input_count, output_count, batch_size)
+            Matrices::add_scaled_rows(gradients[0:count], inputs[first_feature:inputs.len], errors[output:errors.len], input_count, output_count, batch_size)
             for lane in 0..<count:
                 position: usize = output * input_count + first_feature + lane
                 weights[position] <- moved_weight[Carries](weights[position], moments, position, gradients[lane], descent, batch_size)
@@ -194,9 +160,9 @@ module DenseLayer:
         """
         def learn_weights[BlockWidth: usize, Carries: usize](weights: mutable view[f32], transposed: mutable view[f32], moments: Moments, errors: view[f32], inputs: view[f32], batch_size: Dimension, input_count: usize, output_count: usize, first_output: usize, stop_output: usize, descent: Descent) -> void:
             requires batch_size > 0 and stop_output <= output_count
-            grouped_stop: usize = first_output + (grouped_count(stop_output - first_output) if input_count >= NARROWEST_BLOCK else 0)
-            for group in 0..<(grouped_stop - first_output) / BLOCK_RUNS:
-                learn_four_outputs[Carries](OutputGroup{weights: weights, transposed: transposed, moments: moments, errors: errors, inputs: inputs, batch_size: batch_size, input_count: input_count, output_count: output_count, output: first_output + BLOCK_RUNS * group, descent: descent})
+            grouped_stop: usize = first_output + (grouped_count(stop_output - first_output) if input_count >= MatrixProducts::NARROWEST else 0)
+            for group in 0..<(grouped_stop - first_output) / MatrixProducts::RUNS:
+                learn_four_outputs[Carries](OutputGroup{weights: weights, transposed: transposed, moments: moments, errors: errors, inputs: inputs, batch_size: batch_size, input_count: input_count, output_count: output_count, output: first_output + MatrixProducts::RUNS * group, descent: descent})
             for output in grouped_stop..<stop_output:
                 # Reduce independent features together.
                 while first_feature < input_count |first_feature: usize = 0|:
@@ -216,6 +182,7 @@ module DenseLayer:
                 layer.bias.len != outputs or layer.feedback.len != inputs.len
                 layer.soma.len != signals.len or layer.error_state.len != signals.len
                 layer.rates.len != signals.len or layer.errors.len != signals.len
+                layer.plasticity.len != 0 and layer.plasticity.len != layer.weights.len + layer.bias.len
                 layer.velocity.len != 0 and layer.velocity.len != layer.weights.len + layer.bias.len
                 layer.second_moment.len != 0 and layer.second_moment.len != layer.weights.len + layer.bias.len
             true
@@ -254,8 +221,8 @@ module DenseLayer:
         @inline(never)
         def forward_plain_samples(work: LayerStep&, first: usize, stop: usize) -> void:
             grouped_stop: usize = first + (grouped_count(stop - first) if groups_samples(work) else 0)
-            for group in 0..<(grouped_stop - first) / BLOCK_RUNS:
-                forward_four_plain_samples(work, first + BLOCK_RUNS * group)
+            for group in 0..<(grouped_stop - first) / MatrixProducts::RUNS:
+                forward_four_plain_samples(work, first + MatrixProducts::RUNS * group)
             for sample in grouped_stop..<stop:
                 if work.transposed.len != 0:
                     project_all(work.transposed, work.layer.bias, work.inputs, work.layer.rates, sample, work.width, work.outputs)
@@ -275,8 +242,8 @@ module DenseLayer:
         @inline(never)
         def forward_general_samples(work: LayerStep&, first: usize, stop: usize) -> void:
             grouped_stop: usize = first + (grouped_count(stop - first) if groups_samples(work) else 0)
-            for group in 0..<(grouped_stop - first) / BLOCK_RUNS:
-                forward_four_general_samples(work, first + BLOCK_RUNS * group)
+            for group in 0..<(grouped_stop - first) / MatrixProducts::RUNS:
+                forward_four_general_samples(work, first + MatrixProducts::RUNS * group)
             for sample in grouped_stop..<stop:
                 if work.supervised:
                     store(work.squared_errors, sample, target_neurons_general(work, sample))
@@ -347,7 +314,7 @@ module DenseLayer:
         """
         def scaled_rule(rule: Rule, scale: f32) -> Rule:
             return rule if scale == 1.0
-            Rule{dt: rule.dt, tau_m: rule.tau_m, tau_r: rule.tau_r, eta: rule.eta * scale, eta_backward: rule.eta_backward, weight_keep: 1.0 - (1.0 - rule.weight_keep) * scale, momentum: rule.momentum, nesterov: rule.nesterov, adam: rule.adam, vectorized: rule.vectorized, supervised: rule.supervised, alignment: rule.alignment}
+            Rule{..rule, eta: rule.eta * scale, weight_keep: 1.0 - (1.0 - rule.weight_keep) * scale}
 
         def sequence_shape_valid(layers: darray[LayerBuffers], inputs: view[f32], signals: view[f32], batch: Dimension) -> bool:
             for position in 0..<layers.count:
@@ -360,7 +327,7 @@ module DenseLayer:
         # One step of a single plain layer on the calling thread.
         def single_step(layer: LayerBuffers, inputs: view[f32], signals: view[f32], batch: Dimension, width: usize, outputs: usize, dt: f32, tau_m: f32, tau_r: f32, eta: f32) -> void can[Unsafe.PointerCast]:
             unused: mutable darray[f64] = []
-            work: LayerStep = LayerStep{layer: layer, model: plain_model(layer), scratch: no_backward_scratch(layer), transposed: layer.weights[0:0], drives: layer.weights[0:0], inputs: inputs, signals: signals, squared_errors: unused[0:0], batch: batch, width: width, outputs: outputs, rule: Rule{dt: dt, tau_m: tau_m, tau_r: tau_r, eta: eta, eta_backward: 0.0, weight_keep: 1.0, momentum: 0.0, nesterov: false, adam: quiet_adam(), vectorized: false, supervised: false, alignment: quiet_alignment()}, descent: Descent{learning_rate: eta, keep: 1.0, momentum: 0.0, nesterov: false, adam: quiet_adam_step()}, supervised: false, feeds_back: true, sweeps: false, alignment: quiet_step()}
+            work: LayerStep = LayerStep{layer: layer, model: plain_model(layer), scratch: no_backward_scratch(layer), transposed: layer.weights[0:0], drives: layer.weights[0:0], inputs: inputs, signals: signals, squared_errors: unused[0:0], batch: batch, width: width, outputs: outputs, rule: Rule{dt: dt, tau_m: tau_m, tau_r: tau_r, eta: eta, eta_backward: 0.0, weight_keep: 1.0, momentum: 0.0, nesterov: false, adam: quiet_adam(), vectorized: false, supervised: false, precision: inputs[0:0], alignment: quiet_alignment()}, descent: Descent{learning_rate: eta, keep: 1.0, momentum: 0.0, nesterov: false, adam: quiet_adam_step()}, supervised: false, feeds_back: true, sweeps: false, alignment: quiet_step()}
             _ = step_layer(work, 0.0)
 
         def no_backward_scratch(layer: LayerBuffers) -> BackwardScratch:
@@ -492,7 +459,7 @@ module DenseLayer:
     public:
         def advance(weights: mutable view[f32], bias: mutable view[f32], soma: mutable view[f32], error_state: mutable view[f32], rates: mutable view[f32], errors: mutable view[f32], feedback: mutable view[f32], inputs: view[f32], signals: view[f32], batch: usize, width: usize, outputs: usize, steps: usize, dt: f32, tau_m: f32, tau_r: f32, eta: f32) -> bool can[Unsafe.PointerCast]:
             region layer_scope:
-                layer: LayerBuffers = LayerBuffers{weights: weights, bias: bias, soma: soma, error_state: error_state, rates: rates, errors: errors, feedback: feedback, eta_scale: 1.0, velocity: weights[0:0], second_moment: bias[0:0]}
+                layer: LayerBuffers = LayerBuffers{weights: weights, bias: bias, soma: soma, error_state: error_state, rates: rates, errors: errors, feedback: feedback, eta_scale: 1.0, velocity: weights[0:0], second_moment: bias[0:0], plasticity: weights[0:0]}
                 return false if batch == 0 or not shape_valid(layer, inputs, signals, batch, width, outputs)
                 for iteration in 0..<steps:
                     single_step(layer, inputs, signals, batch, width, outputs, dt, tau_m, tau_r, eta)
@@ -518,11 +485,11 @@ module DenseLayer:
         `alignment` says how Phaseless Alignment Learning runs.
         """
         def advance_sequence(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], signals: view[f32], trajectory: mutable view[f32], record_layer: usize, batch: usize, steps: usize, dt: f32, tau_m: f32, tau_r: f32, eta: f32, eta_backward: f32, weight_keep: f32, momentum: f32, nesterov: bool, adam: AdamRule, alignment: Alignment, threads: usize) -> bool can[Unsafe.PointerCast]:
-            sequence(layers, models, inputs, signals, trajectory, record_layer, batch, steps, Rule{dt: dt, tau_m: tau_m, tau_r: tau_r, eta: eta, eta_backward: eta_backward, weight_keep: weight_keep, momentum: momentum, nesterov: nesterov, adam: adam, vectorized: false, supervised: false, alignment: alignment}, threads) >= 0.0
+            sequence(layers, models, inputs, signals, trajectory, record_layer, batch, steps, Rule{dt: dt, tau_m: tau_m, tau_r: tau_r, eta: eta, eta_backward: eta_backward, weight_keep: weight_keep, momentum: momentum, nesterov: nesterov, adam: adam, vectorized: false, supervised: false, precision: inputs[0:0], alignment: alignment}, threads) >= 0.0
 
         # As `advance_sequence`, with the last layer trained on `targets`; returns the mean squared error.
         def train_sequence(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], targets: view[f32], trajectory: mutable view[f32], record_layer: usize, batch: usize, steps: usize, dt: f32, tau_m: f32, tau_r: f32, eta: f32, eta_backward: f32, weight_keep: f32, momentum: f32, nesterov: bool, adam: AdamRule, alignment: Alignment, vectorized: bool, threads: usize) -> f64 can[Unsafe.PointerCast]:
-            sequence(layers, models, inputs, targets, trajectory, record_layer, batch, steps, Rule{dt: dt, tau_m: tau_m, tau_r: tau_r, eta: eta, eta_backward: eta_backward, weight_keep: weight_keep, momentum: momentum, nesterov: nesterov, adam: adam, vectorized: vectorized, supervised: true, alignment: alignment}, threads)
+            sequence(layers, models, inputs, targets, trajectory, record_layer, batch, steps, Rule{dt: dt, tau_m: tau_m, tau_r: tau_r, eta: eta, eta_backward: eta_backward, weight_keep: weight_keep, momentum: momentum, nesterov: nesterov, adam: adam, vectorized: vectorized, supervised: true, precision: inputs[0:0], alignment: alignment}, threads)
 
         """
         Trains `network_count` networks of one shape, each on its own equal
@@ -536,30 +503,9 @@ module DenseLayer:
             return false if layers.count % network_count != 0 or inputs.len % network_count != 0 or targets.len % network_count != 0
             return false if models.count != 0 and models.count != layers.count
             region population_scope:
-                run: PopulationRun = PopulationRun{layers: address_of_layers(&layers), models: address_of_models(&models), layer_count: layers.count / network_count, network_count: network_count, inputs: inputs, targets: targets, losses: losses, batch: batch, steps: steps, rule: Rule{dt: dt, tau_m: tau_m, tau_r: tau_r, eta: eta, eta_backward: eta_backward, weight_keep: weight_keep, momentum: momentum, nesterov: nesterov, adam: adam, vectorized: vectorized, supervised: true, alignment: alignment}}
+                run: PopulationRun = PopulationRun{layers: address_of_layers(&layers), models: address_of_models(&models), layer_count: layers.count / network_count, network_count: network_count, inputs: inputs, targets: targets, losses: losses, batch: batch, steps: steps, rule: Rule{dt: dt, tau_m: tau_m, tau_r: tau_r, eta: eta, eta_backward: eta_backward, weight_keep: weight_keep, momentum: momentum, nesterov: nesterov, adam: adam, vectorized: vectorized, supervised: true, precision: inputs[0:0], alignment: alignment}}
                 if threads > 1 and network_count > 1:
                     train_networks_in_pieces(&run, threads if threads < network_count else network_count)
                 else:
                     train_networks(&run, 0, network_count)
             true
-
-export pymodule _cpu:
-    fn advance = DenseLayer::advance
-    fn advance_pair = DenseLayer::advance_pair
-    fn advance_sequence = DenseLayer::advance_sequence
-    fn train_sequence = DenseLayer::train_sequence
-    fn train_population = DenseLayer::train_population
-    fn train_prediction_block = DenseLayer::train_prediction_block
-    fn train_checkpointed_prediction_block = DenseLayer::train_checkpointed_prediction_block
-    fn train_forward_prediction_block = DenseLayer::train_forward_prediction_block
-    fn train_composed_prediction_block = DenseLayer::train_composed_prediction_block
-    fn train_indexed_prediction = DenseLayer::train_indexed_prediction
-    fn actor_policy = DenseLayer::actor_policy
-    fn actor_reward = DenseLayer::actor_reward
-    fn observe_actor = DenseLayer::observe_actor
-    fn observe_actor_reward = DenseLayer::observe_actor_reward
-    fn observe_hidden_actor = DenseLayer::observe_hidden_actor
-    fn credit_hidden_choice = DenseLayer::credit_hidden_choice
-    fn observe_hidden_actor_reward = DenseLayer::observe_hidden_actor_reward
-    fn step_actor_batch = DenseLayer::step_actor_batch
-    fn actor_draw = DenseLayer::actor_draw

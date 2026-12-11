@@ -11,6 +11,8 @@ extend DenseLayer:
             events: view[u32]
             features: view[f32]
             catalog: view[f32]
+            # How far to trust each feature's error, or empty to trust them alike.
+            precision: view[f32]
 
         struct IndexedPrediction:
             batch: usize
@@ -27,7 +29,10 @@ extend DenseLayer:
             return -1.0 if layers.count == 0 or plan.batch == 0 or plan.block == 0 or plan.features == 0 or plan.actions == 0 or plan.passes == 0
             return -1.0 if targets.actions.len == 0 or targets.actions.len % plan.batch != 0
             steps: Dimension = targets.actions.len / plan.batch
-            rule: Rule = block_rule(dt, tau_m, tau_r, eta, momentum, adam)
+            return -1.0 if targets.precision.len != 0 and targets.precision.len != plan.features
+            rule: Rule =
+                base: Rule = block_rule(dt, tau_m, tau_r, eta, momentum, adam, inputs[0:0])
+                Rule{..base, precision: targets.precision}
             return -1.0 if not indexed_shape_valid(layers, models, inputs, targets, plan, steps, rule)
             observed: i64 = checked_target_count(targets, plan)
             return observed.f64() if observed < 0

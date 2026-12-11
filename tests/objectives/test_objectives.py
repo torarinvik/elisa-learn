@@ -1,0 +1,259 @@
+"""Objectives and the signals they send."""
+from array import array
+from math import exp, log
+from random import Random
+import unittest
+
+from elisa_latent_equilibrium import DenseGLE, MultilayerGLE, SignalTrainer
+from elisa_latent_equilibrium.objectives import (
+    ChoiceLikelihood, Consequences, CosineContrast, Decorrelation, DistanceContrast, Invariance, LocalObjective,
+    MixtureLikelihood, NormalLikelihood, Objectives, QuantileError, Recognition, Sparsity, SquaredError,
+    TripletContrast, VarianceFloor, YesNoLikelihood, measure, probabilities, teach, variances)
+
+TIMING = dict(dt=0.1, tau_m=0.1, tau_r=0.1)
+
+
+def noise(count, seed=1, scale=1.0):
+    generator = Random(seed)
+    return array("f", (generator.gauss(0, scale) for _ in range(count)))
+
+
+def shaped(values, *shape):
+    return memoryview(values).cast("B").cast("f", shape)
+
+
+class SlopeTests(unittest.TestCase):
+    STEPS, BATCH = 2, 6
+
+    def check(self, objective, width, *, per=1, nudge=1e-2, places=2, seed=1, **inputs):
+        """The signals against how the loss changes as each rate moves. `per` rates make one row of the mean."""
+        rates = noise(self.STEPS * self.BATCH * width, seed)
+        signals = array("f", bytes(4 * len(rates)))
+
+        def loss(values, into=None):
+            into = array("f", bytes(4 * len(values))) if into is None else into
+            return objective().add(shaped(values, self.STEPS, self.BATCH, width), into, **inputs)
+
+        loss(rates, signals)
+        rows = self.STEPS * self.BATCH / per
+        found = False
+        for position in range(len(rates)):
+            before = rates[position]
+            rates[position] = before + nudge
+            up = loss(rates)
+            rates[position] = before - nudge
+            down = loss(rates)
+            rates[position] = before
+            slope = -(up - down) / (2 * nudge) * rows
+            self.assertAlmostEqual(signals[position], slope, places=places, msg=f"rate {position}")
+            found = found or abs(slope) > 0.05
+        self.assertTrue(found, "every slope was flat")
+
+    def rows(self, width, seed=7, **options):
+        return noise(self.STEPS * self.BATCH * width, seed, **options)
+
+    def test_squared_error_weighs_features_and_skips_missing_targets(self):
+        targets = self.rows(3)
+        targets[4] = float("nan")
+        self.check(lambda: SquaredError(), 3, targets=targets)
+        self.check(lambda: SquaredError(precision=[2.0, 0.5, 0.0]), 3, targets=targets)
+        self.check(lambda: SquaredError(), 3, targets=targets, precision=array("f", map(abs, self.rows(3, 5))))
+
+    def test_quantiles_aim_at_how_targets_are_spread_out(self):
+        targets = self.rows(2)
+        targets[1] = float("nan")
+        self.check(lambda: QuantileError(3, knee=0.4), 6, targets=targets)
+        with self.assertRaisesRegex(ValueError, "sizes"):
+            QuantileError(4).add(shaped(noise(6), 1, 6), noise(6), targets=noise(2))
+
+    def test_normal_likelihood_knows_its_uncertainty(self):
+        targets = self.rows(2)
+        targets[1] = float("nan")
+        self.check(lambda: NormalLikelihood(floor=0.05), 4, targets=targets)
+        rates = array("f", [0.5, 0.2])
+        loss = NormalLikelihood(floor=0.1).add(shaped(rates, 1, 2), array("f", [0, 0]), targets=array("f", [1.0]))
+        variance = 0.1 + log(1 + exp(0.2))
+        self.assertAlmostEqual(loss, 0.5 * (0.25 / variance + log(variance) + log(2 * 3.141592653589793)), places=5)
+
+    def test_even_weights_undo_the_pull_of_large_variances(self):
+        for even in (0.0, 1.0):
+            signals = []
+            for spread in (-3.0, 3.0):
+                row = array("f", [0.0, 0.0])
+                NormalLikelihood(floor=0.01, even=even).add(shaped(array("f", [0.0, spread]), 1, 2), row,
+                                                            targets=array("f", [1.0]))
+                signals.append(row[0])
+            self.assertAlmostEqual(signals[0] / signals[1], 1.0 if even else signals[0] / signals[1], places=4)
+
+    def test_mixture_likelihood_allows_several_outcomes(self):
+        self.check(lambda: MixtureLikelihood(3, floor=0.05), 3 * 5, targets=self.rows(2))
+        guess = MixtureLikelihood(2, floor=0.1)
+        self.assertEqual(guess.outputs(2), 10)
+        best, other = guess.read(array("f", [0.0, 2.0, 1, 2, 3, 4, 0, 0, 0, 0]))
+        self.assertEqual(best[1], (3.0, 4.0))
+        self.assertAlmostEqual(best[0] + other[0], 1.0, places=6)
+
+    def test_choices_may_have_several_right_answers(self):
+        answers = array("f", [float(value > 0.3) for value in self.rows(4)])
+        self.check(lambda: ChoiceLikelihood(any_right=True), 4, answers=answers,
+                   per=self.STEPS * self.BATCH / sum(any(answers[r * 4:r * 4 + 4]) for r in range(12)) )
+        shares = array("f", map(abs, self.rows(4)))
+        self.check(lambda: ChoiceLikelihood(), 4, answers=shares)
+
+    def test_any_right_answer_is_enough(self):
+        """Half sure of each of two right answers is as good as certain of one."""
+        for scores in ([9.0, 9.0, -9.0], [9.0, -9.0, -9.0]):
+            loss = ChoiceLikelihood(any_right=True).add(shaped(array("f", scores), 1, 3), array("f", [0] * 3),
+                                                        answers=array("f", [1.0, 1.0, 0.0]))
+            self.assertAlmostEqual(loss, 0.0, places=5)
+
+    def test_yes_or_no(self):
+        self.check(lambda: YesNoLikelihood(), 3, targets=array("f", [float(v > 0) for v in self.rows(3)]))
+
+    def test_representation_objectives(self):
+        self.check(lambda: VarianceFloor(floor=1.5), 3)
+        self.check(lambda: Decorrelation(), 4)
+        self.check(lambda: Decorrelation(group=2, seed=3), 5)
+        self.check(lambda: Sparsity(), 3, nudge=1e-3)
+
+    def test_paired_objectives(self):
+        alike = array("f", [1.0, 0.0, 1.0])
+        self.check(lambda: Invariance(), 3, per=2)
+        self.check(lambda: DistanceContrast(margin=3.0), 3, per=2, alike=alike)
+        self.check(lambda: CosineContrast(margin=-0.9), 3, per=2, alike=alike)
+        self.check(lambda: TripletContrast(margin=2.0), 3, per=3)
+        self.check(lambda: Recognition(temperature=0.5), 3, per=2)
+
+    def test_consequences_decide_how_far_apart_things_are(self):
+        self.check(lambda: Consequences(gamma=0.8, seed=2), 3, nudge=1e-3, following=self.rows(3),
+                   rewards=noise(self.STEPS * self.BATCH, 4))
+
+    def test_buffers_that_do_not_fit_are_refused(self):
+        rates, signals = shaped(noise(12), 2, 2, 3), array("f", bytes(48))
+        for objective, inputs, message in ((SquaredError(), dict(targets=noise(4)), "sizes"),
+                                           (SquaredError(), {}, "targets"),
+                                           (TripletContrast(), {}, "3 equal parts"),
+                                           (NormalLikelihood(), dict(targets=noise(6)), "sizes")):
+            with self.assertRaisesRegex(ValueError, message):
+                objective.add(rates, signals, **inputs)
+        with self.assertRaises(ValueError):
+            VarianceFloor(floor=0.0)
+        with self.assertRaises(TypeError):
+            Objectives(variance="floor")
+
+
+class CollectionTests(unittest.TestCase):
+    def test_objectives_add_up_and_are_measured_alone(self):
+        rates, targets = noise(24), noise(24, 5)
+        both = Objectives(error=SquaredError(2.0), quiet=Sparsity(0.5))
+        total = array("f", bytes(96))
+        loss = both.add(shaped(rates, 2, 4, 3), total, targets=targets)
+        self.assertAlmostEqual(loss, 2.0 * both.losses["error"] + 0.5 * both.losses["quiet"], places=6)
+        both["quiet"].weight = 0.0
+        alone = array("f", bytes(96))
+        both.add(shaped(rates, 2, 4, 3), alone, targets=targets)
+        expected = array("f", bytes(96))
+        SquaredError(2.0).add(shaped(rates, 2, 4, 3), expected, targets=targets)
+        self.assertEqual(alone, expected)
+        self.assertEqual(both.sizes["quiet"], 0.0)
+        self.assertAlmostEqual(both.sizes["error"], (sum(v * v for v in alone) / 24) ** 0.5, places=5)
+        self.assertNotEqual(total, alone)
+
+    def test_every_way_of_learning_follows_the_objectives(self):
+        for method in ("reverse", "traces", "forward", "dynamics"):
+            with self.subTest(method=method):
+                model = MultilayerGLE([DenseGLE.initialized(4, 3, 8, activation="tanh", seed=1),
+                                       DenseGLE.initialized(4, 8, 2, seed=2)])
+                inputs, targets = shaped(noise(5 * 4 * 3), 5, 4, 3), noise(5 * 4 * 2, 3)
+                objectives = Objectives(error=SquaredError())
+                losses = [teach(model, inputs, objectives, eta=0.02, method=method, targets=targets, **TIMING)
+                          for _ in range(120)]
+                self.assertLess(losses[-1], 0.7 * losses[0])
+        with self.assertRaisesRegex(ValueError, "method"):
+            teach(model, inputs, objectives, eta=0.1, method="backward", targets=targets, **TIMING)
+
+
+class CollapseTests(unittest.TestCase):
+    def encode(self, **objectives):
+        """Two noisy views of the same things, encoded alike."""
+        model = MultilayerGLE([DenseGLE.initialized(32, 6, 12, activation="tanh", seed=3),
+                               DenseGLE.initialized(32, 12, 4, seed=4)])
+        trainer = SignalTrainer(model, **TIMING, optimizer="adam")
+        objectives = Objectives(invariance=Invariance(25.0), **objectives)
+        generator = Random(5)
+        for _ in range(300):
+            things = [[generator.gauss(0, 1) for _ in range(6)] for _ in range(16)]
+            views = [value + generator.gauss(0, 0.2) for _ in range(2) for thing in things for value in thing]
+            rates = trainer.forward([array("f", views)])
+            objectives.add(rates, trainer.signals)
+            trainer.learn(0.003)
+        return measure(rates)
+
+    def test_variance_and_decorrelation_keep_a_representation_from_collapsing(self):
+        collapsed = self.encode()
+        kept = self.encode(variance=VarianceFloor(25.0), decorrelation=Decorrelation(1.0))
+        self.assertEqual(kept.quiet_share, 0.0)
+        self.assertGreater(kept.dimensions, 3.0)
+        self.assertLess(kept.shared, 0.2)
+        self.assertLess(collapsed.dimensions, kept.dimensions)
+
+    def test_measures(self):
+        same = array("f", [value for value in (1.0, -1.0, 2.0, 0.5) for _ in range(3)])
+        found = measure(shaped(same, 4, 3))
+        self.assertAlmostEqual(found.dimensions, 1.0, places=5)
+        self.assertAlmostEqual(found.shared, 1.0, places=5)
+        apart = measure(shaped(array("f", [1, 1, 0, 1, -1, 0, -1, 1, 0, -1, -1, 0]), 4, 3))
+        self.assertAlmostEqual(apart.dimensions, 2.0, places=5)
+        self.assertAlmostEqual(apart.quiet_share, 1 / 3, places=6)
+        self.assertAlmostEqual(apart.shared, 0.0, places=6)
+
+
+class LocalTests(unittest.TestCase):
+    def test_a_step_at_a_time_separates_neurons_that_repeat_one_another(self):
+        generator = Random(2)
+
+        def learn(**wishes):
+            model = MultilayerGLE([DenseGLE.initialized(1, 4, 4, seed=3, activation="linear")])
+            trainer = SignalTrainer(model, **TIMING)
+            local = LocalObjective(4, rate=0.02, **wishes)
+            kept = array("f")
+            for step in range(6000):
+                base = generator.gauss(0, 1)
+                frame = array("f", [base + 0.4 * generator.gauss(0, 1) for _ in range(4)])
+                rates = trainer.forward([frame])
+                local.add(rates, trainer.signals)
+                if step >= 5500:
+                    kept.extend(rates.cast("B").cast("f"))
+                trainer.learn(0.002)
+            return measure(shaped(kept, 500, 4)), local
+
+        before, _ = learn()
+        after, local = learn(spread=1.0, decorrelate=1.0)
+        self.assertGreater(after.dimensions, before.dimensions + 0.8)
+        self.assertGreater(local.stable_rate, 0.002)
+
+    def test_homeostasis_moves_the_mean(self):
+        local = LocalObjective(2, rate=0.5, homeostasis=1.0, target=0.3)
+        signals = array("f", [0.0, 0.0])
+        local.add(shaped(array("f", [0.0, 1.0]), 1, 2), signals)
+        self.assertGreater(signals[0], 0.0)
+        self.assertLess(signals[1], 0.0)
+
+    def test_the_stable_rate_bounds_what_settles(self):
+        local = LocalObjective(2, rate=1.0, decorrelate=1.0)
+        for _ in range(3):
+            local.add(shaped(array("f", [1.0, 1.0]), 1, 2), array("f", [0.0, 0.0]))
+        self.assertGreaterEqual(local.stable_rate, 0.0)
+        with self.assertRaises(ValueError):
+            LocalObjective(5, group=2)
+
+
+class ReadingTests(unittest.TestCase):
+    def test_scores_become_probabilities_and_spreads_variances(self):
+        for own, expected in zip(probabilities([0.0, log(3.0), 5.0, 5.0], 2), (0.25, 0.75, 0.5, 0.5)):
+            self.assertAlmostEqual(own, expected, places=6)
+        self.assertAlmostEqual(variances([0.0], 0.5)[0], 0.5 + log(2.0), places=6)
+
+
+if __name__ == "__main__":
+    unittest.main()

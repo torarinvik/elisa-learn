@@ -1,0 +1,158 @@
+"""
+The CPU backend: everything Python calls natively, gathered into one module.
+"""
+
+include "./dense.elisa"
+include "./credit/fast_activation.elisa"
+include "./credit/block.elisa"
+include "./credit/gates.elisa"
+include "./credit/frames.elisa"
+include "./reward/actor_credit.elisa"
+include "./reward/actor_batch.elisa"
+include "./reward/hidden_credit.elisa"
+include "./credit/traces.elisa"
+include "./credit/loop.elisa"
+include "./credit/amounts.elisa"
+include "./objectives/outcomes.elisa"
+include "./credit/practice.elisa"
+include "./objectives/representations.elisa"
+include "./reward/rollouts.elisa"
+include "./reward/acting.elisa"
+include "./estimation/averages.elisa"
+include "./estimation/progress.elisa"
+include "./estimation/linear.elisa"
+include "./estimation/kalman.elisa"
+include "./estimation/beliefs.elisa"
+include "./objectives/pairs.elisa"
+include "./objectives/quantiles.elisa"
+include "./objectives/streaming.elisa"
+include "./experts/routing.elisa"
+include "./experts/rivalry.elisa"
+include "./experts/team.elisa"
+include "./plasticity/parameters.elisa"
+include "./plasticity/importance.elisa"
+include "./plasticity/rehearsal.elisa"
+include "./plasticity/feature_gates.elisa"
+include "./plasticity/capacity.elisa"
+include "./hierarchy/predictive_coding.elisa"
+
+export pymodule _cpu:
+    fn advance = DenseLayer::advance
+    fn advance_pair = DenseLayer::advance_pair
+    fn advance_sequence = DenseLayer::advance_sequence
+    fn train_sequence = DenseLayer::train_sequence
+    fn train_population = DenseLayer::train_population
+    fn train_prediction_block = DenseLayer::train_prediction_block
+    fn train_checkpointed_prediction_block = DenseLayer::train_checkpointed_prediction_block
+    fn train_forward_prediction_block = DenseLayer::train_forward_prediction_block
+    fn train_composed_prediction_block = DenseLayer::train_composed_prediction_block
+    fn train_indexed_prediction = DenseLayer::train_indexed_prediction
+    fn actor_policy = DenseLayer::actor_policy
+    fn actor_reward = DenseLayer::actor_reward
+    fn observe_actor = DenseLayer::observe_actor
+    fn observe_actor_reward = DenseLayer::observe_actor_reward
+    fn observe_hidden_actor = DenseLayer::observe_hidden_actor
+    fn credit_hidden_choice = DenseLayer::credit_hidden_choice
+    fn observe_hidden_actor_reward = DenseLayer::observe_hidden_actor_reward
+    fn step_actor_batch = DenseLayer::step_actor_batch
+    fn step_hidden_actor_batch = DenseLayer::step_hidden_actor_batch
+    fn actor_draw = DenseLayer::actor_draw
+    fn run_block = DenseLayer::run_block
+    fn reverse_block = DenseLayer::reverse_block
+    fn step_block = DenseLayer::step_block
+    fn practise = DenseLayer::practise
+    fn squared_signals = Outcomes::squared
+    fn normal_signals = Outcomes::normal
+    fn mixture_signals = Outcomes::mixture
+    fn choice_signals = Outcomes::choice
+    fn yes_no_signals = Outcomes::yes_no
+    fn choice_probabilities = Outcomes::probabilities
+    fn yes_chances = Outcomes::chances
+    fn spread_variances = Outcomes::variances
+    fn variance_signals = Representations::variance_floor
+    fn decorrelation_signals = Representations::decorrelation
+    fn sparsity_signals = Representations::sparsity
+    fn measure_representation = Representations::measure
+    fn distance_signals = Pairs::distances
+    fn cosine_signals = Pairs::cosines
+    fn triplet_signals = Pairs::triplets
+    fn recognition_signals = Pairs::recognition
+    fn consequence_signals = Pairs::consequences
+    fn streaming_signals = LocalObjectives::step
+    fn streaming_stable_rate = LocalObjectives::stable_rate
+    fn trace_block = DenseLayer::trace_block
+    fn add_signals = Amounts::add_signals
+    fn blend = Amounts::blend
+    fn choose_actions = Rollouts::choose
+    fn act = Rollouts::act
+    fn note_actions = Rollouts::note
+    fn judge_rollout = Rollouts::judge
+    fn teach_rollout = Rollouts::teach
+    fn trust_targets = Amounts::trust_targets
+    fn follow_averages = Averages::follow
+    fn feature_precision = Averages::precision
+    fn watch_changes = Averages::watch
+    fn kalman_spread = Kalman::spread
+    fn kalman_correct = Kalman::correct
+    fn kalman_smooth = Kalman::smooth
+    fn advance_belief = Beliefs::advance
+    fn weigh_belief = Beliefs::weigh
+    fn belief_entropy = Beliefs::entropy
+    fn expected_information = Beliefs::information
+    fn foreseen_information = Beliefs::foresight
+    fn resample_guesses = Beliefs::resample
+    fn normalise_weights = Beliefs::normalise
+    fn run_loop = DenseLayer::run_loop
+    fn reverse_loop = DenseLayer::reverse_loop
+    fn scale_values = Amounts::scale
+    fn copy_scaled = Amounts::copy_scaled
+    fn fill_values = Matrices::fill
+    fn add_scaled = Amounts::add_scaled
+    fn put_columns = Amounts::put_columns
+    fn add_columns = Amounts::add_columns
+    fn take_columns = Amounts::take_columns
+    fn mark_indices = Amounts::mark
+    fn mark_present = Amounts::present
+    fn copy_known_rows = Amounts::copy_known_rows
+    fn known_rows = Amounts::known_rows
+    fn choices_from_one = Amounts::choices_from_one
+    fn fill_missing = Amounts::fill_missing
+    fn withhold_rows = Amounts::withhold
+    fn follow_progress = Progress::follow
+    fn progress_made = Progress::made
+    fn run_team = DenseLayer::run_team
+    fn reverse_team = DenseLayer::reverse_team
+    fn step_team = DenseLayer::step_team
+    fn choose_experts = Routing::choose
+    fn gather_rows = Routing::gather
+    fn put_back_rows = Routing::put_back
+    fn credit_expert = Routing::credit_expert
+    fn credit_shares = Routing::credit_shares
+    fn credit_rewards = Routing::credit_rewards
+    fn learn_from_errors = DenseLayer::learn_from_errors
+    fn learn_hidden_from_error = DenseLayer::learn_hidden_from_error
+    fn read_parameters = DenseLayer::read_parameters
+    fn pull_parameters = DenseLayer::pull_parameters
+    fn follow_path = DenseLayer::follow_path
+    fn limit_change = DenseLayer::limit_change
+    fn weigh_agreement = DenseLayer::weigh_agreement
+    fn weigh_parameters = DenseLayer::weigh_parameters
+    fn draw_signals = DenseLayer::draw_signals
+    fn keep_examples = Rehearsal::keep
+    fn draw_examples = Rehearsal::draw
+    fn weigh_decays = DenseLayer::weigh_decays
+    fn see_hierarchy = PredictiveCoding::see
+    fn learn_hierarchy = PredictiveCoding::learn
+    fn predict_level = PredictiveCoding::predict
+    fn teach_quantiles = Quantiles::teach
+    fn weigh_quantiles = Quantiles::weigh
+    fn best_options = Quantiles::best
+    fn look_ahead = Quantiles::look_ahead
+    fn draw_gates = DenseLayer::draw_gates
+    fn learn_gates = DenseLayer::learn_gates
+    fn miss_targets = Rivalry::miss
+    fn settle_rivals = Rivalry::settle
+    fn share_out = Rivalry::share_out
+    fn pick_values = DenseLayer::pick_values
+    fn follow_neurons = DenseLayer::follow_neurons
+    fn weigh_neurons = DenseLayer::weigh_neurons

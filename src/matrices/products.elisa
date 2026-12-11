@@ -1,0 +1,209 @@
+"""
+The sums that matrix products are made of. A run is a row of totals, and rows
+of another matrix are added to it, each times a factor of the run's own. Four
+runs at a time share each row they load, and keep their totals in registers
+until the last row is in.
+"""
+
+module MatrixProducts:
+    public:
+        # Where runs of totals, the rows added to them and the rows' factors sit.
+        struct RunShape:
+            # From the start of one run of totals to the next.
+            total_stride: usize
+            # From the start of one row to the next.
+            row_stride: usize
+            row_count: usize
+            # From the first factor of one run to the first factor of the next.
+            scale_stride: usize
+            # From one row's factor to the next row's, within a run.
+            scale_step: usize
+
+        # The most positions of each run the kernel keeps in registers.
+        const LANES: usize = 16
+        # How many runs share each row.
+        const RUNS: usize = 4
+        # The fewest positions worth taking four runs at a time.
+        const NARROWEST: usize = 4
+
+        """
+        Adds every row to the first `width` positions of `run_count` runs. The
+        rows go some at a time, so that every run finds them in the nearest
+        cache.
+        """
+        def add_rows(totals: mutable view[f32], rows: view[f32], scales: view[f32], shape: RunShape, run_count: usize, width: usize) -> void:
+            for chunk in 0..<(shape.row_count + CACHED_ROWS - 1) / CACHED_ROWS:
+                first: usize = chunk * CACHED_ROWS
+                left: usize = shape.row_count - first
+                add_few_rows(totals, rows[first * shape.row_stride:rows.len], scales[first * shape.scale_step:scales.len], RunShape{..shape, row_count: left if left < CACHED_ROWS else CACHED_ROWS}, run_count, width)
+
+        # As `add_rows`, by the system's library if it is quicker at so much work, or else on as many of `threads` threads as the work is worth.
+        def add_rows_fast(totals: mutable view[f32], rows: view[f32], scales: view[f32], shape: RunShape, run_count: usize, width: usize, threads: usize) -> void can[Unsafe.PointerCast]:
+            size: SystemLibrary::ProductSize = SystemLibrary::ProductSize{rows: run_count, columns: width, terms: shape.row_count}
+            if (shape.scale_step == 1 or shape.scale_stride == 1) and SystemLibrary::takes(size):
+                SystemLibrary::add_product(totals, shape.total_stride, SystemLibrary::Factor{values: scales, stride: shape.scale_stride if shape.scale_step == 1 else shape.scale_step, turned: shape.scale_step != 1}, SystemLibrary::Factor{values: rows, stride: shape.row_stride, turned: false}, size)
+            else:
+                add_rows_on_threads(totals, rows, scales, shape, run_count, width, threads)
+
+        # As `add_rows`, sharing the runs out over as many of `threads` threads as the work is worth.
+        def add_rows_on_threads(totals: mutable view[f32], rows: view[f32], scales: view[f32], shape: RunShape, run_count: usize, width: usize, threads: usize) -> void can[Unsafe.PointerCast]:
+            used: usize =
+                fewest: usize =
+                    worthwhile: usize = run_count * shape.row_count * width / THREAD_WORK
+                    run_count / RUNS if run_count / RUNS < worthwhile else worthwhile
+                threads if threads < fewest else fewest
+            if used < 2:
+                add_rows(totals, rows, scales, shape, run_count, width)
+            else:
+                region work_scope:
+                    work: RunWork = RunWork{totals: totals, rows: rows, scales: scales, shape: shape, run_count: run_count, width: width, share: (run_count / RUNS + used * SHARES - 1) / (used * SHARES) * RUNS}
+                    share_runs(address_of_work(&work), used, (run_count + work.share - 1) / work.share)
+
+        """
+        Adds every row to the first `width` positions of four runs, in the
+        widest pieces of sixteen, eight or four positions that `width` holds.
+        """
+        def add_rows_to_four(totals: mutable view[f32], rows: view[f32], scales: view[f32], shape: RunShape, width: usize) -> void:
+            requires NARROWEST <= width and width <= shape.total_stride and width <= shape.row_stride
+            if width >= LANES:
+                add_rows_in_pieces[16, 64](totals, rows, scales, shape, width)
+            elif width >= 8:
+                add_rows_in_pieces[8, 32](totals, rows, scales, shape, width)
+            else:
+                add_rows_in_pieces[4, 16](totals, rows, scales, shape, width)
+
+        """
+        Adds every row to `Lanes` positions of four runs, from `start`, and
+        stores the sums of lanes `first_stored` onward; `Size` is four times
+        `Lanes`. Run `k` starts at `totals[k * total_stride]` and adds row `r`,
+        which starts at `rows[r * row_stride]`, scaled by
+        `scales[k * scale_stride + r * scale_step]`.
+        """
+        def add_piece[Lanes: usize, Size: usize](totals: mutable view[f32], rows: view[f32], scales: view[f32], shape: RunShape, start: usize, first_stored: usize) -> void:
+            requires Size == RUNS * Lanes
+            requires 3 * shape.total_stride + start + Lanes <= totals.len
+            requires shape.row_count == 0 or (shape.row_count - 1) * shape.row_stride + start + Lanes <= rows.len
+            requires shape.row_count == 0 or 3 * shape.scale_stride + (shape.row_count - 1) * shape.scale_step < scales.len
+            summed: f32[Size] = summed_lanes[Lanes, Size](loaded_lanes[Lanes, Size](totals, shape, start), rows, scales, shape, start)
+            for run in 0..<RUNS:
+                stored: mutable view[f32] = totals[run * shape.total_stride + start + first_stored:run * shape.total_stride + start + Lanes]
+                for lane in 0..<stored.len:
+                    stored[lane] <- summed[run * Lanes + first_stored + lane]
+
+        # The starting totals of `Lanes` positions of four runs, from `start`.
+        @inline(always)
+        def loaded_lanes[Lanes: usize, Size: usize](totals: view[f32], shape: RunShape, start: usize) -> f32[Size]:
+            for run in 0..<RUNS |sums: f32[Size] = zeroed| -> sums:
+                loaded: view[f32] = totals[run * shape.total_stride + start:run * shape.total_stride + start + Lanes]
+                for lane in 0..<Lanes:
+                    sums[run * Lanes + lane] <- loaded[lane]
+
+        # The kernel's sums: each lane's starting total with every row added in order, kept in registers throughout.
+        @inline(always)
+        def summed_lanes[Lanes: usize, Size: usize](initial: f32[Size], rows: view[f32], scales: view[f32], shape: RunShape, start: usize) -> f32[Size]:
+            for row in 0..<shape.row_count |sums: f32[Size] = initial| -> sums:
+                values: view[f32] =
+                    offset: usize = row * shape.row_stride + start
+                    rows[offset:offset + Lanes]
+                factors: f32[4] = factors_of_row(scales, shape, row)
+                for lane in 0..<Lanes:
+                    value: f32 = values[lane]
+                    sums[lane] <- sums[lane] + value * factors[0]
+                    sums[Lanes + lane] <- sums[Lanes + lane] + value * factors[1]
+                    sums[2 * Lanes + lane] <- sums[2 * Lanes + lane] + value * factors[2]
+                    sums[3 * Lanes + lane] <- sums[3 * Lanes + lane] + value * factors[3]
+
+        # What each of four runs multiplies row `row` by.
+        @inline(always)
+        def factors_of_row(scales: view[f32], shape: RunShape, row: usize) -> f32[4]:
+            first: usize = row * shape.scale_step
+            [scales[first], scales[shape.scale_stride + first], scales[2 * shape.scale_stride + first], scales[3 * shape.scale_stride + first]]
+
+    private:
+        # How many rows every run adds before any run goes on to the next ones.
+        const CACHED_ROWS: usize = 128
+        # Room for a piece of those rows, and for one row more, as the compiler checks bounds once for all of them only where some room is left.
+        const COPIED: usize = 2064
+        # The fewest rows worth copying a piece of.
+        const FEWEST_COPIED: usize = 32
+        # How many shares of the runs there are for each thread, so that a fast one can take more of them.
+        const SHARES: usize = 4
+        # How many products are worth starting a thread for.
+        const THREAD_WORK: usize = 2000000
+
+        # Runs to add rows to, shared out `share` at a time.
+        struct RunWork:
+            totals: mutable view[f32]
+            rows: view[f32]
+            scales: view[f32]
+            shape: RunShape
+            run_count: usize
+            width: usize
+            share: usize
+
+        # Share number `position` of the RunWork at `address`.
+        struct RunShare:
+            address: uintptr
+            position: usize
+
+        def address_of_work(work: RunWork&) -> uintptr can[Unsafe.PointerCast]:
+            work.cast[uintptr]
+
+        def share_runs(address: uintptr, threads: usize is Positive, shares: usize) -> void:
+            can Parallel:
+                nursery workers(threads):
+                    for position in 0..<shares:
+                        submit add_share(RunShare{address: address, position: position})
+
+        # Adds the rows to one share of the runs.
+        def add_share(share: RunShare) -> i64 can[Unsafe.PointerCast]:
+            region share_scope:
+                work: RunWork& = share.address.cast[RunWork&] can Unsafe.PointerCast
+                first: usize = work.share * share.position
+                count: usize = work.share if work.run_count - first > work.share else work.run_count - first
+                totals: mutable view[f32] = work.totals
+                add_rows(totals[first * work.shape.total_stride:totals.len], work.rows, work.scales[first * work.shape.scale_stride:work.scales.len], work.shape, count, work.width)
+            0
+
+        def add_few_rows(totals: mutable view[f32], rows: view[f32], scales: view[f32], shape: RunShape, run_count: usize, width: usize) -> void:
+            grouped: usize = run_count / RUNS if width >= NARROWEST else 0
+            if width >= LANES and grouped > 1 and shape.row_count >= FEWEST_COPIED:
+                if width % LANES != 0:
+                    add_packed_piece(totals, rows, scales, shape, grouped, width - LANES, LANES - width % LANES)
+                for piece in 0..<width / LANES:
+                    add_packed_piece(totals, rows, scales, shape, grouped, piece * LANES, 0)
+            else:
+                for group in 0..<grouped:
+                    add_rows_to_four(totals[group * RUNS * shape.total_stride:(group * RUNS + RUNS - 1) * shape.total_stride + width], rows, scales[group * RUNS * shape.scale_stride:scales.len], shape, width)
+            for run in RUNS * grouped..<run_count:
+                Matrices::add_scaled_rows(totals[run * shape.total_stride:run * shape.total_stride + width], rows, scales[run * shape.scale_stride:scales.len], shape.row_stride, shape.scale_step, shape.row_count)
+
+        # Adds every row to the positions from `start` of all the runs, as `add_piece` does, from a copy that holds those positions of the rows alone.
+        def add_packed_piece(totals: mutable view[f32], rows: view[f32], scales: view[f32], shape: RunShape, groups: usize, start: usize, first_stored: usize) -> void:
+            requires shape.row_count <= CACHED_ROWS
+            copied: mutable f32[COPIED] = zeroed
+            copy_piece(rows, shape, start, copied[0:COPIED])
+            for group in 0..<groups:
+                add_piece[16, 64](totals[group * RUNS * shape.total_stride + start:(group * RUNS + RUNS - 1) * shape.total_stride + start + LANES], copied[0:COPIED], scales[group * RUNS * shape.scale_stride:scales.len], RunShape{..shape, row_stride: LANES}, 0, first_stored)
+
+        @inline(always)
+        def copy_piece(rows: view[f32], shape: RunShape, start: usize, copied: mutable view[f32]) -> void:
+            requires shape.row_count <= CACHED_ROWS and copied.len == COPIED
+            for row in 0..<shape.row_count:
+                values: view[f32] = rows[row * shape.row_stride + start:row * shape.row_stride + start + LANES]
+                for lane in 0..<LANES:
+                    copied[row * LANES + lane] <- values[lane]
+
+        """
+        Adds every row to the first `width` positions of four runs, `Lanes`
+        positions at a time. When `width` is not a multiple of `Lanes`, the
+        last `Lanes` positions go first and store only the lanes no other
+        piece covers: they still read every starting total before any piece
+        writes it, so each position adds its rows once, in order.
+        """
+        def add_rows_in_pieces[Lanes: usize, Size: usize](totals: mutable view[f32], rows: view[f32], scales: view[f32], shape: RunShape, width: usize) -> void:
+            requires Lanes <= width
+            if width % Lanes != 0:
+                add_piece[Lanes, Size](totals, rows, scales, shape, width - Lanes, Lanes - width % Lanes)
+            for piece in 0..<width / Lanes:
+                add_piece[Lanes, Size](totals, rows, scales, shape, piece * Lanes, 0)

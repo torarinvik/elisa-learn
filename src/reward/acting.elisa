@@ -1,0 +1,62 @@
+"""
+Act in many environments at once, and record what each showed, what the
+network made of it and what came of its choices, so that learning from a
+rollout finds it all in place.
+"""
+
+extend Rollouts:
+    public:
+        # Room for some number of steps, the first step's rows first. `rates` is empty where the network runs on another device.
+        struct Record:
+            observations: mutable view[f32]
+            # What every layer made of them, the first layer's rows at all steps first.
+            rates: mutable view[f32]
+            actions: mutable view[u32]
+            # Each choice's log probability when it was made.
+            chances: mutable view[f32]
+            # What came of each step's choices, as a `Rollout` has it.
+            rewards: mutable view[f32]
+            ended: mutable view[u32]
+            elapsed: mutable view[f32]
+            seed: usize
+
+        """
+        Runs the network on what the environments show at `step`, and chooses for
+        each of them. From the second step on, `rewards`, `ended` and `elapsed` tell
+        what came of the choices before; the last two may be empty where no
+        episode ended and where every step took one.
+        """
+        def act(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], record: Record, observations: view[f32], rewards: view[f32], ended: view[u8], elapsed: view[f32], step: usize, draw: usize, timing: DenseLayer::BlockTiming) -> bool:
+            return false if not record_fits(record, observations, step, timing.batch)
+            return false if not DenseLayer::run_frame(layers, models, observations, record.rates, step, timing)
+            shown: view[f32] =
+                size: usize = timing.batch * layers[layers.count - 1].bias.len
+                first: usize = record.rates.len - (record.actions.len / timing.batch - step) * size
+                record.rates[first:first + size]
+            note(record, shown, observations, rewards, ended, elapsed, step, draw, timing.batch)
+
+        # The same where the network has already run and shown `rates`.
+        def note(record: Record, rates: view[f32], observations: view[f32], rewards: view[f32], ended: view[u8], elapsed: view[f32], step: usize, draw: usize, rows: usize) -> bool:
+            return false if not record_fits(record, observations, step, rows)
+            return false if step > 0 and not take_in(record, rewards, ended, elapsed, (step - 1) * rows, rows)
+            Matrices::copy_row(observations, record.observations[step * observations.len:(step + 1) * observations.len])
+            choose(rates, rows, record.seed, draw, record.actions[step * rows:(step + 1) * rows], record.chances[step * rows:(step + 1) * rows])
+
+    private:
+        def record_fits(record: Record, observations: view[f32], step: usize, rows: usize) -> bool:
+            room: usize = record.actions.len
+            return false if rows == 0 or room % rows != 0 or step >= room / rows
+            return false if record.chances.len != room or record.rewards.len != room or record.ended.len != room or record.elapsed.len != room
+            record.observations.len == room / rows * observations.len
+
+        # Records what came of the choices whose rows start at `first`.
+        def take_in(record: Record, rewards: view[f32], ended: view[u8], elapsed: view[f32], first: usize, rows: usize) -> bool:
+            return false if rewards.len != rows or (ended.len != 0 and ended.len != rows) or (elapsed.len != 0 and elapsed.len != rows)
+            Matrices::copy_row(rewards, record.rewards[first:first + rows])
+            if elapsed.len == 0:
+                Matrices::fill(record.elapsed[first:first + rows], 1.0)
+            else:
+                Matrices::copy_row(elapsed, record.elapsed[first:first + rows])
+            for row in 0..<rows:
+                record.ended[first + row] <- 0 if ended.len == 0 or ended[row] == 0 else 1
+            true

@@ -14,7 +14,7 @@ extend DenseLayer:
         turn, sixteen weights to a row.
         """
         def packed_position(feature: usize, output: usize, input_count: usize) -> usize:
-            ((output / BLOCK_LANES) * input_count + feature) * BLOCK_LANES + output % BLOCK_LANES
+            ((output / MatrixProducts::LANES) * input_count + feature) * MatrixProducts::LANES + output % MatrixProducts::LANES
 
         # The side of the square tiles a transpose copies at a time, so its reads and its writes each stay within a few cache lines.
         const TRANSPOSE_TILE: usize = 16
@@ -30,7 +30,7 @@ extend DenseLayer:
         """
         def transpose_weights(weights: view[f32], transposed: mutable view[f32], input_count: usize, output_count: usize) -> void:
             requires weights.len == input_count * output_count
-            requires transposed.len == panel_count(output_count) * BLOCK_LANES * input_count
+            requires transposed.len == panel_count(output_count) * MatrixProducts::LANES * input_count
             for output_tile in 0..<(output_count + TRANSPOSE_TILE - 1) / TRANSPOSE_TILE:
                 first_output: usize = output_tile * TRANSPOSE_TILE
                 last_output: usize = first_output + TRANSPOSE_TILE if first_output + TRANSPOSE_TILE < output_count else output_count
@@ -63,14 +63,14 @@ extend DenseLayer:
             for output in 0..<output_count:
                 drives[row + output] <- bias[output]
             for panel in 0..<panel_count(output_count):
-                first_output: usize = panel * BLOCK_LANES
-                stop_output: usize = first_output + BLOCK_LANES if first_output + BLOCK_LANES < output_count else output_count
-                panel_rows: view[f32] = transposed[panel * BLOCK_LANES * input_count:(panel + 1) * BLOCK_LANES * input_count]
+                first_output: usize = panel * MatrixProducts::LANES
+                stop_output: usize = first_output + MatrixProducts::LANES if first_output + MatrixProducts::LANES < output_count else output_count
+                panel_rows: view[f32] = transposed[panel * MatrixProducts::LANES * input_count:(panel + 1) * MatrixProducts::LANES * input_count]
                 sample_inputs: view[f32] = inputs[sample * input_count:(sample + 1) * input_count]
                 if rounds_products(output_count):
-                    add_rounded_rows(drives[row + first_output:row + stop_output], panel_rows, sample_inputs, BLOCK_LANES, 1, input_count)
+                    add_rounded_rows(drives[row + first_output:row + stop_output], panel_rows, sample_inputs, MatrixProducts::LANES, 1, input_count)
                 else:
-                    add_scaled_rows(drives[row + first_output:row + stop_output], panel_rows, sample_inputs, BLOCK_LANES, 1, input_count)
+                    Matrices::add_scaled_rows(drives[row + first_output:row + stop_output], panel_rows, sample_inputs, MatrixProducts::LANES, 1, input_count)
 
         # The fewest inputs at which a layer narrower than a panel gains from summing its drives by input.
         const NARROW_BY_INPUT: usize = 64
@@ -83,7 +83,7 @@ extend DenseLayer:
         before. Reassociated sums over many inputs need no copy.
         """
         def keeps_transposed(input_count: usize, output_count: usize, vectorized: bool) -> bool:
-            (output_count >= BLOCK_LANES or input_count >= NARROW_BY_INPUT) and not reassociates(vectorized, input_count)
+            (output_count >= MatrixProducts::LANES or input_count >= NARROW_BY_INPUT) and not reassociates(vectorized, input_count)
 
         """
         Whether a layer rounds each product of its drives before adding it,
@@ -92,7 +92,7 @@ extend DenseLayer:
         layer of a panel or more fuses each product into its sum.
         """
         def rounds_products(output_count: usize) -> bool:
-            output_count < BLOCK_LANES
+            output_count < MatrixProducts::LANES
 
         # Brings one output's freshly learned weights into the transposed copy, when the layer keeps one.
         def copy_to_transposed(weights: view[f32], transposed: mutable view[f32], output: usize, first_feature: usize, count: usize, input_count: usize, output_count: usize) -> void:
@@ -148,11 +148,11 @@ extend DenseLayer:
 
         # How many drives a layer's batch writes when every sample fills whole panels.
         def padded_rates(layer: LayerBuffers) -> usize:
-            layer.rates.len / layer.bias.len * panel_count(layer.bias.len) * BLOCK_LANES
+            layer.rates.len / layer.bias.len * panel_count(layer.bias.len) * MatrixProducts::LANES
 
         # How many values a layer's transposed weights take: whole panels of sixteen outputs.
         def transposed_size(layer: LayerBuffers) -> usize:
-            panel_count(layer.bias.len) * BLOCK_LANES * (layer.weights.len / layer.bias.len)
+            panel_count(layer.bias.len) * MatrixProducts::LANES * (layer.weights.len / layer.bias.len)
 
         # How many values the transposed weights of the first `count` layers take.
         def total_transposed(layers: darray[LayerBuffers], count: usize) -> usize:

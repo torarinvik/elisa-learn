@@ -1,0 +1,159 @@
+"""
+Learn from many examples in one call: some rows of them at a time, all of
+them again and again, each time in a new order.
+"""
+
+extend DenseLayer:
+    public:
+        # What the rows' outputs should have been, as `Outcomes` judges it.
+        struct Goal:
+            aim: Aim
+            weight: f32
+            # What the aim of that name has: how far each feature's errors can be trusted, or nothing.
+            precision: view[f32]
+            floor: f32
+            even: f32
+            parts: usize
+            any_right: bool
+
+        const enum Aim of usize:
+            Squared = 0
+            Normal = 1
+            Mixture = 2
+            Choice = 3
+            YesNo = 4
+
+        struct Practice:
+            # How many rows every step learns from, but for the last of a round, which takes those that are left.
+            rows: usize
+            # What a step divides its gradient by, whatever its rows are. The weights keep their momentum in these terms.
+            count: usize
+            # Whether every round takes the examples in an order of its own, which `seed` draws.
+            shuffled: bool
+            seed: usize
+            threads: usize
+
+        # How every step moves the weights, as `step_block` takes it.
+        struct Pace:
+            eta: f32
+            weight_keep: f32
+            momentum: f32
+            nesterov: bool
+            adam: AdamRule
+
+        """
+        Goes through all the examples once for each of `losses`, which receives
+        the round's mean loss. `targets` holds each row's, as the goal's aim reads
+        them. The network must answer every row on its own.
+        """
+        def practise(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], targets: view[f32], goal: Goal, practice: Practice, pace: Pace, losses: mutable view[f64]) -> bool:
+            return false if layers.count == 0 or practice.rows == 0 or not examples_fit(layers[0], inputs, targets) or practice.rows > inputs.len / width_read(layers[0])
+            order: mutable darray[u32] = [place.u32() for place in 0..<inputs.len / width_read(layers[0])]
+            room: mutable darray[f32] = []
+            room <- room.resize(desk_size(layers, practice.rows, inputs.len / order.count, targets.len / order.count))
+            all_fit: bool =
+                desk: Desk = laid_out(layers, room[0:room.count], practice.rows, inputs.len / order.count, targets.len / order.count)
+                practise_rounds(layers, models, Examples{inputs: inputs, targets: targets, order: order[0:order.count]}, desk, goal, practice, pace, losses)
+            all_fit
+
+    private:
+        struct Examples:
+            inputs: view[f32]
+            targets: view[f32]
+            # Which example comes when.
+            order: mutable view[u32]
+
+        # Room for what one step needs.
+        struct Desk:
+            inputs: mutable view[f32]
+            targets: mutable view[f32]
+            rates: mutable view[f32]
+            signals: mutable view[f32]
+            gradients: mutable view[f32]
+            nothing: mutable view[f32]
+
+        def width_read(layer: LayerBuffers) -> usize:
+            requires layer.bias.len > 0
+            layer.weights.len / layer.bias.len
+
+        def examples_fit(layer: LayerBuffers, inputs: view[f32], targets: view[f32]) -> bool:
+            return false if layer.bias.len == 0 or layer.weights.len < layer.bias.len or inputs.len == 0 or inputs.len % width_read(layer) != 0
+            targets.len != 0 and targets.len % (inputs.len / width_read(layer)) == 0
+
+        def desk_size(layers: darray[LayerBuffers], rows: usize, read: usize, wanted: usize) -> usize:
+            rows * (read + wanted + neuron_count(layers) + layers[layers.count - 1].bias.len) + parameter_count(layers)
+
+        def laid_out(layers: darray[LayerBuffers], room: mutable view[f32], rows: usize, read: usize, wanted: usize) -> Desk:
+            requires layers.count > 0 and room.len == desk_size(layers, rows, read, wanted)
+            first_target: usize = rows * read
+            first_rate: usize = first_target + rows * wanted
+            first_signal: usize = first_rate + rows * neuron_count(layers)
+            first_gradient: usize = first_signal + rows * layers[layers.count - 1].bias.len
+            Desk{inputs: room[0:first_target], targets: room[first_target:first_rate], rates: room[first_rate:first_signal], signals: room[first_signal:first_gradient], gradients: room[first_gradient:room.len], nothing: room[room.len:room.len]}
+
+        # Puts the examples in an order that is as likely as any other.
+        def shuffle(order: mutable view[u32], seed: usize, round: usize) -> void:
+            key: u32 = Noise::key(seed.u32(), round.u32(), 0)
+            for turn in 1..<order.len:
+                chosen: usize = (Noise::fraction(key, turn.u32()).f64() * (turn + 1).f64()).usize()
+                moved: u32 = order[turn]
+                order[turn] <- order[chosen]
+                order[chosen] <- moved
+
+        def later_step(adam: AdamRule, steps: u32) -> AdamRule:
+            AdamRule{..adam, first_step: MOST_ADAM_STEPS if adam.first_step >= MOST_ADAM_STEPS - steps else adam.first_step + steps}
+
+        # Past so many steps every correction that Adam makes for its first ones has vanished.
+        const MOST_ADAM_STEPS: u32 = 2147483648
+
+        def practise_rounds(layers: darray[LayerBuffers], models: darray[LayerModel], examples: Examples, desk: Desk, goal: Goal, practice: Practice, pace: Pace, losses: mutable view[f64]) -> bool:
+            for round in 0..<losses.len |steps: u32 = 0|:
+                if practice.shuffled:
+                    shuffle(examples.order, practice.seed, round)
+                losses[round] <- practise_round(layers, models, examples, desk, goal, practice, Pace{..pace, adam: later_step(pace.adam, steps)})
+                return false if losses[round] != losses[round]
+                steps <- steps + ((examples.order.len + practice.rows - 1) / practice.rows).u32()
+            true
+
+        # Goes through the examples once and returns their mean loss, or no number where something does not fit.
+        def practise_round(layers: darray[LayerBuffers], models: darray[LayerModel], examples: Examples, desk: Desk, goal: Goal, practice: Practice, pace: Pace) -> f64:
+            for step in 0..<(examples.order.len + practice.rows - 1) / practice.rows |total: f64 = 0.0| -> total:
+                first: usize = step * practice.rows
+                last: usize = first + practice.rows if first + practice.rows < examples.order.len else examples.order.len
+                loss: f64 = practise_step(layers, models, examples, desk, examples.order[first:last], Goal{..goal, weight: goal.weight * practice.count.f32() / (last - first).f32()}, practice, Pace{..pace, adam: later_step(pace.adam, step.u32())})
+                total <- total + loss * (last - first).f64() / examples.order.len.f64()
+
+        def practise_step(layers: darray[LayerBuffers], models: darray[LayerModel], examples: Examples, desk: Desk, places: view[u32], goal: Goal, practice: Practice, pace: Pace) -> f64:
+            inputs: view[f32] = brought(examples.inputs, places, examples.order.len, desk.inputs)
+            rates: mutable view[f32] = desk.rates[0:places.len * neuron_count(layers)]
+            signals: mutable view[f32] = desk.signals[0:places.len * layers[layers.count - 1].bias.len]
+            timing: BlockTiming = BlockTiming{batch: places.len, steps: 1, dt: 1.0, tau_m: 1.0, tau_r: 1.0, elapsed: inputs[0:0], gates: inputs[0:0], threads: practice.threads, fresh: false}
+            return 0.0 / 0.0 if not run_block(layers, models, inputs, rates, timing)
+            Matrices::fill(signals, 0.0)
+            loss: f64 = judged(goal, rates[rates.len - signals.len:rates.len], brought(examples.targets, places, examples.order.len, desk.targets), layers[layers.count - 1].bias.len, signals)
+            return loss if loss != loss
+            reverse_layers(layers, models, BlockTape{inputs: inputs, rates: rates, gradients: desk.gradients, input_signals: desk.nothing, gate_signals: desk.nothing}, signals, timing)
+            return 0.0 / 0.0 if not step_block(layers, desk.gradients, practice.count, pace.eta, pace.weight_keep, pace.momentum, pace.nesterov, pace.adam)
+            loss
+
+        # Brings the rows at some places together, and returns where they are.
+        def brought(values: view[f32], places: view[u32], rows: usize, room: mutable view[f32]) -> view[f32]:
+            requires rows > 0
+            for position in 0..<places.len |width: usize = values.len / rows|:
+                Matrices::copy_row(values[places[position].usize() * width:(places[position].usize() + 1) * width], room[position * width:(position + 1) * width])
+            room[0:places.len * (values.len / rows)]
+
+        # Adds to `signals` what the goal asks of the rates, and returns its loss.
+        def judged(goal: Goal, rates: view[f32], targets: view[f32], width: usize, signals: mutable view[f32]) -> f64:
+            match goal.aim:
+                Aim.Squared: Outcomes::squared(rates, targets, goal.precision, width, goal.weight, signals)
+                Aim.Normal: Outcomes::normal(rates, targets, width / 2, goal.floor, goal.even, goal.weight, signals)
+                Aim.Mixture: Outcomes::mixture(rates, targets, features_of(width, goal.parts), goal.parts, goal.floor, goal.weight, signals)
+                Aim.Choice: Outcomes::choice(rates, targets, width, goal.any_right, goal.weight, signals)
+                Aim.YesNo: Outcomes::yes_no(rates, targets, width, goal.weight, signals)
+                _: 0.0 / 0.0
+
+        # How many features a mixture of `parts` guesses at with so many outputs.
+        def features_of(width: usize, parts: usize) -> usize:
+            return 0 if parts == 0 or width < parts
+            (width / parts - 1) / 2

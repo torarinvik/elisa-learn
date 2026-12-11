@@ -1,0 +1,194 @@
+"""How freely to learn: neuron by neuron, context by context, and by the hand of another program."""
+from array import array
+from random import Random
+import unittest
+
+from elisa_latent_equilibrium import MultilayerGLE, RowTrainer, SignalTrainer
+from elisa_latent_equilibrium.plasticity import (ContextAdapters, Controls, LearnedPlasticity, NeuronPlasticity,
+                                                 PlasticityRegulator, Protection, TraceTimescales)
+
+INSTANT = dict(dt=0.1, tau_m=0.1, tau_r=0.1)
+
+
+def network(*widths, batch=8, seed=3, **options):
+    return MultilayerGLE.from_widths(batch, widths, seed=seed, **options)
+
+
+class NeuronTests(unittest.TestCase):
+    def test_neurons_that_follow_noise_learn_least(self):
+        generator, trainer = Random(1), RowTrainer(network(3, 2))
+        plasticity = NeuronPlasticity(trainer, least=0.1)
+        for step in range(200):
+            rows = [[generator.gauss(0, 1) for _ in range(3)] for _ in range(8)]
+            answers = trainer.rows(array("f", (value for row in rows for value in row)))
+            # The first neuron has a target that moves away as it nears it, the second one that means nothing.
+            trainer.signals[:] = array("f", (signal for row, answer in zip(rows, answers[::2]) for signal in
+                                             (row[0] * (1.0 + 0.1 * step) - answer, generator.gauss(0, 1))))
+            trainer.backward()
+            plasticity.step(0.05)
+        first, second = plasticity.shares(0)
+        self.assertGreater(first, 0.9)
+        self.assertLess(second, 0.3)
+        self.assertEqual(list(trainer.network.layers[0].plasticity)[:6], [first] * 3 + [second] * 3)
+
+    def test_a_step_needs_a_gradient(self):
+        with self.assertRaisesRegex(RuntimeError, "backward"):
+            NeuronPlasticity(RowTrainer(network(3, 2))).step(0.1)
+
+
+class TimescaleTests(unittest.TestCase):
+    def block(self, generator):
+        """Cues at random, and signals: for the first neuron at once, and for the second three steps on."""
+        cues = [[generator.gauss(0, 1) for _ in range(8)] for _ in range(20)]
+        inputs = array("f", (value for row in cues for value in row))
+        asked = array("f", (signal for step, row in enumerate(cues) for sample, cue in enumerate(row) for signal in
+                            (cue, sum(cues[step - back][sample] for back in range(1, 4)) if step >= 3 else 0.0)))
+        return inputs, asked
+
+    def test_every_neuron_finds_how_far_back_it_matters(self):
+        generator = Random(2)
+        trainer = SignalTrainer(network(1, 2), **INSTANT, credit="traces", trace_decay=0.5)
+        trainer.network.layers[0].weights[:] = array("f", [1.0, 1.0])
+        timescales = TraceTimescales(trainer)
+        for _ in range(10):
+            inputs, asked = self.block(generator)
+            trainer.forward(inputs)
+            trainer.backward(asked)
+            timescales.update()
+        now, later = trainer.trace_decays
+        self.assertEqual(now, 0.0)
+        self.assertGreaterEqual(later, 0.5)
+
+    def test_each_neuron_fades_by_its_own(self):
+        inputs, asked = self.block(Random(3))
+        found = []
+        for decays in (0.0, 0.9, [0.0, 0.9]):
+            trainer = SignalTrainer(network(1, 2), **INSTANT, credit="traces", trace_decay=decays)
+            trainer.forward(inputs)
+            trainer.backward(asked)
+            found.append(list(trainer._gradients))
+        self.assertEqual(found[2], [found[0][0], found[1][1], found[0][2], found[1][3]])
+
+    def test_hidden_layers_have_signals_too(self):
+        trainer = SignalTrainer(network(1, 4, 2), **INSTANT, credit="traces")
+        timescales = TraceTimescales(trainer)
+        trainer.forward(self.block(Random(4))[0])
+        with self.assertRaisesRegex(RuntimeError, "backward"):
+            trainer.layer_signals(0)
+        trainer.backward(self.block(Random(4))[1])
+        timescales.update()
+        self.assertEqual(trainer.layer_signals(0).shape, (20, 8, 4))
+        self.assertEqual(len(trainer.trace_decays), 6)
+        with self.assertRaisesRegex(ValueError, "neurons"):
+            trainer.trace_decays = [0.5, 0.5]
+        with self.assertRaisesRegex(ValueError, "traces"):
+            TraceTimescales(SignalTrainer(network(1, 2), **INSTANT))
+
+
+class RegulatorTests(unittest.TestCase):
+    def test_what_learning_calls_for(self):
+        regulator, generator = PlasticityRegulator(low=0.1), Random(5)
+        for step in range(900):
+            regulator.observe(max(0.05, 1.0 - step / 60) + generator.gauss(0, 0.01), "mastered")
+            regulator.observe(abs(generator.gauss(0, 1)), "static")
+            regulator.observe(2.0 - step / 500 + generator.gauss(0, 0.01), "learning")
+        self.assertAlmostEqual(regulator.share("mastered"), 0.05, delta=0.02)
+        self.assertAlmostEqual(regulator.share("static"), 0.3, delta=0.05)
+        self.assertGreater(regulator.share("learning"), 0.95)
+        self.assertEqual(regulator.verdict("learning"), "learn")
+        self.assertEqual(regulator.share("unseen"), 1.0)
+
+    def test_the_right_share_can_be_learned(self):
+        """Full steps pay where the error is large, and none where it is nearly all noise."""
+        regulator, generator = LearnedPlasticity(confidence=1.0), Random(6)
+        for step in range(200):
+            regulator.progress.observe(5.0 - step / 100 + generator.gauss(0, 0.01), "large")
+            regulator.progress.observe(abs(generator.gauss(0, 1)), "noise")
+        for _ in range(400):
+            for key, sign in (("large", 1.0), ("noise", -1.0)):
+                regulator.report(sign * regulator.choose(key) + generator.gauss(0, 0.1))
+        self.assertEqual([regulator.choose(key) for key in ("large", "noise")], [1.0, 0.0])
+
+
+class AdapterTests(unittest.TestCase):
+    def test_gates_fit_one_network_to_contexts_that_disagree(self):
+        generator = Random(7)
+        trainer = RowTrainer(network(2, 16, 1, batch=16))
+        kept = [value for layer in trainer.network.layers for value in layer.weights]
+        adapters, losses = ContextAdapters(trainer, 3), []
+        for _ in range(1500):
+            rows = [[generator.uniform(-1, 1) for _ in range(2)] for _ in range(16)]
+            contexts = [generator.randrange(2) for _ in rows]
+            answers = trainer.rows(array("f", (value for row in rows for value in row)), gates=adapters.gates(contexts))
+            trainer.signals[:] = array("f", (row[context] * (1 if context else -1) - answer
+                                             for row, context, answer in zip(rows, contexts, answers)))
+            losses.append(sum(miss * miss for miss in trainer.signals) / 16)
+            trainer.backward()
+            adapters.learn(0.3)
+        self.assertLess(sum(losses[-50:]) / 50, 0.15 * sum(losses[:50]) / 50)
+        self.assertEqual([value for layer in trainer.network.layers for value in layer.weights], kept)
+        # The third context was never seen, so it answers as the network does until it starts from another.
+        self.assertEqual(set(adapters.tables[0][4:]), {1.0})
+        adapters.copy_context(1, 2)
+        self.assertEqual(adapters.tables[1][16:32], adapters.tables[1][32:])
+        with self.assertRaisesRegex(ValueError, "contexts"):
+            adapters.gates([3])
+
+    def test_only_the_layers_named_adapt(self):
+        adapters = ContextAdapters(RowTrainer(network(2, 4, 1)), 2, layers=[-1])
+        self.assertEqual(list(adapters.tables), [1])
+
+
+class ControlTests(unittest.TestCase):
+    def learn(self, controls, scale=1.0):
+        trainer = controls.trainer
+        rows = array("f", (float(value) for value in range(-12, 12)))
+        answers = trainer.rows(rows)
+        trainer.signals[:] = array("f", (scale - answer for answer in answers))
+        trainer.backward()
+        return controls.step()
+
+    def test_settings_say_what_there_is_and_can_be_set(self):
+        trainer = RowTrainer(network(3, 2))
+        controls = Controls(trainer, learning_rate=0.1, protection=Protection(trainer))
+        self.assertEqual(set(controls.settings()), {"learning_rate", "update_limit", "protection", "layer_0"})
+        controls.set(protection=2.0, layer_0=0.5, learning_rate=0.2)
+        self.assertEqual(controls.protection.strength, 2.0)
+        self.assertEqual(trainer.network.layers[0].eta_scale, 0.5)
+        self.assertEqual(controls.settings()["learning_rate"].value, 0.2)
+        self.assertEqual(controls.changes[0], ("protection", 1.0, 2.0))
+        for wrong in (dict(learning_rate=-1.0), dict(charm=1.0), dict(update_limit=float("inf"))):
+            with self.assertRaises(ValueError):
+                controls.set(**wrong)
+        traces = Controls(SignalTrainer(network(3, 2), **INSTANT, credit="traces"), learning_rate=0.1)
+        traces.set(trace_decay=0.3)
+        self.assertAlmostEqual(traces.settings()["trace_decay"].value, 0.3, places=6)
+
+    def test_no_step_goes_past_the_limit(self):
+        for optimizer in ("sgd", "adam"):
+            controls = Controls(RowTrainer(network(3, 2), optimizer=optimizer), learning_rate=1.0)
+            before = [list(layer.weights) + list(layer.bias) for layer in controls.trainer.network.layers]
+            controls.set(update_limit=0.01)
+            self.assertGreater(self.learn(controls), 0.01)
+            after = [list(layer.weights) + list(layer.bias) for layer in controls.trainer.network.layers]
+            moved = sum((new - old) ** 2 for now, then in zip(after, before) for new, old in zip(now, then)) ** 0.5
+            self.assertAlmostEqual(moved, 0.01, places=5)
+
+    def test_a_trial_learns_apart_until_it_is_adopted(self):
+        trainer = RowTrainer(network(3, 2))
+        controls = Controls(trainer, learning_rate=0.01, protection=Protection(trainer))
+        before = list(trainer.network.layers[0].weights)
+        trial = controls.trial()
+        trial.set(learning_rate=0.05)
+        for _ in range(3):
+            self.learn(trial)
+        self.assertEqual(list(trainer.network.layers[0].weights), before)
+        self.assertEqual(controls.settings()["learning_rate"].value, 0.01)
+        controls.adopt(trial)
+        self.assertEqual(trainer.network.layers[0].weights, trial.trainer.network.layers[0].weights)
+        self.assertEqual(controls.settings()["learning_rate"].value, 0.05)
+        self.learn(controls)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,219 @@
+"""Estimators of hidden states against what they should find."""
+from math import log, pi, sqrt
+from random import Random
+import unittest
+
+from elisa_latent_equilibrium.estimation import (CategoricalFilter, ExtendedKalmanFilter, KalmanFilter,
+                                                 MixtureEstimator, ParticleFilter)
+
+MOVE, SEE = [[1.0, 1.0], [0.0, 1.0]], [[1.0, 0.0]]
+
+
+def kalman(**changes):
+    return KalmanFilter(MOVE, SEE, **dict(dict(mean=[0.0, 0.0], covariance=[4.0, 4.0], noise=[0.01, 0.04],
+                                               observation_noise=[0.25]), **changes))
+
+
+class KalmanTests(unittest.TestCase):
+    def test_one_number_follows_the_textbook(self):
+        single = KalmanFilter([[1.0]], [[1.0]], mean=[0.0], covariance=[1.0], noise=[0.5], observation_noise=[1.0])
+        single.predict()
+        found = single.correct([2.0])
+        gain = 1.5 / 2.5
+        belief = single.belief()
+        self.assertAlmostEqual(belief.mean[0], 2.0 * gain)
+        self.assertAlmostEqual(belief.variance[0], 1.5 * (1 - gain))
+        self.assertAlmostEqual(found, -0.5 * (4.0 / 2.5 + log(2 * pi * 2.5)))
+
+    def test_it_finds_a_speed_nobody_showed_it(self):
+        generator, filter_ = Random(1), kalman()
+        place, speed = 0.0, 0.7
+        for _ in range(60):
+            place += speed
+            filter_.predict()
+            filter_.correct([place + generator.gauss(0, 0.5)])
+        self.assertAlmostEqual(filter_.belief().mean[1], 0.7, delta=0.3)
+
+    def test_nothing_seen_makes_it_less_sure(self):
+        filter_ = kalman()
+        for step in range(10):
+            filter_.predict()
+            filter_.correct([float(step)])
+        known = filter_.belief()
+        unsure = []
+        for observation in (None, [None], [float("nan")]):
+            filter_.predict()
+            self.assertEqual(filter_.correct(observation), 0.0)
+            unsure.append(filter_.belief().variance[0])
+        self.assertEqual(unsure, sorted(unsure))
+        self.assertGreater(unsure[0], known.variance[0])
+        self.assertAlmostEqual(filter_.belief().mean[0], known.mean[0] + 3 * known.mean[1], places=6)
+
+    def test_two_sensors_are_weighed_by_their_noise(self):
+        both = KalmanFilter([[1.0]], [[1.0], [1.0]], mean=[0.0], covariance=[1e6], noise=[0.0],
+                            observation_noise=[1.0, 9.0])
+        both.correct([0.0, 10.0])
+        self.assertAlmostEqual(both.belief().mean[0], 1.0, places=4)
+        linked = KalmanFilter([[1.0]], [[1.0], [1.0]], mean=[0.0], covariance=[1.0], noise=[0.0],
+                              observation_noise=[[1.0, 0.5], [0.5, 1.0]])
+        linked.correct([1.0, 1.0])
+        self.assertAlmostEqual(linked.belief().variance[0], 1 / (1 + 4 / 3), places=9)
+
+    def test_actions_push_and_steps_may_be_long(self):
+        pushed = KalmanFilter(lambda dt: [[1.0, dt], [0.0, 1.0]], SEE, mean=[0.0, 1.0], covariance=[1.0, 1.0],
+                              noise=[0.1, 0.1], observation_noise=[1.0], control=[[0.0], [1.0]])
+        pushed.predict([2.0], dt=3.0)
+        self.assertEqual(pushed.belief().mean, (3.0, 3.0))
+        self.assertAlmostEqual(pushed.belief().variance[0], 1.0 + 9.0 + 0.3)
+
+    def test_smoothing_uses_what_came_after(self):
+        generator, errors = Random(7), [0.0, 0.0]
+        filter_, places, filtered = kalman(), [], []
+        place, speed = 0.0, 0.5
+        for step in range(80):
+            speed += generator.gauss(0, 0.2)
+            place += speed
+            places.append(place)
+            filter_.predict()
+            if step % 4 == 0:
+                filter_.correct([place + generator.gauss(0, 0.5)])
+            filtered.append(filter_.belief())
+        smoothed = filter_.smooth()[1:]
+        self.assertEqual(len(smoothed), 80)
+        for place, own, later in zip(places, filtered, smoothed):
+            errors[0] += (own.mean[0] - place) ** 2
+            errors[1] += (later.mean[0] - place) ** 2
+            self.assertLessEqual(later.variance[0], own.variance[0] + 1e-9)
+        self.assertLess(errors[1], 0.5 * errors[0])
+        self.assertAlmostEqual(smoothed[-1].mean[0], filtered[-1].mean[0], places=9)
+
+    def test_smoothing_two_steps_is_the_joint_answer(self):
+        """x1 ~ N(0, 1), x2 = x1 + N(0, 1), only x2 seen with noise 1: E[x1] is a third of what was seen."""
+        filter_ = KalmanFilter([[1.0]], [[1.0]], mean=[0.0], covariance=[1.0], noise=[1.0], observation_noise=[1.0])
+        filter_.predict()
+        filter_.correct([3.0])
+        first, second = filter_.smooth()
+        self.assertAlmostEqual(first.mean[0], 1.0)
+        self.assertAlmostEqual(second.mean[0], 2.0)
+        self.assertAlmostEqual(first.variance[0], 1 - 1 / 3)
+
+    def test_shapes_that_do_not_fit_are_refused(self):
+        with self.assertRaisesRegex(ValueError, "covariance"):
+            kalman(covariance=[1.0])
+        with self.assertRaisesRegex(ValueError, "size"):
+            kalman().correct([1.0, 2.0])
+
+
+class ExtendedTests(unittest.TestCase):
+    def test_it_finds_a_place_from_distances(self):
+        towers = ((0.0, 0.0), (10.0, 0.0), (0.0, 10.0))
+
+        def see(state):
+            distances, rows = [], []
+            for x, y in towers:
+                far = sqrt((state[0] - x) ** 2 + (state[1] - y) ** 2) + 1e-9
+                distances.append(far)
+                rows.append([(state[0] - x) / far, (state[1] - y) / far])
+            return distances, rows
+
+        estimator = ExtendedKalmanFilter(lambda state, action, dt: (state, [[1, 0], [0, 1]]), see, mean=[5.0, 5.0],
+                                         covariance=[9.0, 9.0], noise=[0.001, 0.001], observation_noise=[0.1] * 3)
+        generator = Random(3)
+        for _ in range(40):
+            estimator.predict()
+            estimator.correct([value + generator.gauss(0, 0.3) for value in see((3.0, 7.0))[0]])
+        self.assertAlmostEqual(estimator.belief().mean[0], 3.0, delta=0.2)
+        self.assertAlmostEqual(estimator.belief().mean[1], 7.0, delta=0.2)
+
+
+class CategoricalTests(unittest.TestCase):
+    STAY, CHANCES = [[0.9, 0.1], [0.2, 0.8]], [[0.7, 0.3], [0.1, 0.9]]
+
+    def test_bayes_rule(self):
+        filter_ = CategoricalFilter(self.STAY, self.CHANCES, prior=[0.5, 0.5])
+        filter_.predict()
+        found = filter_.correct(0)
+        self.assertAlmostEqual(found, log(0.55 * 0.7 + 0.45 * 0.1))
+        self.assertAlmostEqual(filter_.belief().probabilities[0], 0.55 * 0.7 / (0.55 * 0.7 + 0.45 * 0.1))
+
+    def test_not_seeing_is_not_the_same_as_seeing_nothing(self):
+        filter_ = CategoricalFilter(self.STAY, self.CHANCES, prior=[0.9, 0.1])
+        before = filter_.entropy()
+        filter_.correct(None)
+        self.assertEqual(filter_.entropy(), before)
+        for _ in range(50):
+            filter_.predict()
+        self.assertAlmostEqual(filter_.belief().probabilities[0], 2 / 3, places=6)
+        with self.assertRaisesRegex(ValueError, "no situation"):
+            CategoricalFilter(self.STAY, [[1.0, 0.0], [1.0, 0.0]]).correct(1)
+
+    def test_what_is_seen_may_depend_on_the_action(self):
+        filter_ = CategoricalFilter([[1, 0], [0, 1]], {"look": [[0.9, 0.1], [0.1, 0.9]], "wait": [[0.5, 0.5]] * 2})
+        filter_.predict("wait")
+        filter_.correct(0)
+        self.assertEqual(filter_.belief().probabilities, (0.5, 0.5))
+        filter_.predict("look")
+        filter_.correct(0)
+        self.assertAlmostEqual(filter_.belief().probabilities[0], 0.9)
+
+    def test_smoothing_weighs_every_path(self):
+        seen = [0, None, 1, 1]
+        filter_ = CategoricalFilter(self.STAY, self.CHANCES, prior=[0.6, 0.4])
+        smoothed = filter_.smooth(seen)
+        weights = [[0.0, 0.0] for _ in seen]
+        for path in range(16):
+            states = [path >> step & 1 for step in range(4)]
+            weight = [0.6, 0.4][states[0]]
+            for step, state in enumerate(states):
+                if step:
+                    weight *= self.STAY[states[step - 1]][state]
+                if seen[step] is not None:
+                    weight *= self.CHANCES[state][seen[step]]
+            for step, state in enumerate(states):
+                weights[step][state] += weight
+        for own, exact in zip(smoothed, weights):
+            self.assertAlmostEqual(own[0], exact[0] / sum(exact), places=9)
+
+
+class ParticleTests(unittest.TestCase):
+    def test_guesses_agree_with_the_exact_filter(self):
+        generator = Random(4)
+        exact = KalmanFilter([[1.0]], [[1.0]], mean=[0.0], covariance=[1.0], noise=[0.1], observation_noise=[0.5])
+        guesses = ParticleFilter([(generator.gauss(0, 1),) for _ in range(4000)],
+                                 lambda guess, action, dt, random: (guess[0] + random.gauss(0, sqrt(0.1 * dt)),),
+                                 lambda seen, guess: -0.5 * ((seen - guess[0]) ** 2 / 0.5 + log(2 * pi * 0.5)), seed=2)
+        for seen in (0.4, None, 1.2, 0.9):
+            exact.predict()
+            guesses.predict()
+            own = exact.correct(None if seen is None else [seen])
+            self.assertAlmostEqual(guesses.correct(seen), own, delta=0.1)
+        self.assertAlmostEqual(guesses.belief().mean[0], exact.belief().mean[0], delta=0.06)
+        self.assertAlmostEqual(guesses.belief().variance[0], exact.belief().variance[0], delta=0.04)
+
+    def test_it_keeps_two_possibilities_apart(self):
+        """Seeing only the square of a place leaves its sign open."""
+        spread = ParticleFilter([(value / 50.0,) for value in range(-100, 101)], lambda guess, *_: guess,
+                                lambda seen, guess: -0.5 * (seen - guess[0] ** 2) ** 2 / 0.01, seed=1)
+        spread.correct(1.0)
+        signs = {guess[0] > 0 for guess, weight in spread.guesses if weight > 1e-6}
+        self.assertEqual(signs, {True, False})
+
+
+class MixtureTests(unittest.TestCase):
+    def test_the_estimator_that_expects_what_comes_is_trusted(self):
+        still, moving = (KalmanFilter([[1.0]], [[1.0]], mean=[0.0], covariance=[0.1], noise=[0.01],
+                                      observation_noise=[0.1], control=[[push]]) for push in (0.0, 1.0))
+        mixture = MixtureEstimator([still, moving], switch=0.01)
+        place = 0.0
+        for _ in range(5):
+            place += 1.0
+            mixture.predict([1.0])
+            mixture.correct([place])
+        self.assertGreater(mixture.trust[1], 0.9)
+        self.assertAlmostEqual(mixture.belief().mean[0], place, delta=0.2)
+        mixture.predict([1.0])
+        self.assertGreater(mixture.belief().variance[0], moving.belief().variance[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

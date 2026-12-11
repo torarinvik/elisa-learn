@@ -1,0 +1,58 @@
+"""
+Layers that gain and lose neurons: which neurons do any good, and the copying
+that moves a layer's values over to one of another size.
+"""
+
+extend DenseLayer:
+    public:
+        struct NeuronHabits:
+            # Each neuron's average rate, and the average of its square.
+            means: mutable view[f32]
+            squares: mutable view[f32]
+
+        """
+        Copies some rows and columns of a matrix `width` wide. Where the matrix
+        has no such row or column, `picked` stays as it is.
+        """
+        def pick_values(values: view[f32], width: usize, rows: view[u32], columns: view[u32], picked: mutable view[f32]) -> bool:
+            return false if width == 0 or values.len % width != 0 or picked.len != rows.len * columns.len
+            for row in 0..<rows.len:
+                continue if rows[row].usize() >= values.len / width
+                pick_row(values[rows[row].usize() * width:(rows[row].usize() + 1) * width], columns, picked[row * columns.len:(row + 1) * columns.len])
+            true
+
+        # Moves what is known of each neuron `share` of the way to what it did in the rows of `rates`.
+        def follow_neurons(habits: NeuronHabits, rates: view[f32], share: f32) -> bool:
+            return false if habits.means.len == 0 or habits.squares.len != habits.means.len or rates.len == 0 or rates.len % habits.means.len != 0
+            for neuron in 0..<habits.means.len |width: usize = habits.means.len|:
+                mean, square = row_averages(rates, neuron, width)
+                habits.means[neuron] <- habits.means[neuron] + share * (mean - habits.means[neuron])
+                habits.squares[neuron] <- habits.squares[neuron] + share * (square - habits.squares[neuron])
+            true
+
+        # How much the layer above, with these weights, would miss each neuron if it stayed at its average.
+        def weigh_neurons(habits: NeuronHabits, weights: view[f32], worth: mutable view[f32]) -> bool:
+            return false if worth.len == 0 or habits.means.len != worth.len or habits.squares.len != worth.len or weights.len % worth.len != 0
+            for neuron in 0..<worth.len |width: usize = worth.len|:
+                variance: f32 = habits.squares[neuron] - habits.means[neuron] * habits.means[neuron]
+                worth[neuron] <- sqrt(variance * reach_of(weights, neuron, width)) if variance > 0.0 else 0.0
+            true
+
+    private:
+        def pick_row(values: view[f32], columns: view[u32], picked: mutable view[f32]) -> void:
+            requires picked.len == columns.len
+            for column in 0..<columns.len:
+                if columns[column].usize() < values.len:
+                    picked[column] <- values[columns[column].usize()]
+
+        # The sum of the squares of a neuron's weights in the layer above.
+        def reach_of(weights: view[f32], neuron: usize, width: usize) -> f32:
+            for row in 0..<weights.len / width |total: f32 = 0.0| -> total:
+                total <- total + weights[row * width + neuron] * weights[row * width + neuron]
+
+        # What a neuron's rate is on average over some rows, and its square.
+        def row_averages(rates: view[f32], neuron: usize, width: usize) -> (mean: f32, square: f32):
+            for row in 0..<rates.len / width |mean: f32 = 0.0, square: f32 = 0.0, share: f32 = width.f32() / rates.len.f32()| -> (mean, square):
+                rate: f32 = rates[row * width + neuron]
+                mean <- mean + share * rate
+                square <- square + share * rate * rate

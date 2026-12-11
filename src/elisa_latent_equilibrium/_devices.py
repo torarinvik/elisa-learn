@@ -52,7 +52,8 @@ def available_devices():
     is built, loads, and accepts a one-neuron network. The answer is kept
     after the first call.
     """
-    from . import DenseGLE, MultilayerGLE, _cpu_backend
+    from ._layers import DenseGLE, _cpu_backend
+    from ._network import MultilayerGLE
     devices = []
     try:
         _cpu_backend()

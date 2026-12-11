@@ -1,0 +1,181 @@
+"""Learners that take turns, sleep, wake, and still learn from rewards that come late."""
+from random import Random
+import unittest
+
+from elisa_latent_equilibrium import ActorCritic, MultilayerGLE
+from elisa_latent_equilibrium.experts import ExpertTeam
+
+TIMING = dict(dt=0.1, tau_m=0.1, tau_r=0.1)
+SLOW = dict(dt=0.1, tau_m=1.0, tau_r=1.0)
+
+
+def learner(inputs, actions, *, seed=0, width=8, timing=TIMING, **options):
+    settings = dict(actor_learning_rate=0.2, critic_learning_rate=0.2, gamma=0.9)
+    return ActorCritic(MultilayerGLE.from_widths(1, [inputs, width, 1], seed=seed), actions, seed=seed, **timing,
+                       **{**settings, **options})
+
+
+def frame(*values):
+    return [[list(map(float, values))]]
+
+
+class Forced:
+    """A router that does as it is told."""
+
+    def __init__(self, turns, count=2):
+        self.choices, self._turns, self.errors = count, iter(turns), {}
+        self.rewards = []
+
+    def select_action(self, inputs=None, *, available_actions=None, environment=0):
+        self.offered = available_actions
+        choice = type("Choice", (), {})()
+        choice.action = next(self._turns) if available_actions is None else available_actions[0]
+        return choice
+
+    def report_reward(self, reward, next_inputs=None, **options):
+        self.rewards.append(reward)
+
+    def rest(self, *, environment=0):
+        pass
+
+
+class SleepTests(unittest.TestCase):
+    def activity(self, way, **options):
+        """Expert zero's activity when it falls asleep, and when it wakes three steps later."""
+        experts = [learner(2, 2, seed=place, timing=SLOW) for place in range(2)]
+        team = ExpertTeam(experts, Forced([0, 0, 1, 1, 1, 0]), sleep=way, **options)
+        soma, inputs = experts[0]._environments[0].model._layers[0].soma, frame(1, -1)
+        seen = []
+        expected = experts[0].select_action
+
+        def spy(inputs=None, **rest):
+            seen.append(list(soma))
+            return expected(inputs, **rest)
+
+        experts[0].select_action = spy
+        team.select_action(inputs)
+        for step in range(5):
+            team.report_reward(0.0, frame(0.5, step), elapsed=1.0)
+            if step == 1:
+                before = list(soma)
+            team.select_action()
+        return before, seen[-1], team
+
+    def test_an_expert_wakes_as_its_sleep_says(self):
+        before, after, team = self.activity("freeze")
+        self.assertEqual(after, before)
+        self.assertEqual(team.usage, [3, 3])
+        self.assertEqual(self.activity("reset")[1], [0.0] * 8)
+        before, after, _ = self.activity("decay", half_life=3.0)
+        for start, end in zip(before, after):
+            self.assertAlmostEqual(end, start / 2, places=5)
+        before, after, _ = self.activity("slow", slowdown=2)
+        self.assertNotEqual(after, before)
+        before, after, _ = self.activity("slow", slowdown=4)
+        self.assertEqual(after, before)
+
+    def test_an_event_wakes_an_expert(self):
+        experts, router = [learner(2, 2, seed=place) for place in range(2)], Forced([0] * 3)
+        team = ExpertTeam(experts, router, wake={1: lambda seen: seen[0][0][0] > 0.5})
+        team.select_action(frame(0, 0))
+        self.assertEqual((team.acting(), router.offered), (0, None))
+        team.report_reward(0.0, frame(1, 0))
+        team.select_action()
+        self.assertEqual((team.acting(), router.offered), (1, [1]))
+        team.report_reward(0.0, terminated=True)
+        self.assertIsNone(team.acting())
+        with self.assertRaisesRegex(RuntimeError, "select"):
+            team.report_reward(0.0, terminated=True)
+
+    def test_a_late_reward_finds_an_expert_that_sleeps(self):
+        """The first expert's choice is paid for two steps after it went to sleep, as if it had stayed awake."""
+        changes = []
+        for turns in ([0, 1, 1], [0, 0, 0]):
+            experts = [learner(2, 2, seed=1, lambda_actor=0.8, lambda_critic=0.8, gamma=0.9,
+                               hidden_learning_rate=0.1, lambda_hidden=0.8) for _ in range(2)]
+            experts[0]._native._readout[:] = experts[1]._native._readout[:] = type(experts[0]._native._readout)(
+                "d", [0.1, -0.2] * 9)
+            team = ExpertTeam(experts, Forced(turns))
+            before = list(experts[0]._native._readout)
+            hidden = list(experts[0]._environments[0].model._layers[0].weights)
+            team.select_action(frame(1, 0))
+            team.report_reward(0.0, frame(0, 0))
+            for step in range(2):
+                team.select_action()
+                team.report_reward(float(step), frame(0, 0), terminated=step == 1)
+            after = experts[0]._native._readout
+            changes.append((max(abs(new - old) for new, old in zip(after, before)),
+                            max(abs(new - old) for new, old in
+                                zip(experts[0]._environments[0].model._layers[0].weights, hidden))))
+        for asleep, awake in zip(*changes):
+            self.assertGreater(asleep, 0.2 * awake)
+        self.assertGreater(changes[0][1], 0.0)
+
+    def test_learning_from_errors_is_one_step_of_the_rule(self):
+        one = learner(2, 2, lambda_actor=0.5, lambda_critic=0.5, gamma=0.9)
+        one.select_action(frame(1, 0))
+        one.report_reward(0.0, frame(0, 1))
+        heads = one._environments[0].heads
+        trace, weights = list(heads["critic_trace"]), list(heads["critic"])
+        one.learn_from(2.0, elapsed=3.0)
+        for old, kept, weight, new in zip(trace, heads["critic_trace"], weights, heads["critic"]):
+            self.assertAlmostEqual(kept, 0.9 ** 3 * 0.5 * old)
+            self.assertAlmostEqual(new, weight + 0.2 * 2.0 * kept)
+        one.learn_from({"reward": 0.0}, ended=True)
+        self.assertEqual(set(heads["critic_trace"]), {0.0})
+        self.assertEqual(one.errors.keys(), {"reward"})
+        with self.assertRaisesRegex(ValueError, "critic"):
+            one.learn_from({"boredom": 1.0})
+        with self.assertRaisesRegex(ValueError, "finite"):
+            one.learn_from(float("nan"))
+
+
+class LearningTests(unittest.TestCase):
+    """Two rooms want opposite answers, and each expert starts out able to learn only what one head can hold."""
+
+    def play(self, agent, episodes, generator):
+        earned = []
+        for _ in range(episodes):
+            room, cue = generator.randrange(2), generator.choice((-1.0, 1.0))
+            action = agent.select_action(frame(room, 1 - room, cue)).action
+            right = int((cue > 0) != (room == 1))
+            reward = 1.0 if action == right else -1.0
+            agent.report_reward(reward, terminated=True)
+            earned.append(reward)
+        return sum(earned[-200:]) / 200
+
+    def test_a_team_learns_to_share_the_work(self):
+        experts = [learner(3, 2, seed=place, width=2) for place in (1, 2)]
+        team = ExpertTeam(experts, learner(3, 2, seed=3, width=8))
+        self.assertGreater(self.play(team, 3000, Random(1)), 0.75)
+
+    def test_teams_of_teams(self):
+        earned = []
+        for seed in (0, 10, 20):
+            inner = ExpertTeam([learner(3, 2, seed=seed + place, width=2) for place in (1, 2)],
+                               learner(3, 2, seed=seed + 3))
+            team = ExpertTeam([inner, learner(3, 2, seed=seed + 4, width=2)], learner(3, 2, seed=seed + 5))
+            earned.append(self.play(team, 3000, Random(seed)))
+            self.assertEqual(sum(team.usage), 3000)
+            self.assertEqual(sum(inner.usage), team.usage[0])
+        self.assertGreater(sorted(earned)[1], 0.9)
+
+    def test_a_dear_expert_is_left_alone(self):
+        team = ExpertTeam([learner(3, 2, seed=1), learner(3, 2, seed=2)], learner(3, 2, seed=3), price=0.5,
+                          costs=[1.0, 0.0])
+        self.play(team, 1500, Random(3))
+        before = team.usage[0]
+        self.play(team, 200, Random(4))
+        self.assertLess(team.usage[0] - before, 40)
+
+    def test_bad_teams_are_refused(self):
+        experts = [learner(3, 2), learner(3, 2)]
+        for wrong in (dict(sleep="deeply"), dict(sleep=["reset"]), dict(half_life=0.0), dict(costs=[1.0])):
+            with self.assertRaises(ValueError):
+                ExpertTeam(experts, learner(3, 2), **wrong)
+        with self.assertRaisesRegex(ValueError, "router"):
+            ExpertTeam(experts, learner(3, 3))
+
+
+if __name__ == "__main__":
+    unittest.main()

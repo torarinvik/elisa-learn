@@ -53,14 +53,13 @@ nearest cache while each group adds them. A run also learns one panel,
 four inputs at a time, from the panel's errors copied side by side. Such a
 layer fuses each product into its sum.
 
-A narrower layer rounds each product before adding it. With fewer than
-64 inputs it sums each drive over its own row of the weights, four
-samples' sums side by side, so each addition waits only on the one
-before it in its own sum, and writes the four samples' drives before
-advancing their neurons. With more,
-each of those sums would be one long chain of additions, each waiting on
-the one before, so the layer keeps a single panel and each run of four
-samples sums its own drives by input, which gives the same bits.
+A narrower layer rounds each product before adding it. With fewer than 64
+inputs it sums each drive over its own row of the weights, four samples'
+sums side by side, so each addition waits only on the one before it in its
+own sum, and writes the four samples' drives before advancing their neurons.
+With more, each of those sums would be one long chain of additions, each
+waiting on the one before, so the layer keeps a single panel and each run of
+four samples sums its own drives by input, which gives the same bits.
 
 With `vectorized=True`, a layer of 64 inputs or more sums each drive over
 its own row in any order and keeps no copy. Each run of four samples sums
@@ -72,6 +71,9 @@ of its neurons: each run there takes four samples and a block of 64
 outputs, so even a small batch has many runs to share out, and the runs of
 one block read the same rows of the weights one after another. A batch of
 fewer than four samples keeps its drives with its neurons.
+
+The trainers that learn from signals [share out their work in their own
+way](signals.md#how-it-runs).
 
 ## Metal
 
@@ -580,21 +582,19 @@ default. For ROCm they are compiled to a code object for one GPU, which
 HIP loads as it is; `ROCM_KERNEL_TARGET` names that GPU, the installed one
 by default.
 
-Both pick one of two paths per chunk. Small layers, every population of
-more than one network, and every network with a softmax layer or a layer with
-time constants or backward weights of its own run the whole chunk in a single
-kernel launch. Once any
-other network's largest forward pass reaches about a million
-multiply-accumulates, or its largest layer has 16,384 weights whatever the
-batch, each phase becomes a cuBLAS or hipBLAS matrix
-multiply, whose
-summation order can differ from the CPU's in the last bits. Phase timing uses
-the matrix path, so it covers those networks. A layer that keeps moments for
-momentum or Adam has its summed weight gradients written by one multiply, and
-a kernel then moves each weight through its moments. The matrix path keeps
-each step's squared errors apart and adds up the loss once the chunk's steps
-have run: one block per step sums that step's errors, all steps side by side,
-and one thread then adds the steps' sums in order.
+Both pick one of two paths per chunk. Small layers, every population of more
+than one network, and every network with a softmax layer or a layer with
+time constants or backward weights of its own run the whole chunk in a
+single kernel launch. Once any other network's largest forward pass reaches
+about a million multiply-accumulates, or its largest layer has 16,384
+weights whatever the batch, each phase becomes a cuBLAS or hipBLAS matrix
+multiply, whose summation order can differ from the CPU's in the last bits.
+Phase timing uses the matrix path, so it covers those networks. A layer that
+keeps moments for momentum or Adam has its summed weight gradients written
+by one multiply, and a kernel then moves each weight through its moments.
+The matrix path keeps each step's squared errors apart and adds up the loss
+once the chunk's steps have run: one block per step sums that step's errors,
+all steps side by side, and one thread then adds the steps' sums in order.
 
 Each chunk's inputs and targets are copied to the device ahead of its
 kernels, on the same stream. A population's `to_device()` copies them once

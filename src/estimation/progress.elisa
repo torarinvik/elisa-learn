@@ -1,0 +1,41 @@
+"""
+Whether errors are falling: a quick average and a slow one of the same
+errors, and how far apart noise alone would put them.
+"""
+
+module Progress:
+    public:
+        # The averages of one kind of error: quick, slow, the variance of its noise, how many errors there were, and the latest.
+        const SIZE: usize = 5
+
+        # Takes in errors in the order they came.
+        def follow(track: mutable view[f64], errors: view[f32], quick: f64, slow: f64) -> bool:
+            return false if track.len != SIZE
+            for value in errors:
+                if value == value:
+                    follow_one(track, value.f64(), quick, slow)
+            true
+
+        # How far the errors have fallen of late, beyond `confidence` times what noise alone would show.
+        def made(track: view[f64], quick: f64, slow: f64, confidence: f64) -> f64:
+            return 0.0 if track.len != SIZE or track[3] < 2.0
+            fall: f64 = track[1] - track[0] - confidence * sqrt(track[2] * apart(quick, slow))
+            fall if fall > 0.0 else 0.0
+
+    private:
+        def follow_one(track: mutable view[f64], value: f64, quick: f64, slow: f64) -> void:
+            track[3] <- track[3] + 1.0
+            if track[3] > 1.0:
+                # Half the square of the step from one error to the next is the noise's variance, however the errors drift.
+                track[2] <- track[2] + share(track[3] - 1.0, slow) * (0.5 * (value - track[4]) * (value - track[4]) - track[2])
+            track[0] <- track[0] + share(track[3], quick) * (value - track[0])
+            track[1] <- track[1] + share(track[3], slow) * (value - track[1])
+            track[4] <- value
+
+        # An average over all so far, until that forgets more slowly than `rate`.
+        def share(count: f64, rate: f64) -> f64:
+            1.0 / count if 1.0 / count > rate else rate
+
+        # The variance of the averages' difference over that of the noise.
+        def apart(quick: f64, slow: f64) -> f64:
+            quick / (2.0 - quick) + slow / (2.0 - slow) - 2.0 * quick * slow / (quick + slow - quick * slow)

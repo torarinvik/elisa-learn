@@ -60,6 +60,8 @@ def device_state(layer, state):
     a step, and the velocities and second moments of the forward weights and
     biases.
     """
+    if len(layer.plasticity):
+        raise ValueError("plasticity runs on the CPU; set_eta_scale() slows or freezes a layer on a GPU")
     learns = layer.backward_weights is not None
     zeros = lambda count: array("f", [0]) * count if learns else None
     neurons, inputs = layer.batch * layer.outputs, layer.batch * layer.inputs

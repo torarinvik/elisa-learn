@@ -1,0 +1,31 @@
+"""
+Examples kept for rehearsal. Each one ever seen is as likely to be among
+those kept as any other, however many there were.
+"""
+
+module Rehearsal:
+    public:
+        # Takes rows in and returns how many have been seen by then, or fewer than before where their sizes do not fit.
+        def keep(store: mutable view[f32], width: usize, seen: usize, rows: view[f32], seed: usize) -> usize:
+            return 0 if width == 0 or store.len < width or store.len % width != 0 or rows.len % width != 0
+            for row in 0..<rows.len / width:
+                place: usize = place_for(seen + row, store.len / width, seed)
+                if place < store.len / width:
+                    Matrices::copy_row(rows[row * width:(row + 1) * width], store[place * width:(place + 1) * width])
+            seen + rows.len / width
+
+        # Draws rows from the first `filled` that are kept, each as likely as any other.
+        def draw(store: view[f32], width: usize, filled: usize, seed: usize, step: usize, rows: mutable view[f32]) -> bool:
+            return false if width == 0 or filled == 0 or filled * width > store.len or rows.len % width != 0
+            for row in 0..<rows.len / width:
+                place: usize = (DenseLayer::actor_draw(seed, step, row) * filled.f64()).usize()
+                Matrices::copy_row(store[place * width:(place + 1) * width], rows[row * width:(row + 1) * width])
+            true
+
+    private:
+        # Where example number `count` goes, which is past the end if it is not kept.
+        def place_for(count: usize, capacity: usize, seed: usize) -> usize:
+            return count if count < capacity
+            # Two draws, since one has only so many values.
+            fine: f64 = DenseLayer::actor_draw(seed, count, 1) / 16777216.0
+            ((DenseLayer::actor_draw(seed, count, 0) + fine) * (count + 1).f64()).usize()

@@ -1,0 +1,133 @@
+"""Choosing among options by how they turn out."""
+from random import Random
+import unittest
+
+from elisa_latent_equilibrium import ActorCritic, Critic, MultilayerGLE
+from elisa_latent_equilibrium.exploration import UCB, HorizonChooser, LinearBandit, ThompsonSampling, Tuner
+
+
+def play(bandit, means, rounds, seed=1, noise=0.3):
+    generator, chosen = Random(seed), []
+    for step in range(rounds):
+        arm = bandit.choose()
+        chosen.append(arm)
+        now = means(step) if callable(means) else means
+        bandit.learn(arm, now[arm] + generator.gauss(0, noise))
+    return chosen
+
+
+class BanditTests(unittest.TestCase):
+    KINDS = UCB, ThompsonSampling
+
+    def test_the_best_option_wins(self):
+        for kind in self.KINDS:
+            with self.subTest(kind=kind.__name__):
+                for scale in (1.0, 100.0):
+                    bandit = kind(4)
+                    chosen = play(bandit, [0.1 * scale, 0.5 * scale, 0.2 * scale, 0.3 * scale], 600,
+                                  noise=0.2 * scale)
+                    self.assertGreater(chosen[300:].count(1), 220)
+                    self.assertEqual(bandit.best(), 1)
+
+    def test_forgetting_follows_options_that_change(self):
+        for kind in self.KINDS:
+            with self.subTest(kind=kind.__name__):
+                def means(step):
+                    return [1.0, 0.0] if step < 300 else [0.0, 1.0]
+
+                found = {discount: sum(play(kind(2, discount=discount, seed=seed), means, 340, seed)[300:].count(1)
+                                       for seed in range(20)) for discount in (1.0, 0.95)}
+                self.assertGreater(found[0.95], 500)
+                self.assertGreater(found[0.95], found[1.0])
+
+    def test_costs_stay_within_their_limit(self):
+        generator, bandit = Random(2), UCB(3, cost_limit=1.0)
+        spent = []
+        for _ in range(500):
+            arm = bandit.choose()
+            spent.append([0.2, 0.8, 3.0][arm] + generator.gauss(0, 0.1))
+            bandit.learn(arm, [0.1, 0.5, 2.0][arm] + generator.gauss(0, 0.1), cost=spent[-1])
+        self.assertLess(sum(spent[100:]) / 400, 1.0)
+        self.assertGreater(bandit.counts[1], 350)
+        broke = UCB(2, cost_limit=0.1)
+        for arm, cost in ((0, 5.0), (1, 3.0)) * 20:
+            broke.learn(arm, 1.0, cost=cost)
+        self.assertEqual(broke.choose(), 1)
+
+    def test_only_available_options_are_chosen(self):
+        bandit = UCB(3)
+        play(bandit, [0.0, 1.0, 0.0], 50)
+        self.assertEqual(bandit.choose(available=[2]), 2)
+        with self.assertRaises(ValueError):
+            bandit.choose(available=[])
+        with self.assertRaises(ValueError):
+            UCB(0)
+
+
+class LinearTests(unittest.TestCase):
+    def test_the_context_decides(self):
+        generator, bandit = Random(3), LinearBandit(2, 2, noise=0.1)
+        right = 0
+        for step in range(300):
+            context = [1.0, generator.choice((-1.0, 1.0))]
+            arm = bandit.choose(context)
+            reward = context[1] if arm else -context[1]
+            right += step >= 100 and reward > 0
+            bandit.learn(arm, reward + generator.gauss(0, 0.3), context=context)
+        self.assertGreater(right, 190)
+        with self.assertRaisesRegex(ValueError, "features"):
+            bandit.learn(0, 1.0, context=[1.0])
+
+    def test_doubt_grows_where_things_drift(self):
+        generator, late = Random(4), []
+        for drift in (0.0, 0.01):
+            bandit, right = LinearBandit(2, 1, noise=0.1, drift=drift), 0
+            for step in range(600):
+                arm = bandit.choose([1.0])
+                good = int(step >= 400)
+                right += step >= 500 and arm == good
+                bandit.learn(arm, float(arm == good) + generator.gauss(0, 0.2), context=[1.0])
+            late.append(right)
+        self.assertGreater(late[1], 90)
+
+
+class TunerTests(unittest.TestCase):
+    def test_it_settles_on_what_works(self):
+        tuner, generator = Tuner({"slow": dict(eta=0.01), "fast": dict(eta=0.1)}, UCB(2)), Random(5)
+        for _ in range(100):
+            name, settings = tuner.choose()
+            tuner.report(settings["eta"] * 10 + generator.gauss(0, 0.2))
+        self.assertEqual((tuner.best, name), ("fast", "fast"))
+        with self.assertRaisesRegex(RuntimeError, "choose"):
+            Tuner({"a": 1}).report(1.0)
+        with self.assertRaisesRegex(ValueError, "arm"):
+            Tuner({"a": 1}, UCB(2))
+
+
+class HorizonTests(unittest.TestCase):
+    def learner(self):
+        return ActorCritic(MultilayerGLE.from_widths(1, [2, 4, 1]), 2, dt=0.1, tau_m=0.1, tau_r=0.1,
+                           actor_learning_rate=0.1, critic_learning_rate=0.1, gamma=0.5,
+                           critics={"far": Critic(0.99)})
+
+    def test_every_horizon_is_scored_by_the_same_return(self):
+        chooser = HorizonChooser(self.learner(), gamma=0.9, bandit=UCB(2))
+        counts = {"reward": 0, "far": 0}
+        for _ in range(60):
+            name = chooser.begin()
+            counts[name] += 1
+            self.assertEqual(chooser._learner.critic_mix[name], 1.0)
+            self.assertEqual(sum(chooser._learner.critic_mix.values()), 1.0)
+            chooser.reward(0.0)
+            chooser.reward(1.0 if name == "far" else 0.2, elapsed=2.0)
+            self.assertAlmostEqual(chooser.end(), 0.9 if name == "far" else 0.18)
+        self.assertEqual(chooser.tuner.best, "far")
+        self.assertGreater(counts["far"], counts["reward"])
+        with self.assertRaisesRegex(RuntimeError, "begin"):
+            chooser.end()
+        with self.assertRaisesRegex(ValueError, "critics"):
+            HorizonChooser(self.learner(), ["near"])
+
+
+if __name__ == "__main__":
+    unittest.main()

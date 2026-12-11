@@ -1,0 +1,110 @@
+"""
+Predictions of how something is spread out, as quantiles: the values that it
+falls below with evenly spaced probabilities, the middle of each even share.
+A row holds one such set of quantiles for every option there is, and only
+the option that was taken learns.
+"""
+
+module Quantiles:
+    public:
+        """
+        Adds to `signals` how fast each taken quantile's loss falls as it rises.
+        Every row has some `targets`, equally likely values of what it predicts,
+        where one that is not a number is missing. Misses beyond `knee` count in
+        proportion to their size and smaller ones to their square. Returns the
+        loss averaged over the rows, before `weight`.
+        """
+        def teach(quantiles: view[f32], taken: view[u32], count: usize, targets: view[f32], knee: f32, weight: f32, signals: mutable view[f32]) -> f64:
+            return 0.0 / 0.0 if count == 0 or taken.len == 0 or quantiles.len == 0 or quantiles.len % (taken.len * count) != 0 or targets.len % taken.len != 0
+            return 0.0 / 0.0 if signals.len != quantiles.len or not knee > 0.0
+            room: mutable darray[f32] = []
+            room <- room.resize(3 * count)
+            lesson: QuantileLesson = QuantileLesson{shares: room[0:count], losses: room[count:2 * count], pushes: room[2 * count:3 * count]}
+            for quantile in 0..<count:
+                lesson.shares[quantile] <- (quantile.f32() + 0.5) / count.f32()
+            for row in 0..<taken.len |total: f64 = 0.0, signals| -> total:
+                total <- total + teach_taken(quantiles, taken, targets, row, knee, weight, lesson, signals) / taken.len.f64()
+
+        # What each set of quantiles is worth, where quantile by quantile counts as `weights` say.
+        def weigh(quantiles: view[f32], weights: view[f32], values: mutable view[f32]) -> bool:
+            return false if weights.len == 0 or quantiles.len != values.len * weights.len
+            for position in 0..<values.len |count: usize = weights.len|:
+                values[position] <- Matrices::dot_product(quantiles[position * count:(position + 1) * count], weights)
+            true
+
+        # The best option of each row of values, the first of equals.
+        def best(values: view[f32], chosen: mutable view[u32]) -> bool:
+            return false if chosen.len == 0 or values.len == 0 or values.len % chosen.len != 0
+            for row in 0..<chosen.len |options: usize = values.len / chosen.len|:
+                chosen[row] <- highest(values[row * options:(row + 1) * options])
+            true
+
+        # What each row brought: its reward, whether nothing follows, and how many discounted steps it took, one where that is empty.
+        struct Gains:
+            rewards: view[f32]
+            ended: view[u32]
+            elapsed: view[f32]
+            gamma: f32
+
+        # What rows come to: their rewards, and then what the quantiles of the option taken next promise.
+        def look_ahead(following: view[f32], taken: view[u32], gains: Gains, targets: mutable view[f32]) -> bool:
+            return false if taken.len == 0 or gains.rewards.len != taken.len or targets.len == 0 or targets.len % taken.len != 0
+            return false if following.len == 0 or following.len % targets.len != 0
+            return false if (gains.ended.len != 0 and gains.ended.len != taken.len) or (gains.elapsed.len != 0 and gains.elapsed.len != taken.len)
+            for row in 0..<taken.len |count: usize = targets.len / taken.len, options: usize = following.len / targets.len|:
+                return false if taken[row].usize() >= options
+                first: usize = (row * options + taken[row].usize()) * count
+                promise(following[first:first + count], gains.rewards[row], discount_of(gains, row), targets[row * count:(row + 1) * count])
+            true
+
+    private:
+        def discount_of(gains: Gains, row: usize) -> f32:
+            return 0.0 if gains.ended.len != 0 and gains.ended[row] != 0
+            return gains.gamma if gains.elapsed.len == 0
+            powf(gains.gamma, gains.elapsed[row])
+
+        def promise(following: view[f32], reward: f32, discount: f32, targets: mutable view[f32]) -> void:
+            requires following.len == targets.len
+            for quantile in 0..<targets.len:
+                targets[quantile] <- reward + discount * following[quantile]
+
+        # For each quantile, the share of the targets that should fall below it, its loss, and how fast that falls as it rises.
+        struct QuantileLesson:
+            shares: mutable view[f32]
+            losses: mutable view[f32]
+            pushes: mutable view[f32]
+
+        def teach_taken(quantiles: view[f32], taken: view[u32], targets: view[f32], row: usize, knee: f32, weight: f32, lesson: QuantileLesson, signals: mutable view[f32]) -> f64:
+            count: usize = lesson.shares.len
+            first: usize =
+                options: usize = quantiles.len / (taken.len * count)
+                return 0.0 / 0.0 if taken[row].usize() >= options
+                (row * options + taken[row].usize()) * count
+            teach_set(quantiles[first:first + count], targets[row * (targets.len / taken.len):(row + 1) * (targets.len / taken.len)], knee, weight, lesson, signals[first:first + count])
+
+        # Teaches one set of quantiles, and returns its loss.
+        def teach_set(quantiles: view[f32], targets: view[f32], knee: f32, weight: f32, lesson: QuantileLesson, signals: mutable view[f32]) -> f64:
+            Matrices::fill(lesson.losses, 0.0)
+            Matrices::fill(lesson.pushes, 0.0)
+            for target in targets:
+                add_misses(quantiles, target, knee, lesson.shares, lesson.losses, lesson.pushes) if target == target
+            # The targets share the weight of one, and the misses are counted in knees.
+            share: f32 = 1.0 / (targets.len.f32() * knee)
+            Matrices::add_scaled(signals, lesson.pushes, weight * share)
+            (Matrices::total(lesson.losses) * share).f64()
+
+        # Adds how far every quantile misses one target, all of them at a time.
+        def add_misses(quantiles: view[f32], target: f32, knee: f32, shares: view[f32], losses: mutable view[f32], pushes: mutable view[f32]) -> void:
+            requires shares.len == quantiles.len and losses.len == quantiles.len and pushes.len == quantiles.len
+            for quantile in 0..<quantiles.len:
+                miss: f32 = target - quantiles[quantile]
+                bounded: f32 = Amounts::between(miss, 0.0 - knee, knee)
+                push: f32 =
+                    share: f32 = shares[quantile]
+                    bounded * (share if miss > 0.0 else 1.0 - share)
+                pushes[quantile] <- pushes[quantile] + push
+                losses[quantile] <- losses[quantile] + push * (miss - 0.5 * bounded)
+
+        def highest(values: view[f32]) -> u32:
+            for position in 0..<values.len |best: usize = 0| -> best.u32():
+                best <- position if values[position] > values[best] else best

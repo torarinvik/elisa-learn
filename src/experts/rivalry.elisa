@@ -1,0 +1,97 @@
+"""
+Experts that compete for rows. Every one that answers a row gets the share of
+it that its score and its miss say it should have, and learns from the row by
+that much, and the router learns who got what. So experts that start nearly
+alike each come to do what they are best at.
+"""
+
+module Rivalry:
+    public:
+        # What each expert got of the rows, and what it missed by there: one number for each expert.
+        struct Takings:
+            rows: mutable view[f32]
+            misses: mutable view[f32]
+
+        """
+        Says how one expert's answers miss: `signals` receives how far each target
+        is above its answer, and `misses` half the sum of their squares, at the
+        place of every answer. A target that is not a number is missing.
+        """
+        def miss(answers: view[f32], targets: view[f32], places: view[u32], kept: usize, signals: mutable view[f32], misses: mutable view[f32]) -> bool:
+            return false if places.len == 0 or kept == 0 or answers.len % places.len != 0 or signals.len != answers.len or misses.len == 0
+            return false if targets.len * places.len * kept != misses.len * answers.len
+            for position in 0..<places.len |width: usize = answers.len / places.len|:
+                place: usize = places[position].usize()
+                return false if place >= misses.len
+                misses[place] <- miss_of(answers[position * width:(position + 1) * width], targets[place / kept * width:(place / kept + 1) * width], signals[position * width:(position + 1) * width])
+            true
+
+        """
+        Turns each place's share of its row into the one its miss earns it, where
+        misses `spread` apart make one answer e times as likely as another, and
+        leaves at the router's scores the signals that ask for those shares.
+        Returns what the rows' answers miss by on average, by the shares they had
+        before, or a number below zero where the sizes do not match.
+        """
+        def settle(choice: Routing::Choice, misses: view[f32], spread: f32, signals: mutable view[f32], takings: Takings) -> f64:
+            return 0.0 - 1.0 if not takings_fit(choice, misses, signals, takings) or not spread > 0.0
+            for row in 0..<misses.len / choice.kept |total: f64 = 0.0, experts: usize = takings.rows.len| -> total:
+                total <- total + Matrices::dot_product(choice.shares[row * choice.kept:(row + 1) * choice.kept], misses[row * choice.kept:(row + 1) * choice.kept]).f64() / (misses.len / choice.kept).f64()
+                share_row(choice, row * choice.kept, misses, spread, signals[row * experts:(row + 1) * experts])
+                take_row(choice, row * choice.kept, misses, takings)
+
+        # Lets each answer teach by its share of its row.
+        def share_out(signals: mutable view[f32], places: view[u32], shares: view[f32]) -> bool:
+            return false if places.len == 0 or signals.len % places.len != 0
+            for position in 0..<places.len |width: usize = signals.len / places.len|:
+                return false if places[position].usize() >= shares.len
+                Amounts::scale(signals[position * width:(position + 1) * width], shares[places[position].usize()])
+            true
+
+    private:
+        def takings_fit(choice: Routing::Choice, misses: view[f32], signals: view[f32], takings: Takings) -> bool:
+            return false if choice.kept == 0 or misses.len == 0 or misses.len % choice.kept != 0
+            return false if misses.len != choice.chosen.len or misses.len != choice.shares.len
+            return false if takings.misses.len != takings.rows.len or signals.len != misses.len / choice.kept * takings.rows.len
+            for expert in choice.chosen:
+                return false if expert.usize() >= takings.rows.len
+            true
+
+        # Shares a row out anew, and adds to the signals at its scores how much each share grew.
+        def share_row(choice: Routing::Choice, places: usize, misses: view[f32], spread: f32, signals: mutable view[f32]) -> void:
+            ask_for_shares(choice, places, 0.0 - 1.0, signals)
+            earn_shares(choice.shares[places:places + choice.kept], misses[places:places + choice.kept], spread)
+            ask_for_shares(choice, places, 1.0, signals)
+
+        # Adds the shares of a row's experts, times `factor`, at their scores.
+        def ask_for_shares(choice: Routing::Choice, places: usize, factor: f32, signals: mutable view[f32]) -> void:
+            for place in places..<places + choice.kept:
+                signals[choice.chosen[place].usize()] <- signals[choice.chosen[place].usize()] + factor * choice.shares[place]
+
+        # Weighs each share of a row by how likely its miss makes it.
+        def earn_shares(shares: mutable view[f32], misses: view[f32], spread: f32) -> void:
+            requires misses.len == shares.len
+            for place in 0..<shares.len |least: f32 = least_of(misses)|:
+                shares[place] <- shares[place] * expf((least - misses[place]) / spread)
+            for place in 0..<shares.len |sum: f32 = sum_of(shares)|:
+                shares[place] <- shares[place] / sum if sum > 0.0 else 1.0 / shares.len.f32()
+
+        # Notes what each of a row's experts got.
+        def take_row(choice: Routing::Choice, places: usize, misses: view[f32], takings: Takings) -> void:
+            for place in places..<places + choice.kept:
+                expert: usize = choice.chosen[place].usize()
+                takings.rows[expert] <- takings.rows[expert] + choice.shares[place]
+                takings.misses[expert] <- takings.misses[expert] + choice.shares[place] * misses[place]
+
+        def miss_of(answer: view[f32], target: view[f32], signals: mutable view[f32]) -> f32:
+            for place in 0..<answer.len |total: f32 = 0.0, signals| -> total:
+                signals[place] <- target[place] - answer[place] if target[place] == target[place] else 0.0
+                total <- total + 0.5 * signals[place] * signals[place]
+
+        def sum_of(shares: view[f32]) -> f32:
+            for share in shares |sum: f32 = 0.0| -> sum:
+                sum <- sum + share
+
+        def least_of(misses: view[f32]) -> f32:
+            for miss in misses |least: f32 = misses[0]| -> least:
+                least <- miss if miss < least else least

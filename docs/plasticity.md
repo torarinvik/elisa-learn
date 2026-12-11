@@ -1,0 +1,165 @@
+# Keep what was learned, and go on learning
+
+A network that learns something new tends to lose what it knew. One that
+is held back too hard learns nothing new. The tools in
+`elisa_latent_equilibrium.plasticity` set how freely which weights may
+change. They work with a [`SignalTrainer` or
+`RowTrainer`](signals.md#choose-a-trainer) on the CPU.
+
+| You want to | Use |
+| --- | --- |
+| Set how freely a layer, neuron or weight learns | [`set_plasticity()`](#set-it-by-hand) |
+| Learn a second task without losing the first | [`Rehearsal`, `Protection` or `ContextAdapters`](#learn-a-second-task) |
+| Learn freely only where it helps | [`PlasticityRegulator` and others](#learn-freely-where-it-helps) |
+| Let a network grow and shrink | [`AdaptiveCapacity`](#give-a-network-the-size-it-needs) |
+| Let another program tune learning safely | [`Controls`](#let-another-program-set-it) |
+
+## Set it by hand
+
+```python
+from elisa_latent_equilibrium import MultilayerGLE, RowTrainer
+
+network = MultilayerGLE.from_widths(32, (4, 16, 1), seed=0)
+network.set_plasticity(0, 0.1)                       # layer 0 takes a tenth of every step
+network.set_plasticity(1, [0.0])                     # the one neuron of layer 1 stays as it is
+network.set_plasticity(1, None)                      # and now it learns freely again
+```
+
+The share applies to the final step, after momentum, Adam and weight
+decay. A weight with a share of zero does not move at all.
+
+## Learn a second task
+
+This benchmark teaches a network a rule and then the opposite rule, and
+tests it on both. A score of 1 is perfect, and 0 is no better than always
+saying the average.
+
+| What was done | Score on the worse of the two |
+| --- | --- |
+| Nothing | -2.6 |
+| `Protection`: important weights were held in place | 0.34 |
+| `ContextAdapters`: each rule got gates of its own | 0.85 |
+| `Rehearsal`: some old examples were learned again beside the new ones | 0.96 |
+
+```sh
+PYTHONPATH=src python3 -m benchmarks.learning conflict
+```
+
+Rehearse if you can keep examples. It costs the least to get right:
+
+```python
+from array import array
+from elisa_latent_equilibrium.plasticity import Rehearsal
+
+kept = Rehearsal(512, inputs=4, targets=1)
+kept.add(inputs=array("f", [0.1, 0.2, 0.3, 0.4]), targets=array("f", [1.0]))
+old = kept.sample(32)                                # learn from these beside the new examples
+```
+
+If you cannot, hold the weights that matter. `Importance` finds them from
+some examples of the old task, and `PathImportance` notes while learning
+which weights did the most good, so that it needs no examples afterwards.
+
+```python
+from elisa_latent_equilibrium.plasticity import Importance, Protection
+
+trainer = RowTrainer(network, optimizer="adam")
+importance, protection = Importance(trainer), Protection(trainer, strength=100.0)
+trainer.rows(old["inputs"])
+importance.observe()                                 # repeat for more examples
+protection.consolidate(importance)
+
+# From now on, after every step:
+signals = trainer.rows(old["inputs"])
+trainer.learn(0.003, array("f", [0.0]) * 32)
+protection.pull(0.003)
+```
+
+`protection.shield()` instead makes important weights harder to move by
+any step.
+
+### Give each situation its own gates
+
+`ContextAdapters` gives every situation a gate on each value that the
+network reads. The weights stay shared, so a new situation costs only a
+few numbers, and learning it leaves the others alone. `FeatureGates`
+learns which inputs are worth reading at all, and shuts out the rest.
+
+```python
+from elisa_latent_equilibrium.plasticity import ContextAdapters
+
+adapters = ContextAdapters(trainer, contexts=2)
+inputs, situations = array("f", [0.1]) * (32 * 4), [0, 1] * 16
+answers = trainer.rows(inputs, gates=adapters.gates(situations))
+for row in range(32):
+    trainer.signals[row] = float(situations[row]) - answers[row]
+trainer.backward()
+adapters.learn(0.1)                                  # moves the gates of these situations alone
+```
+
+## Learn freely where it helps
+
+`PlasticityRegulator` watches errors and decides how large a share of
+each step to take:
+
+| Errors are | It says | Because |
+| --- | --- | --- |
+| Falling | `"learn"`: take it all | There is something to learn |
+| Low, and not falling | `"preserve"`: hardly move | It is known |
+| High, and not falling | `"doubt"`: be careful | It may be noise, or more than the network can hold |
+
+```python
+from elisa_latent_equilibrium.plasticity import PlasticityRegulator
+
+regulator = PlasticityRegulator(low=0.05)
+for step in range(800):
+    share = regulator.observe([0.9 ** step], key="task one")
+print(regulator.verdict("task one"), share)          # preserve, and 0.05 to multiply the learning rate by
+```
+
+`LearnedPlasticity` finds out by trying which share works best, and
+`NeuronPlasticity` decides it for each neuron: one whose signals keep
+changing their mind is following noise. `TraceTimescales` sets how long
+each neuron's traces last, for [learning by
+traces](signals.md#learn-without-looking-back).
+
+## Give a network the size it needs
+
+`AdaptiveCapacity` adds neurons to a hidden layer where the error has
+stopped falling above `good`, and takes out those that do nothing:
+
+```python
+from elisa_latent_equilibrium.plasticity import AdaptiveCapacity
+
+small = RowTrainer(MultilayerGLE.from_widths(32, (4, 2, 1), seed=0), optimizer="adam")
+capacity = AdaptiveCapacity(small, good=0.01)
+small.rows(inputs)
+small.learn(0.01, array("f", [0.5]) * 32)
+changed = capacity.observe(0.5)                      # the error of the lesson just learned from
+print(capacity.width, changed)
+```
+
+`resized(network, layer, neurons, added=...)` makes such a change once.
+
+## Let another program set it
+
+`Controls` gives another program, such as an agent, one place to set how
+a network learns, with bounds on everything and a record of what was
+changed:
+
+```python
+from elisa_latent_equilibrium.plasticity import Controls
+
+controls = Controls(trainer, learning_rate=0.01, protection=protection)
+for name, control in controls.settings().items():
+    print(name, control.value, control.meaning)
+controls.set(learning_rate=0.003, update_limit=0.5)
+
+trainer.rows(old["inputs"])
+trainer.backward()
+controls.step()                                      # in place of trainer.step()
+```
+
+To try settings out first, use `trial = controls.trial()`, which learns on
+a copy of the network. `controls.adopt(trial)` then takes over what it
+learned, if it went well.

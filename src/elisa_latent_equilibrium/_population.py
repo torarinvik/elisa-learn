@@ -6,8 +6,9 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import (MultilayerGLE, _ACTIVATIONS, _MODEL_PARTS, _adam_count, _borrowed, _cpu_backend, _layer_checkpoint,
-               _model_part, _record, _sequence_buffer)
+from ._layers import (_ACTIVATIONS, _MODEL_PARTS, _borrowed, _cpu_backend, _layer_checkpoint, _model_part, _record,
+                      _sequence_buffer)
+from ._network import MultilayerGLE, _adam_count
 from ._arguments import (_alignment, _check_time_constants, _eta_scale, _finite_fp32, _step_parameters,
                          _population_thread_count, _weight_keep)
 from ._gpu_training._blocks import BlockLearner, train_population_blocks
