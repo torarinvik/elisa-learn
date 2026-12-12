@@ -55,6 +55,32 @@ class PracticeTests(unittest.TestCase):
             self.assertAlmostEqual(value, wanted, places=5)
         self.assertEqual(quick.network._adam_steps, slow.network._adam_steps)
 
+    def test_native_loop_continues_adam_and_returns_its_result(self):
+        from elisa_latent_equilibrium._layers import _cpu_backend
+
+        direct = RowTrainer(network(1), optimizer="adam")
+        custom = RowTrainer(network(1), optimizer="adam")
+        targets = self.numbers(EXAMPLES)
+        objective = SquaredError()
+
+        def train(layers, models, pace, count, threads, steps, inputs):
+            losses = array("d", [0.0]) * steps
+            practice = dict(rows=EXAMPLES, count=count, threads=threads, shuffled=False, seed=0)
+            if not _cpu_backend().practise(layers, models, inputs, targets, objective._goal(),
+                                           practice, pace, losses):
+                raise ValueError("bad examples")
+            return losses
+
+        with self.assertRaises(ValueError):
+            custom.fit_native(train, array("f"), eta=0.01, steps=1)
+        for steps in (3, 2):
+            expected = direct.fit(self.inputs, targets, objective, eta=0.01, epochs=steps,
+                                  batch=EXAMPLES, shuffled=False)
+            self.assertEqual(custom.fit_native(train, self.inputs, eta=0.01, steps=steps), expected)
+            self.assertEqual(parameters(custom.network), parameters(direct.network))
+            self.assertEqual(custom.network._steps, direct.network._steps)
+            self.assertEqual(custom.network._adam_steps, direct.network._adam_steps)
+
     def test_steps_are_those_taken_one_at_a_time(self):
         for options in (dict(), dict(momentum=0.9, nesterov=True, weight_decay=0.01), dict(optimizer="adam")):
             with self.subTest(**options):

@@ -1,0 +1,8 @@
+# Public source entry for native row training without a Python module.
+include "../dense.elisa"
+include "./fast_activation.elisa"
+include "./block.elisa"
+include "./gates.elisa"
+include "./frames.elisa"
+include "../objectives/outcomes.elisa"
+include "./practice.elisa"

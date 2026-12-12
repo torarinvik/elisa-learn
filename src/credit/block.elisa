@@ -69,6 +69,15 @@ extend DenseLayer:
             Matrices::fill(gradients, 0.0)
             true
 
+        def parameter_count(layers: darray[LayerBuffers]) -> usize:
+            for layer in layers |count: usize = 0| -> count:
+                count <- count + layer.weights.len + layer.bias.len
+
+        # How many neurons the network has.
+        def neuron_count(layers: darray[LayerBuffers]) -> usize:
+            for layer in layers |count: usize = 0| -> count:
+                count <- count + layer.bias.len
+
     private:
         struct BlockTape:
             inputs: view[f32]
@@ -117,10 +126,6 @@ extend DenseLayer:
                 Matrices::fill(model.error_slope, 0.0)
                 Matrices::fill(model.time_state, 0.0)
 
-        def parameter_count(layers: darray[LayerBuffers]) -> usize:
-            for layer in layers |count: usize = 0| -> count:
-                count <- count + layer.weights.len + layer.bias.len
-
         # The most neurons of any layer but the last, whose signals are the caller's.
         def widest_layer(layers: darray[LayerBuffers]) -> usize:
             for position in 0..<layers.count - 1 |widest: usize = 0| -> widest:
@@ -131,11 +136,6 @@ extend DenseLayer:
             return false if inputs.len % timing.steps != 0 or (timing.elapsed.len != 0 and timing.elapsed.len != timing.steps)
             return false if not stands_alone(layers, models, inputs, timing) and not sequence_shape_valid(layers, inputs[0:inputs.len / timing.steps], layers[layers.count - 1].rates, timing.batch)
             rates.len == neuron_count(layers) * timing.batch * timing.steps and gates_fit(layers, timing)
-
-        # How many neurons the network has.
-        def neuron_count(layers: darray[LayerBuffers]) -> usize:
-            for layer in layers |count: usize = 0| -> count:
-                count <- count + layer.bias.len
 
         # Whether every row can be answered on its own, so that a block may have any number of them.
         def stands_alone(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], timing: BlockTiming) -> bool:

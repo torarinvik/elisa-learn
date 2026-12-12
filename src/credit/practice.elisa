@@ -56,6 +56,9 @@ extend DenseLayer:
                 practise_rounds(layers, models, Examples{inputs: inputs, targets: targets, order: order[0:order.count]}, desk, goal, practice, pace, losses)
             all_fit
 
+        def later_step(adam: AdamRule, steps: u32) -> AdamRule:
+            AdamRule{..adam, first_step: MOST_ADAM_STEPS if steps >= MOST_ADAM_STEPS or adam.first_step >= MOST_ADAM_STEPS - steps else adam.first_step + steps}
+
     private:
         struct Examples:
             inputs: view[f32]
@@ -99,9 +102,6 @@ extend DenseLayer:
                 moved: u32 = order[turn]
                 order[turn] <- order[chosen]
                 order[chosen] <- moved
-
-        def later_step(adam: AdamRule, steps: u32) -> AdamRule:
-            AdamRule{..adam, first_step: MOST_ADAM_STEPS if adam.first_step >= MOST_ADAM_STEPS - steps else adam.first_step + steps}
 
         # Past so many steps every correction that Adam makes for its first ones has vanished.
         const MOST_ADAM_STEPS: u32 = 2147483648

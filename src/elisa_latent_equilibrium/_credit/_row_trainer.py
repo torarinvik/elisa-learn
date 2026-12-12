@@ -104,5 +104,22 @@ class RowTrainer(SignalTrainer):
         network._adam_steps += steps * pace[-1]["stepping"]
         return losses
 
+    def fit_native(self, train, *args, eta, steps):
+        """Call a trusted native row loop once with the network and optimizer.
+
+        train(layers, models, pace, count, threads, steps, *args) must validate
+        before updating, perform exactly steps updates and return its result.
+        It borrows the buffers exclusively for this call. See docs/signals.md.
+        """
+        steps = index(steps)
+        if steps < 1 or self._credit != "reverse":
+            raise ValueError("native row training requires positive steps and reverse credit")
+        network, pace = self.network, self._pace(eta)
+        result = train(*network._cpu_bindings(self._timing["dt"]), dict(zip(_PACE, pace)),
+                       self._batch, self._threads, steps, *args)
+        network._steps += steps
+        network._adam_steps += steps * pace[-1]["stepping"]
+        return result
+
     def _taken(self, signals):
         return signals

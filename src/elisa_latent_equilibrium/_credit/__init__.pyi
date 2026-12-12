@@ -1,12 +1,13 @@
 from array import array
-from collections.abc import Iterable, Mapping
-from typing import Literal, SupportsIndex
+from collections.abc import Callable, Iterable, Mapping
+from typing import Literal, SupportsIndex, TypeVar
 
 from typing_extensions import Self
 
 from .. import Buffer, MultilayerGLE, _Matrix, _Optimizer
 from ..objectives import Objective
 
+_Result = TypeVar("_Result")
 _Frames = Iterable[_Matrix] | Buffer
 _Gates = Mapping[int, Iterable[float] | Buffer]
 
@@ -55,6 +56,7 @@ class RowTrainer(SignalTrainer):
     def fit(self, inputs: Iterable[float] | Buffer, targets: Iterable[float] | Buffer, objective: Objective, *,
             eta: float, epochs: SupportsIndex = 1, batch: SupportsIndex = 32, shuffled: bool = True,
             seed: int = 0) -> array[float]: ...
+    def fit_native(self, train: Callable[..., _Result], *args: object, eta: float, steps: SupportsIndex) -> _Result: ...
     def rows(self, inputs: Buffer, *, gates: _Gates | None = None) -> memoryview: ...
     def backward(self, signals: Buffer | None = None, *,  # type: ignore[override]
                  input_signals: bool | array[float] | memoryview = False,

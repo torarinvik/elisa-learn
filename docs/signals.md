@@ -190,3 +190,23 @@ steps learn better, let `RowTrainer.fit()` take many of them in one call.
 
 `threads=` never changes a result. A Mac's results can differ from another
 machine's in the last bits.
+
+### Native row training
+
+For custom sampling or loss rules, include `src/credit/rows.elisa` from
+the matching Elisa Learn source distribution. It defines the CPU row
+operations without a Python module. Link Accelerate on macOS. Use
+`DenseLayer::neuron_count` rates per row and start with
+`DenseLayer::parameter_count` zero gradients. Call `run_block` for one
+step, fill the output signals, then call `reverse_block` and `step_block`.
+The latter divides by the supplied count and clears gradients. Advance
+Adam with `later_step(pace.adam, offset)` at zero-based update offsets.
+
+Python callers can use `trainer.fit_native(train, *args, eta=rate, steps=n)`
+with a trusted compiled entry point. It receives the two dense layer
+arrays (buffers and models), a `DenseLayer::Pace`, the network batch
+count, thread count and update count (all three `usize`), then the extra
+arguments. Validate inputs before training. The entry borrows all state
+exclusively and must complete exactly n updates on success. Its return
+value passes through to the caller. Exceptions leave the Python step
+counters unchanged and do not roll back native writes.
