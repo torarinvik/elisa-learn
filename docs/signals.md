@@ -210,3 +210,9 @@ arguments. Validate inputs before training. The entry borrows all state
 exclusively and must complete exactly n updates on success. Its return
 value passes through to the caller. Exceptions leave the Python step
 counters unchanged and do not roll back native writes.
+
+For inference, `trainer.rows_native(predict, *args)` supplies the same
+two layer arrays and thread count before the extra arguments. The native
+predictor owns input preparation and forward passes. It may change
+activations and must preserve weights and optimizer state. Each successful
+call counts as one logical row step regardless of internal blocking.

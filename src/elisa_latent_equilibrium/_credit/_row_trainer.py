@@ -104,6 +104,17 @@ class RowTrainer(SignalTrainer):
         network._adam_steps += steps * pace[-1]["stepping"]
         return losses
 
+    def rows_native(self, predict, *args):
+        """Run a trusted native prediction loop with borrowed layers, models and thread count.
+
+        The loop can update activations but must leave parameters and optimizer state unchanged.
+        """
+        network = self.network
+        result = predict(*network._cpu_bindings(self._timing["dt"]), self._threads, *args)
+        network._steps += 1
+        network._block_learner.continues = False
+        return result
+
     def fit_native(self, train, *args, eta, steps):
         """Call a trusted native row loop once with the network and optimizer.
 
@@ -118,6 +129,7 @@ class RowTrainer(SignalTrainer):
         result = train(*network._cpu_bindings(self._timing["dt"]), dict(zip(_PACE, pace)),
                        self._batch, self._threads, steps, *args)
         network._steps += steps
+        network._block_learner.continues = False
         network._adam_steps += steps * pace[-1]["stepping"]
         return result
 

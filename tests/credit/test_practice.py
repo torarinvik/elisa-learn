@@ -55,6 +55,28 @@ class PracticeTests(unittest.TestCase):
             self.assertAlmostEqual(value, wanted, places=5)
         self.assertEqual(quick.network._adam_steps, slow.network._adam_steps)
 
+    def test_native_prediction_counts_one_logical_step_only_on_success(self):
+        from elisa_latent_equilibrium._layers import _cpu_backend
+
+        trainer = RowTrainer(network(1), optimizer="adam")
+        expected = list(RowTrainer(network(1)).rows(self.inputs))
+        before = parameters(trainer.network)
+
+        def predict(layers, models, threads, inputs):
+            rates = array("f", [0]) * (11 * EXAMPLES)
+            timing = dict(batch=EXAMPLES, steps=1, dt=1.0, tau_m=1.0, tau_r=1.0, elapsed=array("f"),
+                          gates=array("f"), threads=threads, fresh=True)
+            if not _cpu_backend().run_block(layers, models, inputs, rates, timing):
+                raise ValueError("wrong size")
+            return list(rates[-EXAMPLES:])
+
+        with self.assertRaises(ValueError):
+            trainer.rows_native(predict, array("f"))
+        self.assertEqual(trainer.rows_native(predict, self.inputs), expected)
+        self.assertEqual(parameters(trainer.network), before)
+        self.assertEqual(trainer.network._steps, 1)
+        self.assertEqual(trainer.network._adam_steps, 0)
+
     def test_native_loop_continues_adam_and_returns_its_result(self):
         from elisa_latent_equilibrium._layers import _cpu_backend
 
