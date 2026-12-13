@@ -4,15 +4,18 @@ Estimators keep a belief about what cannot be seen: predict() moves it on,
 correct() takes in an observation, and belief() says what it is. The rest
 tells how far an error can be trusted: how noisy each feature is, whether
 something has changed for good, and how uncertain the parts of a system are.
+least_squares() fits a linear map of least norm.
 """
 
 from ._changes import Change, ChangeDetector
 from ._estimators import (Belief, CategoricalFilter, Estimator, ExtendedKalmanFilter, KalmanFilter, MixtureEstimator,
                           ParticleFilter)
+from ._least_squares import least_squares
 from ._noise import NoiseEstimate
 from ._uncertainty import Calibration, UncertaintyReport, disagreement
 
 __all__ = [
     "Belief", "Calibration", "CategoricalFilter", "Change", "ChangeDetector", "Estimator", "ExtendedKalmanFilter",
     "KalmanFilter", "MixtureEstimator", "NoiseEstimate", "ParticleFilter", "UncertaintyReport", "disagreement",
+    "least_squares",
 ]

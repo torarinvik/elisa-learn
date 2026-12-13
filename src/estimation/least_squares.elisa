@@ -1,0 +1,96 @@
+"""
+Least squares of least norm in FP64, by a one-sided Jacobi singular value decomposition.
+
+For a design A of `rows` × `columns` and targets B of `rows` × `outputs`, both row by row,
+the solution X of `columns` × `outputs` minimises |A X - B| and, among the minimisers, |X|.
+Singular values at or below `cutoff` times the largest are taken as nought, so directions the
+design does not determine are left at nought, as LAPACK's gelsd leaves them.
+"""
+
+module LeastSquares:
+    public:
+        # The most sweeps of rotations; Jacobi converges quadratically, long before.
+        const MostSweeps: usize = 64
+
+        # The working numbers a design of `rows` × `columns` needs.
+        def work_needed(rows: usize, columns: usize) -> usize:
+            rows * columns + columns * columns
+
+        # Writes the solution of least norm into `solution` and returns the rank found, or -1
+        # when the rotations did not settle within `MostSweeps` sweeps.
+        def solve(design: view[f64], targets: view[f64], columns: usize, cutoff: f64, solution: mutable view[f64], work: mutable view[f64]) -> i64:
+            requires columns > 0 and design.len > 0 and design.len % columns == 0
+            requires targets.len % (design.len / columns) == 0 and solution.len == columns * (targets.len / (design.len / columns))
+            requires work.len == work_needed(design.len / columns, columns) and cutoff >= 0.0
+            rows: usize = design.len / columns
+            for place in 0..<work.len |work|:
+                work[place] <- design[place] if place < design.len else (1.0 if (place - design.len) % (columns + 1) == 0 else 0.0)
+            # Sweeps over every pair of columns until a whole sweep turns none.
+            unsettled: bool =
+                # A column whose squared length is at most this is nought to working precision:
+                # rotations keep the design's sum of squares, and noise that small is never orthogonal.
+                negligible: f64 = for value in design |total: f64 = 0.0| -> total * Precision * Precision:
+                    total <- total + value * value
+                for sweep in 0..<MostSweeps |turning: bool = true, work| -> turning:
+                    turning <- for first in 0..<columns |turned: bool = false, work| -> turned:
+                        for second in first + 1..<columns:
+                            turned <- rotated(work, rows, columns, first, second, negligible) or turned
+                    break if not turning
+            -1 if unsettled else project(work, targets, rows, columns, cutoff, solution)
+
+    private:
+        # The spacing of FP64 numbers at one: columns closer than this to orthogonal are left.
+        const Precision: f64 = 2.220446049250313e-16
+
+        # Rotates columns `first` and `second` of the design held in `work` until they are
+        # orthogonal, and the same columns of the rotations kept after it. Returns whether
+        # they were far enough from orthogonal, and long enough, to turn.
+        def rotated(work: mutable view[f64], rows: usize, columns: usize, first: usize, second: usize, negligible: f64) -> bool:
+            orthogonal, pitch =
+                shared: f64 = column_product(work, rows, columns, first, second)
+                along: f64 = column_product(work, rows, columns, first, first)
+                across: f64 = column_product(work, rows, columns, second, second)
+                (magnitude(shared) <= Precision * sqrt(along * across) or along <= negligible or across <= negligible, (across - along) / (2.0 * shared))
+            return false if orthogonal
+            turn(work, rows, columns, first, second, pitch)
+            true
+
+        # Turns the two columns by the rotation that makes them orthogonal: the smaller of the two
+        # angles whose cotangent of twice the angle is `pitch`.
+        def turn(work: mutable view[f64], rows: usize, columns: usize, first: usize, second: usize, pitch: f64) -> void:
+            cosine, sine =
+                tangent: f64 = (1.0 if pitch >= 0.0 else -1.0) / (magnitude(pitch) + sqrt(1.0 + pitch * pitch))
+                scale: f64 = 1.0 / sqrt(1.0 + tangent * tangent)
+                (scale, scale * tangent)
+            # The rows of the design and, after them, the rows of the rotations kept.
+            for row in 0..<rows + columns |work|:
+                base: usize = row * columns
+                left: f64 = work[base + first]
+                right: f64 = work[base + second]
+                work[base + first] <- cosine * left - sine * right
+                work[base + second] <- sine * left + cosine * right
+
+        # Adds, for every singular direction above the cutoff, its share of the solution.
+        def project(work: view[f64], targets: view[f64], rows: usize, columns: usize, cutoff: f64, solution: mutable view[f64]) -> i64:
+            outputs: usize = solution.len / columns
+            for place in 0..<solution.len |solution|:
+                solution[place] <- 0.0
+            largest: f64 = for column in 0..<columns |most: f64 = 0.0| -> most:
+                size: f64 = column_product(work, rows, columns, column, column)
+                most <- size if size > most else most
+            for column in 0..<columns |rank: i64 = 0, solution| -> rank:
+                size: f64 = column_product(work, rows, columns, column, column)
+                if size > 0.0 and size > cutoff * cutoff * largest:
+                    rank <- rank + 1
+                    for output in 0..<outputs:
+                        share: f64 = for row in 0..<rows |total: f64 = 0.0| -> total:
+                            total <- total + work[row * columns + column] * targets[row * outputs + output]
+                        for place in 0..<columns:
+                            solution[place * outputs + output] <- solution[place * outputs + output] + work[rows * columns + place * columns + column] * share / size
+
+        def column_product(work: view[f64], rows: usize, columns: usize, first: usize, second: usize) -> f64:
+            for row in 0..<rows |total: f64 = 0.0| -> total:
+                total <- total + work[row * columns + first] * work[row * columns + second]
+
+        def magnitude(value: f64) -> f64:
+            value if value >= 0.0 else -value

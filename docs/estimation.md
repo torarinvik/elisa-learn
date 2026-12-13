@@ -79,3 +79,25 @@ Four questions are easy to mix up, and each has a setting of its own.
 [plasticity](plasticity.md). *Is it worth working out?* is an expert
 [router's price](experts.md). *Does it matter to the goal?* is for your
 program to say.
+
+## Fit a straight-line map
+
+`least_squares(design, targets)` finds the map that turns each row of
+`design` into the matching row of `targets` with the least squared error.
+Where the rows do not settle the map, for example because two columns always
+agree or there are fewer rows than columns, it gives the map of least size
+and leaves the unsettled directions at nought. It also returns how many
+directions the design settles, its rank:
+
+```python
+from elisa_latent_equilibrium.estimation import least_squares
+
+solution, rank = least_squares([[1.0, 1.0], [2.0, 2.0]], [[2.0], [4.0]])
+# solution == [[1.0], [1.0]] (up to rounding), rank == 1
+```
+
+Directions much weaker than the strongest count as unsettled. By default
+that means weaker by more than the FP64 spacing at one times the longer side
+of the design, the rule NumPy and LAPACK use; `cutoff=` changes the ratio. An
+Elisa program can call `LeastSquares::solve` from
+`src/estimation/least_squares.elisa` directly with its own working space.

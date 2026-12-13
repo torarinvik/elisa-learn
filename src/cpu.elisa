@@ -15,6 +15,7 @@ include "./reward/acting.elisa"
 include "./estimation/averages.elisa"
 include "./estimation/progress.elisa"
 include "./estimation/linear.elisa"
+include "./estimation/least_squares.elisa"
 include "./estimation/kalman.elisa"
 include "./estimation/beliefs.elisa"
 include "./objectives/pairs.elisa"
@@ -89,6 +90,7 @@ export pymodule _cpu:
     fn kalman_spread = Kalman::spread
     fn kalman_correct = Kalman::correct
     fn kalman_smooth = Kalman::smooth
+    fn least_squares = LeastSquares::solve
     fn advance_belief = Beliefs::advance
     fn weigh_belief = Beliefs::weigh
     fn belief_entropy = Beliefs::entropy
