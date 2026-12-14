@@ -88,3 +88,5 @@
 * The use of custom permissions can be useful whenever one wants to track a certain operation at compiler level, in order to increase explicitness and safety. Permissions can be cast into more specific or general ones which can occasionally be useful.
 
 * Follow DRY principle. If certain type predicates including dafny contracts, code snippets or operations are repeated consider refactoring into reusable building blocks.
+
+* Always use Algebraic Effects with static effect handlers instead of the equivalent ad-hoc implementations.
