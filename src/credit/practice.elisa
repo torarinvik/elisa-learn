@@ -1,7 +1,10 @@
 """
 Learn from many examples in one call: some rows of them at a time, all of
-them again and again, each time in a new order.
+them again and again, each time in a new order. A round is a generator of
+batches, each gathered onto one desk, and a learner that takes them one by
+one and stops the round at the first step that fails.
 """
+include "std:generators.elisa"
 
 extend DenseLayer:
     public:
@@ -66,6 +69,14 @@ extend DenseLayer:
             # Which example comes when.
             order: mutable view[u32]
 
+        # The rows one step learns from, gathered on the desk: the step's number, which
+        # examples they are, and their inputs and targets.
+        struct Batch:
+            step: usize
+            places: view[u32]
+            inputs: view[f32]
+            targets: view[f32]
+
         # Room for what one step needs.
         struct Desk:
             inputs: mutable view[f32]
@@ -117,20 +128,59 @@ extend DenseLayer:
 
         # Goes through the examples once and returns their mean loss, or no number where something does not fit.
         def practise_round(layers: darray[LayerBuffers], models: darray[LayerModel], examples: Examples, desk: Desk, goal: Goal, practice: Practice, pace: Pace) -> f64:
-            for step in 0..<(examples.order.len + practice.rows - 1) / practice.rows |total: f64 = 0.0| -> total:
-                first: usize = step * practice.rows
-                last: usize = first + practice.rows if first + practice.rows < examples.order.len else examples.order.len
-                loss: f64 = practise_step(layers, models, examples, desk, examples.order[first:last], Goal{..goal, weight: goal.weight * practice.count.f32() / (last - first).f32()}, practice, Pace{..pace, adam: later_step(pace.adam, step.u32())})
-                total <- total + loss * (last - first).f64() / examples.order.len.f64()
+            total: mutable f64 = 0.0
+            _ = learn_batches(Learned{layers: &layers, models: &models, desk: desk, goal: goal, practice: practice, pace: pace, examples: examples.order.len}, examples, &total)
+            total
 
-        def practise_step(layers: darray[LayerBuffers], models: darray[LayerModel], examples: Examples, desk: Desk, places: view[u32], goal: Goal, practice: Practice, pace: Pace) -> f64:
-            inputs: view[f32] = brought(examples.inputs, places, examples.order.len, desk.inputs)
-            rates: mutable view[f32] = desk.rates[0:places.len * neuron_count(layers)]
-            signals: mutable view[f32] = desk.signals[0:places.len * layers[layers.count - 1].bias.len]
-            timing: BlockTiming = BlockTiming{batch: places.len, steps: 1, dt: 1.0, tau_m: 1.0, tau_r: 1.0, elapsed: inputs[0:0], gates: inputs[0:0], threads: practice.threads, fresh: false}
+        # Learns from the round's batches; returns how many it learned from before it stopped.
+        def learn_batches(learned: Learned, examples: Examples, total: mutable f64&) -> usize:
+            can Generators::Generate[Batch, usize] with Learning(learned, total):
+                return batches(examples, learned.desk, learned.practice.rows)
+
+        """
+        Hands out the examples `rows` at a time, in their order. Each batch is
+        gathered onto the desk only when the one before it has been learned from,
+        so one desk serves the whole round. Returns how many batches it handed out.
+        """
+        def batches(examples: Examples, desk: Desk, rows: usize) -> usize can Generators::Generate[Batch, usize]:
+            for step in 0..<(examples.order.len + rows - 1) / rows |handed: usize = 0| -> handed:
+                handed <- handed + 1
+                places: view[u32] =
+                    first: usize = step * rows
+                    examples.order[first:min(first + rows, examples.order.len)]
+                Generators::Generate[Batch, usize].yield(Batch{step: step, places: places, inputs: brought(examples.inputs, places, examples.order.len, desk.inputs), targets: brought(examples.targets, places, examples.order.len, desk.targets)})
+
+        # What every step of a round learns with.
+        struct Learned:
+            layers: darray[LayerBuffers]&
+            models: darray[LayerModel]&
+            desk: Desk
+            goal: Goal
+            practice: Practice
+            pace: Pace
+            # How many examples the round goes through.
+            examples: usize
+
+        # Learns from each batch and adds its share of the round's mean loss to `total`. The
+        # first step whose loss is no number stops the round, which then has no number either.
+        handler static Learning(learned: Learned, total: mutable f64&) for Generators::Generate[Batch, usize]:
+            def yield(batch: Batch, rest: Effects::Resume[void, usize]) -> usize:
+                loss: f64 = practise_step(learned.layers, learned.models, batch, learned.desk, Goal{..learned.goal, weight: learned.goal.weight * learned.practice.count.f32() / batch.places.len.f32()}, learned.practice, Pace{..learned.pace, adam: later_step(learned.pace.adam, batch.step.u32())})
+                total <- total + loss * batch.places.len.f64() / learned.examples.f64()
+                if loss == loss:
+                    return Effects::proceed(move rest)
+                else:
+                    Effects::cancel(move rest)
+                    return batch.step
+
+        def practise_step(layers: darray[LayerBuffers], models: darray[LayerModel], batch: Batch, desk: Desk, goal: Goal, practice: Practice, pace: Pace) -> f64:
+            inputs: view[f32] = batch.inputs
+            rates: mutable view[f32] = desk.rates[0:batch.places.len * neuron_count(layers)]
+            signals: mutable view[f32] = desk.signals[0:batch.places.len * layers[layers.count - 1].bias.len]
+            timing: BlockTiming = BlockTiming{batch: batch.places.len, steps: 1, dt: 1.0, tau_m: 1.0, tau_r: 1.0, elapsed: inputs[0:0], gates: inputs[0:0], threads: practice.threads, fresh: false}
             return 0.0 / 0.0 if not run_block(layers, models, inputs, rates, timing)
             Matrices::fill(signals, 0.0)
-            loss: f64 = judged(goal, rates[rates.len - signals.len:rates.len], brought(examples.targets, places, examples.order.len, desk.targets), layers[layers.count - 1].bias.len, signals)
+            loss: f64 = judged(goal, rates[rates.len - signals.len:rates.len], batch.targets, layers[layers.count - 1].bias.len, signals)
             return loss if loss != loss
             reverse_layers(layers, models, BlockTape{inputs: inputs, rates: rates, gradients: desk.gradients, input_signals: desk.nothing, gate_signals: desk.nothing}, signals, timing)
             return 0.0 / 0.0 if not step_block(layers, desk.gradients, practice.count, pace.eta, pace.weight_keep, pace.momentum, pace.nesterov, pace.adam)
