@@ -65,16 +65,16 @@ module Routing:
         """
         Turns the signals at mixed answers into those at one expert's own answers,
         and leaves at its places in `worth` how far a larger share would have gone
-        the way the signals ask.
+        the way the signals ask. `shares` and `kept` are those of the `Choice`.
         """
-        def credit_expert(signals: view[f32], answers: view[f32], places: view[u32], choice: Choice, own: mutable view[f32], worth: mutable view[f32]) -> bool:
-            return false if not rows_fit(signals, places, choice.kept, answers) or own.len != answers.len or worth.len != choice.shares.len
+        def credit_expert(signals: view[f32], answers: view[f32], places: view[u32], shares: view[f32], kept: usize, own: mutable view[f32], worth: mutable view[f32]) -> bool:
+            return false if not rows_fit(signals, places, kept, answers) or own.len != answers.len or worth.len != shares.len
             for position in 0..<places.len |width: usize = answers.len / places.len|:
                 place: usize = places[position].usize()
-                asked: view[f32] = signals[place / choice.kept * width:(place / choice.kept + 1) * width]
+                asked: view[f32] = signals[place / kept * width:(place / kept + 1) * width]
                 worth[place] <- Matrices::dot_product(asked, answers[position * width:(position + 1) * width])
                 Matrices::fill(own[position * width:(position + 1) * width], 0.0)
-                Matrices::add_scaled(own[position * width:(position + 1) * width], asked, choice.shares[place])
+                Matrices::add_scaled(own[position * width:(position + 1) * width], asked, shares[place])
             true
 
         # Adds to the signals at the router's scores what the mixed answers ask of them.

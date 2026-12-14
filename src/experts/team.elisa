@@ -74,7 +74,7 @@ extend DenseLayer:
             return true if not member.runs
             return false if not rates_fit(member, rates)
             said: mutable view[f32] = rates_part(rates, member)
-            return false if not run_block(member.layers, member.models, rows_part(inputs, team, member), said, member_timing(member, team, inputs))
+            return false if not run_block(member.layers, member.models, rows_read(inputs, team, member), said, member_timing(member, team, inputs))
             _ =
                 last: mutable view[f32] = rows_part(answers, team, member)
                 return false if last.len > said.len
@@ -88,7 +88,7 @@ extend DenseLayer:
             below: mutable view[f32] = rows_part(input_signals, team, member)
             no_gates: mutable darray[f32] = []
             Amounts::scale(asked, share)
-            return false if not reverse_block(member.layers, member.models, rows_part(inputs, team, member), rates_part(rates, member), asked, weights_part(gradients, member), below, no_gates[0:no_gates.count], member_timing(member, team, inputs))
+            return false if not reverse_block(member.layers, member.models, rows_read(inputs, team, member), rates_read(rates, member), asked, weights_part(gradients, member), below, no_gates[0:no_gates.count], member_timing(member, team, inputs))
             Amounts::scale(below, 1.0 / share)
             true
 
@@ -102,14 +102,28 @@ extend DenseLayer:
         def rates_part(rates: mutable view[f32], member: Member) -> mutable view[f32]:
             rates[member.first_rate:member.first_rate + neuron_count(member.layers) * member.rows]
 
+        # The same, only to read.
+        def rates_read(rates: view[f32], member: Member) -> view[f32]:
+            rates[member.first_rate:member.first_rate + neuron_count(member.layers) * member.rows]
+
         # A network's gradient, out of all of them.
         def weights_part(gradients: mutable view[f32], member: Member) -> mutable view[f32]:
             gradients[member.first_weight:member.first_weight + parameter_count(member.layers)]
 
         # A network's rows, out of all of them.
         def rows_part(values: mutable view[f32], team: Team, member: Member) -> mutable view[f32]:
-            width: usize = values.len / team.starts[team.depths.len].usize()
-            values[team.starts[member.network].usize() * width:team.starts[member.network + 1].usize() * width]
+            span: (first: usize, last: usize) = rows_span(values.len, team, member)
+            values[span.first:span.last]
+
+        # The same rows, only to read.
+        def rows_read(values: view[f32], team: Team, member: Member) -> view[f32]:
+            span: (first: usize, last: usize) = rows_span(values.len, team, member)
+            values[span.first:span.last]
+
+        # Where a network's rows lie among all of them, whose values have LENGTH in all.
+        def rows_span(length: usize, team: Team, member: Member) -> (first: usize, last: usize):
+            width: usize = length / team.starts[team.depths.len].usize()
+            (team.starts[member.network].usize() * width, team.starts[member.network + 1].usize() * width)
 
         def member_timing(member: Member, team: Team, inputs: view[f32]) -> BlockTiming:
             BlockTiming{batch: member.rows, steps: 1, dt: 1.0, tau_m: 1.0, tau_r: 1.0, elapsed: inputs[0:0], gates: inputs[0:0], threads: team.threads, fresh: false}

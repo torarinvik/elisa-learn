@@ -242,7 +242,7 @@ class WorldModel(Estimator):
             spreads = variances(columns(rates, self._outputs, self.state + features, features), self.floor)
         rewards = columns(rates, self._outputs, self._reward_at, 1)
         ended = columns(rates, self._outputs, self._reward_at + 1, 1)
-        _cpu_backend().yes_chances(ended, ended)
+        _cpu_backend().yes_chances(array("f", ended), ended)
         shape = steps, rows
         return Imagined(frames_view(means, (*shape, features)), frames_view(spreads, (*shape, features)),
                         frames_view(rewards, shape), frames_view(ended, shape))

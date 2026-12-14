@@ -198,7 +198,8 @@ class ExpertNetwork:
         rows = len(signals) // self._outputs
         self._over = rows if over is None else over
         worth = self._kept.take("worth", rows * kept)
-        backend.credit_expert(signals, self._own_answers, self._places, self._choice, self._own_signals, worth)
+        backend.credit_expert(signals, self._own_answers, self._places, self._choice["shares"], kept,
+                              self._own_signals, worth)
         below = self._teach_experts(rows if input_signals else 0)
         if kept > 1:
             backend.credit_shares(self._choice, worth, self.router.signals, len(self.experts))
