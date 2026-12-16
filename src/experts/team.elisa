@@ -17,9 +17,8 @@ extend DenseLayer:
         # Lets every network answer its rows of `inputs`. `rates` receives what all of its layers say, and `answers` what its last one does.
         def run_team(layers: darray[LayerBuffers], models: darray[LayerModel], team: Team, inputs: view[f32], rates: mutable view[f32], answers: mutable view[f32]) -> bool:
             return false if not team_fits(layers, models, team)
-            for network in 0..<team.depths.len:
-                return false if not run_member(member_of(layers, models, team, network), team, inputs, rates, answers)
-            true
+            can VisitMember with ForwardTeam(inputs, rates, answers):
+                return visit_team(layers, models, team)
 
         """
         Adds to `gradients` how fast each weight and bias raises the sum of the
@@ -29,18 +28,14 @@ extend DenseLayer:
         """
         def reverse_team(layers: darray[LayerBuffers], models: darray[LayerModel], team: Team, inputs: view[f32], rates: view[f32], signals: mutable view[f32], share: f32, gradients: mutable view[f32], input_signals: mutable view[f32]) -> bool:
             return false if not team_fits(layers, models, team) or parameter_count(layers) != gradients.len
-            for network in 0..<team.depths.len:
-                return false if not reverse_member(member_of(layers, models, team, network), team, inputs, rates, signals, share, gradients, input_signals)
-            true
+            can VisitMember with ReverseTeam(inputs, rates, signals, share, gradients, input_signals):
+                return visit_team(layers, models, team)
 
         # Moves the weights of every network that answered along their gradients, and clears those. `steps` counts the Adam steps each took before.
         def step_team(layers: darray[LayerBuffers], team: Team, gradients: mutable view[f32], steps: view[u32], eta: f32, weight_keep: f32, momentum: f32, nesterov: bool, adam: AdamRule) -> bool:
             return false if not team_fits(layers, [], team) or parameter_count(layers) != gradients.len or steps.len != team.depths.len
-            for network in 0..<team.depths.len:
-                member: Member = member_of(layers, [], team, network)
-                if member.runs:
-                    return false if not step_block(member.layers, weights_part(gradients, member), 1, eta, weight_keep, momentum, nesterov, AdamRule{..adam, first_step: steps[network]})
-            true
+            can VisitMember with StepTeam(gradients, steps, eta, weight_keep, momentum, nesterov, adam):
+                return visit_team(layers, [], team)
 
     private:
         # A network of the team, its place there, and where what its layers say and its gradient start.
@@ -49,8 +44,6 @@ extend DenseLayer:
             models: darray[LayerModel]
             network: usize
             rows: usize
-            # Whether it has layers and any rows to answer.
-            runs: bool
             first_rate: usize
             first_weight: usize
 
@@ -61,17 +54,43 @@ extend DenseLayer:
                 count <- count + team.depths[network].usize()
             count == layers.count and team.starts[team.depths.len] != 0
 
-        def member_of(layers: darray[LayerBuffers], models: darray[LayerModel], team: Team, network: usize) -> Member:
-            first, first_rate, first_weight = for before in 0..<network |first: usize = 0, first_rate: usize = 0, first_weight: usize = 0| -> (first, first_rate, first_weight):
-                for position in first..<first + team.depths[before].usize():
-                    first_rate <- first_rate + layers[position].bias.len * row_count(team, before)
-                    first_weight <- first_weight + layers[position].weights.len + layers[position].bias.len
-                first <- first + team.depths[before].usize()
-            depth: usize = team.depths[network].usize()
-            Member{layers: [layers[first + position] for position in 0..<depth], models: [models[first + position] for position in 0..<(depth if models.count != 0 else 0)], network: network, rows: row_count(team, network), runs: depth != 0 and row_count(team, network) != 0, first_rate: first_rate, first_weight: first_weight}
+        effect VisitMember:
+            def apply(member: Member, team: Team) -> bool
+
+        handler static ForwardTeam(inputs: view[f32], rates: mutable view[f32], answers: mutable view[f32]) for VisitMember:
+            def apply(member: Member, team: Team) -> bool:
+                run_member(member, team, inputs, rates, answers)
+
+        handler static ReverseTeam(inputs: view[f32], rates: view[f32], signals: mutable view[f32], share: f32, gradients: mutable view[f32], input_signals: mutable view[f32]) for VisitMember:
+            def apply(member: Member, team: Team) -> bool:
+                reverse_member(member, team, inputs, rates, signals, share, gradients, input_signals)
+
+        handler static StepTeam(gradients: mutable view[f32], steps: view[u32], eta: f32, weight_keep: f32, momentum: f32, nesterov: bool, adam: AdamRule) for VisitMember:
+            def apply(member: Member, team: Team) -> bool:
+                step_block(member.layers, weights_part(gradients, member), 1, eta, weight_keep, momentum, nesterov, AdamRule{..adam, first_step: steps[member.network]})
+
+        # Inactive members still occupy parameter space. Nested teams have depth zero
+        # and their own tape, so they take no space in this team's layer buffers.
+        def visit_team(layers: darray[LayerBuffers], models: darray[LayerModel], team: Team) -> bool can[VisitMember]:
+            for network, size in team.depths.enumerate() |first: mutable usize = 0, first_rate: mutable usize = 0, first_weight: mutable usize = 0|:
+                depth: usize = size.usize()
+                continue if depth == 0
+                _ = |first_rate, first_weight|
+                    rows: usize = row_count(team, network)
+                    if rows != 0:
+                        member = Member{
+                            layers: [layers[first + position] for position in 0..<depth],
+                            models: [models[first + position] for position in 0..<(depth if models.count != 0 else 0)],
+                            network: network, rows: rows, first_rate: first_rate, first_weight: first_weight
+                        }
+                        return false if not VisitMember.apply(member, team)
+                    for position in first..<first + depth |first_rate, first_weight|:
+                        first_rate <- first_rate + layers[position].bias.len * rows
+                        first_weight <- first_weight + layers[position].weights.len + layers[position].bias.len
+                first <- first + depth
+            true
 
         def run_member(member: Member, team: Team, inputs: view[f32], rates: mutable view[f32], answers: mutable view[f32]) -> bool:
-            return true if not member.runs
             return false if not rates_fit(member, rates)
             said: mutable view[f32] = rates_part(rates, member)
             return false if not run_block(member.layers, member.models, rows_read(inputs, team, member), said, member_timing(member, team, inputs))
@@ -82,7 +101,6 @@ extend DenseLayer:
             true
 
         def reverse_member(member: Member, team: Team, inputs: view[f32], rates: view[f32], signals: mutable view[f32], share: f32, gradients: mutable view[f32], input_signals: mutable view[f32]) -> bool:
-            return true if not member.runs
             return false if not rates_fit(member, rates)
             asked: mutable view[f32] = rows_part(signals, team, member)
             below: mutable view[f32] = rows_part(input_signals, team, member)

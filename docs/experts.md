@@ -41,6 +41,10 @@ Teach them in either way, or in both at once:
 `price` makes each reward smaller by what the chosen expert costs to run,
 so the router learns to send easy questions to a small expert. An expert
 may itself be an `ExpertNetwork`, with a router and experts of its own.
+Ordinary experts share a native pass for each of forward evaluation, backpropagation
+and the optimizer step. Each pass walks the layer layout once. An inactive expert
+keeps its parameter slots and takes no space for answers. Nested networks keep
+their own forward state and run separately.
 
 `sleep(expert)` keeps an expert from being chosen until `wake(expert)`.
 `split(expert)` adds a slightly different copy of one, and

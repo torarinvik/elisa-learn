@@ -120,6 +120,16 @@ class GradientTests(unittest.TestCase):
         self.check(lambda: team(keep=2))
         self.check(lambda: team(keep=3))
 
+    def test_sleeping_layers_keep_their_slots_between_active_and_nested_members(self):
+        def build():
+            members = [network(INPUTS, OUTPUTS, seed=1), network(INPUTS, 5, 4, OUTPUTS, seed=2),
+                       team(seed=3), network(INPUTS, 3, OUTPUTS, seed=4)]
+            experts = ExpertNetwork(members, network(INPUTS, len(members), seed=6), keep=3)
+            experts.sleep(1)
+            return experts
+
+        self.check(build)
+
     def test_networks_of_networks(self):
         self.check(lambda: ExpertNetwork([team(seed=1), network(INPUTS, 4, OUTPUTS, seed=20), team(seed=30)],
                                          network(INPUTS, 3, seed=40), keep=2))
