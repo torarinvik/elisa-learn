@@ -261,6 +261,36 @@ class CollectionTests(unittest.TestCase):
                 self.assertEqual(batch.losses, losses)
                 self.assertEqual(batch.sizes, sizes)
 
+    def test_disabled_custom_member_preserves_native_batch_and_report_order(self):
+        from unittest.mock import patch
+        from elisa_latent_equilibrium import _cpu
+
+        class Custom(SquaredError):
+            def add(self, rates, signals, **inputs):
+                signals[0] += self.weight
+                return 3.0
+
+        batch = Objectives(first=Sparsity(), custom=Custom(0), last=Sparsity(0.5))
+        rates = shaped(noise(12), 3, 4)
+        with patch.object(_cpu, "add_objectives", wraps=_cpu.add_objectives) as native:
+            expected = noise(12)
+            self.assertTrue(batch.native_batch)
+            total = batch.add(rates, expected)
+            native.assert_called_once()
+            self.assertEqual(tuple(batch.losses), tuple(batch))
+            self.assertEqual(tuple(batch.sizes), tuple(batch))
+            batch["custom"].weight = 2.0
+            self.assertFalse(batch.native_batch)
+            self.assertAlmostEqual(batch.add(rates, noise(12)), total + 6.0)
+            self.assertEqual(batch.losses["custom"], 3.0)
+            batch["custom"].weight = 0
+            actual = noise(12)
+            self.assertEqual(batch.add(rates, actual), total)
+            self.assertEqual(native.call_count, 2)
+            self.assertEqual(actual, expected)
+            self.assertEqual(batch.losses["custom"], 0.0)
+            self.assertEqual(batch.sizes["custom"], 0.0)
+
     def test_partial_custom_signals_start_clean_across_members_and_calls(self):
         class Partial(SquaredError):
             def add(self, rates, signals, *, offset):

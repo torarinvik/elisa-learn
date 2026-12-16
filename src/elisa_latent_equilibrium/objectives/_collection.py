@@ -23,10 +23,12 @@ class _Batch:
     """Bindings for a single native call, in the order the user supplied."""
 
     def __init__(self, objectives):
-        self.members = tuple(objectives.values())
+        names = (name for name, member in objectives.items() if type(member) in _BUILTINS)
+        slots = {name: i for i, name in enumerate(names)}
+        self.members = tuple(objectives[name] for name in slots)
         self.order = bytes(_BUILTINS[type(member)] for member in self.members)
         self.bindings = tuple(enumerate(self.members))
-        self.reports = tuple(enumerate(objectives))
+        self.reports = tuple((slots.get(name), name) for name in objectives)
         self.errors = tuple(member for member in self.members if type(member) is SquaredError)
         self.groups = tuple(member for member in self.members if type(member) is Decorrelation)
         self.repeated = len(self.errors) > 1 or len(self.groups) > 1
@@ -136,6 +138,9 @@ class _Batch:
                 self.scales, self.powers, self.counts, answers, order, group,
                 signals, collection._room, self.losses, self.sizes)
         for index, name in self.reports:
+            if index is None:
+                collection.losses[name] = collection.sizes[name] = 0.0
+                continue
             loss = self.losses[index]
             if loss != loss:
                 raise ValueError(f"{type(self.members[index]).__name__} cannot read buffers of these sizes")
@@ -161,13 +166,13 @@ class Objectives:
         self.losses: dict[str, float] = {}
         self.sizes: dict[str, float] = {}
         self._room = array("f")
-        compatible = all(type(member) in _BUILTINS for member in objectives.values())
-        self._batch = _Batch(objectives) if compatible else None
+        self._custom = tuple(member for member in objectives.values() if type(member) not in _BUILTINS)
+        self._batch = _Batch(objectives) if len(self._custom) < len(objectives) else None
 
     @property
     def native_batch(self) -> bool:
         """Whether add evaluates active objectives together in one native call."""
-        return self._batch is not None
+        return self._batch is not None and not any(member.weight for member in self._custom)
 
     def __getitem__(self, name: str) -> Objective:
         return self._objectives[name]
@@ -181,7 +186,7 @@ class Objectives:
         size = len(signals)
         if len(self._room) != size:
             self._room = array("f", [0.0]) * size
-        if self._batch is not None:
+        if self._batch is not None and (not self._custom or self.native_batch):
             return self._batch.add(self, rates, signals, inputs)
         backend, total = _cpu_backend(), 0.0
         for name, objective in self._objectives.items():

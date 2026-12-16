@@ -145,7 +145,9 @@ Elisa visits the objectives in declaration order and reuses a scratch buffer
 for their signals. Disabled objectives require no inputs. Each squared error
 borrows its own precision buffer unless the block supplies a shared one.
 Each grouped decorrelation draws its own permutation only when active.
-Custom Python objectives and unsupported combinations use individual calls.
+Active custom Python objectives and unsupported combinations use individual calls.
+Setting all custom weights to zero restores batching for the built-in members.
+Disabled members retain their report positions with zero loss and size.
 Each active objective receives a zeroed scratch buffer. Write only the entries
 you need and leave the buffer at its original length. Copy any values you need
 after the call because the next objective reuses that storage.
