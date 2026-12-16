@@ -1,19 +1,23 @@
 include "std:elisacore_math.elisa"
 include "../../src/estimation/bandits.elisa"
 
-def main() -> i32:
-    choices: mutable u32[3] = []
-    valid =
-        counts: mutable f64[2] = []
-        sums: mutable f64[2] = []
-        squares: mutable f64[2] = []
-        costs: mutable f64[2] = []
-        ties: mutable u32[2] = []
-        rewards: f64[6] = [1.0, 2.0, 1.0, 2.0, 1.0, 2.0]
-        draws: f64[3] = [0.8, 0.0, 0.0]
-        empty: darray[f64] = []
-        mask: darray[u8] = []
-        state = Bandits::Statistics{counts: counts[:], sums: sums[:], squares: squares[:], costs: costs[:]}
-        trials = Bandits::Trials{rewards: rewards[:], costs: empty[:], available: mask[:], draws: draws[:], discount: 1.0, limit: 1.0 / 0.0}
-        Bandits::ucb(state, trials, ties[:], choices[:], 2.0)
-    0 if valid and choices[0] == 1 and choices[1] == 0 and choices[2] == 1 else 1
+def main() -> i32 can[Bandits::Selection]:
+    can Bandits::Selection:
+        choices: mutable u32[3] = []
+        valid =
+            counts: mutable f64[2] = []
+            sums: mutable f64[2] = []
+            squares: mutable f64[2] = []
+            costs: mutable f64[2] = []
+            ties: mutable u32[2] = []
+            rewards: f64[6] = [1.0, 2.0, 1.0, 2.0, 1.0, 2.0]
+            draws: f64[3] = [0.8, 0.0, 0.0]
+            empty: darray[f64] = []
+            mask: darray[u8] = []
+            state = Bandits::Statistics{counts: counts[:], sums: sums[:], squares: squares[:], costs: costs[:]}
+            trials = Bandits::Trials{rewards: rewards[:], costs: empty[:], available: mask[:], draws: draws[:], discount: 1.0, limit: 1.0 / 0.0}
+            return 1 if not Bandits::ucb(state, trials, ties[:], choices[:], 2.0)
+            return 2 if choices[0] != 1 or choices[1] != 0 or choices[2] != 1
+            samples: f64[6] = [2000.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+            Bandits::thompson(state, trials, ties[:], choices[:], samples[:])
+        0 if valid and choices[0] == 0 and choices[1] == 1 and choices[2] == 1 else 3
