@@ -65,6 +65,34 @@ class CompetingTests(unittest.TestCase):
         self.assertEqual(error, 0.0)
         self.assertEqual([list(expert.network.layers[0].weights) for expert in team.experts], before)
 
+    def test_competition_reuses_scratch_and_keeps_exposed_statistics_live(self):
+        learner = SpecialisingExperts(experts(3), most=0)
+        shares, errors = learner.shares, learner.errors
+        first = learner._takings["rows"]
+        second = learner._takings["misses"]
+        world = Quarters()
+        for rows in (9, 31, 5):
+            learner.learn(.01, *world.rows(rows))
+            self.assertIs(learner._takings["rows"], first)
+            self.assertIs(learner._takings["misses"], second)
+            self.assertIs(learner.shares, shares)
+            self.assertIs(learner.errors, errors)
+            self.assertAlmostEqual(sum(first), rows, places=4)
+            self.assertAlmostEqual(sum(shares), 1., places=5)
+            self.assertGreater(sum(errors), 0.)
+        learner.shares = [0.] * 3
+        learner.learn(.01, *world.rows(8))
+        self.assertAlmostEqual(sum(learner.shares), .25, places=5)
+
+    def test_failed_competition_cannot_leave_a_tape_for_another_route(self):
+        learner = SpecialisingExperts(experts(3), candidates=2)
+        with self.assertRaisesRegex(ValueError, "targets"):
+            learner.learn(.01, [1., 2.], [])
+        self.assertEqual(learner.experts._choice["kept"], 1)
+        with self.assertRaisesRegex(RuntimeError, "forward"):
+            learner.experts.backward()
+        learner.learn(.01, *Quarters().rows(8))
+
     def test_bad_arguments_are_refused(self):
         learner = SpecialisingExperts(experts(2))
         with self.assertRaisesRegex(ValueError, "targets"):

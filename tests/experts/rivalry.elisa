@@ -1,0 +1,37 @@
+include "../../src/credit/rows.elisa"
+include "../../src/reward/actor_credit.elisa"
+include "../../src/reward/actor_batch.elisa"
+include "../../src/reward/hidden_credit.elisa"
+include "../../src/credit/amounts.elisa"
+include "../../src/estimation/progress.elisa"
+include "../../src/experts/routing.elisa"
+include "../../src/experts/rivalry.elisa"
+
+def main() -> i32:
+    summary =
+        rows: mutable f32[2] = [9.0, 9.0]
+        errors: mutable f32[2] = [9.0, 9.0]
+        takings = Rivalry::Takings{rows: rows[:], misses: errors[:]}
+        loss =
+            chosen: mutable u32[2] = [0, 1]
+            shares: mutable f32[2] = [0.5, 0.5]
+            places: mutable u32[2] = [0, 1]
+            starts: mutable u32[3] = [0, 1, 2]
+            choice = Routing::Choice{chosen: chosen[:], shares: shares[:], kept: 2, places: places[:], starts: starts[:]}
+            answers: f32[2] = [1.0, 3.0]
+            targets: f32[1] = [2.0]
+            signals: mutable f32[2] = []
+            router: mutable f32[2] = []
+            misses: mutable f32[2] = []
+            Rivalry::compete(choice, answers[:], targets[:], signals[:], router[:], misses[:], takings, 0.0)
+        return 1 if loss != 0.5
+        shares: mutable f64[2] = []
+        misses: mutable f64[2] = []
+        progress: mutable f64[5] = []
+        history = Rivalry::History{shares: shares[:], errors: misses[:], progress: progress[:]}
+        Rivalry::follow(takings, history, 1, 1, 1, 1, 0.0, loss)
+    if summary is result:
+        return 2 if result.error_mean != 0.5 or result.observations != 1 or result.improving
+        0 if result.spread == 1.0 else 3
+    else:
+        4

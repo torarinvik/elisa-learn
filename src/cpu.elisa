@@ -178,6 +178,8 @@ export pymodule _cpu:
     fn learn_gates = DenseLayer::learn_gates
     fn miss_targets = Rivalry::miss
     fn settle_rivals = Rivalry::settle
+    fn compete = Rivalry::compete
+    fn follow_rivals = Rivalry::follow
     fn share_out = Rivalry::share_out
     fn pick_values = DenseLayer::pick_values
     fn follow_neurons = DenseLayer::follow_neurons

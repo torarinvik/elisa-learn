@@ -126,6 +126,12 @@ Where the error stops falling and is not `good` yet, it splits the expert
 that misses most in two, and takes the copy out again if that did not
 help.
 
+Elisa computes the misses, assigns credit and scales each expert's signals
+in one call. After a successful update it tracks the running shares, errors
+and progress in reusable buffers. Reading `team.shares` or `team.errors`
+exposes a live list, which then synchronizes with its buffer each lesson.
+A change in team size starts a fresh history.
+
 ```python
 random = Random(0)
 team = SpecialisingExperts(experts, good=0.002, most=4)

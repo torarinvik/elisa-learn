@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from array import array
+
 from .._credit import RowTrainer
 from .._credit._buffers import flat, zeros
 from .._layers import _cpu_backend
-from ..exploration import LearningProgress
 
 
 class SpecialisingExperts:
@@ -26,8 +27,8 @@ class SpecialisingExperts:
     only lets the experts there are compete.
     """
 
-    # How fast averages follow, and how far the error must rise before splitting is worth another try.
-    _FOLLOW, _RISE = 0.05, 1.5
+    # How far the error must rise before splitting is worth another try.
+    _RISE = 1.5
 
     def __init__(self, experts, *, candidates=None, good=0.0, most=8, gain=0.05, idle=0.005, settle=400, nudge=0.3,
                  seed=0):
@@ -46,10 +47,36 @@ class SpecialisingExperts:
         self._start_over()
 
     def _start_over(self):
-        self._progress, count = LearningProgress(), len(self.experts.experts)
-        # What share of the rows each expert got of late, and how much of the error was its.
-        self.shares, self.errors = [1.0 / count] * count, [0.0] * count
+        count = len(self.experts.experts)
+        self._history = dict(shares=array("d", [1.0 / count]) * count, errors=array("d", [0.]) * count,
+                             progress=array("d", [0.]) * 5)
+        self._takings = dict(rows=zeros(count), misses=zeros(count))
+        self._exposed = {}
         self._seen = 0
+
+    def _values(self, name):
+        # Keep a live list only once a caller asks for it.
+        if name not in self._exposed:
+            self._exposed[name] = list(self._history[name])
+        return self._exposed[name]
+
+    @property
+    def shares(self):
+        """The recent share of the rows won by each expert."""
+        return self._values("shares")
+
+    @shares.setter
+    def shares(self, values):
+        self._exposed["shares"] = values
+
+    @property
+    def errors(self):
+        """Each expert's contribution to the recent error."""
+        return self._values("errors")
+
+    @errors.setter
+    def errors(self, values):
+        self._exposed["errors"] = values
 
     def learn(self, eta, inputs, targets):
         """Learn from rows of inputs and of targets, flat, and return the mean of half the squared errors.
@@ -59,45 +86,51 @@ class SpecialisingExperts:
         experts, backend = self.experts, _cpu_backend()
         targets = flat(targets, "targets")
         choice, count = experts._choice, len(experts.experts)
+        if self._exposed:
+            for name, values in self._exposed.items():
+                if len(values) != count:
+                    raise ValueError("expected one share and error per expert")
+                buffer = self._history[name]
+                for index, value in enumerate(values):
+                    buffer[index] = value
         kept = choice["kept"]
         choice["kept"] = candidates = min(self._candidates or count, count)
         try:
             experts.rows(inputs, explore=candidates < count)
             rows = len(experts.signals) // experts._outputs
             misses = experts._kept.take("misses", rows * candidates)
-            takings = dict(rows=zeros(count), misses=zeros(count))
-            if not backend.miss_targets(experts._own_answers, targets, experts._places, candidates,
-                                        experts._own_signals, misses):
+            error = backend.compete(choice, experts._own_answers, targets, experts._own_signals,
+                                    experts.router.signals, misses, self._takings, self._spread)
+            if error < 0.0:
                 raise ValueError("targets must be one row for each row of inputs")
-            spread = self._spread or 2.0 * max(sum(misses) / len(misses), 1e-12) / experts._outputs
-            error = backend.settle_rivals(choice, misses, spread, experts.router.signals, takings)
-            backend.share_out(experts._own_signals, experts._places, choice["shares"])
         finally:
             choice["kept"] = kept
+            experts._forward_valid = False
         experts._over = rows
         experts._teach_experts()
         experts._teach_router()
         experts.step(eta)
-        self._follow(takings, rows, error)
+        self._follow(self._takings, rows, error)
         return error
 
     def _follow(self, takings, rows, error):
         """Take in how a lesson went, and change the experts where that calls for it."""
         self._seen += 1
         self._lessons += 1
-        share = max(self._FOLLOW, 1.0 / self._seen)
-        for expert, (won, missed) in enumerate(zip(takings["rows"], takings["misses"])):
-            self.shares[expert] += share * (won / rows - self.shares[expert])
-            self.errors[expert] += share * (missed / rows - self.errors[expert])
-        width = 2.0 * max(sum(takings["misses"]) / rows, 1e-12) / self.experts._outputs
-        self._spread += max(self._FOLLOW, 1.0 / self._lessons) * (width - self._spread)
-        self._progress.observe(error)
+        balance = _cpu_backend().follow_rivals(takings, self._history, rows, self.experts._outputs,
+                                               self._seen, self._lessons, self._spread, error)
+        if balance is None:
+            raise ValueError("expected one share and error per expert")
+        if self._exposed:
+            for name, values in self._exposed.items():
+                values[:] = self._history[name]
+        self._spread = balance["spread"]
         if not self._most or self._seen < self._settle:
             return
-        error = self._progress.error()
+        error = balance["error_mean"]
         if error > self._RISE * self._lowest:
             self._lowest, self._vain, self._patience = error, 0, 1
-        if self._progress.verdict(low=self._good, settle=self._patience * self._settle) != "learn":
+        if not balance["improving"] and balance["observations"] >= self._patience * self._settle:
             self._lowest = min(self._lowest, error)
             self._reconsider(error)
             self._start_over()
@@ -105,14 +138,14 @@ class SpecialisingExperts:
     def _reconsider(self, error):
         experts, count = self.experts, len(self.experts.experts)
         before, self._trial = self._trial, None
-        idle = [place for place, share in enumerate(self.shares) if share < self._idle]
+        idle = [place for place, share in enumerate(self._history["shares"]) if share < self._idle]
         if before is not None and error > (1.0 - self._gain) * before:
             self._take_out(count - 1)
             self._vain += 1
         elif idle and count > experts._choice["kept"]:
             self._take_out(idle[-1])
         elif error > self._good and count < self._most:
-            ranked = sorted(range(count), key=self.errors.__getitem__, reverse=True)
+            ranked = sorted(range(count), key=self._history["errors"].__getitem__, reverse=True)
             self._vain = 0 if before is not None else self._vain
             self._trial, self._seed = error, self._seed + 1
             experts.split(ranked[self._vain % count], nudge=self._nudge, seed=self._seed)

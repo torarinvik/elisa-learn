@@ -35,10 +35,26 @@ module Rivalry:
         """
         def settle(choice: Routing::Choice, misses: view[f32], spread: f32, signals: mutable view[f32], takings: Takings) -> f64:
             return 0.0 - 1.0 if not takings_fit(choice, misses, signals, takings) or not spread > 0.0
-            for row in 0..<misses.len / choice.kept |total: f64 = 0.0, experts: usize = takings.rows.len| -> total:
-                total <- total + Matrices::dot_product(choice.shares[row * choice.kept:(row + 1) * choice.kept], misses[row * choice.kept:(row + 1) * choice.kept]).f64() / (misses.len / choice.kept).f64()
-                share_row(choice, row * choice.kept, misses, spread, signals[row * experts:(row + 1) * experts])
-                take_row(choice, row * choice.kept, misses, takings)
+            settle_checked(choice, misses, spread, signals, takings)
+
+        # Score one lesson, assign credit and scale the experts' signals.
+        # Scratch is reused across lessons, including after a change in row count.
+        def compete(choice: Routing::Choice, answers: view[f32], targets: view[f32], signals: mutable view[f32], router: mutable view[f32], misses: mutable view[f32], takings: Takings, spread: f64) -> f64:
+            return -1.0 if choice.places.len != misses.len or answers.len == 0 or not (spread >= 0.0)
+            return -1.0 if not takings_fit(choice, misses, router, takings)
+            return -1.0 if not miss(answers, targets, choice.places, choice.kept, signals, misses)
+            Matrices::fill(takings.rows, 0.0)
+            Matrices::fill(takings.misses, 0.0)
+            loss =
+                scale =
+                    if spread > 0.0:
+                        spread
+                    else:
+                        mean = for value in misses |total: f64 = 0.0| -> total / misses.len.f64():
+                            total <- total + value.f64()
+                        2.0 * (mean if mean > 1e-12 else 1e-12) / (answers.len / misses.len).f64()
+                settle_checked(choice, misses, scale.f32(), router, takings)
+            loss if share_out(signals, choice.places, choice.shares) else -1.0
 
         # Lets each answer teach by its share of its row.
         def share_out(signals: mutable view[f32], places: view[u32], shares: view[f32]) -> bool:
@@ -48,7 +64,45 @@ module Rivalry:
                 Amounts::scale(signals[position * width:(position + 1) * width], shares[places[position].usize()])
             true
 
+        struct History:
+            shares: (mutable view[f64])
+            errors: (mutable view[f64])
+            progress: (mutable view[f64])
+
+        struct Balance:
+            spread: f64
+            error_mean: f64
+            improving: bool
+            observations: usize
+
+        # Run after the optimizer succeeds. A layout change restarts the expert
+        # averages but preserves the spread across all lessons.
+        def follow(takings: Takings, history: mutable History, rows: usize, outputs: usize, seen: usize, lessons: usize, spread: f64, loss: f64) -> Balance?:
+            return null if rows == 0 or outputs == 0 or seen == 0 or lessons == 0
+            return null if history.shares.len != takings.rows.len or history.errors.len != takings.rows.len or takings.misses.len != takings.rows.len
+            _ =
+                observation: f32[1] = [loss.f32()]
+                return null if not Progress::follow(history.progress, observation[:], 0.1, 0.01)
+            current = |history|
+                width = |history|
+                    mean = |history|
+                        share = 0.05 if seen > 20 else 1.0 / seen.f64()
+                        for index, won in takings.rows.enumerate() |history, sum: f64 = 0.0| -> sum / rows.f64():
+                            history.shares[index] <- history.shares[index] + share * (won.f64() / rows.f64() - history.shares[index])
+                            history.errors[index] <- history.errors[index] + share * (takings.misses[index].f64() / rows.f64() - history.errors[index])
+                            sum <- sum + takings.misses[index].f64()
+                    2.0 * (mean if mean > 1e-12 else 1e-12) / outputs.f64()
+                share = 0.05 if lessons > 20 else 1.0 / lessons.f64()
+                spread + share * (width - spread)
+            Balance{spread: current, error_mean: history.progress[0], improving: Progress::made(history.progress, 0.1, 0.01, 2.5) > 0.0, observations: history.progress[3].usize()}
+
     private:
+        def settle_checked(choice: Routing::Choice, misses: view[f32], spread: f32, signals: mutable view[f32], takings: Takings) -> f64:
+            for row in 0..<misses.len / choice.kept |total: f64 = 0.0, experts: usize = takings.rows.len| -> total:
+                total <- total + Matrices::dot_product(choice.shares[row * choice.kept:(row + 1) * choice.kept], misses[row * choice.kept:(row + 1) * choice.kept]).f64() / (misses.len / choice.kept).f64()
+                share_row(choice, row * choice.kept, misses, spread, signals[row * experts:(row + 1) * experts])
+                take_row(choice, row * choice.kept, misses, takings)
+
         def takings_fit(choice: Routing::Choice, misses: view[f32], signals: view[f32], takings: Takings) -> bool:
             return false if choice.kept == 0 or misses.len == 0 or misses.len % choice.kept != 0
             return false if misses.len != choice.chosen.len or misses.len != choice.shares.len
