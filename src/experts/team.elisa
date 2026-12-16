@@ -16,7 +16,7 @@ extend DenseLayer:
 
         # Lets every network answer its rows of `inputs`. `rates` receives what all of its layers say, and `answers` what its last one does.
         def run_team(layers: darray[LayerBuffers], models: darray[LayerModel], team: Team, inputs: view[f32], rates: mutable view[f32], answers: mutable view[f32]) -> bool:
-            return false if not team_fits(layers, models, team)
+            return false if not batch_fits(layers, models, team, inputs.len, answers.len)
             run_team_validated(layers, models, team, inputs, rates, answers)
 
         """
@@ -26,7 +26,8 @@ extend DenseLayer:
         overwritten, and the rates are those that `run_team` left.
         """
         def reverse_team(layers: darray[LayerBuffers], models: darray[LayerModel], team: Team, inputs: view[f32], rates: view[f32], signals: mutable view[f32], share: f32, gradients: mutable view[f32], input_signals: mutable view[f32]) -> bool:
-            return false if not team_fits(layers, models, team) or parameter_count(layers) != gradients.len
+            return false if not batch_fits(layers, models, team, inputs.len, signals.len) or parameter_count(layers) != gradients.len
+            return false if not backward_fits(inputs.len, input_signals.len, share)
             reverse_team_validated(layers, models, team, inputs, rates, signals, share, gradients, input_signals)
 
         # Moves the weights of every network that answered along their gradients, and clears those. `steps` counts the Adam steps each took before.
@@ -35,12 +36,13 @@ extend DenseLayer:
 
         # The binding can omit idle layers while retaining the full gradient layout.
         def reverse_sparse_team(layers: darray[LayerBuffers], models: darray[LayerModel], team: Team, inputs: view[f32], rates: view[f32], signals: mutable view[f32], share: f32, gradients: mutable view[f32], input_signals: mutable view[f32], offsets: view[u64]) -> bool:
-            return false if not sparse_fits(layers, models, team, offsets, gradients.len)
+            return false if not batch_fits(layers, models, team, inputs.len, signals.len) or not backward_fits(inputs.len, input_signals.len, share)
+            return false if not offsets_fit(layers, team, offsets, gradients.len)
             can VisitMember with SparseReverse(inputs, rates, signals, share, gradients, input_signals, offsets):
                 return visit_team(layers, models, team)
 
         def step_sparse_team(layers: darray[LayerBuffers], team: Team, gradients: mutable view[f32], steps: view[u32], eta: f32, weight_keep: f32, momentum: f32, nesterov: bool, adam: AdamRule, offsets: view[u64]) -> bool:
-            return false if steps.len != team.depths.len or not sparse_fits(layers, [], team, offsets, gradients.len)
+            return false if steps.len != team.depths.len or not team_fits(layers, [], team) or not offsets_fit(layers, team, offsets, gradients.len)
             can VisitMember with SparseStep(gradients, steps, eta, weight_keep, momentum, nesterov, adam, offsets):
                 return visit_team(layers, [], team)
 
@@ -128,21 +130,33 @@ extend DenseLayer:
             first_rate: usize
             first_weight: usize
 
-        # A complete dense pass has a known output width. Split passes
-        # also serve nested teams whose externally scheduled slots have depth zero.
+        # A row partition must cover whole input and output rows before any
+        # member writes activations, signals or gradients.
         @inline(always)
-        def team_fits(layers: darray[LayerBuffers], models: darray[LayerModel], team: Team, outputs: usize = 0) -> bool:
+        def batch_fits(layers: darray[LayerBuffers], models: darray[LayerModel], team: Team, inputs: usize, answers: usize, fused: bool = false) -> bool:
+            return false if team.starts.len != team.depths.len + 1
+            rows = team.starts[team.depths.len].usize()
+            return false if rows == 0 or inputs == 0 or answers == 0 or inputs % rows != 0 or answers % rows != 0
+            team_fits(layers, models, team, answers / rows, fused)
+
+        @inline(always)
+        def backward_fits(inputs: usize, below: usize, share: f32) -> bool:
+            share != 0.0 and (below == 0 or below == inputs)
+
+        @inline(always)
+        def team_fits(layers: darray[LayerBuffers], models: darray[LayerModel], team: Team, outputs: usize = 0, fused: bool = false) -> bool:
             return false if team.starts.len != team.depths.len + 1 or (models.count != 0 and models.count != layers.count)
             return false if team.starts[0] != 0 or team.starts[team.depths.len] == 0
             for index, depth in team.depths.enumerate() |count: usize = 0| -> count == layers.count:
                 return false if team.starts[index] > team.starts[index + 1] or depth.usize() > layers.count - count
                 count <- count + depth.usize()
-                if outputs != 0:
-                    return false if depth == 0
-                    return false if team.starts[index] != team.starts[index + 1] and layers[count - 1].bias.len != outputs
+                # Split calls leave nested members to their own scheduler.
+                return false if fused and depth == 0
+                if outputs != 0 and depth != 0 and team.starts[index] != team.starts[index + 1]:
+                    return false if layers[count - 1].bias.len != outputs
 
-        def sparse_fits(layers: darray[LayerBuffers], models: darray[LayerModel], team: Team, offsets: view[u64], size: usize) -> bool:
-            return false if not team_fits(layers, models, team) or offsets.len != team.depths.len + 1
+        def offsets_fit(layers: darray[LayerBuffers], team: Team, offsets: view[u64], size: usize) -> bool:
+            return false if offsets.len != team.depths.len + 1
             return false if offsets[0] != 0 or offsets[team.depths.len] != size.u64()
             for index, depth in team.depths.enumerate() |first: mutable usize = 0, fits: mutable bool = true| -> fits:
                 return false if not fits or offsets[index + 1] < offsets[index]

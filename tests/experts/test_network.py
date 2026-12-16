@@ -186,6 +186,35 @@ class SparseBindingTests(unittest.TestCase):
         self.assertFalse(any(experts._gradients))
 
 
+    def test_split_passes_reject_incomplete_rows_before_writing(self):
+        experts = team(keep=2)
+        experts.sleep(1)
+        experts.rows(noise(ROWS * INPUTS))
+        inputs, answers = experts._own_inputs, experts._own_answers
+        rates = noise(len(experts._rates), 7)
+        initial = rates[:]
+        bindings = experts._selected_bindings()
+        for size in (len(answers) - 1, len(answers) // OUTPUTS):
+            output = array("f", [11]) * size
+            self.assertFalse(_cpu.run_team(*bindings, inputs, rates, output))
+            self.assertEqual(rates, initial)
+            self.assertEqual(output, array("f", [11]) * size)
+        self.assertFalse(_cpu.run_team(*bindings, inputs[:-1], rates, answers))
+        self.assertEqual(rates, initial)
+
+        for reverse, records, extra in ((_cpu.reverse_team, experts._bound(), ()),
+                                        (_cpu.reverse_sparse_team, bindings, (experts._offsets,))):
+            for missing, share, capacity in ((1, 1.0, 0), (0, 0.0, 0), (0, 1.0, len(inputs) - 1)):
+                signals = noise(len(answers) - missing, 29)
+                original = signals[:]
+                below = array("f", [11]) * capacity
+                gradients = noise(len(experts._gradients), 24)
+                before = gradients[:]
+                self.assertFalse(reverse(*records, inputs, experts._rates, signals, share, gradients, below, *extra))
+                self.assertEqual(gradients, before)
+                self.assertEqual(signals, original)
+                self.assertEqual(below, array("f", [11]) * capacity)
+
     def test_selected_layers_keep_their_original_gradient_slots(self):
         models = [network(INPUTS, 4, OUTPUTS), network(INPUTS, OUTPUTS), network(INPUTS, 7, OUTPUTS)]
         experts = ExpertNetwork(models, network(INPUTS, 3), keep=2)
