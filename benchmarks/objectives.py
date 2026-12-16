@@ -1,0 +1,97 @@
+"""Compare native signal batches with individual contributions on the same CPU kernels."""
+import argparse
+from array import array
+from statistics import median
+from time import perf_counter_ns, process_time_ns
+from unittest.mock import patch
+
+from elisa_latent_equilibrium import _cpu
+from elisa_latent_equilibrium.objectives import (NormalLikelihood, Objectives, QuantileError, Sparsity,
+                                                SquaredError, VarianceFloor)
+
+
+def individual(batch, rates, signals, inputs):
+    total = 0.0
+    for name in batch:
+        member = batch[name]
+        contribution = array("f", [0.0]) * len(signals)
+        loss = member.add(rates, contribution, **inputs)
+        batch.losses[name] = loss
+        batch.sizes[name] = _cpu.add_signals(signals, contribution)
+        total += member.weight * loss
+    return total
+
+
+def measure(name, members, rates, inputs, repeats):
+    reference = Objectives(**members)
+    batch = Objectives(**members)
+    if not batch.native_batch:
+        raise RuntimeError(f"{name} fell back to individual objectives")
+    expected = array("f", [0.02]) * (rates.nbytes // 4)
+    actual = expected[:]
+    total = individual(reference, rates, expected, inputs)
+    result = batch.add(rates, actual, **inputs)
+    if (result, actual, batch.losses, batch.sizes) != (total, expected, reference.losses, reference.sizes):
+        raise ValueError(f"{name} changed the loss, signals or report")
+
+    cpu, wall = [[], []], [[], []]
+    for step in range(4 * repeats):
+        mode = (0, 1, 1, 0)[step % 4]
+        start = perf_counter_ns()
+        before = process_time_ns()
+        if mode:
+            batch.add(rates, actual, **inputs)
+        else:
+            individual(reference, rates, expected, inputs)
+        cpu[mode].append(process_time_ns() - before)
+        wall[mode].append(perf_counter_ns() - start)
+    if actual != expected:
+        raise ValueError(f"{name} changed accumulated signals")
+
+    # Keep instrumentation out of the latency comparison.
+    kernel = _cpu.add_objectives
+    calls = []
+
+    def timed(*args):
+        before = process_time_ns()
+        value = kernel(*args)
+        calls.append(process_time_ns() - before)
+        return value
+
+    with patch.object(_cpu, "add_objectives", timed):
+        before = process_time_ns()
+        for _ in range(repeats):
+            batch.add(rates, actual, **inputs)
+        elapsed = process_time_ns() - before
+    if len(calls) != repeats:
+        raise RuntimeError(f"{name} expected one native batch call per iteration")
+    print(f"{name} ({rates.shape[0]} rows), native calls per batch = {len(calls) // repeats}, "
+          f"CPU outside add_objectives = {100 * (elapsed - sum(calls)) / elapsed:.3f}%")
+    for mode, label in enumerate(("individual", "batch")):
+        latency = median(wall[mode])
+        print(f"  {label:10} CPU {median(cpu[mode]) / 1000:.1f} us, wall {latency / 1000:.1f} us, "
+              f"{rates.shape[0] * 1e9 / latency:.0f} rows/s")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--rows", type=int, default=65536)
+    parser.add_argument("--repeats", type=int, default=10)
+    args = parser.parse_args()
+    if min(args.rows, args.repeats) < 1:
+        parser.error("rows and repeats must be positive")
+    print(f"CPU extension: {_cpu.__file__}")
+    size = args.rows * 16
+    rates = memoryview(array("f", ((i % 251 - 121) * .01 for i in range(size)))).cast("B").cast("f", (args.rows, 16))
+    targets = array("f", ((i % 19) * .02 for i in range(size)))
+    measure("supervised", dict(error=SquaredError(2), quiet=Sparsity(.5)), rates, dict(targets=targets), args.repeats)
+    measure("variance", dict(low=VarianceFloor(floor=.2), high=VarianceFloor(floor=1.5), quiet=Sparsity(.3)),
+            rates, {}, args.repeats)
+    measure("quantiles", dict(first=QuantileError(4, knee=.2), second=QuantileError(4, .7, knee=1.2)),
+            rates, dict(targets=targets[:size // 4]), args.repeats)
+    measure("normal", dict(first=NormalLikelihood(), second=NormalLikelihood(.3, even=.8)),
+            rates, dict(targets=targets[:size // 2]), args.repeats)
+
+
+if __name__ == "__main__":
+    main()
