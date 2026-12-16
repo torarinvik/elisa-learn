@@ -55,6 +55,54 @@ class BanditTests(unittest.TestCase):
                         for left, right in zip(getattr(policy, field), getattr(reference, field), strict=True):
                             self.assertAlmostEqual(left, right, places=12)
 
+    def test_prepared_buffers_replay_and_release(self):
+        for kind in self.KINDS:
+            with self.subTest(kind=kind):
+                policy = kind(2)
+                rewards = array("d", [1, 2])
+                draws = array("d", [0.75])
+                samples = array("d", [0, 0])
+                choices = array("I", [9])
+                available = bytearray([1, 1])
+                costs = array("d", [1, 3])
+                extra = dict(samples=samples) if kind is ThompsonSampling else {}
+                play_batch = policy.prepare_batch(rewards, draws, choices, costs=costs,
+                                                  available=available, **extra)
+                for buffer in (rewards, draws, available, costs, choices, *extra.values()):
+                    with self.assertRaises(BufferError):
+                        buffer.append(0)
+                play_batch()
+                self.assertEqual(choices[0], 1)
+                counts = policy.counts
+                self.assertIsInstance(counts, list)
+                self.assertEqual(counts, [0, 1])
+                counts[1] = 2
+                rewards[0] = 4
+                available[1] = 0
+                play_batch()
+                self.assertIs(policy.counts, counts)
+                self.assertEqual(counts, [1, 2])
+                self.assertEqual(policy.mean(0), 4.0)
+                self.assertEqual(choices[0], 0)
+                draws[0] = 1.0
+                with self.assertRaises(ValueError):
+                    play_batch()
+                self.assertEqual(counts, [1, 2])
+                del play_batch
+                for buffer in (rewards, draws, available, costs, choices, *extra.values()):
+                    buffer.append(0)
+
+    def test_prepared_alias_and_output_validation(self):
+        policy = UCB(2)
+        rewards = array("d", [1, 2])
+        draws = array("d", [0.0])
+        with self.assertRaises(ValueError):
+            policy.prepare_batch(rewards, draws, memoryview(bytes(4)).cast("I"))
+        alias = memoryview(rewards).cast("B").cast("I")[:1]
+        with self.assertRaisesRegex(ValueError, "shares memory"):
+            policy.prepare_batch(rewards, draws, alias)()
+        self.assertEqual(policy.counts, [0, 0])
+
     def test_batch_validates_before_learning(self):
         policy = UCB(2)
         choices = array("I", [9, 9])

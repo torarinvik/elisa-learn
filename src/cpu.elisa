@@ -69,8 +69,8 @@ export pymodule _cpu:
     fn yes_no_signals = Outcomes::yes_no
     fn choice_probabilities = Outcomes::probabilities
     fn plan_scores = Planning::scores
-    fn ucb_batch = Bandits::ucb
-    fn thompson_batch = Bandits::thompson
+    fn ucb_batch = Bandits::ucb_batch
+    fn thompson_batch = Bandits::thompson_batch
     fn forecast = Outcomes::forecast
     fn yes_chances = Outcomes::chances
     fn spread_variances = Outcomes::variances

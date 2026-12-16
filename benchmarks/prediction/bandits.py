@@ -30,7 +30,7 @@ def measure(kind, steps=16384, arms=16, repeats=3):
     extra = dict(samples=samples) if kind is ThompsonSampling else {}
     expected = array("I", [0]) * steps
     actual = expected[:]
-    scalar, batch = [], []
+    scalar, batch, prepared = [], [], []
     for _ in range(repeats):
         policy = kind(arms, discount=0.98)
         replay = Replay(draws, samples, arms)
@@ -46,10 +46,17 @@ def measure(kind, steps=16384, arms=16, repeats=3):
         start = process_time_ns()
         native.run_into(rewards, draws, actual, **extra)
         batch.append(process_time_ns() - start)
-        if actual != expected or policy.counts != native.counts:
+        bound = kind(arms, discount=0.98)
+        output = array("I", [0]) * steps
+        run = bound.prepare_batch(rewards, draws, output, **extra)
+        start = process_time_ns()
+        run()
+        prepared.append(process_time_ns() - start)
+        if output != expected or actual != expected or policy.counts != native.counts or bound.counts != policy.counts:
             raise AssertionError("different choices or counts")
     print(kind.__name__, steps, arms, "interactive_ms", median(scalar) / 1e6,
-          "batch_ms", median(batch) / 1e6, "speedup", median(scalar) / median(batch))
+          "batch_ms", median(batch) / 1e6, "prepared_ms", median(prepared) / 1e6,
+          "speedup", median(scalar) / median(batch))
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from array import array
 from collections.abc import Mapping
+from functools import partial
 from math import inf, log, sqrt
 from random import Random
 
@@ -23,7 +24,10 @@ class Bandit:
             raise ValueError("a bandit needs arms, and a discount in (0, 1]")
         self.arms, self._discount, self._cost_limit = int(arms), discount, cost_limit
         self._random = Random(seed)
-        self.counts, self._sums = [0.0] * arms, array("d", [0.0]) * arms
+        self._native_counts = array("d", [0.0]) * arms
+        self._counts = self._native_counts
+        self._sums = array("d", [0.0]) * arms
+        self._ties = None
         self._squares, self._costs = array("d", [0.0]) * arms, array("d", [0.0]) * arms
 
     def choose(self, context=None, *, available=None) -> int:
@@ -32,7 +36,7 @@ class Bandit:
         if not allowed:
             raise ValueError("there must be an option to choose")
         allowed = self._affordable(allowed)
-        untried = [arm for arm in allowed if not self.counts[arm]]
+        untried = [arm for arm in allowed if not self._counts[arm]]
         if untried:
             return self._random.choice(untried)
         scores = [self._score(arm, context) for arm in allowed]
@@ -42,29 +46,55 @@ class Bandit:
     def learn(self, arm: int, reward: float, *, cost: float = 0.0, context=None) -> None:
         """Take in what an option brought."""
         if self._discount < 1.0:
-            for values in (self.counts, self._sums, self._squares, self._costs):
+            for values in (self._counts, self._sums, self._squares, self._costs):
                 for index in range(self.arms):
                     values[index] *= self._discount
-        self.counts[arm] += 1.0
+        self._counts[arm] += 1.0
         self._sums[arm] += reward
         self._squares[arm] += reward * reward
         self._costs[arm] += cost
 
-    def _run_into(self, kernel, parameter, rewards, draws, choices, costs, available):
-        if not hasattr(self, "_batch"):
-            self._batch = dict(counts=array("d"), sums=self._sums, squares=self._squares, costs=self._costs)
+    @property
+    def counts(self):
+        """The live list of counts, including discounted observations."""
+        if self._counts is self._native_counts:
+            self._counts = self._native_counts.tolist()
+        return self._counts
+
+    @counts.setter
+    def counts(self, values):
+        self._counts = values
+
+    def _arguments(self, rewards, draws, choices, costs, available, parameter):
+        if self._ties is None:
             self._ties = array("I", [0]) * self.arms
-        state = self._batch
-        counts = state["counts"]
-        del counts[:]
-        counts.extend(self.counts)
-        trials = dict(rewards=rewards, draws=draws, costs=costs, available=available,
-                      discount=self._discount, limit=inf if self._cost_limit is None else self._cost_limit)
-        try:
-            if not kernel(state, trials, self._ties, choices, parameter):
-                raise ValueError("check bandit batch dimensions, finite inputs, available arms and draws in [0, 1)")
-        finally:
-            self.counts[:] = counts
+        limit = inf if self._cost_limit is None else self._cost_limit
+        return (self._native_counts, self._sums, self._squares, self._costs, rewards, costs,
+                available, draws, self._discount, limit, self._ties, choices, parameter)
+
+    def _execute(self, kernel, arguments):
+        # Only synchronize a list when a caller has obtained a mutable reference.
+        counts = self._counts
+        if counts is not self._native_counts:
+            if len(counts) != self.arms:
+                raise ValueError("expected one count per arm")
+            for arm, count in enumerate(counts):
+                self._native_counts[arm] = count
+        ok = kernel(*arguments)
+        if counts is not self._native_counts:
+            counts[:] = self._native_counts
+        if not ok:
+            raise ValueError("check bandit batch dimensions, finite inputs, available arms and draws in [0, 1)")
+
+    def _prepare(self, kernel, rewards, draws, choices, costs, available, parameter):
+        output = memoryview(choices)
+        if output.readonly or not output.c_contiguous or output.format != "I":
+            raise ValueError("provide writable contiguous unsigned integer choices")
+        args = self._arguments(memoryview(rewards), memoryview(draws), output,
+                               memoryview(costs) if costs is not None else memoryview(b"").cast("d"),
+                               memoryview(available), parameter)
+        pinned = tuple(memoryview(value) if isinstance(value, array) else value for value in args)
+        return partial(self._execute, kernel, pinned)
 
     def decision_context(self, context):
         """Keep the context for delayed feedback. Override for mutable inputs."""
@@ -72,11 +102,11 @@ class Bandit:
 
     def mean(self, arm: int) -> float:
         """What an option has brought on average, or zero before its first try."""
-        return self._sums[arm] / self.counts[arm] if self.counts[arm] else 0.0
+        return self._sums[arm] / self._counts[arm] if self._counts[arm] else 0.0
 
     def best(self) -> int:
         """The option that has brought the most on average."""
-        return max(range(self.arms), key=lambda arm: self.mean(arm) if self.counts[arm] else -inf)
+        return max(range(self.arms), key=lambda arm: self.mean(arm) if self._counts[arm] else -inf)
 
     def _score(self, arm, context):
         raise NotImplementedError
@@ -84,10 +114,10 @@ class Bandit:
     def _affordable(self, allowed):
         if self._cost_limit is None:
             return allowed
-        total = max(2.0, sum(self.counts))
+        total = max(2.0, sum(self._counts))
 
         def least(arm):
-            count = self.counts[arm]
+            count = self._counts[arm]
             return self._costs[arm] / count - abs(self._cost_limit) * sqrt(0.5 * log(total) / count) if count else -inf
 
         within = [arm for arm in allowed if least(arm) <= self._cost_limit]
@@ -95,10 +125,10 @@ class Bandit:
 
     def _noise(self):
         """How much one option's results vary, over all of them."""
-        total = sum(self.counts)
+        total = sum(self._counts)
         spread = sum(square - added * added / count for square, added, count in
-                     zip(self._squares, self._sums, self.counts) if count)
-        return sqrt(max(spread, 0.0) / max(1.0, total - sum(1 for count in self.counts if count))) or 1e-3
+                     zip(self._squares, self._sums, self._counts) if count)
+        return sqrt(max(spread, 0.0) / max(1.0, total - sum(1 for count in self._counts if count))) or 1e-3
 
 
 class UCB(Bandit):
@@ -110,11 +140,16 @@ class UCB(Bandit):
 
     def run_into(self, rewards, draws, choices, *, costs=(), available=b"") -> None:
         """Play rows of rewards in Elisa with a uniform tie draw per step."""
-        self._run_into(_cpu_backend().ucb_batch, self._confidence, rewards, draws, choices, costs, available)
+        args = self._arguments(rewards, draws, choices, costs, available, self._confidence)
+        self._execute(_cpu_backend().ucb_batch, args)
+
+    def prepare_batch(self, rewards, draws, choices, *, costs=None, available=b""):
+        """Bind reusable trial buffers. Fill them in place before each call."""
+        return self._prepare(_cpu_backend().ucb_batch, rewards, draws, choices, costs, available, self._confidence)
 
     def _score(self, arm, context):
-        total = max(2.0, sum(self.counts))
-        return self.mean(arm) + self._confidence * self._noise() * sqrt(log(total) / self.counts[arm])
+        total = max(2.0, sum(self._counts))
+        return self.mean(arm) + self._confidence * self._noise() * sqrt(log(total) / self._counts[arm])
 
 
 class ThompsonSampling(Bandit):
@@ -122,10 +157,16 @@ class ThompsonSampling(Bandit):
 
     def run_into(self, rewards, draws, choices, *, samples, costs=(), available=b"") -> None:
         """Play rows in Elisa with independent standard normal samples per arm and step."""
-        self._run_into(_cpu_backend().thompson_batch, samples, rewards, draws, choices, costs, available)
+        args = self._arguments(rewards, draws, choices, costs, available, samples)
+        self._execute(_cpu_backend().thompson_batch, args)
+
+    def prepare_batch(self, rewards, draws, choices, *, samples, costs=None, available=b""):
+        """Bind reusable trial buffers. Fill them in place before each call."""
+        return self._prepare(_cpu_backend().thompson_batch, rewards, draws, choices, costs, available,
+                             memoryview(samples))
 
     def _score(self, arm, context):
-        return self._random.gauss(self.mean(arm), self._noise() / sqrt(self.counts[arm]))
+        return self._random.gauss(self.mean(arm), self._noise() / sqrt(self._counts[arm]))
 
 
 class LinearBandit(Bandit):

@@ -104,6 +104,18 @@ also takes `samples=`, a flat double buffer of independent standard normal
 draws, one per step and arm. Supply finite numbers and a separate writable
 `array("I")` with one slot per step for the selected arm indices.
 
+For repeated batches of the same shape, bind the buffers once with
+`play = policy.prepare_batch(rewards, draws, choices, ...)`. Fill the
+inputs in place, then call `play()` to update the policy and write the
+choices. Use contiguous buffers. Keep inputs separate from output.
+Release the callable before resizing buffers. Each call validates the
+current inputs, including draws and availability.
+
+The policy keeps its statistics in native buffers. Reading `policy.counts`
+exposes a live, editable Python list for compatibility. Subsequent batches
+synchronize that list in both directions. For short, repeated batches,
+inspect counts after the run to avoid this extra work.
+
 Elisa updates the same policy statistics used by `choose` and `learn`,
 using only the chosen arm's outcome. Splitting a run at a row boundary
 preserves these statistics. The draws are explicit so batches replay
