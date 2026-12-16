@@ -15,6 +15,39 @@ def kalman(**changes):
 
 
 class KalmanTests(unittest.TestCase):
+    def test_packed_history_is_reusable_and_does_not_change_filtering(self):
+        from array import array
+
+        model = kalman()
+        model.correct([0.5])
+        self.assertEqual(model.smooth(), [model.belief()])
+        for step in range(6):
+            model.predict(dt=0.5)
+            if step % 2:
+                model.correct([step])
+        final = model.belief()
+        expected = model.smooth()
+        means, squares = array("d", [0]) * 14, array("d", [0]) * 28
+        for _ in range(2):
+            model.smooth_into(means, squares)
+            self.assertEqual(list(means), [x for belief in expected for x in belief.mean])
+            self.assertEqual(list(squares), [x for belief in expected for row in belief.covariance for x in row])
+            self.assertEqual(model.belief(), final)
+        model.predict()
+        with self.assertRaisesRegex(ValueError, "separate double arrays"):
+            model.smooth_into(means, squares)
+        self.assertEqual(len(model.smooth()), 8)
+        model.reset()
+        self.assertEqual(model.smooth(), [model.belief()])
+
+    def test_invalid_move_does_not_append_a_phantom_step(self):
+        model = ExtendedKalmanFilter(lambda state, action, dt: ([], [[1.0]]), lambda state: (state, [[1.0]]),
+                                     mean=[1.0], covariance=[2.0], noise=[0.1], observation_noise=[1.0])
+        before = model.belief()
+        with self.assertRaisesRegex(ValueError, "state's size"):
+            model.predict()
+        self.assertEqual(model.smooth(), [before])
+
     def test_one_number_follows_the_textbook(self):
         single = KalmanFilter([[1.0]], [[1.0]], mean=[0.0], covariance=[1.0], noise=[0.5], observation_noise=[1.0])
         single.predict()

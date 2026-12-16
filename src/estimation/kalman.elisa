@@ -11,9 +11,12 @@ module Kalman:
 
         # How the uncertainty grows as the state moves by `transition` and `noise` joins it. The mean is moved by whoever knows how.
         def spread(belief: Gaussian, transition: view[f64], noise: view[f64]) -> bool:
-            return false if not gaussian_fits(belief) or transition.len != belief.covariance.len or noise.len != belief.covariance.len
-            spread_by(belief, transition, noise)
-            true
+            size = belief.mean.len
+            if size > 0 and belief.covariance.len == size * size and transition.len == belief.covariance.len and noise.len == belief.covariance.len:
+                spread_by(belief, transition, noise, size)
+                true
+            else:
+                false
 
         """
         Takes in an observation that missed what was expected by `miss`, each
@@ -22,10 +25,11 @@ module Kalman:
         likelihood of what was seen, or NaN where the buffers do not fit.
         """
         def correct(belief: Gaussian, miss: view[f64], seen: view[f64], noise: view[f64]) -> f64:
-            return 0.0 / 0.0 if not gaussian_fits(belief) or seen.len != miss.len * belief.mean.len or noise.len != miss.len * miss.len
+            size = belief.mean.len
+            return 0.0 / 0.0 if size == 0 or belief.covariance.len != size * size or seen.len != miss.len * size or noise.len != miss.len * miss.len
             count: usize = known(miss)
             return 0.0 if count == 0
-            correct_seen(belief, miss, seen, noise, count)
+            correct_seen(belief, miss, seen, noise, count, size)
 
         """
         Works back from the end of a history to what each state was, given all
@@ -35,15 +39,23 @@ module Kalman:
         """
         def smooth(history: Gaussian, expected: Gaussian, transitions: view[f64], size: usize) -> bool:
             return false if size == 0 or history.mean.len == 0 or history.mean.len % size != 0
-            return false if history.covariance.len != history.mean.len * size or expected.mean.len != history.mean.len or expected.covariance.len != history.covariance.len or transitions.len != history.covariance.len
-            for turn in 1..<history.mean.len / size |square: usize = size * size|:
-                now: usize = history.mean.len / size - 1 - turn
-                return false if not smooth_step(step_of(history, now, size), step_of(history, now + 1, size), step_of(expected, now + 1, size), transitions[(now + 1) * square:(now + 2) * square])
-            true
+            return false if history.covariance.len / size != history.mean.len or history.covariance.len % size != 0 or expected.mean.len != history.mean.len or expected.covariance.len != history.covariance.len or transitions.len != history.covariance.len
+            return true if history.mean.len == size
+            square = size * size
+            arena: mutable darray[f64] = []
+            back: Back = |arena|
+                arena <- arena.resize(3 * square)
+                Back{work: arena[0:square], gain: arena[square:2 * square], gap: arena[2 * square:3 * square]}
+            while now > 0 |now: usize = history.mean.len / size - 1| -> true:
+                now <- now - 1
+                state = step_of(history, now, size)
+                prediction = step_of(expected, now + 1, size)
+                return false if not find_gain(state, prediction, transitions[(now + 1) * square:(now + 2) * square], back, size)
+                move_back(state, step_of(history, now + 1, size), prediction, back, size)
 
     private:
-        def spread_by(belief: Gaussian, transition: view[f64], noise: view[f64]) -> void:
-            size: usize = belief.mean.len
+        def spread_by(belief: Gaussian, transition: view[f64], noise: view[f64], size: usize) -> void:
+            requires size > 0
             moved: mutable darray[f64] = []
             moved <- moved.resize(size * size)
             Linear::multiply(transition, belief.covariance, size, moved[0:moved.count])
@@ -56,9 +68,6 @@ module Kalman:
         def known(values: view[f64]) -> usize:
             for value in values |count: usize = 0| -> count:
                 count <- count + (1 if value == value else 0)
-
-        def gaussian_fits(belief: Gaussian) -> bool:
-            belief.mean.len != 0 and belief.covariance.len == belief.mean.len * belief.mean.len
 
         def step_of(history: Gaussian, step: usize, size: usize) -> Gaussian:
             Gaussian{mean: history.mean[step * size:(step + 1) * size], covariance: history.covariance[step * size * size:(step + 1) * size * size]}
@@ -74,19 +83,20 @@ module Kalman:
             gain: (mutable view[f64])
             variation: (mutable view[f64])
 
-        def correct_seen(belief: Gaussian, miss: view[f64], seen: view[f64], noise: view[f64], count: usize) -> f64:
+        def correct_seen(belief: Gaussian, miss: view[f64], seen: view[f64], noise: view[f64], count: usize, size: usize) -> f64:
+            requires count > 0 and size > 0
             arena: mutable darray[f64] = []
             places: mutable darray[u32] = []
             places <- places.resize(count)
             sight: Sight = |arena|
-                block: usize = count * belief.mean.len
+                block: usize = count * size
                 arena <- arena.resize(2 * count + 3 * block + count * count)
                 Sight{rows: count, places: places[0:count], miss: arena[0:count], seen: arena[count:count + block], shared: arena[count + block:count + 2 * block], gain: arena[count + 2 * block:count + 3 * block], variation: arena[count + 3 * block:count + 3 * block + count * count]}
             gather_sight(sight, miss, seen)
-            Linear::multiply(sight.seen, belief.covariance, belief.mean.len, sight.shared)
-            Linear::multiply_transposed(sight.shared, sight.seen, belief.mean.len, sight.variation)
+            Linear::multiply(sight.seen, belief.covariance, size, sight.shared)
+            Linear::multiply_transposed(sight.shared, sight.seen, size, sight.variation)
             add_noise(sight, noise, miss.len)
-            apply_sight(belief, sight, arena[arena.count - count:arena.count])
+            apply_sight(belief, sight, arena[arena.count - count:arena.count], count)
 
         def gather_sight(sight: Sight, miss: view[f64], seen: view[f64]) -> void:
             for place in 0..<miss.len |row: usize = 0, size: usize = sight.seen.len / sight.rows|:
@@ -102,14 +112,15 @@ module Kalman:
                 for column in 0..<sight.rows:
                     sight.variation[row * sight.rows + column] <- sight.variation[row * sight.rows + column] + noise[sight.places[row].usize() * width + sight.places[column].usize()]
 
-        def apply_sight(belief: Gaussian, sight: Sight, solved: mutable view[f64]) -> f64:
+        def apply_sight(belief: Gaussian, sight: Sight, solved: mutable view[f64], count: usize) -> f64:
+            requires count > 0
             log_size: f64 = Linear::factor(sight.variation, sight.rows)
             return log_size if log_size != log_size
             for place in 0..<sight.rows:
                 solved[place] <- sight.miss[place]
-            Linear::solve(sight.variation, sight.rows, solved)
+            Linear::solve(sight.variation, count, solved)
             move_mean(belief.mean, sight, solved)
-            narrow(belief, sight)
+            narrow(belief, sight, count)
             surprise: f64 = for place in 0..<sight.rows |total: f64 = 0.0| -> total:
                 total <- total + sight.miss[place] * solved[place]
             -0.5 * (surprise + log_size + sight.rows.f64() * 1.8378770664093453)
@@ -120,51 +131,45 @@ module Kalman:
                     moved <- moved + sight.shared[place * mean.len + column] * solved[place]
 
         # Takes from the covariance what the sight tells of it.
-        def narrow(belief: Gaussian, sight: Sight) -> void:
+        def narrow(belief: Gaussian, sight: Sight, count: usize) -> void:
+            requires count > 0
             size: usize = belief.mean.len
             for place in 0..<sight.rows:
                 for column in 0..<size:
                     sight.gain[column * sight.rows + place] <- sight.shared[place * size + column]
-            Linear::solve(sight.variation, sight.rows, sight.gain)
+            Linear::solve(sight.variation, count, sight.gain)
             for row in 0..<size:
                 for column in 0..<size:
                     belief.covariance[row * size + column] <- for place in 0..<sight.rows |rest: f64 = belief.covariance[row * size + column]| -> rest:
                         rest <- rest - sight.gain[row * sight.rows + place] * sight.shared[place * size + column]
             Linear::symmetrise(belief.covariance, size)
 
-        # Room for one step back.
+        # The Cholesky factor is dead after solving for the gain. Its matrix
+        # becomes the intermediate product for the covariance correction.
         struct Back:
-            lower: (mutable view[f64])
+            work: (mutable view[f64])
             gain: (mutable view[f64])
             gap: (mutable view[f64])
-            moved: (mutable view[f64])
-
-        def smooth_step(now: Gaussian, later: Gaussian, expected: Gaussian, transition: view[f64]) -> bool:
-            arena: mutable darray[f64] = []
-            back: Back = |arena|
-                square: usize = now.covariance.len
-                arena <- arena.resize(4 * square)
-                Back{lower: arena[0:square], gain: arena[square:2 * square], gap: arena[2 * square:3 * square], moved: arena[3 * square:4 * square]}
-            find_gain(now, expected, transition, back) and move_back(now, later, expected, back)
 
         # The covariance of this state with the next, over the next one's.
-        def find_gain(now: Gaussian, expected: Gaussian, transition: view[f64], back: Back) -> bool:
-            for place in 0..<back.lower.len:
-                back.lower[place] <- expected.covariance[place]
-            return false if not Linear::factors(back.lower, now.mean.len)
-            Linear::multiply_transposed(now.covariance, transition, now.mean.len, back.gain)
-            Linear::solve(back.lower, now.mean.len, back.gain)
+        def find_gain(now: Gaussian, expected: Gaussian, transition: view[f64], back: Back, size: usize) -> bool:
+            requires size > 0
+            for place in 0..<back.work.len:
+                back.work[place] <- expected.covariance[place]
+            return false if not Linear::factors(back.work, size)
+            Linear::multiply_transposed(now.covariance, transition, size, back.gain)
+            Linear::solve(back.work, size, back.gain)
             true
 
-        def move_back(now: Gaussian, later: Gaussian, expected: Gaussian, back: Back) -> bool:
-            for row in 0..<now.mean.len |size: usize = now.mean.len|:
+        def move_back(now: Gaussian, later: Gaussian, expected: Gaussian, back: Back, size: usize) -> void:
+            requires size > 0
+            for row in 0..<size:
                 now.mean[row] <- for column in 0..<size |mean: f64 = now.mean[row]| -> mean:
                     mean <- mean + back.gain[row * size + column] * (later.mean[column] - expected.mean[column])
             for place in 0..<back.gap.len:
                 back.gap[place] <- later.covariance[place] - expected.covariance[place]
-            Linear::multiply(back.gain, back.gap, now.mean.len, back.moved)
-            Linear::multiply_transposed(back.moved, back.gain, now.mean.len, back.gap)
+            Linear::multiply(back.gain, back.gap, size, back.work)
+            Linear::multiply_transposed(back.work, back.gain, size, back.gap)
             for place in 0..<back.gap.len:
                 now.covariance[place] <- now.covariance[place] + back.gap[place]
-            Linear::symmetrise(now.covariance, now.mean.len)
-            true
+            Linear::symmetrise(now.covariance, size)

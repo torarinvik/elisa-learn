@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from array import array
+from itertools import islice
 from math import isnan
 from operator import index
 from random import Random
@@ -223,21 +224,28 @@ class ExtendedKalmanFilter(Estimator):
 
     def reset(self) -> None:
         self._state = dict(mean=array("d", self._start), covariance=self._start_covariance[:])
-        self._history = dict(mean=array("d"), covariance=array("d")), dict(mean=array("d"), covariance=array("d"))
-        self._moves = array("d")
-        self._moved = None
+        self._filtered = dict(mean=array("d"), covariance=array("d"))
+        self._expected = {name: values[:] for name, values in self._state.items()}
+        # Entry zero has no incoming transition.
+        self._moves = array("d", [0.0]) * len(self._start_covariance)
 
     def predict(self, action=None, dt: float = 1.0) -> None:
         size = len(self._start)
-        self._keep()
         mean, transition, *noise = self._move(tuple(self._state["mean"]), action, dt)
-        self._moved = _matrix(transition, "transition", size, size)
+        moved = _matrix(transition, "transition", size, size)
         growth = _matrix(_diagonal(noise[0]), "noise", size, size) if noise else (
             self._noise if dt == 1.0 else array("d", (value * dt for value in self._noise)))
-        self._state["mean"] = array("d", mean)
-        if len(self._state["mean"]) != size or not _cpu_backend().kalman_spread(self._state, self._moved, growth):
+        predicted = array("d", mean)
+        if len(predicted) != size:
             raise ValueError("move must return the state's size")
-        self._expected = {name: values[:] for name, values in self._state.items()}
+        for name in ("mean", "covariance"):
+            self._filtered[name].extend(self._state[name])
+        self._state["mean"] = predicted
+        if not _cpu_backend().kalman_spread(self._state, moved, growth):
+            raise ValueError("move must return the state's size")
+        self._moves.extend(moved)
+        for name in ("mean", "covariance"):
+            self._expected[name].extend(self._state[name])
 
     def correct(self, observation) -> float:
         if observation is None:
@@ -259,33 +267,33 @@ class ExtendedKalmanFilter(Estimator):
         return Belief(tuple(self._state["mean"]), tuple(rows[place][place] for place in range(size)),
                       covariance=rows)
 
-    def _keep(self):
-        """Note the step that ends here, for smooth()."""
-        own, expected = self._history
-        before = self._state if self._moved is None else self._expected
-        size = len(self._start)
-        self._moves.extend(array("d", bytes(8 * size * size)) if self._moved is None else self._moved)
-        for name in ("mean", "covariance"):
-            own[name].extend(self._state[name])
-            expected[name].extend(before[name])
+    def smooth_into(self, means, covariances) -> None:
+        """Write one mean and row-major covariance per state, including the initial state."""
+        history = dict(mean=means, covariance=covariances)
+        if means is covariances or any(
+            not isinstance(values, array) or values.typecode != "d" or len(values) != len(self._expected[name])
+            for name, values in history.items()
+        ):
+            raise ValueError("provide separate double arrays for every mean and covariance since reset")
+        for name, values in history.items():
+            split = len(self._filtered[name])
+            with memoryview(values) as output:
+                output[:split] = self._filtered[name]
+                output[split:] = self._state[name]
+        if not _cpu_backend().kalman_smooth(history, self._expected, self._moves, len(self._start)):
+            raise ValueError("a step's covariance is not one, so its state cannot be smoothed")
 
     def smooth(self) -> list[Belief]:
         """What each state since reset() was, given everything seen before and after it."""
-        history, expected = ({name: values[:] for name, values in kept.items()} for kept in self._history)
-        moves, size = self._moves[:], len(self._start)
-        last = self._state if self._moved is None else self._expected
-        for name in ("mean", "covariance"):
-            history[name].extend(self._state[name])
-            expected[name].extend(last[name])
-        moves.extend(array("d", bytes(8 * size * size)) if self._moved is None else self._moved)
-        if not _cpu_backend().kalman_smooth(history, expected, moves, size):
-            raise ValueError("a step's covariance is not one, so its state cannot be smoothed")
+        size = len(self._start)
+        means = array("d", [0.0]) * len(self._expected["mean"])
+        covariances = array("d", [0.0]) * len(self._expected["covariance"])
+        self.smooth_into(means, covariances)
+        rows = iter_unpack(f"{size}d", covariances)
         beliefs = []
-        for step in range(len(history["mean"]) // size):
-            square = history["covariance"][step * size * size:(step + 1) * size * size]
-            rows = tuple(tuple(square[row * size:(row + 1) * size]) for row in range(size))
-            beliefs.append(Belief(tuple(history["mean"][step * size:(step + 1) * size]),
-                                  tuple(rows[place][place] for place in range(size)), covariance=rows))
+        for mean in iter_unpack(f"{size}d", means):
+            square = tuple(islice(rows, size))
+            beliefs.append(Belief(mean, tuple(row[i] for i, row in enumerate(square)), covariance=square))
         return beliefs
 
 

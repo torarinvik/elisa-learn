@@ -5,6 +5,7 @@ to compare as its arguments.
 
 | Command | What it measures |
 | --- | --- |
+| `python3 -m benchmarks.prediction.kalman` | Compare Kalman smoothing into reusable arrays with constructing belief objects. Measures the backward pass including Python preparation and output. |
 | `python3 -m benchmarks.prediction.categorical` | Compare elapsed prediction with repeated single-step CPU kernels for two and sixteen states. Use `--steps` and `--repeats` to vary the workload. Peak Python allocations exclude native storage. CPU outside the extension excludes binding work and cannot certify the Python budget alone. |
 | `python3 -m benchmarks.teams` | CPU and wall time per 32-row training step, throughput and a digest of answers, input gradients and routing decisions as the number of experts grows. Add `--accumulate` for two 32-row routes per update, including one exploratory route and a digest of final expert parameters. |
 | `python3 -m benchmarks.objectives` | Compare CPU signal batches and individual objectives with identical inputs. Use `--rows` and `--repeats` to change the workload. The separate timing pass includes validation, packing, reports and timer overhead outside the extension. Time inside the extension includes Python binding work, so this measure alone cannot certify the Python CPU budget. |

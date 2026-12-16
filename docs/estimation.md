@@ -39,6 +39,14 @@ The first four are also what to compare a learned estimator with: where
 their assumptions hold, nothing does better. `smooth()` looks back over
 everything that was seen, before and after each step.
 
+For a `KalmanFilter` or `ExtendedKalmanFilter`, smoothing includes the initial
+state and one state per prediction. It leaves the current filter unchanged.
+To reuse output storage, call `smooth_into(means, covariances)` with two
+separate `array("d")` buffers. For a state of width `n` and `k` predictions
+since reset, allocate `(k + 1) * n` means and `(k + 1) * n * n` covariance
+entries. Each covariance matrix is stored row by row. Both interfaces use
+one native backward pass with three square matrices of temporary storage.
+
 For a `CategoricalFilter`, use `predict(action, dt=steps)` when the action stays
 the same and there are no observations between steps. The filter applies the
 transition once per whole step in a single native call, reusing two probability
