@@ -33,6 +33,11 @@ module Objectives:
             answers: view[f32]
             any_right: view[u64]
 
+        struct QuantileError:
+            targets: view[f32]
+            knees: view[f32]
+            counts: view[u64]
+
         struct YesNoLikelihood:
             targets: view[f32]
 
@@ -55,10 +60,12 @@ module Objectives:
             mixture = MixtureLikelihood{targets: targets, floors: floors, parts: counts}
             choice = ChoiceLikelihood{answers: answers, any_right: counts}
             binary = YesNoLikelihood{targets: targets}
-            available: array[dyn SignalObjective, 9] = [
+            quantile = QuantileError{targets: targets, knees: floors, counts: counts}
+            available: array[dyn SignalObjective, 10] = [
                 dyn SignalObjective(&squared), dyn SignalObjective(&sparse), dyn SignalObjective(&spread),
                 dyn SignalObjective(&independent), dyn SignalObjective(&invariant), dyn SignalObjective(&normal),
-                dyn SignalObjective(&mixture), dyn SignalObjective(&choice), dyn SignalObjective(&binary)]
+                dyn SignalObjective(&mixture), dyn SignalObjective(&choice), dyn SignalObjective(&binary),
+                dyn SignalObjective(&quantile)]
             add(available[:], order, weights, rates, width, signals, scratch, losses, sizes) can[Memory.Allocate, Abort.Panic]
 
         # Return the weighted loss. Each loss in the report is unweighted.
@@ -137,3 +144,8 @@ impl SignalObjective for Objectives::ChoiceLikelihood:
 impl SignalObjective for Objectives::YesNoLikelihood:
     def contribute(self: Self&, index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]:
         Outcomes::yes_no(rates, self.targets, width, weight, signals)
+
+impl SignalObjective for Objectives::QuantileError:
+    def contribute(self: Self&, index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]:
+        return 0.0 / 0.0 if index >= self.knees.len or index >= self.counts.len
+        Quantiles::teach_features(rates, width, self.counts[index].usize(), self.targets, self.knees[index], weight, signals)

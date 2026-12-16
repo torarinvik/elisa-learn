@@ -134,7 +134,7 @@ found, and `sizes` how strongly it pulls, so each can be judged alone. Set
 
 Check `aims.native_batch` to see whether active objectives run in one native call.
 A batch can contain any number of `Sparsity`, `Invariance`, `VarianceFloor`,
-`NormalLikelihood`, `MixtureLikelihood`, `ChoiceLikelihood` and `YesNoLikelihood`
+`NormalLikelihood`, `MixtureLikelihood`, `ChoiceLikelihood`, `YesNoLikelihood` and `QuantileError`
 objectives, plus at most one each of `SquaredError` and `Decorrelation`.
 Each member keeps its own parameters. Members that use the same named input
 share its buffer, so its shape must satisfy all of them.

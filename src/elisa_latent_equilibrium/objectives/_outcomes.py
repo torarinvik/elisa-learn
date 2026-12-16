@@ -136,13 +136,8 @@ class QuantileError(Objective):
             raise ValueError("quantiles must be positive")
 
     def _add(self, backend, block, signals, weight):
-        targets = block.input("targets")
-        if len(targets) * self.quantiles != len(block.rates) or block.width % self.quantiles:
-            return float("nan")
-        every = array("I", bytes(4 * len(targets)))
-        # Every feature of every row counts as a row of its own there, so the loss sums over each row's features.
-        return block.width // self.quantiles * backend.teach_quantiles(block.rates, every, self.quantiles, targets,
-                                                                       self.knee, weight, signals)
+        return backend.quantile_signals(block.rates, block.width, self.quantiles, block.input("targets"),
+                                        self.knee, weight, signals)
 
 
 class ChoiceLikelihood(Objective):

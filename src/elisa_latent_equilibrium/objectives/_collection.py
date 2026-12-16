@@ -9,11 +9,11 @@ from .._credit._buffers import copied, flat
 from .._descent import _descent
 from .._layers import _cpu_backend
 from ._objective import Block, Objective
-from ._outcomes import ChoiceLikelihood, MixtureLikelihood, NormalLikelihood, SquaredError, YesNoLikelihood
+from ._outcomes import ChoiceLikelihood, MixtureLikelihood, NormalLikelihood, QuantileError, SquaredError, YesNoLikelihood
 from ._representations import Decorrelation, Invariance, Sparsity, VarianceFloor
 
 _BUILTINS = {SquaredError: 0, Sparsity: 1, VarianceFloor: 2, Decorrelation: 3, Invariance: 4,
-             NormalLikelihood: 5, MixtureLikelihood: 6, ChoiceLikelihood: 7, YesNoLikelihood: 8}
+             NormalLikelihood: 5, MixtureLikelihood: 6, ChoiceLikelihood: 7, YesNoLikelihood: 8, QuantileError: 9}
 _EMPTY = array("f")
 _NO_ORDER = array("I")
 
@@ -37,10 +37,11 @@ class _Batch:
         self.spreads = indexed(VarianceFloor, NormalLikelihood, MixtureLikelihood)
         self.normals = indexed(NormalLikelihood)
         self.mixtures = indexed(MixtureLikelihood)
+        self.quantiles = indexed(QuantileError)
         self.choices = indexed(ChoiceLikelihood)
-        self.targets = indexed(NormalLikelihood, MixtureLikelihood, YesNoLikelihood)
-        self.floors = array("f", [0.0]) * len(self.members)
-        self.powers = self.floors[:]
+        self.targets = indexed(NormalLikelihood, MixtureLikelihood, YesNoLikelihood, QuantileError)
+        self.scales = array("f", [0.0]) * len(self.members)
+        self.powers = self.scales[:]
         self.counts = array("Q", [0]) * len(self.members)
         self.weights = array("d", [0.0]) * len(self.members)
         self.losses = self.weights[:]
@@ -68,13 +69,17 @@ class _Batch:
                     break
         for index, member in self.spreads:
             if member.weight:
-                self.floors[index] = member.floor
+                self.scales[index] = member.floor
         for index, member in self.normals:
             if member.weight:
                 self.powers[index] = member.even
         for index, member in self.mixtures:
             if member.weight:
                 self.counts[index] = member.parts
+        for index, member in self.quantiles:
+            if member.weight:
+                self.counts[index] = member.quantiles
+                self.scales[index] = member.knee
         answers = _EMPTY
         for index, member in self.choices:
             if member.weight:
@@ -87,7 +92,7 @@ class _Batch:
             order, group = decorrelation._order(block.width), decorrelation.group
         total = _cpu_backend().add_objectives(
             self.order, self.weights, block.rates, block.width, block.batch, targets, precision,
-            self.floors, self.powers, self.counts, answers, order, group,
+            self.scales, self.powers, self.counts, answers, order, group,
             signals, collection._room, self.losses, self.sizes)
         for index, name in self.reports:
             loss = self.losses[index]

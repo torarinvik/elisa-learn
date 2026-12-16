@@ -193,6 +193,30 @@ class CollectionTests(unittest.TestCase):
         batch.add(shaped(noise(12), 3, 4), noise(12))
         self.assertLess(batch.losses["low"], batch.losses["high"])
 
+    def test_quantiles_match_single_option_lessons(self):
+        from elisa_latent_equilibrium import _cpu
+
+        rates = noise(144)
+        targets = noise(36, 7)
+        targets[5] = float("nan")
+        expected = noise(144, 2)
+        actual = expected[:]
+        batch = Objectives(a=QuantileError(4, knee=0.2), b=QuantileError(4, 0.7, knee=1.2))
+        self.assertTrue(batch.native_batch)
+        losses, sizes = {}, {}
+        total = 0.0
+        for name in batch:
+            member = batch[name]
+            signals = array("f", [0.0]) * len(actual)
+            losses[name] = 3 * _cpu.teach_quantiles(rates, array("I", [0]) * len(targets), 4, targets,
+                                                    member.knee, member.weight, signals)
+            sizes[name] = _cpu.add_signals(expected, signals)
+            total += member.weight * losses[name]
+        self.assertEqual(batch.add(shaped(rates, 3, 4, 12), actual, targets=targets), total)
+        self.assertEqual(actual, expected)
+        self.assertEqual(batch.losses, losses)
+        self.assertEqual(batch.sizes, sizes)
+
     def test_likelihood_batches_match_individual_kernels(self):
         from elisa_latent_equilibrium import _cpu
 

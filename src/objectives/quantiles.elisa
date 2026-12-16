@@ -19,11 +19,24 @@ module Quantiles:
             return 0.0 / 0.0 if signals.len != quantiles.len or not knee > 0.0
             room: mutable darray[f32] = []
             room <- room.resize(3 * count)
-            lesson: QuantileLesson = QuantileLesson{shares: room[0:count], losses: room[count:2 * count], pushes: room[2 * count:3 * count]}
-            for quantile in 0..<count:
-                lesson.shares[quantile] <- (quantile.f32() + 0.5) / count.f32()
+            lesson = prepare(room[:], count)
             for row in 0..<taken.len |total: f64 = 0.0, signals| -> total:
                 total <- total + teach_taken(quantiles, taken, targets, row, knee, weight, lesson, signals) / taken.len.f64()
+
+        # Every feature has one target and uses all its quantiles. No action index is needed.
+        def teach_features(quantiles: view[f32], width: usize, count: usize, targets: view[f32], knee: f32, weight: f32, signals: mutable view[f32]) -> f64:
+            return 0.0 / 0.0 if count == 0 or width == 0 or width % count != 0 or quantiles.len % width != 0
+            return 0.0 / 0.0 if targets.len == 0 or quantiles.len / count != targets.len or signals.len != quantiles.len or not knee > 0.0
+            total: f64 =
+                room: mutable darray[f32] = []
+                room <- room.resize(3 * count)
+                lesson = prepare(room[:], count)
+                for row in 0..<targets.len |sum: f64 = 0.0, signals| -> sum:
+                    loss: f64 =
+                        first: usize = row * count
+                        teach_set(quantiles[first:first + count], targets[row:row + 1], knee, weight, lesson, signals[first:first + count])
+                    sum <- sum + loss / targets.len.f64()
+            (width / count).f64() * total
 
         # What each set of quantiles is worth, where quantile by quantile counts as `weights` say.
         def weigh(quantiles: view[f32], weights: view[f32], values: mutable view[f32]) -> bool:
@@ -73,6 +86,12 @@ module Quantiles:
             shares: (mutable view[f32])
             losses: (mutable view[f32])
             pushes: (mutable view[f32])
+
+        def prepare(room: mutable view[f32], count: usize) -> QuantileLesson:
+            lesson: QuantileLesson = QuantileLesson{shares: room[0:count], losses: room[count:2 * count], pushes: room[2 * count:3 * count]}
+            for quantile in 0..<count:
+                lesson.shares[quantile] <- (quantile.f32() + 0.5) / count.f32()
+            lesson
 
         def teach_taken(quantiles: view[f32], taken: view[u32], targets: view[f32], row: usize, knee: f32, weight: f32, lesson: QuantileLesson, signals: mutable view[f32]) -> f64:
             count: usize = lesson.shares.len

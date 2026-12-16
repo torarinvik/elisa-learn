@@ -143,6 +143,7 @@ export pymodule _cpu:
     fn see_hierarchy = PredictiveCoding::see
     fn learn_hierarchy = PredictiveCoding::learn
     fn predict_level = PredictiveCoding::predict
+    fn quantile_signals = Quantiles::teach_features
     fn teach_quantiles = Quantiles::teach
     fn weigh_quantiles = Quantiles::weigh
     fn best_options = Quantiles::best
