@@ -114,6 +114,8 @@ class SlopeTests(unittest.TestCase):
         self.check(lambda: VarianceFloor(floor=1.5), 3)
         self.check(lambda: Decorrelation(), 4)
         self.check(lambda: Decorrelation(group=2, seed=3), 5)
+        # A partial last group still has a nonzero covariance after reusing the larger workspace.
+        self.check(lambda: Decorrelation(group=4, seed=19), 11)
         self.check(lambda: Sparsity(), 3, nudge=1e-3)
 
     def test_paired_objectives(self):
