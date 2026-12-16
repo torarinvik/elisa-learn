@@ -141,7 +141,7 @@ extend DenseLayer:
 
         @inline(always)
         def backward_fits(inputs: usize, below: usize, share: f32) -> bool:
-            share != 0.0 and (below == 0 or below == inputs)
+            share != 0.0 and share > -1.0 / 0.0 and share < 1.0 / 0.0 and (below == 0 or below == inputs)
 
         @inline(always)
         def team_fits(layers: darray[LayerBuffers], models: darray[LayerModel], team: Team, outputs: usize = 0, fused: bool = false) -> bool:

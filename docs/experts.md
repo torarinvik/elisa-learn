@@ -135,7 +135,7 @@ updating weights. Use `DenseLayer::step_team` to apply a single batch.
 See `tests/experts/fused.elisa` for a sparse example.
 
 Split and fused passes reject partial rows and mismatched output widths
-before running any member. Backward passes also reject a zero share or
+before running any member. Backward passes also reject a zero or nonfinite share or
 a nonempty input-signal buffer of the wrong length before scaling signals
 or accumulating gradients. Split passes allow zero-depth slots for nested teams.
 

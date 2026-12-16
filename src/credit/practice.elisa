@@ -174,15 +174,19 @@ extend DenseLayer:
                     return batch.step
 
         def practise_step(layers: darray[LayerBuffers], models: darray[LayerModel], batch: Batch, desk: Desk, goal: Goal, practice: Practice, pace: Pace) -> f64:
-            inputs: view[f32] = batch.inputs
-            rates: mutable view[f32] = desk.rates[0:batch.places.len * neuron_count(layers)]
-            signals: mutable view[f32] = desk.signals[0:batch.places.len * layers[layers.count - 1].bias.len]
-            timing: BlockTiming = BlockTiming{batch: batch.places.len, steps: 1, dt: 1.0, tau_m: 1.0, tau_r: 1.0, elapsed: inputs[0:0], gates: inputs[0:0], threads: practice.threads, fresh: false}
-            return 0.0 / 0.0 if not run_block(layers, models, inputs, rates, timing)
-            Matrices::fill(signals, 0.0)
-            loss: f64 = judged(goal, rates[rates.len - signals.len:rates.len], batch.targets, layers[layers.count - 1].bias.len, signals)
-            return loss if loss != loss
-            reverse_layers(layers, models, BlockTape{inputs: inputs, rates: rates, gradients: desk.gradients, input_signals: desk.nothing, gate_signals: desk.nothing}, signals, timing)
+            loss: f64 =
+                inputs: view[f32] = batch.inputs
+                rates: mutable view[f32] = desk.rates[0:batch.places.len * neuron_count(layers)]
+                signals: mutable view[f32] = desk.signals[0:batch.places.len * layers[layers.count - 1].bias.len]
+                timing: BlockTiming = BlockTiming{batch: batch.places.len, steps: 1, dt: 1.0, tau_m: 1.0, tau_r: 1.0, elapsed: inputs[0:0], gates: inputs[0:0], threads: practice.threads, fresh: false}
+                return 0.0 / 0.0 if not run_block(layers, models, inputs, rates, timing)
+                Matrices::fill(signals, 0.0)
+                value: f64 = judged(goal, rates[rates.len - signals.len:rates.len], batch.targets, layers[layers.count - 1].bias.len, signals)
+                if value != value:
+                    return value
+                else:
+                    reverse_layers(layers, models, BlockTape{inputs: inputs, rates: rates, gradients: desk.gradients, input_signals: desk.nothing, gate_signals: desk.nothing}, signals, timing)
+                    value
             return 0.0 / 0.0 if not step_block(layers, desk.gradients, practice.count, pace.eta, pace.weight_keep, pace.momentum, pace.nesterov, pace.adam)
             loss
 

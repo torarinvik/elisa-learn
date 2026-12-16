@@ -238,7 +238,10 @@ class SparseBindingTests(unittest.TestCase):
 
         for reverse, records, extra in ((_cpu.reverse_team, experts._bound(), ()),
                                         (_cpu.reverse_sparse_team, bindings, (experts._offsets,))):
-            for missing, share, capacity in ((1, 1.0, 0), (0, 0.0, 0), (0, 1.0, len(inputs) - 1)):
+            for missing, share, capacity in (
+                (1, 1.0, 0), (0, 0.0, 0), (0, 1.0, len(inputs) - 1),
+                (0, float("nan"), 0), (0, float("inf"), 0), (0, -float("inf"), 0),
+            ):
                 signals = noise(len(answers) - missing, 29)
                 original = signals[:]
                 below = array("f", [11]) * capacity
