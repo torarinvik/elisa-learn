@@ -35,6 +35,64 @@ def parameters(experts):
 
 
 class NestedForwardTests(unittest.TestCase):
+    def test_only_gradient_steps_advance_adam_and_consume_the_forward_pass(self):
+        experts = team(optimizer="adam")
+        inputs, signals = noise(ROWS * INPUTS), noise(ROWS * OUTPUTS, seed=2)
+        experts.rows(inputs)
+        models = list(every_network(experts))
+        experts.step(.01)
+        self.assertTrue(all(model._adam_steps == 0 for model in models))
+        experts.backward(signals)
+        experts.backward(signals)
+        experts.step(.01)
+        steps = [model._adam_steps for model in models]
+        self.assertEqual(steps, [int(i in experts._ran) for i in range(len(experts.experts))] + [1])
+        after = [values[:] for values in parameters(experts)]
+        experts.step(.01)
+        self.assertEqual(steps, [model._adam_steps for model in models])
+        self.assertEqual(after, parameters(experts))
+        with self.assertRaisesRegex(RuntimeError, "forward"):
+            experts.backward(signals)
+        with self.assertRaisesRegex(RuntimeError, "forward"):
+            experts.reward(noise(ROWS))
+
+    def test_reward_only_steps_follow_the_original_router_across_inference(self):
+        child, idle = team(optimizer="adam"), team(optimizer="adam")
+        parent = ExpertNetwork([child, idle], network(INPUTS, 2), optimizer="adam")
+        parent.sleep(1)
+        parent.rows(noise(ROWS * INPUTS), explore=True)
+        parent.reward(noise(ROWS))
+        parent.wake(1)
+        parent.sleep(0)
+        parent.rows(noise(ROWS * INPUTS))
+        parent.step(.01)
+        self.assertEqual(parent.router.network._adam_steps, 1)
+        self.assertEqual(child.router.network._adam_steps, 1)
+        self.assertTrue(all(member.network._adam_steps == 0 for member in child.experts))
+        self.assertTrue(all(model._adam_steps == 0 for model in every_network(idle)))
+
+    def test_router_and_leaf_credit_on_the_same_child_step_once(self):
+        child = team(optimizer="adam")
+        parent = ExpertNetwork([child], network(INPUTS, 1), optimizer="adam")
+        inputs = noise(ROWS * INPUTS)
+        parent.rows(inputs, explore=True)
+        parent.reward(noise(ROWS))
+        parent.rows(inputs)
+        parent.backward(noise(ROWS * OUTPUTS))
+        parent.step(.01)
+        self.assertEqual(child.router.network._adam_steps, 1)
+        self.assertEqual([member.network._adam_steps for member in child.experts],
+                         [int(i in child._ran) for i in range(len(child.experts))])
+
+    def test_independent_child_step_invalidates_parent_tape(self):
+        child = team(optimizer="adam")
+        parent = ExpertNetwork([child], network(INPUTS, 1))
+        parent.rows(noise(ROWS * INPUTS))
+        child.backward(noise(ROWS * OUTPUTS))
+        child.step(.01)
+        with self.assertRaisesRegex(RuntimeError, "forward"):
+            parent.backward()
+
     def test_reused_grandchild_rejects_training_before_touching_siblings(self):
         child, sibling = team(), team()
         inner = ExpertNetwork([child], network(INPUTS, 1))

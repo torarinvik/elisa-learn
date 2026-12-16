@@ -59,14 +59,19 @@ the public `usage` list only for experts that answered.
 A selected nested network keeps the state of its latest forward pass. Finish
 the parent's `backward` and `reward` calls before running that child independently.
 If a selected descendant runs again, even unsuccessfully, run the parent again
-before training. An idle child can run independently.
+before training. Stepping a selected child also invalidates the parent's
+forward pass. An idle child can run independently.
 
 To accumulate gradients, call `rows` and `backward` for each batch before a
 single `step(eta)`. Pass the total number of rows as `over` to each
 `backward` for a mean over the combined batches. Each expert that received
 gradients steps once, including nested experts. An intervening inference
 pass does not replace the pending updates. Keep the team layout fixed
-until the step finishes.
+until the step finishes. A step that applies gradients consumes the forward
+pass. Run `rows` again before the next `backward` or `reward`. Calling
+`step` without new gradients leaves optimizer counters and weights unchanged.
+Reward-only training steps the routers that received credit, even after a
+later inference pass selects different children.
 
 `sleep(expert)` keeps an expert from being chosen until `wake(expert)`.
 `split(expert)` adds a slightly different copy of one, and

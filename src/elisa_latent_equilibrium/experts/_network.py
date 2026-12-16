@@ -87,6 +87,7 @@ class ExpertNetwork:
         self._ran, self._inner_ran, self._kept = (), (), Workspace()
         self._over, self._router_taught = 1, False
         self._pending = None
+        self._rewarded_children = {}
         self._taught = False
         # The experts that are ExpertNetworks run on their own, and all the others in one native call.
         self._networks = {place: expert.network for place, expert in enumerate(self.experts)
@@ -346,9 +347,12 @@ class ExpertNetwork:
         self._teach_router()
         for position in self._inner_ran:
             places = self._part(self._places, position)
-            own = zeros(len(places))
+            own = self._kept.take("rewards", len(places))
             _cpu_backend().gather_rows(rewards, places, self._choice["kept"], own)
-            self.experts[position]._reward(own)
+            child = self.experts[position]
+            child._reward(own)
+            if not self._taught:
+                self._rewarded_children[position] = child
         return earned
 
     def _remember_updates(self):
@@ -359,23 +363,36 @@ class ExpertNetwork:
 
     def step(self, eta):
         """Apply accumulated gradients once to each participating expert and the trained router."""
+        rate = _finite_fp32(eta, "eta")
+        pending = self._pending
+        accumulated = pending is not None and pending.counts is not None
+        if not (self._router_taught or self._taught or accumulated):
+            return
+        self._forward_valid = False
         if self._router_taught:
             self.router.step(eta)
             self._router_taught = False
-        pending = self._pending
-        if pending is not None and pending.counts is not None:
-            if self._taught:
-                self._remember_updates()
-            active = pending.active[:pending.counts["active"]]
-            nested = pending.nested[:pending.counts["nested"]]
-        else:
-            active, nested = self._ran, self._inner_ran
-        self._step_experts(_finite_fp32(eta, "eta"), active, pending)
-        for position in nested:
-            self.experts[position].step(eta)
-        if pending is not None:
-            pending.counts = None
-        self._taught = False
+        if accumulated or self._taught:
+            if accumulated:
+                if self._taught:
+                    self._remember_updates()
+                active = pending.active[:pending.counts["active"]]
+                nested = pending.nested[:pending.counts["nested"]]
+            else:
+                active, nested = self._ran, self._inner_ran
+            self._step_experts(rate, active, pending)
+            for position in nested:
+                self.experts[position].step(eta)
+                if self._rewarded_children:
+                    self._rewarded_children.pop(position, None)
+            if accumulated:
+                pending.counts = None
+            self._taught = False
+        # A reward can train a child router without any leaf gradients.
+        if self._rewarded_children:
+            for child in self._rewarded_children.values():
+                child.step(eta)
+            self._rewarded_children.clear()
 
     def _step_experts(self, eta, active, pending):
         momentum, nesterov, adam = _descent(*self.router._descent, 0)
