@@ -65,7 +65,103 @@ module Progress:
                 can ExplorationOutput with Mixture(probabilities, actions):
                     return advance(uncertainty, progress, changed, output, low, high, speed, patience, remaining, initial)
 
+        struct Contributions:
+            learning: f64
+            competence: f64
+            information: f64
+            novelty: f64
+            controllability: f64
+            transfer: f64
+
+        struct Control:
+            count: usize
+            mean: f64
+            spread: f64
+
+        struct RewardSummary:
+            control: Control
+            latest: Contributions
+            totals: Contributions
+
+        struct Observations:
+            errors: view[f64]
+            successes: view[f64]
+            before: view[f64]
+            after: view[f64]
+            blind: view[f64]
+
+        struct Tracker:
+            track: (mutable view[f64])
+            quick: f64
+            slow: f64
+            confidence: f64
+
+        def rewards(observed: Observations, prediction: Tracker, failures: Tracker, visits: usize, transfer: f64, weights: Contributions, initial: RewardSummary, output: mutable view[f64]) -> RewardSummary?:
+            return null if not valid_tracker(prediction) or not valid_tracker(failures)
+            return null if not fits(observed.errors, output.len) or not fits(observed.successes, output.len)
+            return null if not fits(observed.blind, output.len) or not fits(observed.before, output.len)
+            return null if observed.before.len != observed.after.len
+            for step in 0..<output.len |output, summary: RewardSummary = initial| -> summary:
+                summary <-
+                    control =
+                        if observed.errors.len != 0:
+                            residual = observed.errors[step]
+                            record(prediction, residual)
+                            follow_control(summary.control, observed.blind[step] - residual) if observed.blind.len != 0 else summary.control
+                        else:
+                            summary.control
+                    if observed.successes.len != 0:
+                        record(failures, 1.0 - observed.successes[step])
+                    latest = Contributions{
+                        learning: weighted_progress(prediction, weights.learning),
+                        competence: weighted_progress(failures, weights.competence),
+                        information: weights.information * (observed.before[step] - observed.after[step]) if observed.before.len != 0 else 0.0,
+                        novelty: weights.novelty * (1.0 / sqrt((visits + step + 1).f64())) if weights.novelty != 0.0 else 0.0,
+                        controllability: weights.controllability * confidence_bound(control) if weights.controllability != 0.0 else 0.0,
+                        transfer: weights.transfer * transfer
+                    }
+                    RewardSummary{control: control, latest: latest, totals: accumulate(summary.totals, latest)}
+                output[step] <-
+                    parts = summary.latest
+                    parts.learning + parts.competence + parts.information + parts.novelty + parts.controllability + parts.transfer
+
     private:
+        def fits(values: view[f64], count: usize) -> bool:
+            values.len == 0 or values.len == count
+
+        def valid_tracker(tracker: Tracker) -> bool:
+            tracker.track.len == SIZE and tracker.slow > 0.0 and tracker.slow < tracker.quick and tracker.quick <= 1.0 and tracker.confidence >= 0.0
+
+        def record(tracker: Tracker, value: f64) -> void:
+            if value == value:
+                follow_one(tracker.track, value.f32().f64(), tracker.quick, tracker.slow)
+
+        def weighted_progress(tracker: Tracker, weight: f64) -> f64:
+            weight * made(tracker.track, tracker.quick, tracker.slow, tracker.confidence) if weight != 0.0 else 0.0
+
+        def follow_control(previous: Control, gain: f64) -> Control:
+            count = previous.count + 1
+            share = 0.02 if count > 50 else 1.0 / count.f64()
+            away = gain - previous.mean
+            Control{count: count, mean: previous.mean + share * away, spread: (1.0 - share) * (previous.spread + share * away * away)}
+
+        def confidence_bound(control: Control) -> f64:
+            return 0.0 if control.count < 2
+            bound =
+                share = 0.02 if control.count > 50 else 1.0 / control.count.f64()
+                control.mean - 2.5 * sqrt(control.spread * share)
+            bound if bound > 0.0 else 0.0
+
+        def accumulate(total: Contributions, value: Contributions) -> Contributions:
+            Contributions{
+                learning: total.learning + value.learning,
+                competence: total.competence + value.competence,
+                information: total.information + value.information,
+                novelty: total.novelty + value.novelty,
+                controllability: total.controllability + value.controllability,
+                transfer: total.transfer + value.transfer
+            }
+
         handler static Rates() for ExplorationOutput:
             def write(output: mutable view[f64], step: usize, rate: f64) -> void:
                 output[step] <- rate

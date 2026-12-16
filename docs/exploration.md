@@ -49,6 +49,17 @@ agent.report_reward(0.0, [[0.0, 1.0]], streams={"curiosity": curious.reward("roo
 [Several critics](delayed_rewards.md#look-ahead-by-several-distances)
 explains the rest.
 
+For repeated observations in the same context, call
+`curious.reward_into(output, context, errors=errors, successes=successes,
+entropy=(before, after), blind_errors=blind)`. Use one flat double buffer per
+stream and a separate writable double buffer for the rewards. Omit streams
+that were unobserved throughout the batch. Split the batch when the context
+or the set of observations changes. Other contexts' progress stays fixed
+during the batch, so transfer is evaluated once. The next call to `reward`
+or `reward_into` continues with the same visit counts, progress, control
+statistics, latest contributions and totals. Floating-point sums may differ
+slightly from single steps.
+
 ## Ask the most telling question
 
 `expected_information(belief, chances)` says how much less undecided each

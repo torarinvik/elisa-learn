@@ -100,6 +100,48 @@ class NoisyScreenTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "learning, competence"):
                 IntrinsicReward(**weights)
 
+    def test_native_rewards_share_all_sources_and_progress_across_contexts(self):
+        weights = {name: (index + 1) / 7 for index, name in enumerate(IntrinsicReward.SOURCES)}
+
+        def policy():
+            return IntrinsicReward(progress=LearningProgress(quick=.2, slow=.03, confidence=.5), **weights)
+
+        native, reference = policy(), policy()
+        size = 128
+        errors = array("d", (1. / (i + 1) for i in range(size)))
+        successes = array("d", (i / size for i in range(size)))
+        blind = array("d", [1.1]) * size
+        output = array("d", [0.]) * size
+        for key in ("first", "second", "first"):
+            expected = [reference.reward(key, error=e, success=s, entropy=(s, e), blind_error=b)
+                        for e, s, b in zip(errors, successes, blind, strict=True)]
+            native.reward_into(output, key, errors=errors, successes=successes,
+                               entropy=(successes, errors), blind_errors=blind)
+            for actual, target in zip(output, expected, strict=True):
+                self.assertAlmostEqual(actual, target, places=12)
+            self.assertEqual(native.progress.count(key), reference.progress.count(key))
+            for name in weights:
+                self.assertAlmostEqual(native.latest[name], reference.latest[name], places=12)
+                self.assertAlmostEqual(native.totals[name], reference.totals[name], places=10)
+            self.assertAlmostEqual(native.reward(key, error=.2), reference.reward(key, error=.2), places=12)
+
+    def test_native_reward_validates_before_visiting_or_learning(self):
+        policy = IntrinsicReward(novelty=1., learning=2.)
+        output = array("d", [8., 9.])
+        policy.reward_into(array("d"))
+        for options in (dict(errors=[1.]), dict(entropy=([1., 2.], [])), dict(successes=[1.])):
+            with self.assertRaises(ValueError):
+                policy.reward_into(output, **(dict(errors=[1., 2.]) | options))
+        with self.assertRaises(ValueError):
+            policy.reward_into(output, errors=output)
+        self.assertEqual(list(output), [8., 9.])
+        self.assertEqual(policy.latest, {})
+        self.assertEqual(list(policy.progress), [])
+        policy.reward_into(output)
+        self.assertAlmostEqual(output[0], 1.)
+        self.assertAlmostEqual(output[1], 2. ** -.5)
+        self.assertEqual(list(policy.progress), [])
+
 
 class InformationTests(unittest.TestCase):
     LOOK, STATIC = [[0.9, 0.1], [0.1, 0.9]], [[0.5, 0.5], [0.5, 0.5]]

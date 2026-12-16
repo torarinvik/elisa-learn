@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from array import array
 from math import sqrt
 
+from .._layers import _cpu_backend
 from ._progress import LearningProgress
 
 
@@ -69,6 +71,50 @@ class IntrinsicReward:
         for name, value in self.latest.items():
             self.totals[name] += value
         return sum(self.latest.values())
+
+    def reward_into(self, output, context=None, *, errors=(), successes=(), entropy=None, blind_errors=()):
+        """Write one intrinsic reward per observation in a single context into a double buffer.
+
+        Supply a double buffer per observed stream and a pair of buffers for
+        entropy before and after. Leave absent streams empty.
+        """
+        def tracker(progress):
+            track = progress._tracks.get(context)
+            if track is None:
+                track = array("d", [0.]) * 5
+            quick, slow = progress._rates
+            return dict(track=track, quick=quick, slow=slow, confidence=progress._confidence)
+
+        def parts(values):
+            return {name: values.get(name, 0.) for name in self.SOURCES}
+
+        has_errors, has_successes, has_blind = len(errors), len(successes), len(blind_errors)
+        before, after = ((), ()) if entropy is None else entropy
+        observed = dict(errors=errors, successes=successes, before=before, after=after, blind=blind_errors)
+        prediction, failures = tracker(self.progress), tracker(self._failures)
+        count, mean, spread = self._control.get(context, (0, 0., 0.))
+        initial = dict(control=dict(count=count, mean=mean, spread=spread),
+                       latest=parts(self.latest), totals=parts(self.totals))
+        visits = self._visits.get(context, 0)
+        transfer = 0.
+        if self.weights.get("transfer"):
+            transfer = sum(self.progress.progress(other) for other in self.progress if other != context)
+        result = _cpu_backend().intrinsic_rewards(observed, prediction, failures, visits, transfer,
+                                                  parts(self.weights), initial, output)
+        if result is None:
+            raise ValueError("provide one value per step in each intrinsic reward stream")
+        if not len(output):
+            return
+        if has_errors:
+            self.progress._tracks[context] = prediction["track"]
+            if has_blind:
+                control = result["control"]
+                self._control[context] = control["count"], control["mean"], control["spread"]
+        if has_successes:
+            self._failures._tracks[context] = failures["track"]
+        self._visits[context] = visits + len(output)
+        self.latest = {name: result["latest"][name] for name in self.weights}
+        self.totals.update((name, result["totals"][name]) for name in self.weights)
 
     def _follow_control(self, context, gain):
         count, mean, spread = self._control.get(context, (0, 0.0, 0.0))

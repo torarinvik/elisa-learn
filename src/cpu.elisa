@@ -138,6 +138,7 @@ export pymodule _cpu:
     fn explore = Progress::explore
     fn mix_actions = Progress::mix_actions
     fn progress_made = Progress::made
+    fn intrinsic_rewards = Progress::rewards
     fn run_team = DenseLayer::run_team
     fn reverse_sparse_team = DenseLayer::reverse_sparse_team
     fn step_sparse_team = DenseLayer::step_sparse_team
