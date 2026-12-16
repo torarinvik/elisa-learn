@@ -106,6 +106,7 @@ export pymodule _cpu:
     fn expected_information = Beliefs::information
     fn foreseen_information = Beliefs::foresight
     fn resample_guesses = Beliefs::resample
+    fn particle_walk = Beliefs::particle_walk
     fn switch_trust = Beliefs::switch_trust
     fn combine_evidence = Beliefs::combine_evidence
     fn normalise_weights = Beliefs::normalise

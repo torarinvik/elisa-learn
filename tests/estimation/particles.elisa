@@ -1,0 +1,46 @@
+include "std:elisacore_math.elisa"
+include "../../src/estimation/linear.elisa"
+include "../../src/estimation/beliefs.elisa"
+
+
+handler static Sensor(draws: view[f64], target: f64) for Beliefs::ParticleModel:
+    def move(step: usize, index: usize, state: mutable view[f64]) -> void:
+        state[0] <- state[0] + 1.0
+
+    def observed(step: usize) -> bool:
+        step != 1
+
+    def likelihood(step: usize, index: usize, state: view[f64]) -> f64:
+        return 0.0 / 0.0 if index == 0 and step == 0 and state[1] == 2.0
+        0.0 if state[1] == target else -1.0 / 0.0
+
+    def draw(step: usize) -> f64:
+        draws[step]
+
+
+def main() -> i32:
+    states: mutable darray[f64] = [1.0, 2.0, 3.0, 4.0, 5.0, 8.0]
+    weights: mutable darray[f64] = [0.0, 0.5, 0.5]
+    evidence: mutable darray[f64] = [0.0, 0.0, 0.0]
+    chosen: mutable darray[u32] = [0, 0, 0]
+    snapshot: mutable darray[f64] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    scores: mutable darray[f64] = [0.0, 1.0, 0.0]
+    draws: darray[f64] = [0.25, 1.0, 0.75]
+    cloud = Beliefs::Particles{states: states[:], weights: weights[:]}
+    work = Beliefs::ParticleWorkspace{snapshot: snapshot[:], chosen: chosen[:], evidence: evidence[:]}
+    can Beliefs::ParticleModel with Sensor(draws[:], 8.0):
+        return 1 if not Beliefs::filter_particles(cloud, work, 0.5, scores[:])
+    return 2 if scores[0] != log(0.5) or scores[1] != 0.0
+    for value in states:
+        return 3 if value != 8.0
+    for weight in weights:
+        return 4 if weight != 1.0 / 3.0
+    can Beliefs::ParticleModel with Sensor(draws[:], 9.0):
+        return 5 if Beliefs::filter_particles(cloud, work, 0.5, scores[:])
+    return 6 if states[0] != 9.0 or weights[0] != 1.0 / 3.0
+    can Beliefs::ParticleModel with Sensor(draws[1:2], 8.0):
+        return 7 if Beliefs::filter_particles(cloud, work, 0.5, scores[0:1])
+    return 8 if states[0] != 10.0 or weights[0] != 1.0 / 3.0
+    can Beliefs::ParticleModel with Sensor(draws[:], 8.0):
+        return 9 if Beliefs::filter_particles(cloud, work, -0.5, scores[:])
+    0 if states[0] == 10.0 else 10

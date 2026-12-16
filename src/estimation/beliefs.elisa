@@ -110,18 +110,105 @@ module Beliefs:
                 gains[action] <- plan_information(belief, Probe{chances: chances, transitions: transitions, outcomes: outcomes, actions: gains.len}, action, depth)
             true
 
+        struct Particles:
+            states: (mutable view[f64])
+            weights: (mutable view[f64])
+
+        struct ParticleWorkspace:
+            evidence: (mutable view[f64])
+            chosen: (mutable view[u32])
+            snapshot: (mutable view[f64])
+
+        effect ParticleModel:
+            def move(step: usize, index: usize, state: mutable view[f64]) -> void
+            def observed(step: usize) -> bool
+            def likelihood(step: usize, index: usize, state: view[f64]) -> f64
+            def draw(step: usize) -> f64
+
+        # Prediction advances every row. Correction commits new weights only
+        # after the whole observation has a finite log likelihood.
+        def filter_particles(cloud: Particles, work: ParticleWorkspace, renew: f64, scores: mutable view[f64]) -> bool can[ParticleModel]:
+            count = cloud.weights.len
+            return false if count == 0 or count > 4294967295 or cloud.states.len % count != 0
+            return false if work.evidence.len != count or work.chosen.len != count or work.snapshot.len != cloud.states.len
+            return false if not (renew >= 0.0 and renew <= 1.0)
+            width = cloud.states.len / count
+            return false if width == 0
+            for step in 0..<scores.len |scores| -> true:
+                for index in 0..<count:
+                    ParticleModel.move(step, index, cloud.states[index * width:(index + 1) * width])
+                scores[step] <-
+                    if ParticleModel.observed(step):
+                        for index, weight in cloud.weights.enumerate() |evidence: mutable view[f64] = work.evidence|:
+                            evidence[index] <- ParticleModel.likelihood(step, index, cloud.states[index * width:(index + 1) * width]) if weight > 0.0 else 0.0
+                        score = combine_evidence(cloud.weights, work.evidence)
+                        return false if not (score > -1.0 / 0.0 and score < 1.0 / 0.0)
+                        _ =
+                            draw = ParticleModel.draw(step)
+                            return false if not (draw >= 0.0 and draw < 1.0)
+                            if renew > 0.0 and effective_count(work.evidence) < renew * count.f64():
+                                select_guesses(work.evidence, draw, work.chosen)
+                                renew_particles(cloud, work, width)
+                            else:
+                                for index, weight in work.evidence.enumerate() |weights: mutable view[f64] = cloud.weights|:
+                                    weights[index] <- weight
+                        score
+                    else:
+                        0.0
+
+        # One independent increment per particle and step. NaN skips a reading.
+        def particle_walk(states: mutable view[f64], weights: mutable view[f64], increments: view[f64], readings: view[f64], draws: view[f64], variance: f64, renew: f64, scores: mutable view[f64], evidence: mutable view[f64], chosen: mutable view[u32], snapshot: mutable view[f64]) -> bool:
+            count = weights.len
+            return false if count == 0 or states.len != count or increments.len % count != 0 or increments.len / count != scores.len
+            return false if readings.len != scores.len or draws.len != scores.len or not (variance > 0.0 and variance < 1.0 / 0.0)
+            cloud = Particles{states: states, weights: weights}
+            work = ParticleWorkspace{evidence: evidence, chosen: chosen, snapshot: snapshot}
+            can ParticleModel with Walk(increments, readings, draws, count, variance, -0.5 * (log(variance) + log(6.283185307179586))):
+                return filter_particles(cloud, work, renew, scores)
+
         # Draws guesses evenly by their weights into `chosen`, after a shared start `draw` in [0, 1). Returns how many guesses' worth the weights were.
         def resample(weights: view[f64], draw: f64, chosen: mutable view[u32]) -> f64:
             return 0.0 / 0.0 if weights.len == 0 or chosen.len == 0
+            select_guesses(weights, draw, chosen)
+            effective_count(weights)
+
+    private:
+        handler static Walk(increments: view[f64], readings: view[f64], draws: view[f64], count: usize, variance: f64, normalizer: f64) for ParticleModel:
+            def move(step: usize, index: usize, state: mutable view[f64]) -> void:
+                state[0] <- state[0] + increments[step * count + index]
+
+            def observed(step: usize) -> bool:
+                readings[step] == readings[step]
+
+            def likelihood(step: usize, index: usize, state: view[f64]) -> f64:
+                difference = readings[step] - state[0]
+                normalizer - 0.5 * difference * difference / variance
+
+            def draw(step: usize) -> f64:
+                draws[step]
+
+        def renew_particles(cloud: Particles, work: ParticleWorkspace, width: usize) -> void:
+            requires width > 0
+            for index, value in cloud.states.enumerate():
+                work.snapshot[index] <- value
+            for index, chosen in work.chosen.enumerate() |uniform: f64 = 1.0 / cloud.weights.len.f64()|:
+                cloud.weights[index] <- uniform
+                for column in 0..<width:
+                    cloud.states[index * width + column] <- work.snapshot[chosen.usize() * width + column]
+
+        def select_guesses(weights: view[f64], draw: f64, chosen: mutable view[u32]) -> void:
             for guess in 0..<chosen.len |place: usize = 0, passed: f64 = weights[0]|:
                 while place + 1 < weights.len and passed < (guess.f64() + draw) / chosen.len.f64():
                     place <- place + 1
                     passed <- passed + weights[place]
                 chosen[guess] <- place.u32()
+
+        def effective_count(weights: view[f64]) -> f64:
             squares: f64 = for weight in weights |total: f64 = 0.0| -> total:
                 total <- total + weight * weight
             1.0 / squares
 
+    public:
         # After a switch the other estimators share the outgoing probability.
         def switch_trust(trust: mutable view[f64], chance: f64) -> void:
             return if trust.len < 2 or chance == 0.0

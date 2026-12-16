@@ -132,6 +132,30 @@ evidence with the prior weights and normalizes them in one call. A
 for particles with zero weight. Custom estimator and likelihood callbacks
 still run in Python.
 
+For scalar random walks with Gaussian measurement noise, use `ParticleWalk`
+to process a sequence in a single native call. Supply one increment per
+particle per step in step order. Each observed step consumes one uniform
+draw in [0, 1) for systematic resampling. A NaN reading advances the
+particles without correction and ignores that draw. Use separate double
+arrays for inputs and scores.
+
+```python
+from array import array
+from elisa_latent_equilibrium.estimation import ParticleWalk
+
+walk = ParticleWalk([0.0, 1.0], variance=0.25)
+scores = array("d", [0.0, 0.0])
+walk.filter_into(array("d", [0.1, -0.2, 0.3, 0.1]),
+                 array("d", [0.4, 0.7]), array("d", [0.6, 0.2]), scores)
+```
+
+For other models, install a static `Beliefs::ParticleModel` handler around
+`Beliefs::filter_particles` in Elisa. Provide normalized nonnegative weights,
+equal-width state rows, one score per step and disjoint reusable workspace
+buffers. Prediction updates each row in place. A failed correction leaves
+that prediction and the prior weights intact. Earlier steps remain applied.
+See `tests/estimation/particles.elisa` for a two-dimensional model.
+
 ## Find out how far to trust a number
 
 ```python

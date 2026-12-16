@@ -5,7 +5,7 @@ from random import Random
 import unittest
 
 from elisa_latent_equilibrium.estimation import (CategoricalFilter, ExtendedKalmanFilter, KalmanFilter,
-                                                 MixtureEstimator, ParticleFilter)
+                                                 MixtureEstimator, ParticleFilter, ParticleWalk)
 
 MOVE, SEE = [[1.0, 1.0], [0.0, 1.0]], [[1.0, 0.0]]
 
@@ -474,6 +474,37 @@ class CategoricalTests(unittest.TestCase):
 
 
 class ParticleTests(unittest.TestCase):
+    def test_native_walk_matches_callbacks_across_batches(self):
+        guesses = [-3.0, 0.0, 1.0, 8.0]
+        walk = ParticleWalk(guesses, variance=0.5, renew=0.8)
+        reference = ParticleFilter([(x,) for x in guesses],
+                                   lambda guess, action, *_: (guess[0] + next(action),),
+                                   lambda y, x: -0.5 * (log(pi) + (y - x[0]) ** 2 / 0.5),
+                                   renew=0.8, seed=7)
+        random = Random(7)
+        for reading in (1.0, None, 0.25, -0.5):
+            increments = array("d", [0.1, -0.2, 0.3, -0.4])
+            reference.predict(iter(increments))
+            expected = reference.correct(reading)
+            scores = array("d", [-1.0])
+            walk.filter_into(increments, array("d", [float("nan") if reading is None else reading]),
+                             array("d", [1.0 if reading is None else random.random()]), scores)
+            self.assertAlmostEqual(scores[0], expected)
+            for (x, weight), (guess, prior) in zip(walk.guesses, reference.guesses, strict=True):
+                self.assertEqual(x, guess[0])
+                self.assertAlmostEqual(weight, prior)
+
+    def test_invalid_walk_buffers_do_not_move_particles(self):
+        walk = ParticleWalk([1, 2], variance=1.0)
+        values = array("d", [0.5])
+        before = walk.guesses
+        with self.assertRaises(ValueError):
+            walk.filter_into(values, values, values, values[:])
+        with self.assertRaises(ValueError):
+            walk.filter_into(values * 2, values, values, values)
+        self.assertEqual(walk.guesses, before)
+
+
     def test_zero_weight_skips_likelihood_and_failed_update_preserves_weights(self):
         seen = []
 

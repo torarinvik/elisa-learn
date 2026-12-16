@@ -397,6 +397,42 @@ def _apply(matrix, values):
     return [sum(map(float.__mul__, map(float, row), map(float, values))) for row in matrix]
 
 
+class ParticleWalk:
+    """Scalar random walks with independent increments and Gaussian observations."""
+
+    def __init__(self, guesses, *, variance: float, renew: float = 0.5):
+        self._states = array("d", guesses)
+        count = len(self._states)
+        if not count or not 0.0 < variance < float("inf") or not 0.0 <= renew <= 1.0:
+            raise ValueError("provide particles, positive finite observation variance and renew in [0, 1]")
+        self._variance, self._renew = variance, renew
+        self._weights = array("d", [1.0 / count]) * count
+        self._evidence = array("d", [0.0]) * count
+        self._chosen = array("I", [0]) * count
+        self._snapshot = array("d", [0.0]) * count
+
+    def filter_into(self, increments, readings, draws, scores) -> None:
+        """Advance one row of increments per reading. NaN readings skip correction.
+
+        Each observed step uses one systematic resampling draw in [0, 1).
+        On correction failure, predictions and earlier updates remain applied.
+        """
+        if any(not isinstance(values, array) or values.typecode != "d"
+               for values in (increments, readings, draws, scores)):
+            raise TypeError("provide double arrays")
+        if scores is increments or scores is readings or scores is draws:
+            raise ValueError("scores must be separate from inputs")
+        if not _cpu_backend().particle_walk(self._states, self._weights, increments, readings, draws,
+                                             self._variance, self._renew, scores, self._evidence,
+                                             self._chosen, self._snapshot):
+            raise ValueError("invalid particle buffer lengths, draw or observation likelihood")
+
+    @property
+    def guesses(self):
+        """Scalar states paired with their weights, in particle order."""
+        return tuple(zip(self._states, self._weights))
+
+
 class ParticleFilter(Estimator):
     """A belief of any shape, held as many guesses of the state.
 

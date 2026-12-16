@@ -19,6 +19,8 @@ test-native-estimation:
 	mkdir -p build
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_estimation tests/estimation/extended.elisa
 	./build/test_estimation
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_particles tests/estimation/particles.elisa
+	./build/test_particles
 
 .PHONY: test-native-experts
 test-native-experts:

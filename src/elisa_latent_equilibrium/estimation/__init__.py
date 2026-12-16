@@ -9,13 +9,13 @@ least_squares() fits a linear map of least norm.
 
 from ._changes import Change, ChangeDetector
 from ._estimators import (Belief, CategoricalFilter, Estimator, ExtendedKalmanFilter, KalmanFilter, MixtureEstimator,
-                          ParticleFilter)
+                          ParticleFilter, ParticleWalk)
 from ._least_squares import least_squares
 from ._noise import NoiseEstimate
 from ._uncertainty import Calibration, UncertaintyReport, disagreement
 
 __all__ = [
     "Belief", "Calibration", "CategoricalFilter", "Change", "ChangeDetector", "Estimator", "ExtendedKalmanFilter",
-    "KalmanFilter", "MixtureEstimator", "NoiseEstimate", "ParticleFilter", "UncertaintyReport", "disagreement",
+    "KalmanFilter", "MixtureEstimator", "NoiseEstimate", "ParticleFilter", "ParticleWalk", "UncertaintyReport", "disagreement",
     "least_squares",
 ]
