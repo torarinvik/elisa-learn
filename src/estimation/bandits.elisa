@@ -3,10 +3,10 @@
 module Bandits:
     public:
         struct Statistics:
-            counts: mutable view[f64]
-            sums: mutable view[f64]
-            squares: mutable view[f64]
-            costs: mutable view[f64]
+            counts: (mutable view[f64])
+            sums: (mutable view[f64])
+            squares: (mutable view[f64])
+            costs: (mutable view[f64])
 
         struct Trials:
             rewards: view[f64]
