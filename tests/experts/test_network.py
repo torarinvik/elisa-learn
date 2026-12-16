@@ -2,6 +2,7 @@
 from array import array
 from random import Random
 import unittest
+from unittest.mock import patch
 
 from elisa_latent_equilibrium import MultilayerGLE, RowTrainer, _cpu
 from elisa_latent_equilibrium.experts import ExpertNetwork
@@ -55,6 +56,35 @@ class NestedForwardTests(unittest.TestCase):
             experts.backward(signals)
         with self.assertRaisesRegex(RuntimeError, "forward"):
             experts.reward(noise(ROWS))
+
+    def test_nested_routes_skip_dense_work_until_a_leaf_receives_credit(self):
+        child = team(optimizer="adam")
+        parent = ExpertNetwork([child, network(INPUTS, OUTPUTS)], network(INPUTS, 2), optimizer="adam")
+        inputs, signals = noise(ROWS * INPUTS), noise(ROWS * OUTPUTS, 2)
+        parent.sleep(1)
+        with patch.object(parent, "_selected_bindings", side_effect=AssertionError), \
+                patch.object(parent, "_step_experts", side_effect=AssertionError):
+            for batches in (1, 2):
+                for _ in range(batches):
+                    parent.rows(inputs)
+                    below = parent.backward(signals, input_signals=True)
+                    self.assertTrue(any(below))
+                parent.step(.01)
+        self.assertEqual(child.router.network._adam_steps, 2)
+        self.assertEqual(parent.experts[1].network._adam_steps, 0)
+
+        # The last route has no dense tape, but the accumulated schedule does.
+        parent.wake(1)
+        parent.sleep(0)
+        parent.rows(inputs)
+        parent.backward(signals)
+        parent.wake(0)
+        parent.sleep(1)
+        parent.rows(inputs)
+        parent.backward(signals)
+        parent.step(.01)
+        self.assertEqual(parent.experts[1].network._adam_steps, 1)
+        self.assertEqual(child.router.network._adam_steps, 3)
 
     def test_reward_only_steps_follow_the_original_router_across_inference(self):
         child, idle = team(optimizer="adam"), team(optimizer="adam")

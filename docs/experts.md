@@ -55,7 +55,9 @@ reuses the full layer list to avoid repacking almost every layer.
 
 Nested networks keep their own forward state and run separately. The native router lists active
 experts in index order and sizes the shared forward tape for the current
-batch. Python uses the nested subset to call each selected child and updates
+batch. When only nested networks answer, the outer network skips dense
+layer packing and both dense passes. The optimizer checks the full update
+schedule so dense gradients from earlier batches still apply. Python uses the nested subset to call each selected child and updates
 the public `usage` list only for experts that answered.
 
 A selected nested network keeps the state of its latest forward pass. Finish
