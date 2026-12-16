@@ -4,7 +4,7 @@ see the same rates. Each writes a fresh contribution so that its size is measure
 before it is added to the caller's signals.
 """
 protocol SignalObjective:
-    def contribute(self: Self&, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]
+    def contribute(self: Self&, index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]
 
 module Objectives:
     public:
@@ -17,7 +17,24 @@ module Objectives:
             width: usize
 
         struct Spread:
-            floor: f32
+            floors: view[f32]
+
+        struct NormalLikelihood:
+            targets: view[f32]
+            floors: view[f32]
+            powers: view[f32]
+
+        struct MixtureLikelihood:
+            targets: view[f32]
+            floors: view[f32]
+            parts: view[u64]
+
+        struct ChoiceLikelihood:
+            answers: view[f32]
+            any_right: view[u64]
+
+        struct YesNoLikelihood:
+            targets: view[f32]
 
         struct Independent:
             order: view[u32]
@@ -26,16 +43,23 @@ module Objectives:
         struct Invariant:
             batch: usize
 
-        # The Python boundary supplies one configuration per built-in and the order
-        # in which to use them. Borrow each one for the duration of this call.
-        def add_block(order: view[u8], weights: view[f64], rates: view[f32], width: usize, batch: usize, targets: view[f32], precision: view[f32], floor: f32, permutation: view[u32], group: usize, signals: mutable view[f32], scratch: mutable view[f32], losses: mutable view[f64], sizes: mutable view[f64]) -> f64 can[Memory.Allocate, Abort.Panic]:
+        # Configuration views follow declaration order, including disabled members.
+        # Only the selected implementation reads its entry.
+        def add_block(order: view[u8], weights: view[f64], rates: view[f32], width: usize, batch: usize, targets: view[f32], precision: view[f32], floors: view[f32], powers: view[f32], counts: view[u64], answers: view[f32], permutation: view[u32], group: usize, signals: mutable view[f32], scratch: mutable view[f32], losses: mutable view[f64], sizes: mutable view[f64]) -> f64 can[Memory.Allocate, Abort.Panic]:
             squared = Squared{targets: targets, precision: precision}
             sparse = Sparse{width: width}
-            spread = Spread{floor: floor}
+            spread = Spread{floors: floors}
             independent = Independent{order: permutation, group: group}
             invariant = Invariant{batch: batch}
-            available: array[dyn SignalObjective, 5] = [dyn SignalObjective(&squared), dyn SignalObjective(&sparse), dyn SignalObjective(&spread), dyn SignalObjective(&independent), dyn SignalObjective(&invariant)]
-            add(available[0:5], order, weights, rates, width, signals, scratch, losses, sizes) can[Memory.Allocate, Abort.Panic]
+            normal = NormalLikelihood{targets: targets, floors: floors, powers: powers}
+            mixture = MixtureLikelihood{targets: targets, floors: floors, parts: counts}
+            choice = ChoiceLikelihood{answers: answers, any_right: counts}
+            binary = YesNoLikelihood{targets: targets}
+            available: array[dyn SignalObjective, 9] = [
+                dyn SignalObjective(&squared), dyn SignalObjective(&sparse), dyn SignalObjective(&spread),
+                dyn SignalObjective(&independent), dyn SignalObjective(&invariant), dyn SignalObjective(&normal),
+                dyn SignalObjective(&mixture), dyn SignalObjective(&choice), dyn SignalObjective(&binary)]
+            add(available[:], order, weights, rates, width, signals, scratch, losses, sizes) can[Memory.Allocate, Abort.Panic]
 
         # Return the weighted loss. Each loss in the report is unweighted.
         def add(objectives: view[dyn SignalObjective], order: view[u8], weights: view[f64], rates: view[f32], width: usize, signals: mutable view[f32], scratch: mutable view[f32], losses: mutable view[f64], sizes: mutable view[f64]) -> f64 can[Memory.Allocate, Abort.Panic]:
@@ -49,7 +73,7 @@ module Objectives:
                     sizes[index] <- 0.0
                     continue
                 Matrices::fill(scratch, 0.0)
-                loss: f64 = objectives[choice.usize()].contribute(rates, width, weights[index].f32(), scratch) can[Memory.Allocate, Abort.Panic]
+                loss: f64 = objectives[choice.usize()].contribute(index, rates, width, weights[index].f32(), scratch) can[Memory.Allocate, Abort.Panic]
                 losses[index] <- loss
                 return loss if loss != loss
                 sizes[index] <- Amounts::add_signals(signals, scratch)
@@ -57,24 +81,25 @@ module Objectives:
                 total <- total + fma(weights[index], loss, 0.0)
 
 impl SignalObjective for Objectives::Squared:
-    def contribute(self: Self&, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]:
+    def contribute(self: Self&, index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]:
         Outcomes::squared(rates, self.targets, self.precision, width, weight, signals)
 
 impl SignalObjective for Objectives::Sparse:
-    def contribute(self: Self&, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]:
+    def contribute(self: Self&, index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]:
         return 0.0 / 0.0 if self.width != width
         Representations::sparsity(rates, width, weight, signals)
 
 impl SignalObjective for Objectives::Spread:
-    def contribute(self: Self&, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]:
-        Representations::variance_floor(rates, width, self.floor, weight, signals)
+    def contribute(self: Self&, index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]:
+        return 0.0 / 0.0 if index >= self.floors.len
+        Representations::variance_floor(rates, width, self.floors[index], weight, signals)
 
 impl SignalObjective for Objectives::Independent:
-    def contribute(self: Self&, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]:
+    def contribute(self: Self&, index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]:
         Representations::decorrelation(rates, width, self.order, self.group, weight, signals)
 
 impl SignalObjective for Objectives::Invariant:
-    def contribute(self: Self&, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]:
+    def contribute(self: Self&, index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]:
         return 0.0 / 0.0 if width == 0 or self.batch == 0 or self.batch % 2 != 0 or rates.len % width != 0
         steps: usize =
             rows: usize = rates.len / width
@@ -89,3 +114,26 @@ impl SignalObjective for Objectives::Invariant:
                 sum <- sum + Outcomes::squared(rates[start:middle], rates[middle:end], rates[0:0], width, weight, signals[start:middle])
                 _ = Outcomes::squared(rates[middle:end], rates[start:middle], rates[0:0], width, weight, signals[middle:end])
         total / steps.f64()
+
+impl SignalObjective for Objectives::NormalLikelihood:
+    def contribute(self: Self&, index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]:
+        return 0.0 / 0.0 if width % 2 != 0 or index >= self.floors.len or index >= self.powers.len
+        Outcomes::normal(rates, self.targets, width / 2, self.floors[index], self.powers[index], weight, signals)
+
+impl SignalObjective for Objectives::MixtureLikelihood:
+    def contribute(self: Self&, index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]:
+        return 0.0 / 0.0 if index >= self.floors.len or index >= self.parts.len
+        parts: usize = self.parts[index].usize()
+        return 0.0 / 0.0 if parts == 0 or parts > width or width % parts != 0
+        columns: usize = width / parts
+        return 0.0 / 0.0 if columns % 2 == 0
+        Outcomes::mixture(rates, self.targets, columns / 2, parts, self.floors[index], weight, signals)
+
+impl SignalObjective for Objectives::ChoiceLikelihood:
+    def contribute(self: Self&, index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]:
+        return 0.0 / 0.0 if index >= self.any_right.len
+        Outcomes::choice(rates, self.answers, width, self.any_right[index] != 0, weight, signals)
+
+impl SignalObjective for Objectives::YesNoLikelihood:
+    def contribute(self: Self&, index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]:
+        Outcomes::yes_no(rates, self.targets, width, weight, signals)

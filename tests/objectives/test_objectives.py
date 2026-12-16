@@ -189,9 +189,53 @@ class CollectionTests(unittest.TestCase):
 
     def test_independent_configurations_keep_their_own_parameters(self):
         batch = Objectives(low=VarianceFloor(floor=0.1), high=VarianceFloor(floor=2))
-        self.assertFalse(batch.native_batch)
+        self.assertTrue(batch.native_batch)
         batch.add(shaped(noise(12), 3, 4), noise(12))
         self.assertLess(batch.losses["low"], batch.losses["high"])
+
+    def test_likelihood_batches_match_individual_kernels(self):
+        from elisa_latent_equilibrium import _cpu
+
+        answers = array("f", [1, 0, 0, 1, 0, 0]) * 4
+        cases = [
+            (dict(a=NormalLikelihood(0.7), b=NormalLikelihood(0.4, floor=0.5, even=0.8)),
+             dict(targets=noise(12, 7))),
+            (dict(a=MixtureLikelihood(2), b=MixtureLikelihood(2, 0.3, floor=0.2)),
+             dict(targets=noise(4, 7))),
+            (dict(a=ChoiceLikelihood(), b=YesNoLikelihood(0.3), c=ChoiceLikelihood(0.6, any_right=True)),
+             dict(answers=answers, targets=answers)),
+        ]
+        rates = shaped(noise(24), 4, 6)
+        for members, inputs in cases:
+            with self.subTest(members=members):
+                batch = Objectives(**members)
+                self.assertTrue(batch.native_batch)
+                expected = noise(24, 3)
+                actual = expected[:]
+                total = 0.0
+                losses, sizes = {}, {}
+                for name, member in members.items():
+                    contribution = array("f", [0.0]) * 24
+                    losses[name] = member.add(rates, contribution, **inputs)
+                    sizes[name] = _cpu.add_signals(expected, contribution)
+                    total += member.weight * losses[name]
+                self.assertEqual(batch.add(rates, actual, **inputs), total)
+                self.assertEqual(actual, expected)
+                self.assertEqual(batch.losses, losses)
+                self.assertEqual(batch.sizes, sizes)
+
+    def test_batch_refreshes_parameters_and_skips_missing_inputs(self):
+        batch = Objectives(a=NormalLikelihood(0), b=ChoiceLikelihood(0), c=VarianceFloor(floor=0.1))
+        rates = shaped(noise(24), 4, 6)
+        first = batch.add(rates, noise(24))
+        batch["c"].floor = 2.0
+        self.assertGreater(batch.add(rates, noise(24)), first)
+        batch["a"].weight = 1
+        with self.assertRaisesRegex(ValueError, "needs targets"):
+            batch.add(rates, noise(24))
+        with self.assertRaisesRegex(ValueError, "NormalLikelihood"):
+            batch.add(rates, noise(24), targets=noise(3))
+        self.assertFalse(Objectives(a=SquaredError(), b=SquaredError()).native_batch)
 
     def test_objectives_add_up_and_are_measured_alone(self):
         rates, targets = noise(24), noise(24, 5)

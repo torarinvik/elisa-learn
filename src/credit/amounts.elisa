@@ -6,6 +6,9 @@ whose rows hold several things side by side.
 module Amounts:
     public:
         # Adds one buffer of signals to another and returns the added signals' root mean square.
+        # Keep the same RMS rounding in a batch and a single call. Inlining into a
+        # loop can turn division by the length into multiplication by its reciprocal.
+        @inline(never)
         def add_signals(total: mutable view[f32], added: view[f32]) -> f64:
             return 0.0 / 0.0 if total.len != added.len or added.len == 0
             Matrices::add_row(added, total)

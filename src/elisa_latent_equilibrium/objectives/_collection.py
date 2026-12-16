@@ -9,10 +9,11 @@ from .._credit._buffers import copied, flat
 from .._descent import _descent
 from .._layers import _cpu_backend
 from ._objective import Block, Objective
-from ._outcomes import SquaredError
+from ._outcomes import ChoiceLikelihood, MixtureLikelihood, NormalLikelihood, SquaredError, YesNoLikelihood
 from ._representations import Decorrelation, Invariance, Sparsity, VarianceFloor
 
-_BUILTINS = {SquaredError: 0, Sparsity: 1, VarianceFloor: 2, Decorrelation: 3, Invariance: 4}
+_BUILTINS = {SquaredError: 0, Sparsity: 1, VarianceFloor: 2, Decorrelation: 3, Invariance: 4,
+             NormalLikelihood: 5, MixtureLikelihood: 6, ChoiceLikelihood: 7, YesNoLikelihood: 8}
 _EMPTY = array("f")
 _NO_ORDER = array("I")
 
@@ -23,37 +24,72 @@ class _Batch:
     def __init__(self, objectives):
         self.members = tuple(objectives.values())
         self.order = bytes(_BUILTINS[type(member)] for member in self.members)
-        self.by_type = {type(member): member for member in self.members}
+        self.bindings = tuple(enumerate(self.members))
+        self.reports = tuple(enumerate(objectives))
+        by_type = {type(member): member for member in self.members}
+        self.error = by_type.get(SquaredError)
+        self.decorrelation = by_type.get(Decorrelation)
         self.paired = tuple(member for member in self.members if type(member) is Invariance)
+
+        def indexed(*types):
+            return tuple((i, member) for i, member in self.bindings if type(member) in types)
+
+        self.spreads = indexed(VarianceFloor, NormalLikelihood, MixtureLikelihood)
+        self.normals = indexed(NormalLikelihood)
+        self.mixtures = indexed(MixtureLikelihood)
+        self.choices = indexed(ChoiceLikelihood)
+        self.targets = indexed(NormalLikelihood, MixtureLikelihood, YesNoLikelihood)
+        self.floors = array("f", [0.0]) * len(self.members)
+        self.powers = self.floors[:]
+        self.counts = array("Q", [0]) * len(self.members)
         self.weights = array("d", [0.0]) * len(self.members)
         self.losses = self.weights[:]
         self.sizes = self.weights[:]
 
     def add(self, collection, rates, signals, inputs):
-        for index, member in enumerate(self.members):
+        for index, member in self.bindings:
             self.weights[index] = member.weight
         if not any(self.weights):
             for name in collection:
                 collection.losses[name] = collection.sizes[name] = 0.0
             return 0.0
         block = Block(rates, inputs)
-        error = self.by_type.get(SquaredError)
+        error = self.error
         targets = precision = _EMPTY
         if error and error.weight:
             targets = block.input("targets")
             precision = error._precision(block)
         if block.batch % 2 and any(member.weight for member in self.paired):
             raise ValueError("Invariance splits each step's batch into 2 equal parts")
-        spread = self.by_type.get(VarianceFloor)
-        decorrelation = self.by_type.get(Decorrelation)
+        if targets is _EMPTY:
+            for _, member in self.targets:
+                if member.weight:
+                    targets = block.input("targets")
+                    break
+        for index, member in self.spreads:
+            if member.weight:
+                self.floors[index] = member.floor
+        for index, member in self.normals:
+            if member.weight:
+                self.powers[index] = member.even
+        for index, member in self.mixtures:
+            if member.weight:
+                self.counts[index] = member.parts
+        answers = _EMPTY
+        for index, member in self.choices:
+            if member.weight:
+                if answers is _EMPTY:
+                    answers = block.input("answers")
+                self.counts[index] = member.any_right
+        decorrelation = self.decorrelation
         order, group = _NO_ORDER, 0
         if decorrelation and decorrelation.weight:
             order, group = decorrelation._order(block.width), decorrelation.group
         total = _cpu_backend().add_objectives(
             self.order, self.weights, block.rates, block.width, block.batch, targets, precision,
-            spread.floor if spread and spread.weight else 0.0, order, group,
+            self.floors, self.powers, self.counts, answers, order, group,
             signals, collection._room, self.losses, self.sizes)
-        for index, name in enumerate(collection):
+        for index, name in self.reports:
             loss = self.losses[index]
             if loss != loss:
                 raise ValueError(f"{type(self.members[index]).__name__} cannot read buffers of these sizes")
@@ -80,8 +116,8 @@ class Objectives:
         self.sizes: dict[str, float] = {}
         self._room = array("f")
         kinds = tuple(map(type, objectives.values()))
-        # Each configured kernel borrows one set of buffers or parameters per call.
-        configured = [kind for kind in kinds if kind not in (Sparsity, Invariance)]
+        # Precision and shuffled permutations each borrow a single buffer.
+        configured = [kind for kind in kinds if kind in (SquaredError, Decorrelation)]
         compatible = set(kinds) <= _BUILTINS.keys() and len(set(configured)) == len(configured)
         self._batch = _Batch(objectives) if compatible else None
 
