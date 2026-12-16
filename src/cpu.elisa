@@ -66,6 +66,7 @@ export pymodule _cpu:
     fn choice_signals = Outcomes::choice
     fn yes_no_signals = Outcomes::yes_no
     fn choice_probabilities = Outcomes::probabilities
+    fn forecast = Outcomes::forecast
     fn yes_chances = Outcomes::chances
     fn spread_variances = Outcomes::variances
     fn variance_signals = Representations::variance_floor

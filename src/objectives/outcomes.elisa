@@ -73,7 +73,7 @@ module Outcomes:
             return no_loss() if features == 0 or scores.len % features != 0 or targets.len != scores.len or signals.len != scores.len
             total: f64 = for position in 0..<scores.len |total: f64 = 0.0, signals| -> total:
                 if targets[position] == targets[position]:
-                    signals[position] <- signals[position] + weight * (targets[position] - 1.0 / (1.0 + expf(-scores[position])))
+                    signals[position] <- signals[position] + weight * (targets[position] - yes_probability(scores[position]))
                     total <- total + softplus(scores[position].f64()) - (targets[position] * scores[position]).f64()
             total / (scores.len / features).f64()
 
@@ -86,7 +86,7 @@ module Outcomes:
         def chances(scores: view[f32], chances: mutable view[f32]) -> bool:
             return false if scores.len != chances.len
             for position in 0..<scores.len:
-                chances[position] <- 1.0 / (1.0 + expf(-scores[position]))
+                chances[position] <- yes_probability(scores[position])
             true
 
         # Turns rows of scores into rows of probabilities.
@@ -114,7 +114,76 @@ module Outcomes:
                 variance[position] <- variance_of(spreads[position], floor)
             true
 
+        # A forecast ends in an observation head, reward and termination logit.
+        # An empty workspace selects a single Gaussian. A mixture needs one
+        # reusable probability per component, independent of the batch length.
+        def forecast(rates: view[f32], offset: usize, floor: f32, shares: mutable view[f32], means: mutable view[f32], variances_out: mutable view[f32], rewards: mutable view[f32], ended: mutable view[f32]) -> bool:
+            rows = rewards.len
+            return false if rows == 0 or ended.len != rows or rates.len % rows != 0
+            return false if means.len == 0 or means.len % rows != 0 or variances_out.len != means.len
+            stride = rates.len / rows
+            return false if stride < 2 or offset > stride - 2 or not (floor > 0.0)
+            width =
+                head = stride - 2 - offset
+                parts = shares.len
+                if parts == 0:
+                    return false if head % 2 != 0
+                    head / 2
+                else:
+                    return false if head % parts != 0 or head / parts % 2 != 1
+                    head / parts / 2
+            return false if width != means.len / rows
+            forecast_rewards(rates, stride, rewards, ended)
+            if shares.len == 0:
+                normal_forecast(rates, offset, floor, means, variances_out, rows, stride, width)
+                true
+            else:
+                mixture_forecast(rates, offset, floor, shares, means, variances_out, rows, stride, width)
+
     private:
+        def normal_forecast(rates: view[f32], offset: usize, floor: f32, means: mutable view[f32], variances_out: mutable view[f32], rows: usize, stride: usize, width: usize) -> void:
+            for row in 0..<rows:
+                start = row * stride + offset
+                for feature in 0..<width:
+                    means[row * width + feature] <- rates[start + feature]
+                    variances_out[row * width + feature] <- variance_of(rates[start + width + feature], floor)
+
+        def mixture_forecast(rates: view[f32], offset: usize, floor: f32, shares: mutable view[f32], means: mutable view[f32], variances_out: mutable view[f32], rows: usize, stride: usize, width: usize) -> bool:
+            for row in 0..<rows |parts: usize = shares.len|:
+                values =
+                    start = row * stride + offset
+                    return false if not probabilities(rates[start:start + parts], parts, shares)
+                    start + parts
+                for feature in 0..<width:
+                    # Compensate before rounding to FP32. Large opposing
+                    # predictions can otherwise erase a third component.
+                    middle = for part, share in shares.enumerate() |sum: (high: f64, low: f64) = (high: 0.0, low: 0.0)| -> sum.high + sum.low:
+                        sum <-
+                            term = share.f64() * rates[values + part * width + feature].f64()
+                            combined = sum.high + term
+                            (high: combined, low: sum.low + ((sum.high - combined) + term if magnitude(sum.high) >= magnitude(term) else (term - combined) + sum.high))
+                    means[row * width + feature] <- middle.f32()
+                    variances_out[row * width + feature] <-
+                        variance = for part, share in shares.enumerate() |total: f64 = 0.0| -> total:
+                            total <-
+                                distance = rates[values + part * width + feature].f64() - middle
+                                within = variance_of(rates[values + (part + parts) * width + feature], floor)
+                                total + share.f64() * (within.f64() + distance * distance)
+                        variance.f32()
+            true
+
+        def magnitude(value: f64) -> f64:
+            -value if value < 0.0 else value
+
+        def forecast_rewards(rates: view[f32], stride: usize, rewards: mutable view[f32], ended: mutable view[f32]) -> void:
+            for row in 0..<rewards.len:
+                last = (row + 1) * stride - 1
+                rewards[row] <- rates[last - 1]
+                ended[row] <- yes_probability(rates[last])
+
+        def yes_probability(score: f32) -> f32:
+            1.0 / (1.0 + expf(-score))
+
         # What a function returns where its buffers do not fit together.
         @inline(always)
         def no_loss() -> f64:

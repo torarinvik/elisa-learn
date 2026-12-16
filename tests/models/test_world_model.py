@@ -1,12 +1,64 @@
 """World models that go on from what they last saw, and planning with them."""
+from array import array
 from math import sin
 from random import Random
 import unittest
 
+from elisa_latent_equilibrium import _cpu
 from elisa_latent_equilibrium.estimation import KalmanFilter
 from elisa_latent_equilibrium.models import BeliefPlanner, WorldModel
 
 BATCH = 16
+
+
+class ForecastTests(unittest.TestCase):
+    def test_another_plan_keeps_previous_forecast_and_belief(self):
+        for futures in (1, 3):
+            model = WorldModel(2, actions=2, futures=futures, seed=5)
+            model.predict(0)
+            before = model.belief()
+            first = model.imagine([[0, 1], [1, 0]])
+            expected = [values.tolist() for values in first]
+            second = model.imagine([[1, 1], [0, 0]])
+            self.assertNotEqual(second.observations.tolist(), expected[0])
+            self.assertEqual([values.tolist() for values in first], expected)
+            self.assertEqual(model.belief(), before)
+
+    def test_opposing_forecasts_preserve_small_component(self):
+        model = WorldModel(1, actions=1, futures=3)
+        for guesses in ([1e16, 1, -1e16], [1, 1e16, -1e16], [-1e16, 1e16, 1]):
+            rates = array("f", [0] * model._spread_at + [0] * 3 + guesses + [0] * 5)
+            outputs = [array("f", [0]) for _ in range(4)]
+            self.assertTrue(_cpu.forecast(rates, model._spread_at, model.floor, model._shares, *outputs))
+            self.assertEqual(outputs[0], array("f", [1 / 3]))
+            self.assertEqual(outputs[1], array("f", model._expected(rates)[1]))
+
+    def test_batched_moments_match_individual_outcomes(self):
+        random = Random(11)
+        for futures in (1, 2, 4, 9):
+            model = WorldModel(3, actions=2, futures=futures, floor=0.02)
+            rates, expected, variance = array("f"), array("f"), array("f")
+            rewards, logits = array("f"), array("f")
+            for step in range(32):
+                row = array("f", (random.uniform(-10, 10) for _ in range(model._outputs)))
+                if futures > 1 and step < 2:
+                    start = model._spread_at
+                    row[start:start + futures] = array("f", [1000] * futures)
+                    row[start] = -1000 if step else 1000
+                mean, spread = model._expected(row)
+                expected.extend(mean)
+                variance.extend(spread)
+                rewards.append(row[-2])
+                logits.append(row[-1])
+                rates.extend(row)
+            ends = array("f", [0]) * len(logits)
+            self.assertTrue(_cpu.yes_chances(logits, ends))
+            outputs = [array("f", [0]) * len(values) for values in (expected, variance, rewards, ends)]
+            self.assertTrue(_cpu.forecast(rates, model._spread_at, model.floor, model._shares, *outputs))
+            self.assertEqual(outputs, [expected, variance, rewards, ends])
+            before = [values[:] for values in outputs]
+            self.assertFalse(_cpu.forecast(rates, model._spread_at + 1, model.floor, model._shares, *outputs))
+            self.assertEqual(outputs, before)
 
 
 class VanishingTests(unittest.TestCase):

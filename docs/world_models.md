@@ -56,6 +56,12 @@ would lead, without moving the belief. Pass `futures=3` where the same
 step may turn out in different ways, and `timed=True` where steps take
 different lengths of time.
 
+Elisa decodes the whole batch of forecasts in one call. For multiple
+futures, each predicted variance includes uncertainty within each outcome
+and the spread between their means. Each call returns its own observations,
+variances, rewards and termination probabilities, so later plans can be
+evaluated without overwriting earlier predictions.
+
 ## Plan with what was learned
 
 ```python

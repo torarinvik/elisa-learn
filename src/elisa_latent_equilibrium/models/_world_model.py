@@ -7,7 +7,7 @@ from math import exp, log, pi
 from typing import NamedTuple
 
 from .._credit import LoopTrainer
-from .._credit._buffers import MISSING, Workspace, copied, frames_view
+from .._credit._buffers import MISSING, Workspace, copied, frames_view, zeros
 from .._layers import _cpu_backend
 from .._network import MultilayerGLE
 from ..estimation._estimators import Belief, Estimator
@@ -60,6 +60,7 @@ class WorldModel(Estimator):
         else:
             self._seen, self._spread_at = MixtureLikelihood(futures, floor=floor), self.state + features
             self._spread = self._seen.outputs(features)
+        self._shares = zeros(0 if futures == 1 else self._seen.parts)
         self._reward_at = self._spread_at + self._spread
         self._outputs = self._reward_at + 2
         self.network = MultilayerGLE.from_widths(batch, [self._inputs, *hidden, self._outputs], seed=seed)
@@ -195,7 +196,7 @@ class WorldModel(Estimator):
     def _guesses(self, row):
         """The outcomes a row of outputs stands for, as (probability, means, variances)."""
         part = row[self._spread_at:self._reward_at]
-        if isinstance(self._seen, MixtureLikelihood):
+        if self._shares:
             return self._seen.read(part)
         features = self.observation_width
         return [(1.0, tuple(part[:features]), tuple(variances(part[features:], self.floor)))]
@@ -231,18 +232,13 @@ class WorldModel(Estimator):
         observed = self._pending(rows) + array("f", [MISSING]) * ((steps - 1) * rows * self.observation_width)
         frames = self._frames(trainer, observed, taken, steps * rows)
         rates = trainer.forward(frames, fresh=False).cast("B").cast("f")
-        features, means, spreads = self.observation_width, array("f"), array("f")
-        if isinstance(self._seen, MixtureLikelihood):
-            for row in range(steps * rows):
-                mean, variance = self._expected(rates[row * self._outputs:(row + 1) * self._outputs])
-                means.extend(mean)
-                spreads.extend(variance)
-        else:
-            means = columns(rates, self._outputs, self.state, features)
-            spreads = variances(columns(rates, self._outputs, self.state + features, features), self.floor)
-        rewards = columns(rates, self._outputs, self._reward_at, 1)
-        ended = columns(rates, self._outputs, self._reward_at + 1, 1)
-        _cpu_backend().yes_chances(array("f", ended), ended)
+        features = self.observation_width
+        size = steps * rows
+        means, spreads = zeros(size * features), zeros(size * features)
+        rewards, ended = zeros(size), zeros(size)
+        if not _cpu_backend().forecast(rates, self._spread_at, self.floor, self._shares,
+                                       means, spreads, rewards, ended):
+            raise ValueError("forecast rows do not fit this observation head")
         shape = steps, rows
         return Imagined(frames_view(means, (*shape, features)), frames_view(spreads, (*shape, features)),
                         frames_view(rewards, shape), frames_view(ended, shape))
