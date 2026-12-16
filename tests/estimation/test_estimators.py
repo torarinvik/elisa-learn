@@ -129,6 +129,26 @@ class ExtendedTests(unittest.TestCase):
 class CategoricalTests(unittest.TestCase):
     STAY, CHANCES = [[0.9, 0.1], [0.2, 0.8]], [[0.7, 0.3], [0.1, 0.9]]
 
+    def test_elapsed_steps_match_individual_transitions(self):
+        from array import array
+        from unittest.mock import patch
+        from elisa_latent_equilibrium import _cpu
+
+        moves = {"wait": self.STAY, "swap": [[0, 1], [1, 0]]}
+        filter_ = CategoricalFilter(moves, self.CHANCES, prior=[0.9, 0.1])
+        expected = array("d", [0.9, 0.1])
+        with patch.object(_cpu, "advance_belief_steps", wraps=_cpu.advance_belief_steps) as advance:
+            for action, steps in (("wait", 0), ("wait", 3), ("swap", 1), ("wait", 4), ("wait", 4097)):
+                transition = array("d", sum(moves[action], []))
+                for _ in range(steps):
+                    self.assertTrue(_cpu.advance_belief(expected, transition))
+                filter_.predict(action, float(steps))
+                self.assertEqual(filter_.belief().probabilities, tuple(expected))
+            self.assertEqual(advance.call_count, 4)
+        filter_.reset()
+        filter_.predict("swap")
+        self.assertEqual(filter_.belief().probabilities, (0.1, 0.9))
+
     def test_bayes_rule(self):
         filter_ = CategoricalFilter(self.STAY, self.CHANCES, prior=[0.5, 0.5])
         filter_.predict()

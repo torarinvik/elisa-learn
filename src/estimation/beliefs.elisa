@@ -16,6 +16,18 @@ module Beliefs:
                 Linear::multiply(before[0:before.count], transition, belief.len, belief)
             true
 
+        # Alternate buffers so each step reads the previous distribution intact.
+        # Odd step counts finish in next_belief, even counts in belief.
+        def advance_steps(belief: mutable view[f64], transition: view[f64], steps: usize, next_belief: mutable view[f64]) -> bool:
+            return false if belief.len == 0 or next_belief.len != belief.len
+            return false if transition.len / belief.len != belief.len or transition.len % belief.len != 0
+            for _ in 0..<steps / 2:
+                Linear::multiply(belief, transition, belief.len, next_belief)
+                Linear::multiply(next_belief, transition, belief.len, belief)
+            if steps % 2 != 0:
+                Linear::multiply(belief, transition, belief.len, next_belief)
+            true
+
         # Weighs a belief by how likely each situation made what was seen. Returns the log likelihood, or NaN where nothing allows it.
         def weigh(belief: mutable view[f64], likelihoods: view[f64]) -> f64:
             return 0.0 / 0.0 if belief.len == 0 or likelihoods.len != belief.len

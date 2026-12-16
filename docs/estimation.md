@@ -39,6 +39,12 @@ The first four are also what to compare a learned estimator with: where
 their assumptions hold, nothing does better. `smooth()` looks back over
 everything that was seen, before and after each step.
 
+For a `CategoricalFilter`, use `predict(action, dt=steps)` when the action stays
+the same and there are no observations between steps. The filter applies the
+transition once per whole step in a single native call, reusing two probability
+buffers. A zero duration selects the action for the next observation without
+changing the probabilities.
+
 ## Find out how far to trust a number
 
 ```python

@@ -80,6 +80,7 @@ class CategoricalFilter(Estimator):
         if abs(sum(self._prior) - 1.0) > 1e-6 or len(self._prior) != size:
             raise ValueError("prior must give every situation a probability")
         self._action = None
+        self._next_belief = array("d", [0.0]) * size
         self.reset()
 
     def reset(self) -> None:
@@ -91,8 +92,13 @@ class CategoricalFilter(Estimator):
             raise ValueError("situations change in whole steps")
         self._action = action
         transition = _of(self._transitions, action)
-        for _ in range(int(dt)):
-            _cpu_backend().advance_belief(self._belief, transition)
+        steps = int(dt)
+        if not steps:
+            return
+        if not _cpu_backend().advance_belief_steps(self._belief, transition, steps, self._next_belief):
+            raise ValueError("transition must be square and match the belief")
+        if steps % 2:
+            self._belief, self._next_belief = self._next_belief, self._belief
 
     def correct(self, observation) -> float:
         if observation is None:
