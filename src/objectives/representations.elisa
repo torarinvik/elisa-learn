@@ -24,10 +24,13 @@ module Representations:
         `order` is empty. A new order each time samples every pair in the end.
         """
         def decorrelation(rates: view[f32], width: usize, order: view[u32], group: usize, weight: f32, signals: mutable view[f32]) -> f64:
-            return 0.0 / 0.0 if not rows_fit(rates, width, signals) or (order.len != 0 and (group == 0 or order.len != width))
+            return 0.0 / 0.0 if not rows_fit(rates, width, signals) or (order.len != 0 and order.len != width)
             for neuron in order:
                 return 0.0 / 0.0 if neuron.usize() >= width
-            group_losses(rates, width, order, width if order.len == 0 or group > width else group, weight, signals) / width.f64()
+            size = width if order.len == 0 or group > width else group
+            return 0.0 / 0.0 if size == 0
+            room: mutable darray[f32] = workspace(rates.len / width, size)
+            group_losses(rates, width, order, size, weight, signals, room[:])
 
         # The mean size of the rates.
         def sparsity(rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64:
@@ -70,25 +73,32 @@ module Representations:
         def rows_fit(rates: view[f32], width: usize, signals: view[f32]) -> bool:
             width > 0 and rates.len >= 2 * width and rates.len % width == 0 and signals.len == rates.len
 
-        def group_losses(rates: view[f32], width: usize, order: view[u32], size: usize, weight: f32, signals: mutable view[f32]) -> f64:
+        # Centered rows, square covariance and one output row for the largest group.
+        def workspace(rows: usize, size: usize) -> darray[f32]:
             requires size > 0
-            # One group at a time needs centered rows, a square covariance
-            # matrix and one output row. The final group may use less of each.
-            room: mutable darray[f32] =
-                stride = rates.len / width + size + 1
-                cells = size * stride
-                if cells / size != stride or (cells * 4) / 4 != cells:
-                    return 0.0 / 0.0
-                else:
-                    storage: mutable darray[f32] = []
-                    storage <- storage.resize(cells)
-                    storage
-            for part in 0..<((width - 1) / size + 1) |total: f64 = 0.0, room, signals| -> total:
+            stride = rows + size + 1
+            cells = size * stride
+            if cells / size != stride or (cells * 4) / 4 != cells:
+                empty: darray[f32] = []
+                empty
+            else:
+                storage: mutable darray[f32] = []
+                storage <- storage.resize(cells)
+                storage
+
+        # Normalize in the same function for single blocks and sequences so
+        # loop optimizations cannot change the last bit of the reported loss.
+        @inline(never)
+        def group_losses(rates: view[f32], width: usize, order: view[u32], size: usize, weight: f32, signals: mutable view[f32], room: mutable view[f32]) -> f64:
+            requires size > 0
+            return 0.0 / 0.0 if room.len == 0
+            total: f64 = for part in 0..<((width - 1) / size + 1) |total: f64 = 0.0, room, signals| -> total:
                 group =
                     first = part * size
                     count = size if width - first >= size else width - first
                     Group{order: order, first: first, count: count, width: width}
-                total <- total + group_decorrelation(rates, group, weight, signals, room[:])
+                total <- total + group_decorrelation(rates, group, weight, signals, room)
+            total / width.f64()
 
         def neuron_mean(rates: view[f32], neuron: usize, width: usize) -> f32:
             total: f32 = for row in 0..<rates.len / width |total: f32 = 0.0| -> total:

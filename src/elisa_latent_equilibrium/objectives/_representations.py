@@ -6,6 +6,7 @@ from array import array
 from random import Random
 
 from .._arguments import _finite_fp32
+from .._layers import _cpu_backend
 from ._objective import Objective, PairedObjective
 from ._outcomes import _positive
 
@@ -43,12 +44,44 @@ class Decorrelation(Objective):
         self._state = array("I", Random(seed).getstate()[1])
         self._permutation = array("I")
 
+    def _order(self, width):
+        if not 0 < self.group < width:
+            return _NO_ORDER
+        if len(self._permutation) != width:
+            self._permutation = array("I", [0]) * width
+        return self._permutation
+
+    def add_blocks(self, rates, signals, losses) -> None:
+        """Accumulate independent blocks of shape (blocks, rows, width) in order.
+
+        Supply separate contiguous FP32 rates and writable FP32 signals, and
+        a writable FP64 vector for the unweighted loss of each block. Each
+        block has its own mean, covariance and, when grouped, permutation.
+        """
+        source, output, report = memoryview(rates), memoryview(signals), memoryview(losses)
+        if source.ndim != 3 or report.shape != (source.shape[0],):
+            raise ValueError("expected (blocks, rows, width) rates and one loss per block")
+        if source.format != "f" or output.format != "f" or report.format != "d":
+            raise TypeError("expected FP32 rates and signals and FP64 losses")
+        if not (source.c_contiguous and output.c_contiguous and report.c_contiguous):
+            raise ValueError("blocks require contiguous buffers")
+        if output.readonly or report.readonly:
+            raise TypeError("signals and losses must be writable")
+        if source.obj is output.obj or source.obj is report.obj or output.obj is report.obj:
+            raise ValueError("use separate buffers for rates, signals and losses")
+        blocks, rows, width = source.shape
+        if not blocks or rows < 2 or not width or source.nbytes != output.nbytes:
+            raise ValueError("expected nonempty blocks with at least two rows and matching signals")
+        if not _cpu_backend().decorrelate_blocks(
+                source.cast("B").cast("f"), width, self._state, self.group, self._order(width),
+                self.weight, output.cast("B").cast("f"), report):
+            raise ValueError("invalid decorrelation block or shuffle state")
+
     def _add(self, backend, block, signals, weight):
-        if 0 < self.group < block.width:
-            if len(self._permutation) != block.width:
-                self._permutation = array("I", [0]) * block.width
+        order = self._order(block.width)
+        if order:
             return backend.sampled_decorrelation(block.rates, block.width, self._state, self.group,
-                                                  self._permutation, weight, signals)
+                                                 order, weight, signals)
         return backend.decorrelation_signals(block.rates, block.width, _NO_ORDER, self.group, weight, signals)
 
 

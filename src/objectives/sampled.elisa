@@ -1,5 +1,26 @@
 include "./grouping.elisa"
 
+extend Representations:
+    public:
+        # Each loss belongs to a separate block. Only the shuffle stream and scratch carry over.
+        def decorrelate_blocks(rates: view[f32], width: usize, state: mutable view[u32], group: usize, permutation: mutable view[u32], weight: f32, signals: mutable view[f32], losses: mutable view[f64]) -> bool:
+            return false if losses.len == 0 or width == 0 or signals.len != rates.len or rates.len % losses.len != 0
+            span = rates.len / losses.len
+            return false if span % width != 0 or span / width < 2
+            size = group if group > 0 and group < width else width
+            return false if size < width and permutation.len != width
+            room: mutable darray[f32] = workspace(span / width, size)
+            return false if room.count == 0
+            for block in 0..<losses.len |valid: bool = true, state, permutation, room, signals, losses| -> valid:
+                valid <- size == width or Grouping::permute(state, permutation)
+                break if not valid
+                losses[block] <-
+                    first = block * span
+                    order = permutation[0:width] if size < width else permutation[0:0]
+                    group_losses(rates[first:first + span], width, order, size, weight, signals[first:first + span], room[:])
+                valid <- losses[block] == losses[block]
+                break if not valid
+
 extend Objectives:
     public:
         struct Sampling:

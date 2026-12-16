@@ -153,6 +153,16 @@ workspace across its groups, sized for the largest group. Seeding preserves
 the sequence of Python's `Random.shuffle`. Reusing one objective under two names draws
 twice from its stream in declaration order. A zero weight or a group
 covering the whole width consumes no draws.
+
+For independent blocks, call `Decorrelation.add_blocks(rates, signals, losses)`
+with contiguous FP32 rates shaped `(blocks, rows, width)`, matching FP32
+signals and a separate FP64 vector with one entry per block. Each block
+needs at least two rows. Elisa adds to the signals and overwrites the losses
+in order, reusing one workspace. Calling `add` on the same three-dimensional
+input instead takes one covariance over all rows. Invalid shapes leave
+the outputs and stream untouched. A numerical failure can leave partial
+results and an advanced stream.
+
 Active custom Python objectives and unsupported combinations use individual calls.
 Setting all custom weights to zero restores batching for the built-in members.
 Disabled members retain their report positions with zero loss and size.

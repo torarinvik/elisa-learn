@@ -76,6 +76,34 @@ def measure(name, members, rates, inputs, repeats, entry="add_objectives"):
               f"{rows * 1e9 / latency:.0f} rows/s")
 
 
+def measure_blocks(rates, repeats):
+    count, rows, width = rates.shape
+    span = rows * width
+    serial = Decorrelation(group=4, seed=5)
+    batched = deepcopy(serial)
+    signals = array("f", [0.02]) * (span * count)
+    expected = memoryview(signals[:])
+    losses = array("d", [0]) * count
+    reference = losses[:]
+    data = rates.cast("B")
+    times = [[], []]
+    for turn in range(2 * repeats):
+        for mode in (turn % 2, 1 - turn % 2):
+            start = perf_counter_ns()
+            if mode:
+                batched.add_blocks(rates, signals, losses)
+            else:
+                for index in range(count):
+                    first = index * span
+                    block = data[first * 4:(first + span) * 4].cast("f", (rows, width))
+                    reference[index] = serial.add(block, expected[first:first + span])
+            times[mode].append(perf_counter_ns() - start)
+        if reference != losses or expected != memoryview(signals):
+            raise ValueError("independent blocks changed losses or signals")
+    print(f"independent blocks ({count} x {rows} x {width}), median wall per block "
+          f"serial {median(times[0]) / count / 1000:.2f} us, batched {median(times[1]) / count / 1000:.2f} us")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rows", type=int, default=65536)
@@ -94,6 +122,8 @@ def main():
     measure("groups", dict(a=Decorrelation(group=2, seed=1), b=Decorrelation(.3, group=4, seed=5)),
             rates, {}, args.repeats, "add_sampled_objectives")
     if size >= 2 * 4096:
+        blocks = size // (8 * 256)
+        measure_blocks(rates.cast("B")[:blocks * 8 * 256 * 4].cast("f", (blocks, 8, 256)), args.repeats)
         wide = rates.cast("B")[:size // 4096 * 4096 * 4].cast("f", (size // 4096, 4096))
         shared = Decorrelation(group=4, seed=5)
         measure("shared groups", {"first": shared, "second": shared}, wide, {}, args.repeats,
