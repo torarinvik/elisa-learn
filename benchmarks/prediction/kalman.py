@@ -41,22 +41,33 @@ def measure_filtering(model, steps, repeats):
     total = 0
     with patch.object(_cpu, "kalman_filter_sequence", timed):
         for _ in range(repeats):
-            model.reset()
             before = process_time_ns()
+            model.reset()
             packed()
             total += process_time_ns() - before
     if len(calls) != repeats:
         raise RuntimeError("expected one native call per sequence")
-    print(f"  Packed filtering CPU outside extension {100 * (1 - sum(calls) / total):.3f}% (instrumented)")
+    print(f"  Packed filtering CPU outside extension including reset {100 * (1 - sum(calls) / total):.3f}% (instrumented)")
     for operation in (individual, packed):
+        model.reset()
+        operation()
         samples = []
         for _ in range(repeats):
-            model.reset()
             before = process_time_ns()
+            model.reset()
             operation()
             samples.append(process_time_ns() - before)
-        print(f"  {operation.__name__} filtering CPU {median(samples) / 1000:.1f} us, "
-              f"{steps * 1e9 / median(samples):.0f} steps/CPU second")
+        tracemalloc.start()
+        try:
+            model.reset()
+            operation()
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        if (scores, model.belief()) != expected:
+            raise ValueError("repeated filtering differs from single steps")
+        print(f"  {operation.__name__} filtering including reset CPU {median(samples) / 1000:.1f} us, "
+              f"{steps * 1e9 / median(samples):.0f} steps/CPU second, peak additional Python allocation {peak} bytes")
     model.reset()
 
 

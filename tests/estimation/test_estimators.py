@@ -16,6 +16,66 @@ def kalman(**changes):
 
 
 class LinearSequenceTests(unittest.TestCase):
+    def test_reset_reuses_the_history_without_reusing_estimates(self):
+        model = kalman()
+        scores = array("d", [0.0]) * 4
+        model.filter_into(array("d", [1, 2, 3, 4]), scores)
+        stored = model._filtered, model._expected, model._moves
+        model.reset()
+        model.correct([4.0])
+        observations = array("d", [-1, 5, 0, 3])
+        model.filter_into(observations, scores, dt=0.25)
+        for old, new in zip(stored, (model._filtered, model._expected, model._moves)):
+            self.assertIs(old, new)
+        reference = kalman()
+        reference.correct([4.0])
+        for value, score in zip(observations, scores):
+            reference.predict(dt=0.25)
+            self.assertEqual(reference.correct([value]), score)
+        self.assertEqual(model.smooth(), reference.smooth())
+
+    def test_transition_changes_and_mixed_batches_do_not_reuse_stale_moves(self):
+        transition = [row[:] for row in MOVE]
+        model = KalmanFilter(transition, SEE, mean=[0, 0], covariance=[4, 4],
+                             noise=[0.01, 0.04], observation_noise=[0.25])
+        observations = array("d", [2, 1, -1])
+        scores = array("d", [0.0]) * 3
+        model.filter_into(observations, scores)
+        transition[0][1] = 0.25
+        for _ in range(2):
+            model.reset()
+            model.filter_into(observations, scores)
+            reference = KalmanFilter(transition, SEE, mean=[0, 0], covariance=[4, 4],
+                                     noise=[0.01, 0.04], observation_noise=[0.25])
+            for value in observations:
+                reference.predict()
+                reference.correct([value])
+            self.assertEqual(model.smooth(), reference.smooth())
+            model.filter_into(observations, scores)
+            self.assertEqual(len(model.smooth()), 7)
+
+    def test_failed_reuse_keeps_the_reset_state_and_allows_retry(self):
+        model = kalman(observation_noise=[-100.0])
+        scores = array("d", [0.0]) * 2
+        missing = array("d", [float("nan")]) * 2
+        model.filter_into(missing, scores)
+        expected = model.smooth()
+        model.reset()
+        before = model.belief()
+        try:
+            model.filter_into(array("d", [float("nan"), 1.0]), scores)
+        except ValueError as error:
+            saved = error
+        else:
+            self.fail("expected a failed observation")
+        self.assertEqual(model.smooth(), [before])
+        model.filter_into(missing, scores)
+        self.assertEqual(model.smooth(), expected)
+        model.predict()
+        self.assertIsNotNone(saved.__traceback__)
+        self.assertEqual(len(model.smooth()), 4)
+
+
     def test_controlled_batches_match_single_steps_including_smoothing(self):
         def build():
             return KalmanFilter(MOVE, [[1.0, 0.5], [0.0, 1.0]], mean=[0.0, 1.0],

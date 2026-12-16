@@ -43,7 +43,10 @@ For a fixed linear `KalmanFilter`, `filter_into` predicts and corrects one
 step per observation row in a single Elisa call. Supply flat contiguous
 double buffers. Use NaN for a missing component. A fully missing row still
 predicts and has zero log likelihood. The filter keeps its history for
-smoothing, including across calls.
+smoothing, including across calls. After a single batch, `reset()` forgets
+the estimates but retains one batch of storage for reuse. Changing the
+sequence length or transition replaces that storage. A scalar prediction
+or an appended batch ends reuse of the previous fixed layout.
 
 ```python
 from array import array
