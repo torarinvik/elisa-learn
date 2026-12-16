@@ -60,12 +60,14 @@ class ExpertNetwork:
         self._starts = array("I", [0]) * (count + 1)
         self._choice.update(places=array("I"), starts=self._starts)
         # Which experts answered the latest rows.
-        self._ran, self._kept = [], Workspace()
+        self._active = memoryview(array("I", [0]) * count)
+        self._nested = memoryview(array("I", [0]) * count)
+        self._taken = array("I", [0]) * count
+        self._ran, self._inner_ran, self._kept = (), (), Workspace()
         self._over, self._router_taught = 1, False
         # The experts that are ExpertNetworks run on their own, and all the others in one native call.
-        self._inner = [place for place, expert in enumerate(self.experts) if isinstance(expert, ExpertNetwork)]
         self._networks = {place: expert.network for place, expert in enumerate(self.experts)
-                          if place not in self._inner}
+                          if isinstance(expert, RowTrainer)}
         self._bound_at = self._gradients = None
 
     @property
@@ -131,14 +133,17 @@ class ExpertNetwork:
             self._choice.update(chosen=array("I", [0]) * (rows * kept), shares=zeros(rows * kept),
                                 places=array("I", [0]) * (rows * kept))
             self._places = memoryview(self._choice["places"])
-        if not backend.choose_experts(scores, self._awake, self._choice, explore, self._seed, self._step):
+        bindings = self._bound()
+        selection = backend.choose_team(scores, self._awake, self._choice, explore, self._seed, self._step,
+                                        self._widths, self._active, self._nested)
+        if not selection["active"]:
             raise ValueError("as many experts as answer a row must be awake")
         self._step, self._scores = self._step + 1, scores
-        counts = [end - start for start, end in zip(self._starts, self._starts[1:])]
-        self._ran = [position for position, count in enumerate(counts) if count]
+        self._ran = self._active[:selection["active"]]
+        self._inner_ran = self._nested[:selection["nested"]]
         for position in self._ran:
-            self.usage[position] += counts[position]
-        self._run_experts(inputs, rows * kept, explore)
+            self.usage[position] += self._starts[position + 1] - self._starts[position]
+        self._run_experts(inputs, rows * kept, explore, bindings, selection["rates"])
         answers = self._kept.take("joined", rows * self._outputs)
         backend.fill_values(answers, 0.0)
         backend.put_back_rows(self._own_answers, self._places, kept, self._choice["shares"], answers)
@@ -148,19 +153,17 @@ class ExpertNetwork:
             self.signals = zeros(len(answers))
         return answers
 
-    def _run_experts(self, inputs, places, explore):
+    def _run_experts(self, inputs, places, explore, bindings, rates):
         """Let every expert answer what it was sent, its rows after those of the expert before it."""
         backend, take = _cpu_backend(), self._kept.take
         self._own_inputs = take("inputs", places * self._inputs)
         self._own_answers = take("answers", places * self._outputs)
         self._own_signals = take("signals", places * self._outputs)
         backend.gather_rows(inputs, self._places, self._choice["kept"], self._own_inputs)
-        self._rates = take("rates", sum(
-            sum(layer.outputs for layer in self._networks[position]._layers) * len(self._part(range(places), position))
-            for position in self._ran if position in self._networks))
-        if not backend.run_team(*self._bound(), self._own_inputs, self._rates, self._own_answers):
+        self._rates = take("rates", rates)
+        if not backend.run_team(*bindings, self._own_inputs, self._rates, self._own_answers):
             raise ValueError("inputs must match the experts' dimensions")
-        for position in self._inner_ran():
+        for position in self._inner_ran:
             self._part(self._own_answers, position)[:] = self.experts[position].rows(
                 self._part(self._own_inputs, position), explore=explore)
 
@@ -168,7 +171,9 @@ class ExpertNetwork:
         """The layer records and models of the experts that run in one native call, and which layers are whose."""
         if self._bound_at != _latest_change[0]:
             self._bound_at, records, models = _latest_change[0], [], []
-            for network in self._networks.values():
+            widths = array("I", [0]) * len(self.experts)
+            for place, network in self._networks.items():
+                widths[place] = sum(layer.outputs for layer in network._layers)
                 own, own_models = network._cpu_bindings(1.0)
                 records += own
                 models += own_models or [layer._model(1.0) for layer in network._layers]
@@ -178,11 +183,9 @@ class ExpertNetwork:
             if self._gradients is None or len(self._gradients) != size:
                 self._gradients = zeros(size)
             self._records, self._models = records, models
+            self._widths = widths
             self._team = dict(depths=depths, starts=self._starts, threads=self.router._threads)
         return self._records, self._models, self._team
-
-    def _inner_ran(self):
-        return [position for position in self._ran if position in self._inner]
 
     def _part(self, values, expert):
         """One expert's part of something that every place has its share of."""
@@ -212,7 +215,7 @@ class ExpertNetwork:
         """Take in what the experts' own answers are asked for, and return what so many rows of inputs are."""
         backend, kept = _cpu_backend(), self._choice["kept"]
         own_below = zeros(rows * kept * self._inputs)
-        for position in self._inner_ran():
+        for position in self._inner_ran:
             asked = self.experts[position].backward(self._part(self._own_signals, position),
                                                     input_signals=bool(rows), over=self._over)
             if rows:
@@ -245,7 +248,7 @@ class ExpertNetwork:
         self._earned += 1
         self._baseline += max(0.05, 1.0 / self._earned) * (earned - self._baseline)
         self._teach_router()
-        for position in self._inner_ran():
+        for position in self._inner_ran:
             places = self._part(self._places, position)
             own = zeros(len(places))
             _cpu_backend().gather_rows(rewards, places, self._choice["kept"], own)
@@ -258,23 +261,27 @@ class ExpertNetwork:
             self.router.step(eta)
             self._router_taught = False
         self._step_experts(_finite_fp32(eta, "eta"))
-        for position in self._inner_ran():
+        for position in self._inner_ran:
             self.experts[position].step(eta)
 
     def _step_experts(self, eta):
-        ran = [self._networks[position] for position in self._ran if position in self._networks]
         momentum, nesterov, adam = _descent(*self.router._descent, 0)
-        for network in ran:
-            network._start_moments(_wanted_moments(momentum, adam))
-        taken = array("I", (network._adam_steps if network else 0
-                            for network in map(self._networks.get, range(len(self.experts)))))
+        moments = _wanted_moments(momentum, adam)
+        if moments:
+            for position in self._ran:
+                network = self._networks.get(position)
+                if network is not None:
+                    network._start_moments(moments)
+                    if adam["stepping"]:
+                        self._taken[position] = network._adam_steps
         records, _, team = self._bound()
-        if not _cpu_backend().step_team(records, team, self._gradients, taken, eta,
+        if not _cpu_backend().step_team(records, team, self._gradients, self._taken, eta,
                                         _weight_keep(eta, self.router._weight_decay), momentum, nesterov, adam):
             raise ValueError("the experts must keep the shape they had when they answered")
         if adam["stepping"]:
-            for network in ran:
-                network._adam_steps += 1
+            for position in self._ran:
+                if position in self._networks:
+                    self._networks[position]._adam_steps += 1
 
     def learn(self, eta, signals=None, *, rewards=None):
         """Learn from the signals at the latest answers and, if given, the rows' rewards."""

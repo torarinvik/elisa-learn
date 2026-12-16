@@ -3,7 +3,7 @@ from array import array
 from random import Random
 import unittest
 
-from elisa_latent_equilibrium import MultilayerGLE
+from elisa_latent_equilibrium import MultilayerGLE, _cpu
 from elisa_latent_equilibrium.experts import ExpertNetwork
 
 ROWS, INPUTS, OUTPUTS = 12, 3, 2
@@ -72,6 +72,35 @@ class RunningTests(unittest.TestCase):
         experts.wake(1)
         experts.rows(noise(ROWS * 10 * INPUTS), explore=True)
         self.assertGreater(experts.usage[1], 0)
+
+    def test_short_schedule_buffers_are_rejected_before_routing(self):
+        experts = team()
+        experts.rows(noise(ROWS * INPUTS))
+        selected = experts.chosen
+        for short in range(3):
+            buffers = [experts._widths, experts._active, experts._nested]
+            buffers[short] = buffers[short][:-1]
+            result = _cpu.choose_team(noise(ROWS * 3, 44), experts._awake, experts._choice,
+                                      False, 0, 0, *buffers)
+            self.assertEqual(result, dict(active=0, nested=0, rates=0))
+            self.assertEqual(experts.chosen, selected)
+
+    def test_nested_selection_and_adam_steps_follow_only_this_batch(self):
+        inner = team(optimizer="adam")
+        left, right = network(INPUTS, OUTPUTS), network(INPUTS, 5, OUTPUTS)
+        experts = ExpertNetwork([left, inner, right], network(INPUTS, 3), keep=2, optimizer="adam")
+        for sleeping, rows in ((0, 12), (1, 3), (2, 7), (1, 1)):
+            experts.sleep(sleeping)
+            experts.rows(noise(rows * INPUTS))
+            self.assertEqual(list(experts._ran), [i for i in range(3) if i != sleeping])
+            self.assertEqual(list(experts._inner_ran), [] if sleeping == 1 else [1])
+            self.assertEqual(len(experts._rates), rows * sum(
+                width for i, width in enumerate((OUTPUTS, 0, 5 + OUTPUTS)) if i != sleeping))
+            experts.learn(0.001, noise(rows * OUTPUTS, 2))
+            experts.wake(sleeping)
+        self.assertEqual(experts.usage, [11, 19, 16])
+        self.assertEqual((left._adam_steps, right._adam_steps), (3, 3))
+        self.assertEqual(sum(inner.usage), 2 * 19)
 
     def test_shapes_are_checked(self):
         good = [network(INPUTS, OUTPUTS) for _ in range(2)]

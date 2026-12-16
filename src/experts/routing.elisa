@@ -46,6 +46,27 @@ module Routing:
             list_places(choice.chosen, choice.starts, choice.places)
             true
 
+        struct TeamSelection:
+            active: usize
+            nested: usize
+            rates: usize
+
+        # A nested team owns its tape, so its width in the outer tape is zero.
+        # An empty selection indicates invalid input. A valid batch always routes at least one row.
+        def choose_team(scores: view[f32], awake: view[u32], choice: Choice, exploring: bool, seed: usize, step: usize, widths: view[u32], active_indices: mutable view[u32], nested_indices: mutable view[u32]) -> TeamSelection:
+            if widths.len != awake.len or active_indices.len < awake.len or nested_indices.len < awake.len or not choose(scores, awake, choice, exploring, seed, step):
+                return TeamSelection{active: 0, nested: 0, rates: 0}
+            count, inner, size = for position, width in widths.enumerate() |active: mutable usize = 0, nested: mutable usize = 0, rates: mutable usize = 0, active_indices, nested_indices| -> (active, nested, rates):
+                rows: usize = (choice.starts[position + 1] - choice.starts[position]).usize()
+                continue if rows == 0
+                active_indices[active] <- position.u32()
+                active <- active + 1
+                if width == 0:
+                    nested_indices[nested] <- position.u32()
+                    nested <- nested + 1
+                rates <- rates + rows * width.usize()
+            TeamSelection{active: count, nested: inner, rates: size}
+
         # Copies the rows of some places next to each other.
         def gather(values: view[f32], places: view[u32], kept: usize, rows: mutable view[f32]) -> bool:
             return false if not rows_fit(values, places, kept, rows)
