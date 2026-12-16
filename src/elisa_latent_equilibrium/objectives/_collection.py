@@ -44,6 +44,10 @@ class _Batch:
         self.powers = self.scales[:]
         self.counts = array("Q", [0]) * len(self.members)
         if self.repeated:
+            self.precisions = [dict(values=_EMPTY) for _ in self.errors]
+            self.permutations = [dict(order=_NO_ORDER, group=0) for _ in self.groups]
+            self.precision_bindings = tuple(zip(self.errors, self.precisions))
+            self.group_bindings = tuple(zip(self.groups, self.permutations))
             for kind in (SquaredError, Decorrelation):
                 for slot, (index, _) in enumerate(indexed(kind)):
                     self.counts[index] = slot
@@ -93,14 +97,25 @@ class _Batch:
                     answers = block.input("answers")
                 self.counts[index] = member.any_right
         if self.repeated:
-            precisions = [dict(values=member._precision(block) if member.weight else _EMPTY)
-                          for member in self.errors]
-            groups = [dict(order=member._order(block.width), group=member.group) if member.weight
-                      else dict(order=_NO_ORDER, group=0) for member in self.groups]
-            total = _cpu_backend().add_configured_objectives(
-                self.order, self.weights, block.rates, block.width, block.batch, targets, precisions,
-                self.scales, self.powers, self.counts, answers, groups,
-                signals, collection._room, self.losses, self.sizes)
+            try:
+                for member, record in self.precision_bindings:
+                    if member.weight:
+                        record["values"] = member._precision(block)
+                for member, record in self.group_bindings:
+                    if member.weight:
+                        record["order"] = member._order(block.width)
+                        record["group"] = member.group
+                total = _cpu_backend().add_configured_objectives(
+                    self.order, self.weights, block.rates, block.width, block.batch, targets, self.precisions,
+                    self.scales, self.powers, self.counts, answers, self.permutations,
+                    signals, collection._room, self.losses, self.sizes)
+            finally:
+                # Reuse the descriptors, but never keep a caller's buffer exported.
+                for record in self.precisions:
+                    record["values"] = _EMPTY
+                for record in self.permutations:
+                    record["order"] = _NO_ORDER
+                    record["group"] = 0
         else:
             order, group = _NO_ORDER, 0
             if self.groups and self.groups[0].weight:

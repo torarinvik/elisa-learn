@@ -297,6 +297,23 @@ class CollectionTests(unittest.TestCase):
             self.assertEqual(list(batch.losses.items()), list(losses.items()))
             self.assertEqual(batch.sizes, sizes)
 
+    def test_reused_descriptors_release_precision_even_if_binding_fails(self):
+        batch = Objectives(first=SquaredError(), second=SquaredError())
+        rates = shaped(noise(16), 4, 4)
+        for failing in (False, True, False):
+            precision = array("f", [1.0]) * 4
+            # Flattening creates another view. Releasing the original only lets
+            # the owner resize if the descriptor released the flattened one too.
+            with memoryview(precision).cast("B").cast("f", (2, 2)) as matrix:
+                batch["first"].precision = matrix
+                batch["second"].precision = array("d", [1.0]) if failing else None
+                if failing:
+                    with self.assertRaisesRegex(TypeError, "precision expects FP32"):
+                        batch.add(rates, noise(16), targets=noise(16))
+                else:
+                    batch.add(rates, noise(16), targets=noise(16))
+            precision.append(1.0)
+
     def test_repeated_precision_rejects_wrong_size_only_when_enabled(self):
         batch = Objectives(first=SquaredError(0), second=SquaredError(0, precision=noise(3)), active=Sparsity())
         rates = shaped(noise(16), 4, 4)
