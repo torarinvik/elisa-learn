@@ -259,7 +259,51 @@ class CollectionTests(unittest.TestCase):
             batch.add(rates, noise(24))
         with self.assertRaisesRegex(ValueError, "NormalLikelihood"):
             batch.add(rates, noise(24), targets=noise(3))
-        self.assertFalse(Objectives(a=SquaredError(), b=SquaredError()).native_batch)
+        self.assertTrue(Objectives(a=SquaredError(), b=SquaredError()).native_batch)
+
+    def test_repeated_buffers_and_shuffles_match_individual_objectives(self):
+        from unittest.mock import patch
+        from elisa_latent_equilibrium import _cpu
+
+        def members():
+            return dict(a=SquaredError(0.25, precision=noise(8, 6)), b=Decorrelation(group=3, seed=3),
+                        c=Sparsity(0.3), d=SquaredError(0.75), e=Decorrelation(0.4, group=2, seed=4))
+
+        batch = Objectives(**members())
+        reference = members()
+        self.assertTrue(batch.native_batch)
+        for step, enabled in enumerate((True, False, True, True)):
+            rates = shaped(noise(64, step), 2, 4, 8)
+            inputs = dict(targets=noise(64, 12))
+            if step == 2:
+                inputs["precision"] = noise(64, 9)
+            for group in (reference, batch):
+                group["a"].weight = 0.25 if enabled else 0
+                group["a"].precision = noise(8 if enabled else 3, step)
+                group["b"].weight = 1.0 if enabled else 0
+            actual = noise(64, 13)
+            expected = actual[:]
+            losses, sizes, total = {}, {}, 0.0
+            for name, member in reference.items():
+                part = array("f", [0.0]) * 64
+                loss = member.add(rates, part, **inputs) if member.weight else 0.0
+                total += member.weight * loss
+                losses[name] = loss
+                sizes[name] = _cpu.add_signals(expected, part)
+            with patch.object(_cpu, "add_configured_objectives", wraps=_cpu.add_configured_objectives) as native:
+                self.assertEqual(batch.add(rates, actual, **inputs), total)
+                native.assert_called_once()
+            self.assertEqual(actual, expected)
+            self.assertEqual(list(batch.losses.items()), list(losses.items()))
+            self.assertEqual(batch.sizes, sizes)
+
+    def test_repeated_precision_rejects_wrong_size_only_when_enabled(self):
+        batch = Objectives(first=SquaredError(0), second=SquaredError(0, precision=noise(3)), active=Sparsity())
+        rates = shaped(noise(16), 4, 4)
+        batch.add(rates, noise(16))
+        batch["second"].weight = 1
+        with self.assertRaisesRegex(ValueError, "SquaredError"):
+            batch.add(rates, noise(16), targets=noise(16))
 
     def test_objectives_add_up_and_are_measured_alone(self):
         rates, targets = noise(24), noise(24, 5)

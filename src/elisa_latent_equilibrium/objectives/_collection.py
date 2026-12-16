@@ -26,9 +26,9 @@ class _Batch:
         self.order = bytes(_BUILTINS[type(member)] for member in self.members)
         self.bindings = tuple(enumerate(self.members))
         self.reports = tuple(enumerate(objectives))
-        by_type = {type(member): member for member in self.members}
-        self.error = by_type.get(SquaredError)
-        self.decorrelation = by_type.get(Decorrelation)
+        self.errors = tuple(member for member in self.members if type(member) is SquaredError)
+        self.groups = tuple(member for member in self.members if type(member) is Decorrelation)
+        self.repeated = len(self.errors) > 1 or len(self.groups) > 1
         self.paired = tuple(member for member in self.members if type(member) is Invariance)
 
         def indexed(*types):
@@ -43,6 +43,10 @@ class _Batch:
         self.scales = array("f", [0.0]) * len(self.members)
         self.powers = self.scales[:]
         self.counts = array("Q", [0]) * len(self.members)
+        if self.repeated:
+            for kind in (SquaredError, Decorrelation):
+                for slot, (index, _) in enumerate(indexed(kind)):
+                    self.counts[index] = slot
         self.weights = array("d", [0.0]) * len(self.members)
         self.losses = self.weights[:]
         self.sizes = self.weights[:]
@@ -55,11 +59,13 @@ class _Batch:
                 collection.losses[name] = collection.sizes[name] = 0.0
             return 0.0
         block = Block(rates, inputs)
-        error = self.error
         targets = precision = _EMPTY
-        if error and error.weight:
-            targets = block.input("targets")
-            precision = error._precision(block)
+        for error in self.errors:
+            if error.weight:
+                targets = block.input("targets")
+                if not self.repeated:
+                    precision = error._precision(block)
+                break
         if block.batch % 2 and any(member.weight for member in self.paired):
             raise ValueError("Invariance splits each step's batch into 2 equal parts")
         if targets is _EMPTY:
@@ -86,14 +92,24 @@ class _Batch:
                 if answers is _EMPTY:
                     answers = block.input("answers")
                 self.counts[index] = member.any_right
-        decorrelation = self.decorrelation
-        order, group = _NO_ORDER, 0
-        if decorrelation and decorrelation.weight:
-            order, group = decorrelation._order(block.width), decorrelation.group
-        total = _cpu_backend().add_objectives(
-            self.order, self.weights, block.rates, block.width, block.batch, targets, precision,
-            self.scales, self.powers, self.counts, answers, order, group,
-            signals, collection._room, self.losses, self.sizes)
+        if self.repeated:
+            precisions = [dict(values=member._precision(block) if member.weight else _EMPTY)
+                          for member in self.errors]
+            groups = [dict(order=member._order(block.width), group=member.group) if member.weight
+                      else dict(order=_NO_ORDER, group=0) for member in self.groups]
+            total = _cpu_backend().add_configured_objectives(
+                self.order, self.weights, block.rates, block.width, block.batch, targets, precisions,
+                self.scales, self.powers, self.counts, answers, groups,
+                signals, collection._room, self.losses, self.sizes)
+        else:
+            order, group = _NO_ORDER, 0
+            if self.groups and self.groups[0].weight:
+                member = self.groups[0]
+                order, group = member._order(block.width), member.group
+            total = _cpu_backend().add_objectives(
+                self.order, self.weights, block.rates, block.width, block.batch, targets, precision,
+                self.scales, self.powers, self.counts, answers, order, group,
+                signals, collection._room, self.losses, self.sizes)
         for index, name in self.reports:
             loss = self.losses[index]
             if loss != loss:
@@ -120,10 +136,7 @@ class Objectives:
         self.losses: dict[str, float] = {}
         self.sizes: dict[str, float] = {}
         self._room = array("f")
-        kinds = tuple(map(type, objectives.values()))
-        # Precision and shuffled permutations each borrow a single buffer.
-        configured = [kind for kind in kinds if kind in (SquaredError, Decorrelation)]
-        compatible = set(kinds) <= _BUILTINS.keys() and len(set(configured)) == len(configured)
+        compatible = all(type(member) in _BUILTINS for member in objectives.values())
         self._batch = _Batch(objectives) if compatible else None
 
     @property

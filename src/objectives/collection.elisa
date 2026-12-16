@@ -52,9 +52,31 @@ module Objectives:
         # Only the selected implementation reads its entry.
         def add_block(order: view[u8], weights: view[f64], rates: view[f32], width: usize, batch: usize, targets: view[f32], precision: view[f32], floors: view[f32], powers: view[f32], counts: view[u64], answers: view[f32], permutation: view[u32], group: usize, signals: mutable view[f32], scratch: mutable view[f32], losses: mutable view[f64], sizes: mutable view[f64]) -> f64 can[Memory.Allocate, Abort.Panic]:
             squared = Squared{targets: targets, precision: precision}
+            independent = Independent{order: permutation, group: group}
+            add_bound(order, weights, rates, width, batch, targets, dyn SignalObjective(&squared), floors, powers, counts, answers, dyn SignalObjective(&independent), signals, scratch, losses, sizes) can[Memory.Allocate, Abort.Panic]
+
+        struct Precision:
+            values: view[f32]
+
+        struct SquaredTerms:
+            targets: view[f32]
+            slots: view[u64]
+            precisions: darray[Precision]
+
+        struct IndependentTerms:
+            slots: view[u64]
+            groups: darray[Independent]
+
+        # Repeated objectives borrow their own buffers. The configuration slot
+        # is local to the objective kind, separate from the report index.
+        def add_configured(order: view[u8], weights: view[f64], rates: view[f32], width: usize, batch: usize, targets: view[f32], precisions: darray[Precision], floors: view[f32], powers: view[f32], counts: view[u64], answers: view[f32], groups: darray[Independent], signals: mutable view[f32], scratch: mutable view[f32], losses: mutable view[f64], sizes: mutable view[f64]) -> f64 can[Memory.Allocate, Abort.Panic]:
+            squared = SquaredTerms{targets: targets, slots: counts, precisions: precisions}
+            independent = IndependentTerms{slots: counts, groups: groups}
+            add_bound(order, weights, rates, width, batch, targets, dyn SignalObjective(&squared), floors, powers, counts, answers, dyn SignalObjective(&independent), signals, scratch, losses, sizes) can[Memory.Allocate, Abort.Panic]
+
+        def add_bound(order: view[u8], weights: view[f64], rates: view[f32], width: usize, batch: usize, targets: view[f32], squared: dyn SignalObjective, floors: view[f32], powers: view[f32], counts: view[u64], answers: view[f32], independent: dyn SignalObjective, signals: mutable view[f32], scratch: mutable view[f32], losses: mutable view[f64], sizes: mutable view[f64]) -> f64 can[Memory.Allocate, Abort.Panic]:
             sparse = Sparse{width: width}
             spread = Spread{floors: floors}
-            independent = Independent{order: permutation, group: group}
             invariant = Invariant{batch: batch}
             normal = NormalLikelihood{targets: targets, floors: floors, powers: powers}
             mixture = MixtureLikelihood{targets: targets, floors: floors, parts: counts}
@@ -62,8 +84,8 @@ module Objectives:
             binary = YesNoLikelihood{targets: targets}
             quantile = QuantileError{targets: targets, knees: floors, counts: counts}
             available: array[dyn SignalObjective, 10] = [
-                dyn SignalObjective(&squared), dyn SignalObjective(&sparse), dyn SignalObjective(&spread),
-                dyn SignalObjective(&independent), dyn SignalObjective(&invariant), dyn SignalObjective(&normal),
+                squared, dyn SignalObjective(&sparse), dyn SignalObjective(&spread),
+                independent, dyn SignalObjective(&invariant), dyn SignalObjective(&normal),
                 dyn SignalObjective(&mixture), dyn SignalObjective(&choice), dyn SignalObjective(&binary),
                 dyn SignalObjective(&quantile)]
             add(available[:], order, weights, rates, width, signals, scratch, losses, sizes) can[Memory.Allocate, Abort.Panic]
@@ -149,3 +171,14 @@ impl SignalObjective for Objectives::QuantileError:
     def contribute(self: Self&, index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]:
         return 0.0 / 0.0 if index >= self.knees.len or index >= self.counts.len
         Quantiles::teach_features(rates, width, self.counts[index].usize(), self.targets, self.knees[index], weight, signals)
+
+impl SignalObjective for Objectives::SquaredTerms:
+    def contribute(self: Self&, index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]:
+        return 0.0 / 0.0 if index >= self.slots.len or self.slots[index] >= self.precisions.count.u64()
+        Outcomes::squared(rates, self.targets, self.precisions[self.slots[index].usize()].values, width, weight, signals)
+
+impl SignalObjective for Objectives::IndependentTerms:
+    def contribute(self: Self&, index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]:
+        return 0.0 / 0.0 if index >= self.slots.len or self.slots[index] >= self.groups.count.u64()
+        term = self.groups[self.slots[index].usize()]
+        Representations::decorrelation(rates, width, term.order, term.group, weight, signals)
