@@ -14,6 +14,12 @@ CPU_LIBRARIES := $(if $(filter Darwin,$(shell uname -s 2>/dev/null)),-link "-fra
 $(CPU_MODULE): $(CPU_SOURCES)
 	PYTHON_BIN="$(PYTHON)" "$(ELISAC)" -Wnever-leak=strict -O2 -emit pymodule-so $(CPU_LIBRARIES) -o "$@" "$<"
 
+.PHONY: test-native-experts
+test-native-experts:
+	mkdir -p build
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_experts tests/experts/blocks.elisa
+	./build/test_experts
+
 .PHONY: test-native-objectives
 test-native-objectives:
 	mkdir -p build

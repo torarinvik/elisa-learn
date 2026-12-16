@@ -60,6 +60,31 @@ until the step finishes.
 `split(expert)` adds a slightly different copy of one, and
 `remove(expert)` takes one out.
 
+## Train a native block
+
+Include `src/experts/blocks.elisa` for `TrainableBlock` and `Experts::train`.
+A block declares its own `Tape` type. Pack a mutable block with
+`dyn TrainableBlock(&block)`. The training call holds the forward tape
+locally and passes it back to the same package for the backward pass.
+The compiler rejects passing an inferred tape to another package, even
+if both implementations use the same layout. Keep all input and output
+buffers disjoint and live for the call.
+
+Install a static `Experts::SupplySignals` handler to turn the answers into
+signals. The handler must overwrite the signal buffer. Returning false
+stops training before backward. A block accumulates parameter gradients
+scaled by `share` and writes unscaled input signals to `below`. The caller
+controls when to apply the accumulated gradients. A failed backward pass
+does not roll back writes already made by a block.
+
+For the [native objective collection](signals.md), include its dependencies
+and `src/experts/teaching.elisa`. The `Experts::Teach` handler resets signals
+and uses caller-provided scratch and report buffers. Run
+`make test-native-experts` for the complete example and failure cases.
+
+This interface is for native Elisa callers. Python's `ExpertNetwork`
+continues to schedule the fused dense kernels and nested networks separately.
+
 ## Let them find their own specialities
 
 `SpecialisingExperts` lets the experts compete for every row. Whoever

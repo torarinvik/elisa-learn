@@ -1,0 +1,20 @@
+error TrainingFailure:
+    InvalidForward
+    InvalidSignals
+    InvalidBackward
+
+protocol TrainableBlock:
+    type Tape
+    def forward(self: mutable Self&, inputs: view[f32], answers: mutable view[f32]) -> Tape error[TrainingFailure]
+    def backward(self: mutable Self&, tape: Tape, inputs: view[f32], signals: mutable view[f32], share: f32, below: mutable view[f32]) -> bool
+
+module Experts:
+    public:
+        effect SupplySignals:
+            def request(answers: view[f32], signals: mutable view[f32]) -> bool
+
+        def train(block: dyn TrainableBlock, inputs: view[f32], answers: mutable view[f32], signals: mutable view[f32], share: f32, below: mutable view[f32]) -> void error[TrainingFailure] can[SupplySignals, Memory.Allocate, Abort.Panic]:
+            raise TrainingFailure.InvalidSignals if answers.len != signals.len
+            tape = try block.forward(inputs, answers)
+            raise TrainingFailure.InvalidSignals if not (SupplySignals.request(answers, signals) can[Memory.Allocate, Abort.Panic])
+            raise TrainingFailure.InvalidBackward if not block.backward(tape, inputs, signals, share, below)
