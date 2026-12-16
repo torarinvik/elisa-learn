@@ -5,6 +5,11 @@ whose rows hold several things side by side.
 
 module Amounts:
     public:
+        # IEEE 754 binary32 reserves the all-ones exponent for infinities and NaNs.
+        # Check the representation so fast floating-point optimizations cannot discard the test.
+        def finite_fp32_bits(words: view[u32]) -> bool:
+            not (any word in words where (word & 0x7F800000) == 0x7F800000)
+
         # Adds one buffer of signals to another and returns the added signals' root mean square.
         # Keep the same RMS rounding in a batch and a single call. Inlining into a
         # loop can turn division by the length into multiplication by its reciprocal.

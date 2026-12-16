@@ -9,7 +9,9 @@ before any of them steps.
 """
 from array import array
 from collections import namedtuple
+from functools import cache
 from math import isfinite
+from warnings import warn
 
 # Where a block buffer lies: its address, how many FP32 values it holds, the stream or command queue that orders
 # the work on it, how many values each network keeps there, and how many of those are the network's gradient.
@@ -17,6 +19,18 @@ BlockMemory = namedtuple("BlockMemory", "address values stream network_stride gr
 # The moments at which a pause happens: after a block's gradient, after a Gauss-Newton probe's, and after the
 # trust region's replay of a block.
 _KINDS = ("gradient", "probe", "replay")
+
+
+@cache
+def _finite_checker():
+    """Load the host scan only when a callback replaces a device buffer."""
+    try:
+        from .._cpu import finite_fp32_bits
+    except ImportError:
+        warn("BlockPause is validating FP32 values in Python. Build the CPU extension for native validation.",
+             RuntimeWarning, stacklevel=3)
+        return None
+    return finite_fp32_bits
 
 
 class BlockPause:
@@ -84,7 +98,10 @@ class BlockPause:
         packed = values if type(values) is array and values.typecode == "f" else array("f", values)
         if len(packed) != count:
             raise ValueError(f"{name} expects {count} values, not {len(packed)}")
-        if not all(isfinite(value) for value in packed):
+        check = _finite_checker()
+        finite = (check(memoryview(packed).cast("B").cast("I")) if check is not None
+                  else all(isfinite(value) for value in packed))
+        if not finite:
             raise ValueError(f"{name} must hold finite numbers")
         return packed
 

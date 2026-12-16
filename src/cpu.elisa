@@ -78,6 +78,7 @@ export pymodule _cpu:
     fn streaming_signals = LocalObjectives::step
     fn streaming_stable_rate = LocalObjectives::stable_rate
     fn trace_block = DenseLayer::trace_block
+    fn finite_fp32_bits = Amounts::finite_fp32_bits
     fn add_signals = Amounts::add_signals
     fn blend = Amounts::blend
     fn choose_actions = Rollouts::choose

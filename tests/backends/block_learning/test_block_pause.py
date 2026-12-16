@@ -1,4 +1,5 @@
 """`before_step`: a block's gradient waits on the device between its sum and its step, for code of the caller's."""
+from array import array
 from ctypes import c_float
 from math import sin
 import unittest
@@ -28,6 +29,38 @@ def trained(before_step=None, eta=.05, **settings):
 
 def weights_of(checkpoint):
     return [list(layer[name]) for layer in checkpoint["layers"] for name in ("weights", "bias")]
+
+
+class HostBufferTests(unittest.TestCase):
+    def test_gpu_only_validation_warns_and_still_rejects_nonfinite_values(self):
+        from unittest.mock import patch
+        from elisa_latent_equilibrium._gpu_training._pause import _finite_checker
+
+        _finite_checker.cache_clear()
+        self.addCleanup(_finite_checker.cache_clear)
+        with patch.dict("sys.modules", {"elisa_latent_equilibrium._cpu": None}):
+            with self.assertWarnsRegex(RuntimeWarning, "validating FP32 values in Python"):
+                self.assertEqual(BlockPause._values([1.0], 1, "gradient"), array("f", [1.0]))
+            with self.assertRaisesRegex(ValueError, "gradient must hold finite numbers"):
+                BlockPause._values([float("inf")], 1, "gradient")
+
+    def test_native_validation_preserves_the_buffer_and_rejects_nonfinite_words(self):
+        from elisa_latent_equilibrium import _cpu
+        from elisa_latent_equilibrium._gpu_training._pause import _finite_checker
+
+        self.assertIs(_finite_checker(), _cpu.finite_fp32_bits)
+        values = array("f", [0.0]) * 513
+        words = memoryview(values).cast("B").cast("I")
+        for bits in (0, 0x80000000, 1, 0x807FFFFF, 0x7F7FFFFF, 0xFF7FFFFF):
+            words[512] = bits
+            self.assertIs(BlockPause._values(values, 513, "gradient"), values)
+            self.assertEqual(words[512], bits)
+        for index in (0, 255, 512):
+            for bits in (0x7F800000, 0xFF800000, 0x7FC00000, 0xFF800001):
+                words[index] = bits
+                with self.assertRaisesRegex(ValueError, "calibration must hold finite numbers"):
+                    BlockPause._values(values, 513, "calibration")
+                words[index] = 0
 
 
 @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)

@@ -276,6 +276,10 @@ network, every network for a `GLEPopulation`.
 | `losses` | Each network's loss over the block; a list you replace changes what the call returns and what the trust region compares |
 | `memory` | A `BlockMemory`: the block buffer's address, its length in FP32 values, the CUDA or HIP stream or Metal command queue that orders work on it, how many values each network keeps there, and how many of those are its gradient |
 
+The setters check that every value is finite before writing to the device.
+The CPU extension scans packed FP32 arrays without copying them. GPU-only
+builds without that extension warn and use Python for this check.
+
 The address in `memory` lets code that works on the device itself, such as
 a library that adds gradients across GPUs, read and write the gradient
 without copying it to the host. On Metal it is memory the host shares with
