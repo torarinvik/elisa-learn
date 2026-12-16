@@ -34,6 +34,51 @@ def parameters(experts):
             for buffer in (layer.weights, layer.bias)]
 
 
+class NestedForwardTests(unittest.TestCase):
+    def test_reused_grandchild_rejects_training_before_touching_siblings(self):
+        child, sibling = team(), team()
+        inner = ExpertNetwork([child], network(INPUTS, 1))
+        parent = ExpertNetwork([sibling, inner], network(INPUTS, 2), keep=2)
+        inputs = noise(ROWS * INPUTS)
+        parent.rows(inputs, explore=True)
+        child.rows(noise(len(inputs), seed=9), explore=True)
+        with self.assertRaisesRegex(RuntimeError, "forward"):
+            parent.backward(noise(ROWS * OUTPUTS))
+        with self.assertRaisesRegex(RuntimeError, "forward"):
+            parent.reward(noise(ROWS))
+        self.assertFalse(sibling._taught)
+        self.assertEqual(parent._earned, 0)
+        parent.rows(inputs, explore=True)
+        parent.backward(noise(ROWS * OUTPUTS))
+        parent.backward(noise(ROWS * OUTPUTS))
+        parent.reward(noise(ROWS))
+
+    def test_failed_or_replaced_child_invalidates_forward(self):
+        child = team()
+        parent = ExpertNetwork([child], network(INPUTS, 1))
+        inputs = noise(ROWS * INPUTS)
+        parent.rows(inputs)
+        with self.assertRaises(ValueError):
+            child.rows(noise(INPUTS + 1))
+        with self.assertRaisesRegex(RuntimeError, "forward"):
+            parent.backward()
+        parent.rows(inputs)
+        replacement = team()
+        replacement.rows(inputs)
+        parent.experts[0] = replacement
+        with self.assertRaisesRegex(RuntimeError, "forward"):
+            parent.backward()
+
+    def test_idle_child_can_run_independently(self):
+        idle = team()
+        parent = ExpertNetwork([team(), idle], network(INPUTS, 2))
+        parent.sleep(1)
+        parent.rows(noise(ROWS * INPUTS))
+        idle.rows(noise(ROWS * INPUTS))
+        parent.backward()
+        self.assertFalse(idle._taught)
+
+
 class RunningTests(unittest.TestCase):
     def test_the_best_experts_answer_and_the_rest_do_not_run(self):
         experts = team(keep=1)

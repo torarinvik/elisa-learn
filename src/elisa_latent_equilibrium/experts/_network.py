@@ -87,6 +87,10 @@ class ExpertNetwork:
         # The experts that are ExpertNetworks run on their own, and all the others in one native call.
         self._networks = {place: expert.network for place, expert in enumerate(self.experts)
                           if isinstance(expert, RowTrainer)}
+        self._forward_valid = False
+        self._children = {place: None for place, expert in enumerate(self.experts)
+                          if isinstance(expert, ExpertNetwork)}
+        self._child_steps = dict.fromkeys(self._children)
         self._bound_at = self._gradients = None
 
     @property
@@ -145,6 +149,7 @@ class ExpertNetwork:
 
         With explore=True the router draws the experts, as reward() needs.
         """
+        self._forward_valid = False
         backend, inputs = _cpu_backend(), flat(inputs, "inputs")
         if self._taught:
             self._remember_updates()
@@ -172,6 +177,7 @@ class ExpertNetwork:
             backend.fill_values(self.signals, 0.0)
         else:
             self.signals = zeros(len(answers))
+        self._forward_valid = True
         return answers
 
     def _run_experts(self, inputs, places, explore, bindings, rates):
@@ -185,8 +191,21 @@ class ExpertNetwork:
         if not backend.run_team(*bindings, self._own_inputs, self._rates, self._own_answers):
             raise ValueError("inputs must match the experts' dimensions")
         for position in self._inner_ran:
-            self._part(self._own_answers, position)[:] = self.experts[position].rows(
+            child = self.experts[position]
+            self._part(self._own_answers, position)[:] = child.rows(
                 self._part(self._own_inputs, position), explore=explore)
+            self._children[position] = child
+            self._child_steps[position] = child._step
+
+    def _check_forward(self):
+        """Check the entire active route before any branch accumulates gradients."""
+        if not self._forward_valid:
+            raise RuntimeError("run a successful forward pass before training")
+        for position in self._inner_ran:
+            child = self.experts[position]
+            if child is not self._children[position] or child._step != self._child_steps[position]:
+                raise RuntimeError("nested expert changed since forward pass")
+            child._check_forward()
 
     def _bound(self):
         """The layer records and models of the experts that run in one native call, and which layers are whose."""
@@ -215,6 +234,10 @@ class ExpertNetwork:
 
     def backward(self, signals=None, *, input_signals=False, over=None):
         """Add the gradient for the signals at the answers without moving a weight yet, as RowTrainer.backward()."""
+        self._check_forward()
+        return self._backward(signals, input_signals=input_signals, over=over)
+
+    def _backward(self, signals, *, input_signals, over):
         backend, kept = _cpu_backend(), self._choice["kept"]
         signals = self.signals if signals is None else flat(signals, "signals")
         if len(signals) != len(self.signals):
@@ -237,8 +260,8 @@ class ExpertNetwork:
         backend, kept = _cpu_backend(), self._choice["kept"]
         own_below = zeros(rows * kept * self._inputs)
         for position in self._inner_ran:
-            asked = self.experts[position].backward(self._part(self._own_signals, position),
-                                                    input_signals=bool(rows), over=self._over)
+            asked = self.experts[position]._backward(self._part(self._own_signals, position),
+                                                     input_signals=bool(rows), over=self._over)
             if rows:
                 self._part(memoryview(own_below), position)[:] = asked
         if not backend.reverse_team(*self._bound(), self._own_inputs, self._rates, self._own_signals,
@@ -262,7 +285,10 @@ class ExpertNetwork:
 
         Call it after backward().
         """
-        rewards = flat(rewards, "rewards")
+        self._check_forward()
+        return self._reward(flat(rewards, "rewards"))
+
+    def _reward(self, rewards):
         lesson = dict(awake=self._awake, costs=self._costs, baseline=self._baseline, entropy=self._entropy)
         earned = _cpu_backend().credit_rewards(self._scores, self._choice, rewards, lesson, self.router.signals)
         if earned != earned:
@@ -274,7 +300,7 @@ class ExpertNetwork:
             places = self._part(self._places, position)
             own = zeros(len(places))
             _cpu_backend().gather_rows(rewards, places, self._choice["kept"], own)
-            self.experts[position].reward(own)
+            self.experts[position]._reward(own)
         return earned
 
     def _remember_updates(self):

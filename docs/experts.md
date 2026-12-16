@@ -49,6 +49,11 @@ experts in index order and sizes the shared forward tape for the current
 batch. Python uses the nested subset to call each selected child and updates
 the public `usage` list only for experts that answered.
 
+A selected nested network keeps the state of its latest forward pass. Finish
+the parent's `backward` and `reward` calls before running that child independently.
+If a selected descendant runs again, even unsuccessfully, run the parent again
+before training. An idle child can run independently.
+
 To accumulate gradients, call `rows` and `backward` for each batch before a
 single `step(eta)`. Pass the total number of rows as `over` to each
 `backward` for a mean over the combined batches. Each expert that received
