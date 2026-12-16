@@ -125,6 +125,29 @@ class NoisyScreenTests(unittest.TestCase):
                 self.assertAlmostEqual(native.totals[name], reference.totals[name], places=10)
             self.assertAlmostEqual(native.reward(key, error=.2), reference.reward(key, error=.2), places=12)
 
+    def test_batch_respects_weight_order_live_totals_and_shared_progress(self):
+        output = array("d", [0.])
+        for names in (("transfer", "novelty"), tuple(reversed(IntrinsicReward.SOURCES)), IntrinsicReward.SOURCES):
+            progress = LearningProgress(confidence=0.)
+            progress.observe(array("f", [1.] * 40 + [0.] * 10), "outside")
+            gain = progress.progress("outside")
+            self.assertGreater(gain, 0.)
+            policy = IntrinsicReward(progress=progress, **dict.fromkeys(names, 1.))
+            totals = policy.totals
+            policy.reward_into(output, "here")
+            self.assertEqual(tuple(policy.latest), names)
+            self.assertAlmostEqual(output[0], gain + 1.)
+            first = policy.latest
+            policy.weights["transfer"] = 2.
+            totals["transfer"] = 5.
+            progress.observe(array("f", [1.] * 50), "outside")
+            policy.reward_into(output, "here")
+            self.assertIs(totals, policy.totals)
+            self.assertAlmostEqual(first["transfer"], gain)
+            gain = progress.progress("outside")
+            self.assertAlmostEqual(policy.latest["transfer"], 2. * gain)
+            self.assertAlmostEqual(totals["transfer"], 5. + 2. * gain)
+
     def test_native_reward_validates_before_visiting_or_learning(self):
         policy = IntrinsicReward(novelty=1., learning=2.)
         output = array("d", [8., 9.])

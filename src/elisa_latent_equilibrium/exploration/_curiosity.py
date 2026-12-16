@@ -9,6 +9,14 @@ from .._layers import _cpu_backend
 from ._progress import LearningProgress
 
 
+def _tracker(progress, context):
+    track = progress._tracks.get(context)
+    if track is None:
+        track = array("d", [0.]) * 5
+    quick, slow = progress._rates
+    return {"track": track, "quick": quick, "slow": slow, "confidence": progress._confidence}
+
+
 class IntrinsicReward:
     """What exploring was worth, apart from any reward of the task's.
 
@@ -31,6 +39,8 @@ class IntrinsicReward:
     """
 
     SOURCES = ("learning", "competence", "information", "novelty", "controllability", "transfer")
+
+    _EMPTY = dict.fromkeys(SOURCES, 0.)
 
     def __init__(self, *, progress: LearningProgress | None = None, **weights: float):
         unknown = [name for name in weights if name not in self.SOURCES]
@@ -78,29 +88,23 @@ class IntrinsicReward:
         Supply a double buffer per observed stream and a pair of buffers for
         entropy before and after. Leave absent streams empty.
         """
-        def tracker(progress):
-            track = progress._tracks.get(context)
-            if track is None:
-                track = array("d", [0.]) * 5
-            quick, slow = progress._rates
-            return dict(track=track, quick=quick, slow=slow, confidence=progress._confidence)
-
-        def parts(values):
-            return {name: values.get(name, 0.) for name in self.SOURCES}
-
         has_errors, has_successes, has_blind = len(errors), len(successes), len(blind_errors)
         before, after = ((), ()) if entropy is None else entropy
-        observed = dict(errors=errors, successes=successes, before=before, after=after, blind=blind_errors)
-        prediction, failures = tracker(self.progress), tracker(self._failures)
+        observed = {"errors": errors, "successes": successes, "before": before, "after": after, "blind": blind_errors}
+        prediction, failures = _tracker(self.progress, context), _tracker(self._failures, context)
         count, mean, spread = self._control.get(context, (0, 0., 0.))
-        initial = dict(control=dict(count=count, mean=mean, spread=spread),
-                       latest=parts(self.latest), totals=parts(self.totals))
+        # The kernel overwrites latest at every step. An empty batch leaves Python state untouched.
+        complete = len(self.weights) == len(self.SOURCES)
+        initial = {"control": {"count": count, "mean": mean, "spread": spread},
+                   "latest": self._EMPTY, "totals": self.totals if complete else self._EMPTY | self.totals}
+        weights = self.weights if complete else self._EMPTY | self.weights
         visits = self._visits.get(context, 0)
         transfer = 0.
-        if self.weights.get("transfer"):
+        tracks = self.progress._tracks
+        if weights["transfer"] and (len(tracks) > 1 or context not in tracks):
             transfer = sum(self.progress.progress(other) for other in self.progress if other != context)
         result = _cpu_backend().intrinsic_rewards(observed, prediction, failures, visits, transfer,
-                                                  parts(self.weights), initial, output)
+                                                  weights, initial, output)
         if result is None:
             raise ValueError("provide one value per step in each intrinsic reward stream")
         if not len(output):
@@ -113,8 +117,10 @@ class IntrinsicReward:
         if has_successes:
             self._failures._tracks[context] = failures["track"]
         self._visits[context] = visits + len(output)
-        self.latest = {name: result["latest"][name] for name in self.weights}
-        self.totals.update((name, result["totals"][name]) for name in self.weights)
+        latest, totals = result["latest"], result["totals"]
+        self.latest = latest if tuple(self.weights) == self.SOURCES else {name: latest[name] for name in self.weights}
+        for name in self.weights:
+            self.totals[name] = totals[name]
 
     def _follow_control(self, context, gain):
         count, mean, spread = self._control.get(context, (0, 0.0, 0.0))
