@@ -25,16 +25,40 @@ module Objectives:
         def add(objectives: view[dyn SignalObjective], order: view[u8], weights: view[f64], rates: view[f32], width: usize, signals: mutable view[f32], scratch: mutable view[f32], losses: mutable view[f64], sizes: mutable view[f64]) -> f64 can[Memory.Allocate, Abort.Panic]:
             return 0.0 / 0.0 if weights.len != order.len
             return 0.0 / 0.0 if any choice in order where choice.usize() >= objectives.len
-            accumulate(objectives, order, weights, rates, width, signals, scratch, losses, sizes) can[Memory.Allocate, Abort.Panic]
+            can Selection with Compact(order):
+                return accumulate(objectives, weights, rates, width, signals, scratch, losses, sizes) can[Memory.Allocate, Abort.Panic]
+
+        # Native indices can address every instance in a shared table.
+        def add_indexed(objectives: view[dyn SignalObjective], order: view[usize], weights: view[f64], rates: view[f32], width: usize, signals: mutable view[f32], scratch: mutable view[f32], losses: mutable view[f64], sizes: mutable view[f64]) -> f64 can[Memory.Allocate, Abort.Panic]:
+            return 0.0 / 0.0 if weights.len != order.len
+            return 0.0 / 0.0 if any choice in order where choice >= objectives.len
+            can Selection with Indexed(order):
+                return accumulate(objectives, weights, rates, width, signals, scratch, losses, sizes) can[Memory.Allocate, Abort.Panic]
 
         # One borrowed instance per term, without a selector buffer.
         def add_all(objectives: view[dyn SignalObjective], weights: view[f64], rates: view[f32], width: usize, signals: mutable view[f32], scratch: mutable view[f32], losses: mutable view[f64], sizes: mutable view[f64]) -> f64 can[Memory.Allocate, Abort.Panic]:
             return 0.0 / 0.0 if weights.len != objectives.len
-            accumulate(objectives, null, weights, rates, width, signals, scratch, losses, sizes) can[Memory.Allocate, Abort.Panic]
+            can Selection with Declared():
+                return accumulate(objectives, weights, rates, width, signals, scratch, losses, sizes) can[Memory.Allocate, Abort.Panic]
 
     private:
+        effect Selection:
+            def slot(index: usize) -> usize
+
+        handler static Declared() for Selection:
+            def slot(index: usize) -> usize:
+                index
+
+        handler static Compact(order: view[u8]) for Selection:
+            def slot(index: usize) -> usize:
+                order[index].usize()
+
+        handler static Indexed(order: view[usize]) for Selection:
+            def slot(index: usize) -> usize:
+                order[index]
+
         @inline(always)
-        def accumulate(objectives: view[dyn SignalObjective], order: view[u8]?, weights: view[f64], rates: view[f32], width: usize, signals: mutable view[f32], scratch: mutable view[f32], losses: mutable view[f64], sizes: mutable view[f64]) -> f64 can[Memory.Allocate, Abort.Panic]:
+        def accumulate(objectives: view[dyn SignalObjective], weights: view[f64], rates: view[f32], width: usize, signals: mutable view[f32], scratch: mutable view[f32], losses: mutable view[f64], sizes: mutable view[f64]) -> f64 can[Selection, Memory.Allocate, Abort.Panic]:
             return 0.0 / 0.0 if width == 0 or rates.len == 0 or rates.len % width != 0
             return 0.0 / 0.0 if signals.len != rates.len or scratch.len != rates.len
             return 0.0 / 0.0 if losses.len != weights.len or sizes.len != weights.len
@@ -45,11 +69,7 @@ module Objectives:
                     continue
                 Matrices::fill(scratch, 0.0)
                 loss: f64 =
-                    slot: usize =
-                        if order is slots:
-                            slots[index].usize()
-                        else:
-                            index
+                    slot = Selection.slot(index)
                     objectives[slot].contribute(index, rates, width, weight.f32(), scratch) can[Memory.Allocate, Abort.Panic]
                 losses[index] <- loss
                 return loss if loss != loss

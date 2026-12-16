@@ -181,12 +181,17 @@ Each instance can carry its own inputs and configuration. The contribution
 receives its zero-based position, including any disabled terms before it.
 This path needs no selector buffer and supports more than 256 instances.
 
-Use `Objectives::add` when several terms select from a shared table of up
-to 256 implementations. Its byte selectors can repeat in any order. Both
-paths add to the existing signal buffer and reuse caller-provided scratch.
-For expert training, the static handlers `Experts::TeachAll` and
-`Experts::Teach` respectively clear the signal buffer first. Run
-`make test-native-objectives` and `make test-native-experts` for examples.
+For repeated or reordered terms, choose the selector width for the table.
+`Objectives::add` takes compact `u8` indices from 0 through 255.
+`Objectives::add_indexed` takes `usize` indices into a table of any length.
+Both validate every index before applying any contribution, including
+indices for disabled terms. Static handlers select the lookup at compile time.
+
+All three paths add to the existing signal buffer and reuse caller-provided
+scratch. For expert training, use `Experts::TeachAll` for declaration order,
+`Experts::Teach` for byte indices or `Experts::TeachIndexed` for native indices.
+These handlers clear the signal buffer first. Run `make test-native-objectives`
+and `make test-native-experts` for examples.
 
 The order array selects implementations by zero-based index.
 The index passed to `contribute` is the position in that order, so one
