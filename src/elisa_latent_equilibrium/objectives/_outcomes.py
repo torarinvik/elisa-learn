@@ -38,12 +38,14 @@ class SquaredError(Objective):
         super().__init__(weight)
         self.precision = precision
 
-    def _add(self, backend, block, signals, weight):
+    def _precision(self, block):
         if "precision" in block._inputs:
-            precision = block.input("precision")
-        else:
-            precision = array("f") if self.precision is None else flat(self.precision, "precision")
-        return backend.squared_signals(block.rates, block.input("targets"), precision, block.width, weight, signals)
+            return block.input("precision")
+        return array("f") if self.precision is None else flat(self.precision, "precision")
+
+    def _add(self, backend, block, signals, weight):
+        return backend.squared_signals(block.rates, block.input("targets"), self._precision(block),
+                                       block.width, weight, signals)
 
     def _goal(self):
         precision = None if self.precision is None else flat(self.precision, "precision")

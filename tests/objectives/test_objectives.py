@@ -143,6 +143,37 @@ class SlopeTests(unittest.TestCase):
 
 
 class CollectionTests(unittest.TestCase):
+    def test_native_batch_matches_individual_contributions_in_order(self):
+        from unittest.mock import patch
+        from elisa_latent_equilibrium import _cpu
+
+        def members():
+            return dict(paired=Invariance(25), quiet=Sparsity(0.5), error=SquaredError(0),
+                        spread=VarianceFloor(0.4), independent=Decorrelation(0.7, group=2, seed=9))
+
+        rates = shaped(noise(128), 2, 4, 16)
+        batch = Objectives(**members())
+        reference = members()
+        for weight in (0.0, 1.2, 0.0):
+            batch["error"].weight = reference["error"].weight = weight
+            inputs = {"targets": noise(128, 7)} if weight else {}
+            actual = noise(128, 3)
+            expected = actual[:]
+            losses, sizes = {}, {}
+            total = 0.0
+            for name, member in reference.items():
+                contribution = array("f", [0.0]) * len(actual)
+                loss = member.add(rates, contribution, **inputs) if member.weight else 0.0
+                losses[name] = loss
+                sizes[name] = _cpu.add_signals(expected, contribution)
+                total += member.weight * loss
+            with patch.object(_cpu, "add_objectives", wraps=_cpu.add_objectives) as native:
+                self.assertEqual(batch.add(rates, actual, **inputs), total)
+                native.assert_called_once()
+            self.assertEqual(actual, expected)
+            self.assertEqual(list(batch.losses.items()), list(losses.items()))
+            self.assertEqual(batch.sizes, sizes)
+
     def test_objectives_add_up_and_are_measured_alone(self):
         rates, targets = noise(24), noise(24, 5)
         both = Objectives(error=SquaredError(2.0), quiet=Sparsity(0.5))

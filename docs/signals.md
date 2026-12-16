@@ -132,6 +132,12 @@ The first number of each is its weight. `losses` then holds what each aim
 found, and `sizes` how strongly it pulls, so each can be judged alone. Set
 `aims["variety"].weight = 0` to turn one off.
 
+A collection containing at most one each of `SquaredError`, `Sparsity`,
+`VarianceFloor`, `Decorrelation` and `Invariance` runs in one native call.
+Elisa visits the objectives in declaration order and reuses a scratch buffer
+for their signals. Disabled objectives require no inputs. Repeated types,
+custom objectives and other combinations use the individual Python calls.
+
 **What the outputs should say.** Pass `targets` unless noted.
 
 | Objective | The network learns to say |

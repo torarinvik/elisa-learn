@@ -8,7 +8,60 @@ from .._credit import SignalTrainer
 from .._credit._buffers import copied, flat
 from .._descent import _descent
 from .._layers import _cpu_backend
-from ._objective import Objective
+from ._objective import Block, Objective
+from ._outcomes import SquaredError
+from ._representations import Decorrelation, Invariance, Sparsity, VarianceFloor
+
+_BUILTINS = {SquaredError: 0, Sparsity: 1, VarianceFloor: 2, Decorrelation: 3, Invariance: 4}
+_EMPTY = array("f")
+_NO_ORDER = array("I")
+
+
+class _Batch:
+    """Bindings for a single native call, in the order the user supplied."""
+
+    def __init__(self, objectives):
+        self.members = tuple(objectives.values())
+        self.order = bytes(_BUILTINS[type(member)] for member in self.members)
+        self.by_type = {type(member): member for member in self.members}
+        self.weights = array("d", [0.0]) * len(self.members)
+        self.losses = self.weights[:]
+        self.sizes = self.weights[:]
+
+    def add(self, collection, rates, signals, inputs):
+        for index, member in enumerate(self.members):
+            self.weights[index] = member.weight
+        if not any(self.weights):
+            for name in collection:
+                collection.losses[name] = collection.sizes[name] = 0.0
+            return 0.0
+        block = Block(rates, inputs)
+        error = self.by_type.get(SquaredError)
+        targets = precision = _EMPTY
+        if error and error.weight:
+            targets = block.input("targets")
+            precision = error._precision(block)
+        paired = self.by_type.get(Invariance)
+        if paired and paired.weight and block.batch % 2:
+            raise ValueError("Invariance splits each step's batch into 2 equal parts")
+        spread = self.by_type.get(VarianceFloor)
+        decorrelation = self.by_type.get(Decorrelation)
+        order, group = _NO_ORDER, 0
+        if decorrelation and decorrelation.weight:
+            order, group = decorrelation._order(block.width), decorrelation.group
+        total = _cpu_backend().add_objectives(
+            self.order, self.weights, block.rates, block.width, block.batch, targets, precision,
+            spread.floor if spread and spread.weight else 0.0, order, group,
+            signals, collection._room, self.losses, self.sizes)
+        for index, name in enumerate(collection):
+            loss = self.losses[index]
+            if loss != loss:
+                raise ValueError(f"{type(self.members[index]).__name__} cannot read buffers of these sizes")
+            collection.losses[name] = loss
+            collection.sizes[name] = self.sizes[index]
+        if total != total:
+            raise ValueError("objectives cannot read buffers of these sizes")
+        return total
 
 
 class Objectives:
@@ -26,6 +79,8 @@ class Objectives:
         self.losses: dict[str, float] = {}
         self.sizes: dict[str, float] = {}
         self._room = array("f")
+        kinds = set(map(type, objectives.values()))
+        self._batch = _Batch(objectives) if len(kinds) == len(objectives) and kinds <= _BUILTINS.keys() else None
 
     def __getitem__(self, name: str) -> Objective:
         return self._objectives[name]
@@ -39,6 +94,8 @@ class Objectives:
         size = len(signals)
         if len(self._room) != size:
             self._room = array("f", bytes(4 * size))
+        if self._batch is not None:
+            return self._batch.add(self, rates, signals, inputs)
         add_signals, total = _cpu_backend().add_signals, 0.0
         for name, objective in self._objectives.items():
             if not objective.weight:

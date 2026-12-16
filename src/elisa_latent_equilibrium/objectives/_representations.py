@@ -39,13 +39,16 @@ class Decorrelation(Objective):
             raise ValueError("a group has at least two neurons")
         self._random = Random(seed)
 
-    def _add(self, backend, block, signals, weight):
-        order = array("I")
-        if 0 < self.group < block.width:
-            order = list(range(block.width))
+    def _order(self, width):
+        if 0 < self.group < width:
+            order = list(range(width))
             self._random.shuffle(order)
-            order = array("I", order)
-        return backend.decorrelation_signals(block.rates, block.width, order, self.group, weight, signals)
+            return array("I", order)
+        return array("I")
+
+    def _add(self, backend, block, signals, weight):
+        return backend.decorrelation_signals(block.rates, block.width, self._order(block.width),
+                                             self.group, weight, signals)
 
 
 class Sparsity(Objective):
