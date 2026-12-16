@@ -62,6 +62,23 @@ or nonlinear model use `predict` and `correct`. If a correction fails, the
 filter retains its state and history from before the batch. Discard the
 partially written likelihoods in that case.
 
+Native Elisa models can run a nonlinear sequence with
+`can Kalman::Linearize with MyModel(...)` around `Kalman::filter_extended`.
+At each zero-based step, `move` fills the predicted state from the previous
+mean and action. Then `observe` fills the predicted measurement from the
+predicted state unless every measurement is missing. Each operation must
+overwrite its whole output and return a borrowed row-major Jacobian with
+one row per output and one column per state variable. Keep its storage
+valid until the next operation. The fixed linear model uses the same loop.
+
+Use disjoint buffers. The likelihood count sets the step count. Each
+filtered row holds the state before prediction and each expected row holds
+the prediction before correction. To smooth later, reserve row zero in the
+smoother's transition array and save each move Jacobian at step + 1.
+An empty or incorrectly sized Jacobian stops filtering with `false`.
+Native callers must account for partial writes, including to the live belief.
+See `tests/estimation/extended.elisa` for a complete model.
+
 For a `KalmanFilter` or `ExtendedKalmanFilter`, smoothing includes the initial
 state and one state per prediction. It leaves the current filter unchanged.
 To reuse output storage, call `smooth_into(means, covariances)` with two

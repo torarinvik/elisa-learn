@@ -52,13 +52,24 @@ module Kalman:
         # The filtered row precedes the transition. The expected row follows
         # it, before correction. The last corrected state stays in belief.
         def filter_sequence(belief: Gaussian, model: LinearModel, actions: view[f64], observations: view[f64], filtered: Gaussian, expected: Gaussian, likelihoods: mutable view[f64]) -> bool:
+            return false if likelihoods.len == 0 or model.control.len != belief.mean.len * (actions.len / likelihoods.len)
+            return false if model.transition.len != belief.mean.len * belief.mean.len or model.observation.len != belief.mean.len * (observations.len / likelihoods.len)
+            can Linearize with Fixed(model):
+                return filter_extended(belief, model.noise, model.observation_noise, actions, observations, filtered, expected, likelihoods)
+
+        # Return a row-major Jacobian borrowed from the handler. The predicted
+        # values are written into caller storage. An empty Jacobian stops the pass.
+        effect Linearize:
+            def move(step: usize, mean: view[f64], action: view[f64], predicted: mutable view[f64]) -> view[f64]
+            def observe(step: usize, mean: view[f64], predicted: mutable view[f64]) -> view[f64]
+
+        def filter_extended(belief: Gaussian, noise: view[f64], observation_noise: view[f64], actions: view[f64], observations: view[f64], filtered: Gaussian, expected: Gaussian, likelihoods: mutable view[f64]) -> bool can[Linearize]:
             size = belief.mean.len
             steps = likelihoods.len
             return false if size == 0 or steps == 0 or observations.len % steps != 0 or actions.len % steps != 0
             width = observations.len / steps
             controls = actions.len / steps
-            return false if width == 0 or belief.covariance.len != size * size or model.transition.len != size * size or model.noise.len != size * size
-            return false if model.control.len != size * controls or model.observation.len != size * width or model.observation_noise.len != width * width
+            return false if width == 0 or observation_noise.len != width * width or noise.len != size * size or belief.covariance.len != noise.len
             return false if filtered.mean.len / size != steps or filtered.mean.len % size != 0 or expected.mean.len != filtered.mean.len or filtered.covariance.len / size != filtered.mean.len or filtered.covariance.len % size != 0 or expected.covariance.len != filtered.covariance.len
             workspace: mutable darray[f64] = []
             workspace <- workspace.resize(sequence_size(width, size))
@@ -68,15 +79,23 @@ module Kalman:
             miss <- miss.resize(width)
             for step in 0..<steps |workspace, places, miss, likelihoods| -> true:
                 save_state(belief, step_of(filtered, step, size))
-                predict_linear(belief, model, actions[step * controls:(step + 1) * controls], size, workspace[0:size * size])
+                _ = |workspace|
+                    transition = Linearize.move(step, belief.mean, actions[step * controls:(step + 1) * controls], workspace[0:size])
+                    return false if transition.len != noise.len
+                    apply_prediction(belief, transition, noise, size, workspace[0:size * size])
                 save_state(belief, step_of(expected, step, size))
-                residuals(belief.mean, model.observation, observations[step * width:(step + 1) * width], miss[:])
-                likelihoods[step] <-
-                    count = known(miss[:])
-                    if count == 0:
+                likelihoods[step] <- |miss, workspace, places|
+                    values = observations[step * width:(step + 1) * width]
+                    if not has_measurement(values):
                         0.0
                     else:
-                        correct_using(belief, miss[:], model.observation, model.observation_noise, count, size, workspace[:], places[:])
+                        seen = Linearize.observe(step, belief.mean, miss[:])
+                        return false if seen.len != width * size
+                        for row in 0..<width:
+                            miss[row] <- values[row] - miss[row]
+                        count = known(miss[:])
+                        return false if count == 0
+                        correct_using(belief, miss[:], seen, observation_noise, count, size, workspace[:], places[:])
                 return false if likelihoods[step] != likelihoods[step]
 
         struct Filtered:
@@ -95,6 +114,33 @@ module Kalman:
                 return sweep(history, expected, transitions, size)
 
     private:
+        def has_measurement(values: view[f64]) -> bool:
+            for value in values:
+                return true if value == value
+            false
+
+        handler static Fixed(model: LinearModel) for Linearize:
+            def move(step: usize, mean: view[f64], action: view[f64], predicted: mutable view[f64]) -> view[f64]:
+                for row in 0..<mean.len:
+                    predicted[row] <-
+                        moved = dot(model.transition[row * mean.len:(row + 1) * mean.len], mean)
+                        if action.len == 0:
+                            moved
+                        else:
+                            moved + dot(model.control[row * action.len:(row + 1) * action.len], action)
+                model.transition
+
+            def observe(step: usize, mean: view[f64], predicted: mutable view[f64]) -> view[f64]:
+                for row in 0..<predicted.len:
+                    predicted[row] <- dot(model.observation[row * mean.len:(row + 1) * mean.len], mean)
+                model.observation
+
+        def apply_prediction(belief: Gaussian, transition: view[f64], noise: view[f64], size: usize, workspace: mutable view[f64]) -> void:
+            requires size > 0
+            for row in 0..<size:
+                belief.mean[row] <- workspace[row]
+            spread_using(belief, transition, noise, size, workspace)
+
         def save_state(source: Gaussian, destination: Gaussian) -> void:
             load(Filtered{mean: source.mean, covariance: source.covariance}, 0, destination)
 
@@ -108,23 +154,6 @@ module Kalman:
 
         def magnitude(value: f64) -> f64:
             -value if value < 0.0 else value
-
-        def predict_linear(belief: Gaussian, model: LinearModel, action: view[f64], size: usize, work: mutable view[f64]) -> void:
-            requires size > 0
-            for row in 0..<size:
-                work[row] <-
-                    moved = dot(model.transition[row * size:(row + 1) * size], belief.mean)
-                    if action.len == 0:
-                        moved
-                    else:
-                        moved + dot(model.control[row * action.len:(row + 1) * action.len], action)
-            for row in 0..<size:
-                belief.mean[row] <- work[row]
-            spread_using(belief, model.transition, model.noise, size, work)
-
-        def residuals(mean: view[f64], observation: view[f64], values: view[f64], miss: mutable view[f64]) -> void:
-            for row, value in values.enumerate():
-                miss[row] <- value - dot(observation[row * mean.len:(row + 1) * mean.len], mean)
 
         effect LoadState:
             def prepare(index: usize, state: Gaussian) -> void

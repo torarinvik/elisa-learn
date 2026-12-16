@@ -1,0 +1,47 @@
+include "std:elisacore_math.elisa"
+include "../../src/estimation/linear.elisa"
+include "../../src/estimation/kalman.elisa"
+
+
+handler static Squared(transitions: mutable view[f64], seen: mutable view[f64]) for Kalman::Linearize:
+    def move(step: usize, mean: view[f64], action: view[f64], predicted: mutable view[f64]) -> view[f64]:
+        return transitions[0:0] if step >= transitions.len
+        predicted[0] <- mean[0] * mean[0] + action[0]
+        transitions[step] <- 2.0 * mean[0]
+        transitions[step:step + 1]
+
+    def observe(step: usize, mean: view[f64], predicted: mutable view[f64]) -> view[f64]:
+        # The second row has no measurement and must skip this operation.
+        return seen[0:0] if step == 1 or seen.len == 0
+        predicted[0] <- mean[0] * mean[0]
+        seen[0] <- 2.0 * mean[0]
+        seen[:]
+
+def main() -> i32:
+    initial: mutable darray[f64] = [2.0]
+    variance: mutable darray[f64] = [1.0]
+    noise: darray[f64] = [1.0]
+    measurements: darray[f64] = [25.0, 0.0 / 0.0]
+    actions: darray[f64] = [1.0, 0.0]
+    scores: mutable darray[f64] = [0.0, 0.0]
+    before: mutable darray[f64] = [0.0, 0.0]
+    prior: mutable darray[f64] = [0.0, 0.0]
+    after: mutable darray[f64] = [0.0, 0.0]
+    predicted: mutable darray[f64] = [0.0, 0.0]
+    transitions: mutable darray[f64] = [0.0, 0.0]
+    state = Kalman::Gaussian{mean: initial[:], covariance: variance[:]}
+    filtered = Kalman::Gaussian{mean: before[:], covariance: prior[:]}
+    expected = Kalman::Gaussian{mean: after[:], covariance: predicted[:]}
+    seen: mutable darray[f64] = [0.0]
+    can Kalman::Linearize with Squared(transitions[:], seen[:]):
+        return 1 if not Kalman::filter_extended(state, noise[:], noise[:], actions[:], measurements[:], filtered, expected, scores[:])
+    return 2 if before[1] != 5.0 or initial[0] != 25.0
+    return 3 if predicted[0] != 17.0 or prior[1] < 0.00999 or prior[1] > 0.01
+    return 4 if transitions[0] != 4.0 or transitions[1] != 10.0
+    return 5 if scores[0] >= 0.0 or scores[1] != 0.0
+    can Kalman::Linearize with Squared(transitions[0:0], seen[:]):
+        return 6 if Kalman::filter_extended(state, noise[:], noise[:], actions[:], measurements[:], filtered, expected, scores[:])
+    return 7 if initial[0] != 25.0
+    can Kalman::Linearize with Squared(transitions[:], seen[0:0]):
+        return 8 if Kalman::filter_extended(state, noise[:], noise[:], actions[:], measurements[:], filtered, expected, scores[:])
+    0 if initial[0] == 626.0 else 9
