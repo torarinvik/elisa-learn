@@ -22,6 +22,26 @@ module Progress:
             fall: f64 = track[1] - track[0] - confidence * sqrt(track[2] * apart(quick, slow))
             fall if fall > 0.0 else 0.0
 
+        # A trajectory advances the regulator after each observation, even
+        # when the observation is missing and the error track stays put.
+        def regulate(track: mutable view[f64], errors: view[f32], shares: mutable view[f64], quick: f64, slow: f64, confidence: f64, settle: usize, low: f64, preserve: f64, doubt: f64, speed: f64, initial: f64) -> bool:
+            return false if track.len != SIZE or shares.len != errors.len
+            return false if not (slow > 0.0 and slow < quick and quick <= 1.0 and confidence >= 0.0)
+            return false if not (speed > 0.0 and speed <= 1.0 and preserve >= 0.0 and preserve <= 1.0 and doubt >= 0.0 and doubt <= 1.0)
+            for index, value in errors.enumerate() |track, shares, current: f64 = initial| -> true:
+                if value == value:
+                    follow_one(track, value.f64(), quick, slow)
+                current <-
+                    target =
+                        if track[3] < settle.f64() or made(track, quick, slow, confidence) > 0.0:
+                            1.0
+                        elif track[0] <= low:
+                            preserve
+                        else:
+                            doubt
+                    current + speed * (target - current)
+                shares[index] <- current
+
     private:
         def follow_one(track: mutable view[f64], value: f64, quick: f64, slow: f64) -> void:
             track[3] <- track[3] + 1.0

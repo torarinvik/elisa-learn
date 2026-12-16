@@ -8,6 +8,9 @@ from .._layers import _cpu_backend
 from .._credit._buffers import flat
 
 
+_SETTLE = 50
+
+
 class LearningProgress:
     """How fast each kind of error is falling.
 
@@ -33,6 +36,24 @@ class LearningProgress:
         _cpu_backend().follow_progress(self._tracks[key], values, *self._rates)
         return self.progress(key)
 
+    def _regulate_into(self, errors, shares, key, low, preserve, doubt, speed, initial):
+        values = flat(errors, "errors")
+        output = memoryview(shares)
+        if output.format != "d" or output.readonly or not output.c_contiguous or output.ndim != 1:
+            raise ValueError("provide a writable contiguous double buffer")
+        if len(output) != len(values):
+            raise ValueError("provide one share per error")
+        if not values:
+            return None
+        track = self._tracks.get(key)
+        if track is None:
+            track = array("d", bytes(40))
+        if not _cpu_backend().regulate(track, values, output, *self._rates, self._confidence, _SETTLE,
+                                       low, preserve, doubt, speed, initial):
+            raise ValueError("invalid progress or plasticity settings")
+        self._tracks[key] = track
+        return output[-1]
+
     def progress(self, key=None) -> float:
         """How far the error has fallen of late, or zero."""
         track = self._tracks.get(key)
@@ -55,7 +76,7 @@ class LearningProgress:
     def __iter__(self):
         return iter(self._tracks)
 
-    def verdict(self, key=None, *, low: float, settle: int = 50) -> str:
+    def verdict(self, key=None, *, low: float, settle: int = _SETTLE) -> str:
         """What the errors call for.
 
         "learn" while there is progress or too little has been seen to tell,

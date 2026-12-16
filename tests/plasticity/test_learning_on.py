@@ -86,6 +86,50 @@ class TimescaleTests(unittest.TestCase):
 
 
 class RegulatorTests(unittest.TestCase):
+    def test_native_shares_match_each_observation_across_chunks(self):
+        options = dict(low=0.12, preserve=0.07, doubt=0.42, speed=0.13)
+        scalar, native = PlasticityRegulator(**options), PlasticityRegulator(**options)
+        rng = Random(61)
+        for key, errors in (("low", [0.1] * 95), ("noise", [rng.random() for _ in range(205)]),
+                            ("low", [float("nan"), 0.8, 0.7] * 60), ("noise", [0.01] * 90)):
+            values = array("f", errors)
+            expected = [scalar.observe(error, key) for error in values]
+            actual = array("d", [0]) * len(values)
+            for start, stop in ((0, 49), (49, 50), (50, len(values))):
+                native.observe_into(memoryview(values)[start:stop], memoryview(actual)[start:stop], key)
+            for left, right in zip(actual, expected, strict=True):
+                self.assertAlmostEqual(left, right, places=12)
+            self.assertAlmostEqual(native.share(key), scalar.share(key), places=12)
+            self.assertEqual(native.verdict(key), scalar.verdict(key))
+            self.assertEqual(native.progress.count(key), scalar.progress.count(key))
+            self.assertAlmostEqual(native.observe(0.08, key), scalar.observe(0.08, key), places=12)
+
+    def test_trajectory_rejects_bad_output_before_registering_a_context(self):
+        regulator = PlasticityRegulator(low=0.1)
+        values = array("f", [0, 1])
+        for output in (array("d", [0]), array("f", [0, 0]), memoryview(bytes(16)).cast("d")):
+            with self.assertRaises(ValueError):
+                regulator.observe_into(values, output, "test")
+        regulator.observe_into(array("f"), array("d"), "test")
+        self.assertEqual(list(regulator.progress), [])
+
+    def test_delayed_plasticity_feedback_stays_with_the_original_tuner(self):
+        regulator = LearnedPlasticity()
+        original = regulator.tuner
+        first = regulator.decide("one")
+        second = regulator.decide("two", changed=True)
+        regulator.choose("three")
+        regulator.tuner = LearnedPlasticity().tuner
+        second.report(2.0)
+        regulator.report(3.0)
+        first.report(1.0)
+        self.assertEqual(sum(original.bandit.counts), 3)
+        self.assertEqual(sum(regulator.tuner.bandit.counts), 0)
+        with self.assertRaises(RuntimeError):
+            first.report(4.0)
+        with self.assertRaises(RuntimeError):
+            regulator.report(4.0)
+
     def test_what_learning_calls_for(self):
         regulator, generator = PlasticityRegulator(low=0.1), Random(5)
         for step in range(900):

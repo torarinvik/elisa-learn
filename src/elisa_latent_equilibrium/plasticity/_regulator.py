@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ..exploration._bandits import LinearBandit, Tuner
+from ..exploration._bandits import Decision, LinearBandit, Tuner
 from ..exploration._progress import LearningProgress
 
 
@@ -31,6 +31,15 @@ class PlasticityRegulator:
         self._shares[key] = share + self._speed * (self._targets[self.verdict(key)] - share)
         return self._shares[key]
 
+    def observe_into(self, errors, shares, key=None) -> None:
+        """Record the learning share after each error in a contiguous double buffer."""
+        if type(self.progress) is not LearningProgress or type(self) is not PlasticityRegulator:
+            raise TypeError("native trajectories require the built-in regulator and LearningProgress")
+        last = self.progress._regulate_into(errors, shares, key, self._low, self._targets["preserve"],
+                                            self._targets["doubt"], self._speed, self.share(key))
+        if last is not None:
+            self._shares[key] = last
+
     def verdict(self, key=None) -> str:
         """ "learn", "preserve" or "doubt", as LearningProgress.verdict() says."""
         return self.progress.verdict(key, low=self._low)
@@ -53,13 +62,23 @@ class LearnedPlasticity:
         self.progress = LearningProgress() if progress is None else progress
         self.tuner = Tuner({share: share for share in shares},
                            LinearBandit(len(shares), 4, confidence=confidence, noise=0.1, seed=seed))
+        self._decision = None
 
-    def choose(self, key=None, *, changed=False) -> float:
-        """The share of a step to take in a context, knowing whether something just changed there."""
+    def decide(self, key=None, *, changed=False) -> Decision:
+        """Return a share and its feedback destination for a delayed result."""
         error, noise = self.progress.error(key), self.progress.noise(key)
         scale = (error or 0.0) + noise or 1.0
-        return self.tuner.choose((1.0, (error or 0.0) / scale, self.progress.progress(key) / scale, float(changed)))[1]
+        context = (1.0, (error or 0.0) / scale, self.progress.progress(key) / scale, float(changed))
+        return self.tuner.decide(context)
+
+    def choose(self, key=None, *, changed=False) -> float:
+        """Choose a share for the next report, given the latest progress and any change."""
+        self._decision = self.decide(key, changed=changed)
+        return self._decision.settings
 
     def report(self, score: float) -> None:
         """Say how well the latest choice turned out."""
-        self.tuner.report(score)
+        if self._decision is None:
+            raise RuntimeError("choose() before reporting a score")
+        decision, self._decision = self._decision, None
+        decision.report(score)

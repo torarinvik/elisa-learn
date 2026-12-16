@@ -117,7 +117,32 @@ for step in range(800):
 print(regulator.verdict("task one"), share)          # preserve, and 0.05 to multiply the learning rate by
 ```
 
-`LearnedPlasticity` finds out by trying which share works best, and
+Use `observe_into` when each error corresponds to a separate learning
+step. It records the share after every step in a caller-owned buffer and
+updates the same per-key state as repeated calls to `observe`. In contrast,
+`observe(errors)` updates the share once after the entire group. A missing
+error (NaN) leaves the progress estimates unchanged. The share still moves
+towards the current target.
+
+```python
+from array import array
+
+errors = array("f", (0.9 ** step for step in range(800)))
+shares = array("d", [0.0]) * len(errors)
+regulator.observe_into(errors, shares, key="task two")
+```
+
+Use contiguous float32 errors and writable, contiguous float64 shares.
+The native trajectory requires the built-in regulator and progress model.
+Custom policies can use the interactive interface.
+
+`LearnedPlasticity` learns which share works best from feedback. For an
+immediate result, call `choose(key)` and then `report(score)`. For delayed
+or out-of-order results, keep `choice = regulator.decide(key)` from a
+`LearnedPlasticity` instance. Use `choice.settings` as the share and call
+`choice.report(score)` once. The original bandit receives the score even
+if another policy has since taken its place.
+
 `NeuronPlasticity` decides it for each neuron: one whose signals keep
 changing their mind is following noise. `TraceTimescales` sets how long
 each neuron's traces last, for [learning by
