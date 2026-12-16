@@ -11,7 +11,7 @@ extend DenseLayer:
             # One more than the output that each input is filled in from, or zero where it has none.
             partners: view[u32]
             # For each input of each row, the partner that filled it in, or zero.
-            filled: mutable view[u32]
+            filled: (mutable view[u32])
 
         # Runs a block as `run_block` does, filling in the missing inputs as it goes: with zeros where they have no partner.
         def run_loop(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: mutable view[f32], loop: Loop, rates: mutable view[f32], timing: BlockTiming) -> bool:

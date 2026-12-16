@@ -8,7 +8,7 @@ for one that is nearly shut, so a price on open gates shuts the idle ones.
 extend DenseLayer:
     public:
         struct GateScores:
-            scores: mutable view[f32]
+            scores: (mutable view[f32])
             # The standard deviation of the noise.
             spread: f32
 

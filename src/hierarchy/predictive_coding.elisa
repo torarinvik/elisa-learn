@@ -11,18 +11,18 @@ module PredictiveCoding:
         # One level that is predicted from the one above it. Rows follow each other in the last two buffers.
         struct Level:
             # A row of weights for each unit of this level, with a column for each unit of the next.
-            weights: mutable view[f32]
-            bias: mutable view[f32]
+            weights: (mutable view[f32])
+            bias: (mutable view[f32])
             # The variance of each unit's misses.
-            variance: mutable view[f32]
+            variance: (mutable view[f32])
             # What each unit is. At the lowest level, a value that is not a number was not seen.
-            values: mutable view[f32]
+            values: (mutable view[f32])
             # How far that is from what the level above predicts, and zero where it was not seen.
-            misses: mutable view[f32]
+            misses: (mutable view[f32])
 
         # The topmost activity, which nothing predicts, how precisely it is known to be zero, and how many times to go through all levels.
         struct Search:
-            top: mutable view[f32]
+            top: (mutable view[f32])
             prior: f32
             rounds: usize
 
@@ -99,18 +99,18 @@ module PredictiveCoding:
         # A level and the activity above it, with what every round needs to know of both.
         struct Stage:
             level: Level
-            above: mutable view[f32]
+            above: (mutable view[f32])
             # How active the level above is.
-            active: mutable view[f32]
+            active: (mutable view[f32])
             # One over the variance of each unit's misses.
-            trust: mutable view[f32]
+            trust: (mutable view[f32])
             # How far each unit above moves for what is asked of it.
-            stride: mutable view[f32]
+            stride: (mutable view[f32])
 
         # What the levels ask of one, and of the one above it: room for the largest.
         struct Requests:
-            credits: mutable view[f32]
-            pull: mutable view[f32]
+            credits: (mutable view[f32])
+            pull: (mutable view[f32])
 
         def settle_all(levels: darray[Level], search: Search) -> void:
             room: mutable darray[f32] = []
@@ -253,13 +253,13 @@ module PredictiveCoding:
         # What a level learns from.
         struct LevelLesson:
             # The squares of its weights.
-            squares: mutable view[f32]
+            squares: (mutable view[f32])
             # How active the level above is, and how much the doubt about that makes the activity vary.
-            active: mutable view[f32]
-            spread: mutable view[f32]
+            active: (mutable view[f32])
+            spread: (mutable view[f32])
             # How much each miss may be off, and how much of that comes from the level above.
-            doubt: mutable view[f32]
-            inherited: mutable view[f32]
+            doubt: (mutable view[f32])
+            inherited: (mutable view[f32])
 
         def learn_level(levels: darray[Level], search: Search, position: usize, teaching: Teaching) -> void:
             room: mutable darray[f32] = []
@@ -303,9 +303,9 @@ module PredictiveCoding:
                 values[unit] <- 1.0 / (own[unit] + values[unit])
 
         struct Trial:
-            trust: mutable view[f32]
-            squares: mutable view[f32]
-            active: mutable view[f32]
+            trust: (mutable view[f32])
+            squares: (mutable view[f32])
+            active: (mutable view[f32])
 
         def trial_in(room: mutable view[f32], level: Level) -> Trial:
             squares: usize = level.values.len

@@ -82,15 +82,15 @@ extend DenseLayer:
         struct BlockTape:
             inputs: view[f32]
             rates: view[f32]
-            gradients: mutable view[f32]
-            input_signals: mutable view[f32]
-            gate_signals: mutable view[f32]
+            gradients: (mutable view[f32])
+            input_signals: (mutable view[f32])
+            gate_signals: (mutable view[f32])
 
         # Two buffers that take turns to hold a layer's signals, and what the steps already reversed ask of every membrane, the first layer's first.
         struct ReverseRoom:
-            upper: mutable view[f32]
-            lower: mutable view[f32]
-            owed: mutable view[f32]
+            upper: (mutable view[f32])
+            lower: (mutable view[f32])
+            owed: (mutable view[f32])
 
         """
         Rows of a block that are reversed through all the layers together, few
@@ -115,7 +115,7 @@ extend DenseLayer:
             model: LayerModel
             inputs: view[f32]
             rates: view[f32]
-            gradient: mutable view[f32]
+            gradient: (mutable view[f32])
 
         # Takes the layers back to rest, with no activity and no errors left.
         def rest(layers: darray[LayerBuffers], models: darray[LayerModel]) -> void:
@@ -249,12 +249,20 @@ extend DenseLayer:
             Stretch{first_row: first, rows: count, all_rows: all_rows, timing: own}
 
         # A stretch's rows of one of the block's buffers.
-        def rows_in(stretch: Stretch, values: mutable view[f32]) -> mutable view[f32]:
-            width: usize = values.len / stretch.all_rows
-            values[stretch.first_row * width:(stretch.first_row + stretch.rows) * width]
+        def row_bounds(stretch: Stretch, count: usize) -> (first: usize, stop: usize):
+            width: usize = count / stretch.all_rows
+            (stretch.first_row * width, (stretch.first_row + stretch.rows) * width)
+
+        def rows_in(stretch: Stretch, values: view[f32]) -> view[f32]:
+            bounds = row_bounds(stretch, values.len)
+            values[bounds.first:bounds.stop]
+
+        def signal_rows(stretch: Stretch, values: mutable view[f32]) -> mutable view[f32]:
+            bounds = row_bounds(stretch, values.len)
+            values[bounds.first:bounds.stop]
 
         # A stretch's rows of a layer's gates on `width` values, or all of them where every row has the same.
-        def gates_in(stretch: Stretch, gates: mutable view[f32], width: usize) -> mutable view[f32]:
+        def gates_in(stretch: Stretch, gates: view[f32], width: usize) -> view[f32]:
             gates if gates.len == width else rows_in(stretch, gates)
 
         def reverse_stretch(layers: darray[LayerBuffers], models: darray[LayerModel], tape: BlockTape, last_signals: mutable view[f32], room: ReverseRoom, stretch: Stretch) -> void:
@@ -262,8 +270,8 @@ extend DenseLayer:
                 position: usize = layers.count - turn - 1
                 whole: BlockLayer = block_layer(layers, models, tape, position, stretch.all_rows)
                 part: BlockLayer = BlockLayer{..whole, inputs: rows_in(stretch, whole.inputs), rates: rows_in(stretch, whole.rates)}
-                signals: mutable view[f32] = rows_in(stretch, last_signals) if turn == 0 else turn_buffer(room, turn - 1, part.rates.len)
-                below: mutable view[f32] = turn_buffer(room, turn, part.inputs.len) if position != 0 else rows_in(stretch, tape.input_signals)
+                signals: mutable view[f32] = signal_rows(stretch, last_signals) if turn == 0 else turn_buffer(room, turn - 1, part.rates.len)
+                below: mutable view[f32] = turn_buffer(room, turn, part.inputs.len) if position != 0 else signal_rows(stretch, tape.input_signals)
                 unpaid <- |signals|
                     first_owed: usize = unpaid - stretch.timing.batch * part.layer.bias.len if unpaid != 0 else 0
                     credit_drives(part, signals, room.owed[first_owed:unpaid], stretch.timing)
@@ -272,7 +280,8 @@ extend DenseLayer:
                     reverse_layer(part, signals, below, stretch.timing)
                 else:
                     width: usize = whole.inputs.len / stretch.all_rows
-                    reverse_gated_layer(part, signals, below, gates_in(stretch, layer_gates(layers, stretch.timing.gates, position), width), gates_in(stretch, layer_gates(layers, tape.gate_signals, position), width), stretch.timing)
+                    gate_signals: mutable view[f32] = layer_gate_signals(layers, tape.gate_signals, position)
+                    reverse_gated_layer(part, signals, below, gates_in(stretch, layer_gates(layers, stretch.timing.gates, position), width), (gate_signals if gate_signals.len == width else signal_rows(stretch, gate_signals)), stretch.timing)
 
         def block_layer(layers: darray[LayerBuffers], models: darray[LayerModel], tape: BlockTape, position: usize, rows: usize) -> BlockLayer:
             first, first_gradient = for lower in 0..<position |first: usize = 0, first_gradient: usize = 0| -> (first, first_gradient):

@@ -6,8 +6,8 @@ seen nearly linearly with normal noise.
 module Kalman:
     public:
         struct Gaussian:
-            mean: mutable view[f64]
-            covariance: mutable view[f64]
+            mean: (mutable view[f64])
+            covariance: (mutable view[f64])
 
         # How the uncertainty grows as the state moves by `transition` and `noise` joins it. The mean is moved by whoever knows how.
         def spread(belief: Gaussian, transition: view[f64], noise: view[f64]) -> bool:
@@ -67,12 +67,12 @@ module Kalman:
         struct Sight:
             rows: usize
             # Each row's place in the observation.
-            places: mutable view[u32]
-            miss: mutable view[f64]
-            seen: mutable view[f64]
-            shared: mutable view[f64]
-            gain: mutable view[f64]
-            variation: mutable view[f64]
+            places: (mutable view[u32])
+            miss: (mutable view[f64])
+            seen: (mutable view[f64])
+            shared: (mutable view[f64])
+            gain: (mutable view[f64])
+            variation: (mutable view[f64])
 
         def correct_seen(belief: Gaussian, miss: view[f64], seen: view[f64], noise: view[f64], count: usize) -> f64:
             arena: mutable darray[f64] = []
@@ -134,10 +134,10 @@ module Kalman:
 
         # Room for one step back.
         struct Back:
-            lower: mutable view[f64]
-            gain: mutable view[f64]
-            gap: mutable view[f64]
-            moved: mutable view[f64]
+            lower: (mutable view[f64])
+            gain: (mutable view[f64])
+            gap: (mutable view[f64])
+            moved: (mutable view[f64])
 
         def smooth_step(now: Gaussian, later: Gaussian, expected: Gaussian, transition: view[f64]) -> bool:
             arena: mutable darray[f64] = []

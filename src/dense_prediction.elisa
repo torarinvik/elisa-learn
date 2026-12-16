@@ -61,12 +61,12 @@ extend DenseLayer:
             features > 0 and outputs % features == 0 and outputs / features == coefficients / rows
 
         struct PredictionTape:
-            rates: mutable view[f32]
-            adjoints: mutable view[f32]
-            credits: mutable view[f32]
-            gradients: mutable view[f32]
+            rates: (mutable view[f32])
+            adjoints: (mutable view[f32])
+            credits: (mutable view[f32])
+            gradients: (mutable view[f32])
             mix: view[f32]
-            residuals: mutable view[f32]
+            residuals: (mutable view[f32])
 
         struct ReverseFrame:
             inputs: view[f32]
@@ -93,8 +93,8 @@ extend DenseLayer:
 
         struct PredictionCheckpoints:
             tape: PredictionTape
-            starts: mutable view[f32]
-            ending: mutable view[f32]
+            starts: (mutable view[f32])
+            ending: (mutable view[f32])
             pieces: usize
 
         def checkpoint_prediction(layers: darray[LayerBuffers], models: darray[LayerModel], chunk: Chunk, mix: view[f32], neurons: usize, parameters: usize, checkpoint_steps: Dimension) -> f64:
@@ -271,7 +271,7 @@ extend DenseLayer:
             above: LayerBuffers
             first: usize
             end: usize
-            gradients: mutable view[f32]
+            gradients: (mutable view[f32])
 
         def reverse_layer(layer: LayerBuffers, model: LayerModel, frame: ReverseFrame, part: ReverseLayer, tape: PredictionTape) -> f64:
             outputs: usize = layer.bias.len

@@ -43,7 +43,7 @@ extend DenseLayer:
     private:
         struct TraceWork:
             decays: view[f32]
-            asked: mutable view[f32]
+            asked: (mutable view[f32])
 
         struct DecayTrial:
             neuron: usize

@@ -44,18 +44,18 @@ extend DenseLayer:
         # What a layer that learns its time constants keeps for each sample and neuron.
         struct TimeTraces:
             # How the membrane potential moves with the membrane time constant.
-            membrane: mutable view[f32]
+            membrane: (mutable view[f32])
             # How the prospective potential moved with each time constant at the latest step.
-            membrane_sensitivity: mutable view[f32]
-            prospective_sensitivity: mutable view[f32]
+            membrane_sensitivity: (mutable view[f32])
+            prospective_sensitivity: (mutable view[f32])
             # The neuron's error times each sensitivity it refers to, for this step.
-            membrane_credit: mutable view[f32]
-            prospective_credit: mutable view[f32]
+            membrane_credit: (mutable view[f32])
+            prospective_credit: (mutable view[f32])
 
         # Adam's averages of the gradient of one kind of time constant's logarithm, one per neuron.
         struct TimeAverages:
-            first: mutable view[f32]
-            second: mutable view[f32]
+            first: (mutable view[f32])
+            second: (mutable view[f32])
 
         """
         What a layer that learns its time constants keeps for each neuron.
@@ -66,8 +66,8 @@ extend DenseLayer:
         struct TimeMoments:
             membrane: TimeAverages
             prospective: TimeAverages
-            first_filled: mutable view[f32]
-            second_filled: mutable view[f32]
+            first_filled: (mutable view[f32])
+            second_filled: (mutable view[f32])
 
         # How far Adam's averages of a neuron's time constants have filled, once this step is taken.
         struct Filled:

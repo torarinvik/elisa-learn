@@ -8,10 +8,10 @@ discount says, and the policy learns from a weighted sum of their errors.
 extend DenseLayer:
     public:
         struct ActorHeads:
-            actor: mutable view[f64]
-            critic: mutable view[f64]
-            actor_trace: mutable view[f64]
-            critic_trace: mutable view[f64]
+            actor: (mutable view[f64])
+            critic: (mutable view[f64])
+            actor_trace: (mutable view[f64])
+            critic_trace: (mutable view[f64])
 
         # How fast the heads learn. The last four hold one value per critic, and the first critic's discount also fades the policy's traces.
         struct ActorRates:
@@ -25,13 +25,13 @@ extend DenseLayer:
 
         struct ActorTransition:
             features: view[f64]
-            next_features: mutable view[f64]
+            next_features: (mutable view[f64])
             probabilities: view[f64]
             effect_gradient: view[f64]
             action: usize
             # Each critic's reward, and room for its error.
             rewards: view[f64]
-            errors: mutable view[f64]
+            errors: (mutable view[f64])
             # How many discounted steps of time the transition took.
             elapsed: f64
             shared: bool

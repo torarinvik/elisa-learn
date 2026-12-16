@@ -19,10 +19,18 @@ extend DenseLayer:
             timing.gates.len == 0 or timing.gates.len == row or timing.gates.len == row * timing.batch * timing.steps
 
         # The part of the gates, or of their signals, that belongs to what layer `position` reads.
-        def layer_gates(layers: darray[LayerBuffers], gates: mutable view[f32], position: usize) -> mutable view[f32]:
-            return gates[0:0] if gates.len == 0
-            rows: usize = gates.len / values_read(layers, layers.count)
-            gates[rows * values_read(layers, position):rows * values_read(layers, position + 1)]
+        def gate_bounds(layers: darray[LayerBuffers], count: usize, position: usize) -> (first: usize, stop: usize):
+            return (0, 0) if count == 0
+            rows: usize = count / values_read(layers, layers.count)
+            (rows * values_read(layers, position), rows * values_read(layers, position + 1))
+
+        def layer_gates(layers: darray[LayerBuffers], gates: view[f32], position: usize) -> view[f32]:
+            bounds = gate_bounds(layers, gates.len, position)
+            gates[bounds.first:bounds.stop]
+
+        def layer_gate_signals(layers: darray[LayerBuffers], signals: mutable view[f32], position: usize) -> mutable view[f32]:
+            bounds = gate_bounds(layers, signals.len, position)
+            signals[bounds.first:bounds.stop]
 
         def run_gated_layer(layer: LayerBuffers, model: LayerModel, inputs: view[f32], gates: view[f32], rates: mutable view[f32], timing: BlockTiming) -> void:
             if gates.len == 0:

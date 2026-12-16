@@ -70,9 +70,9 @@ module Quantiles:
 
         # For each quantile, the share of the targets that should fall below it, its loss, and how fast that falls as it rises.
         struct QuantileLesson:
-            shares: mutable view[f32]
-            losses: mutable view[f32]
-            pushes: mutable view[f32]
+            shares: (mutable view[f32])
+            losses: (mutable view[f32])
+            pushes: (mutable view[f32])
 
         def teach_taken(quantiles: view[f32], taken: view[u32], targets: view[f32], row: usize, knee: f32, weight: f32, lesson: QuantileLesson, signals: mutable view[f32]) -> f64:
             count: usize = lesson.shares.len

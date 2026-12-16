@@ -7,8 +7,8 @@ extend DenseLayer:
     public:
         struct NeuronHabits:
             # Each neuron's average rate, and the average of its square.
-            means: mutable view[f32]
-            squares: mutable view[f32]
+            means: (mutable view[f32])
+            squares: (mutable view[f32])
 
         """
         Copies some rows and columns of a matrix `width` wide. Where the matrix

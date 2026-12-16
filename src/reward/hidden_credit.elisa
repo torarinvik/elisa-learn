@@ -25,9 +25,9 @@ extend DenseLayer:
         `trace_decay` fades the traces.
         """
         struct HiddenCredit:
-            membrane: mutable view[f32]
-            prospective: mutable view[f32]
-            eligibility: mutable view[f32]
+            membrane: (mutable view[f32])
+            prospective: (mutable view[f32])
+            eligibility: (mutable view[f32])
             top: usize
             rate: f64
             limit: f64

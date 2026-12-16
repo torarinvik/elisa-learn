@@ -8,12 +8,12 @@ module Routing:
     public:
         struct Choice:
             # The chosen expert at each place, and how much its answer counts.
-            chosen: mutable view[u32]
-            shares: mutable view[f32]
+            chosen: (mutable view[u32])
+            shares: (mutable view[f32])
             kept: usize
             # Each expert's places in turn. Those of expert `e` start at `starts[e]` and end where the next one's start.
-            places: mutable view[u32]
-            starts: mutable view[u32]
+            places: (mutable view[u32])
+            starts: (mutable view[u32])
 
         # What a router is taught by.
         struct Lesson:
