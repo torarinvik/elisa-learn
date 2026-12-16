@@ -79,6 +79,19 @@ module Beliefs:
                 total <- total + weight * weight
             1.0 / squares
 
+        # After a switch the other estimators share the outgoing probability.
+        def switch_trust(trust: mutable view[f64], chance: f64) -> void:
+            return if trust.len < 2 or chance == 0.0
+            for index, own in trust.enumerate() |alternatives: f64 = (trust.len - 1).f64()|:
+                trust[index] <- switched_probability(own, chance, alternatives)
+
+        # Keep the prior intact until every estimator has supplied its evidence.
+        def combine_evidence(trust: view[f64], evidence: mutable view[f64]) -> f64:
+            return 0.0 / 0.0 if evidence.len != trust.len
+            for index, own in trust.enumerate():
+                evidence[index] <- evidence[index] + (log(own) if own > 0.0 else -1.0 / 0.0)
+            normalise(evidence)
+
         # Turns log weights into weights that add up to one, and returns the log of what they added up to.
         def normalise(logs: mutable view[f64]) -> f64:
             return 0.0 / 0.0 if logs.len == 0
@@ -92,6 +105,13 @@ module Beliefs:
             highest + log(total)
 
     private:
+        # Preserve the scalar division rounding when the number of alternatives
+        # is constant across the loop. A shared reciprocal changes later posteriors.
+        @inline(never)
+        def switched_probability(own: f64, chance: f64, alternatives: f64) -> f64:
+            retained: f64 = (1.0 - chance) * own
+            retained + chance * (1.0 - own) / alternatives
+
         struct Probe:
             chances: view[f64]
             transitions: view[f64]

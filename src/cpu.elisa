@@ -102,6 +102,8 @@ export pymodule _cpu:
     fn expected_information = Beliefs::information
     fn foreseen_information = Beliefs::foresight
     fn resample_guesses = Beliefs::resample
+    fn switch_trust = Beliefs::switch_trust
+    fn combine_evidence = Beliefs::combine_evidence
     fn normalise_weights = Beliefs::normalise
     fn run_loop = DenseLayer::run_loop
     fn reverse_loop = DenseLayer::reverse_loop

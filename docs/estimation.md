@@ -45,6 +45,14 @@ transition once per whole step in a single native call, reusing two probability
 buffers. A zero duration selects the action for the next observation without
 changing the probabilities.
 
+A `MixtureEstimator` needs one prior weight per estimator. On prediction,
+each member shares a fraction `switch` of its trust equally among the others.
+On correction, each member supplies a log likelihood. Elisa combines that
+evidence with the prior weights and normalizes them in one call. A
+`ParticleFilter` uses the same calculation and skips likelihood callbacks
+for particles with zero weight. Custom estimator and likelihood callbacks
+still run in Python.
+
 ## Find out how far to trust a number
 
 ```python

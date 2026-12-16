@@ -196,6 +196,23 @@ class CategoricalTests(unittest.TestCase):
 
 
 class ParticleTests(unittest.TestCase):
+    def test_zero_weight_skips_likelihood_and_failed_update_preserves_weights(self):
+        seen = []
+
+        def likelihood(observation, guess):
+            seen.append(guess)
+            return 0.0 if observation == guess[0] else float("-inf")
+
+        particles = ParticleFilter([(1,), (2,)], lambda guess, *_: guess, likelihood, renew=0.0)
+        particles.correct(1)
+        before = particles.guesses
+        seen.clear()
+        with self.assertRaisesRegex(ValueError, "no guess"):
+            particles.correct(2)
+        self.assertEqual(seen, [(1.0,)])
+        self.assertEqual(particles.guesses, before)
+        self.assertEqual(particles.correct(1), 0.0)
+
     def test_guesses_agree_with_the_exact_filter(self):
         generator = Random(4)
         exact = KalmanFilter([[1.0]], [[1.0]], mean=[0.0], covariance=[1.0], noise=[0.1], observation_noise=[0.5])
@@ -220,6 +237,24 @@ class ParticleTests(unittest.TestCase):
 
 
 class MixtureTests(unittest.TestCase):
+    def test_switch_divides_outgoing_trust_with_scalar_rounding(self):
+        members = [CategoricalFilter([[1]], [[1]]) for _ in range(4)]
+        mixture = MixtureEstimator(members, prior=[1, 0, 0, 0], switch=0.0123)
+        mixture.predict()
+        self.assertEqual(mixture.trust, (1 - 0.0123,) + (0.0123 / 3,) * 3)
+
+    def test_switch_reactivates_an_estimator_with_zero_trust(self):
+        first = CategoricalFilter([[1]], [[0.25, 0.75]])
+        second = CategoricalFilter([[1]], [[0.75, 0.25]])
+        mixture = MixtureEstimator([first, second], prior=[1, 0], switch=0.25)
+        mixture.predict()
+        self.assertEqual(mixture.trust, (0.75, 0.25))
+        self.assertAlmostEqual(mixture.correct(0), log(0.375))
+        for weight in mixture.trust:
+            self.assertAlmostEqual(weight, 0.5)
+        with self.assertRaisesRegex(ValueError, "prior"):
+            MixtureEstimator([first, second], prior=[1])
+
     def test_the_estimator_that_expects_what_comes_is_trusted(self):
         still, moving = (KalmanFilter([[1.0]], [[1.0]], mean=[0.0], covariance=[0.1], noise=[0.01],
                                       observation_noise=[0.1], control=[[push]]) for push in (0.0, 1.0))

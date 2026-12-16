@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from array import array
-from math import isnan, log
+from math import isnan
 from random import Random
 from typing import NamedTuple
 
@@ -281,6 +281,8 @@ class ParticleFilter(Estimator):
         self._move, self._likelihood, self._renew = move, likelihood, renew
         self._random = Random(seed)
         self._weights = array("d", [1.0 / len(self._guesses)]) * len(self._guesses)
+        self._evidence = array("d", [0.0]) * len(self._guesses)
+        self._chosen = array("I", [0]) * len(self._guesses)
 
     def predict(self, action=None, dt: float = 1.0) -> None:
         self._guesses = [tuple(self._move(guess, action, dt, self._random)) for guess in self._guesses]
@@ -288,17 +290,17 @@ class ParticleFilter(Estimator):
     def correct(self, observation) -> float:
         if observation is None:
             return 0.0
-        logs = array("d", (log(weight) + self._likelihood(observation, guess) if weight > 0.0 else float("-inf")
-                           for weight, guess in zip(self._weights, self._guesses)))
-        found = _cpu_backend().normalise_weights(logs)
+        for index, weight in enumerate(self._weights):
+            self._evidence[index] = self._likelihood(observation, self._guesses[index]) if weight > 0.0 else 0.0
+        backend = _cpu_backend()
+        found = backend.combine_evidence(self._weights, self._evidence)
         if isnan(found):
             raise ValueError("no guess allows this observation")
-        self._weights = logs
-        chosen = array("I", bytes(4 * len(logs)))
-        worth = _cpu_backend().resample_guesses(logs, self._random.random(), chosen)
-        if worth < self._renew * len(logs):
-            self._guesses = [self._guesses[place] for place in chosen]
-            self._weights = array("d", [1.0 / len(logs)]) * len(logs)
+        self._weights, self._evidence = self._evidence, self._weights
+        worth = backend.resample_guesses(self._weights, self._random.random(), self._chosen)
+        if worth < self._renew * len(self._weights):
+            self._guesses = [self._guesses[place] for place in self._chosen]
+            self._weights = array("d", [1.0 / len(self._guesses)]) * len(self._guesses)
         return found
 
     def belief(self) -> Belief:
@@ -326,6 +328,9 @@ class MixtureEstimator(Estimator):
         if not count or not 0.0 <= switch < 1.0:
             raise ValueError("MixtureEstimator needs estimators, and switch in [0, 1)")
         self._trust = array("d", [1.0 / count] * count if prior is None else prior)
+        if len(self._trust) != count:
+            raise ValueError("prior must give every estimator a weight")
+        self._evidence = array("d", [0.0]) * count
         self._switch = switch
 
     @property
@@ -334,18 +339,18 @@ class MixtureEstimator(Estimator):
         return tuple(self._trust)
 
     def predict(self, action=None, dt: float = 1.0) -> None:
-        count = len(self.estimators)
-        if count > 1:
-            self._trust = array("d", ((1.0 - self._switch) * own + self._switch * (1.0 - own) / (count - 1)
-                                      for own in self._trust))
+        if self._switch and len(self._trust) > 1:
+            _cpu_backend().switch_trust(self._trust, self._switch)
         for estimator in self.estimators:
             estimator.predict(action, dt)
 
     def correct(self, observation) -> float:
-        logs = array("d", (estimator.correct(observation) + (log(own) if own > 0.0 else float("-inf"))
-                           for estimator, own in zip(self.estimators, self._trust)))
-        found = _cpu_backend().normalise_weights(logs)
-        self._trust = logs
+        if len(self.estimators) != len(self._trust):
+            raise ValueError("each estimator needs a trust weight")
+        for index, estimator in enumerate(self.estimators):
+            self._evidence[index] = estimator.correct(observation)
+        found = _cpu_backend().combine_evidence(self._trust, self._evidence)
+        self._trust, self._evidence = self._evidence, self._trust
         return found
 
     def belief(self) -> Belief:
