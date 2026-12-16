@@ -172,6 +172,32 @@ class RateTests(unittest.TestCase):
             self.assertEqual(list(rates), [9., 9.])
         self.assertEqual(policy.update(1.), .5)
 
+    def test_mix_updates_before_each_row_and_continues_the_same_trajectory(self):
+        for actions in (1, 2, 7, 32):
+            reference, policy = ExplorationRate(patience=2), ExplorationRate(patience=2)
+            observations = array("d", [.1, .5, .2, 1., .1])
+            progress = array("d", [0., 0., 1., 0., 0.])
+            changed = bytes([0, 0, 0, 1, 0])
+            rows = array("d", (float(i % actions == 0) for i in range(actions * len(observations))))
+            output = array("d", [0.]) * len(rows)
+            policy.mix_into(rows, actions, observations, output, progress=progress, changed=changed)
+            for i, value in enumerate(observations):
+                reference.update(value, progress=progress[i], changed=changed[i])
+                span = slice(i * actions, (i + 1) * actions)
+                self.assertAlmostEqual(sum(output[span]), 1.)
+                for actual, expected in zip(output[span], reference.mixed(rows[span]), strict=True):
+                    self.assertAlmostEqual(actual, expected, delta=2e-16)
+            self.assertAlmostEqual(policy.update(.7), reference.update(.7), delta=2e-16)
+
+    def test_invalid_action_rows_and_aliases_preserve_output_and_patience(self):
+        policy = ExplorationRate(patience=2)
+        output = array("d", [4., 5.])
+        for actions, rows in ((0, [1., 0.]), (1, [1., 0.]), (2, [1.]), (2, output)):
+            with self.assertRaises(ValueError):
+                policy.mix_into(rows, actions, [.2], output)
+            self.assertEqual(list(output), [4., 5.])
+        self.assertEqual(policy.update(1.), .5)
+
     def test_it_falls_where_uncertainty_will_not(self):
         rate = ExplorationRate()
         noisy = [rate.update(1.0) for _ in range(300)]

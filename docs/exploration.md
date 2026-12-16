@@ -133,3 +133,9 @@ flags default to zero. Each batch continues from the previous rate and patience
 budget, including changes made through `update`. A change resets both before
 the current step. Native fused arithmetic can differ from individual Python
 updates by rounding.
+
+To apply each new rate immediately, use
+`rate.mix_into(probabilities, actions, uncertainty, output, progress=progress, changed=changed)`.
+Each flat row contains `actions` probabilities. Supply separate input and
+output double buffers. The native loop updates the rate before mixing each
+row with the uniform distribution, without storing intermediate rates.

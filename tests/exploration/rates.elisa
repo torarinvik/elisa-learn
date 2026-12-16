@@ -1,17 +1,36 @@
 include "std:elisacore_math.elisa"
 include "../../src/estimation/progress.elisa"
 
-def main() -> i32:
-    rates: mutable f64[4] = []
-    result =
-        uncertainty: f64[4] = [0.5, 1.0, 0.0, 1.0]
-        progress: f64[4] = [0.0, 0.0, 0.0, 1.0]
-        changed: u8[4] = [0, 0, 1, 0]
-        Progress::explore(uncertainty[:], progress[:], changed[:], rates[:], 0.0, 1.0, 0.5, 2, 2, 1.0)
-    if result is state:
-        return 1 if state.remaining != 2 or state.rate != 0.75
-        return 2 if rates[0] != 0.75 or rates[1] != 0.375
-        return 3 if rates[2] != 0.5 or rates[3] != state.rate
-        0
-    else:
-        4
+def main() -> i32 can[Progress::Exploration]:
+    can Progress::Exploration:
+        rates: mutable f64[4] = []
+        result =
+            uncertainty: f64[4] = [0.5, 1.0, 0.0, 1.0]
+            progress: f64[4] = [0.0, 0.0, 0.0, 1.0]
+            changed: u8[4] = [0, 0, 1, 0]
+            Progress::explore(uncertainty[:], progress[:], changed[:], rates[:], 0.0, 1.0, 0.5, 2, 2, 1.0)
+        if result is state:
+            return 1 if state.remaining != 2 or state.rate != 0.75
+            return 2 if rates[0] != 0.75 or rates[1] != 0.375
+            return 3 if rates[2] != 0.5 or rates[3] != state.rate
+            mixed_actions(state)
+        else:
+            4
+
+
+def mixed_actions(previous: Progress::ExplorationState) -> i32 can[Progress::Exploration]:
+    can Progress::Exploration:
+        output: mutable f64[4] = []
+        result =
+            probabilities: f64[4] = [1.0, 0.0, 0.0, 1.0]
+            uncertainty: f64[2] = [0.5, 1.0]
+            progress: darray[f64] = []
+            changed: darray[u8] = []
+            Progress::mix_actions(probabilities[:], 2, uncertainty[:], progress[:], changed[:], output[:], 0.0, 1.0, 0.5, 2, previous.remaining, previous.rate)
+        if result is state:
+            return 5 if state.remaining != 0 or state.rate != 0.3125
+            return 6 if output[0] != 0.6875 or output[1] != 0.3125
+            return 7 if output[2] != 0.15625 or output[3] != 0.84375
+            0
+        else:
+            8

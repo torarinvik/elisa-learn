@@ -36,8 +36,17 @@ class ExplorationRate:
         """Write successive rates into a double buffer. Omitted progress and change flags are zero."""
         state = _cpu_backend().explore(uncertainty, progress, changed, rates, self._low, self._high,
                                        self._speed, self._patience, self._left, self.rate)
+        self._advance(state)
+
+    def mix_into(self, probabilities, actions: int, uncertainty, output, *, progress=(), changed=b"") -> None:
+        """Update before mixing each row of action probabilities into a flat double buffer."""
+        state = _cpu_backend().mix_actions(probabilities, actions, uncertainty, progress, changed, output,
+                                           self._low, self._high, self._speed, self._patience, self._left, self.rate)
+        self._advance(state)
+
+    def _advance(self, state):
         if state is None:
-            raise ValueError("provide one rate and each supplied progress value or change flag per step")
+            raise ValueError("expected matching exploration inputs and one output row per step")
         self._left, self.rate = state["remaining"], state["rate"]
 
     def mixed(self, probabilities) -> tuple[float, ...]:

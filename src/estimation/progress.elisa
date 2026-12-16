@@ -46,13 +46,44 @@ module Progress:
             remaining: usize
             rate: f64
 
-        # A reset restores both the initial rate and the patience budget before this step.
+        permission Exploration:
+            includes ExplorationOutput
+
+        effect ExplorationOutput:
+            def write(output: mutable view[f64], step: usize, rate: f64) -> void
+
         def explore(uncertainty: view[f64], progress: view[f64], changed: view[u8], rates: mutable view[f64], low: f64, high: f64, speed: f64, patience: usize, remaining: usize, initial: f64) -> ExplorationState?:
-            return null if rates.len != uncertainty.len or remaining > patience
-            return null if progress.len != 0 and progress.len != rates.len
-            return null if changed.len != 0 and changed.len != rates.len
+            return null if rates.len != uncertainty.len
+            can ExplorationOutput as Exploration:
+                can ExplorationOutput with Rates():
+                    return advance(uncertainty, progress, changed, rates, low, high, speed, patience, remaining, initial)
+
+        def mix_actions(probabilities: view[f64], actions: usize, uncertainty: view[f64], progress: view[f64], changed: view[u8], output: mutable view[f64], low: f64, high: f64, speed: f64, patience: usize, remaining: usize, initial: f64) -> ExplorationState?:
+            return null if actions == 0 or probabilities.len != output.len
+            return null if output.len % actions != 0 or output.len / actions != uncertainty.len
+            can ExplorationOutput as Exploration:
+                can ExplorationOutput with Mixture(probabilities, actions):
+                    return advance(uncertainty, progress, changed, output, low, high, speed, patience, remaining, initial)
+
+    private:
+        handler static Rates() for ExplorationOutput:
+            def write(output: mutable view[f64], step: usize, rate: f64) -> void:
+                output[step] <- rate
+
+        handler static Mixture(probabilities: view[f64], actions: usize) for ExplorationOutput:
+            def write(output: mutable view[f64], step: usize, rate: f64) -> void:
+                share = rate / actions.f64()
+                offset = step * actions
+                for index, chance in probabilities[offset:offset + actions].enumerate() |output|:
+                    output[offset + index] <- (1.0 - rate) * chance + share
+
+        # A reset restores both the initial rate and the patience budget before this step.
+        def advance(uncertainty: view[f64], progress: view[f64], changed: view[u8], output: mutable view[f64], low: f64, high: f64, speed: f64, patience: usize, remaining: usize, initial: f64) -> ExplorationState? can[ExplorationOutput]:
+            return null if remaining > patience
+            return null if progress.len != 0 and progress.len != uncertainty.len
+            return null if changed.len != 0 and changed.len != uncertainty.len
             return null if not (low >= 0.0 and low <= high and high <= 1.0 and speed > 0.0 and speed <= 1.0)
-            for step, value in uncertainty.enumerate() |rates, left: usize = remaining, rate: f64 = initial| -> ExplorationState{remaining: left, rate: rate}:
+            for step, value in uncertainty.enumerate() |output, left: usize = remaining, rate: f64 = initial| -> ExplorationState{remaining: left, rate: rate}:
                 rate <- |left|
                     prior, drive = |left|
                         reset = changed.len != 0 and changed[step] != 0
@@ -71,9 +102,8 @@ module Progress:
                                 0.0
                         (high if reset else rate, intensity)
                     prior + speed * (low + drive * (high - low) - prior)
-                rates[step] <- rate
+                ExplorationOutput.write(output, step, rate)
 
-    private:
         def follow_one(track: mutable view[f64], value: f64, quick: f64, slow: f64) -> void:
             track[3] <- track[3] + 1.0
             if track[3] > 1.0:
