@@ -143,6 +143,18 @@ for their signals. Disabled objectives require no inputs. Each squared error
 borrows its own precision buffer unless the block supplies a shared one.
 Each grouped decorrelation draws its own permutation only when active.
 Custom Python objectives and unsupported combinations use individual calls.
+Each active objective receives a zeroed scratch buffer. Write only the entries
+you need and leave the buffer at its original length. Copy any values you need
+after the call because the next objective reuses that storage.
+
+For a custom native objective, implement `SignalObjective` from
+`src/objectives/collection.elisa` and pass the borrowed implementations to
+`Objectives::add`. The order array selects implementations by zero-based index.
+The index passed to `contribute` is the position in that order, so one
+implementation can serve several configurations. Write weighted signals and
+return the unweighted loss. The collection computes each signal’s root mean
+square and applies the weight to the loss when summing. A zero weight skips
+the call and clears both report entries.
 
 **What the outputs should say.** Pass `targets` unless noted.
 

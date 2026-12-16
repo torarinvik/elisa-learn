@@ -170,17 +170,17 @@ class Objectives:
         signals = flat(signals, "signals")
         size = len(signals)
         if len(self._room) != size:
-            self._room = array("f", bytes(4 * size))
+            self._room = array("f", [0.0]) * size
         if self._batch is not None:
             return self._batch.add(self, rates, signals, inputs)
-        add_signals, total = _cpu_backend().add_signals, 0.0
+        backend, total = _cpu_backend(), 0.0
         for name, objective in self._objectives.items():
             if not objective.weight:
                 self.losses[name] = self.sizes[name] = 0.0
                 continue
-            self._room[:] = array("f", bytes(4 * size))
+            backend.fill_values(self._room, 0.0)
             self.losses[name] = objective.add(rates, self._room, **inputs)
-            self.sizes[name] = add_signals(signals, self._room)
+            self.sizes[name] = backend.add_signals(signals, self._room)
             total += objective.weight * self.losses[name]
         return total
 

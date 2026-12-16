@@ -248,6 +248,21 @@ class CollectionTests(unittest.TestCase):
                 self.assertEqual(batch.losses, losses)
                 self.assertEqual(batch.sizes, sizes)
 
+    def test_partial_custom_signals_start_clean_across_members_and_calls(self):
+        class Partial(SquaredError):
+            def add(self, rates, signals, *, offset):
+                signals[offset] += self.weight
+                return 1.0
+
+        batch = Objectives(first=Partial(), second=Partial(0.5), disabled=SquaredError(0))
+        self.assertFalse(batch.native_batch)
+        for width in (4, 4, 8):
+            signals = array("f", [1.0]) * width
+            rates = shaped(noise(width), 1, width)
+            self.assertEqual(batch.add(rates, signals, offset=width - 1), 1.5)
+            self.assertEqual(list(signals), [1.0] * (width - 1) + [2.5])
+            self.assertEqual(batch.losses, dict(first=1.0, second=1.0, disabled=0.0))
+
     def test_batch_refreshes_parameters_and_skips_missing_inputs(self):
         batch = Objectives(a=NormalLikelihood(0), b=ChoiceLikelihood(0), c=VarianceFloor(floor=0.1))
         rates = shaped(noise(24), 4, 6)
