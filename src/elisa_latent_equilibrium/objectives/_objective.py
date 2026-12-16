@@ -69,15 +69,7 @@ class PairedObjective(Objective):
     def _add(self, backend, block, signals, weight):
         if block.batch % self.parts:
             raise ValueError(f"{type(self).__name__} splits each step's batch into {self.parts} equal parts")
-        rows = block.batch // self.parts
-        size = rows * block.width
-        total = 0.0
-        for step in range(block.steps):
-            rates, asked = (block.step(values, step, block.width) for values in (block.rates, signals))
-            total += self._compare(backend, block, step, rows,
-                                   [rates[part * size:(part + 1) * size] for part in range(self.parts)],
-                                   [asked[part * size:(part + 1) * size] for part in range(self.parts)], weight)
-        return total / block.steps
+        return self._compare_block(backend, block, signals, weight)
 
-    def _compare(self, backend, block, step, rows, rates, signals, weight) -> float:
+    def _compare_block(self, backend, block, signals, weight) -> float:
         raise NotImplementedError

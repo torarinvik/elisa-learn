@@ -83,6 +83,11 @@ export pymodule _cpu:
     fn decorrelation_signals = Representations::decorrelation
     fn sparsity_signals = Representations::sparsity
     fn measure_representation = Representations::measure
+    fn invariance_steps = Objectives::invariance_steps
+    fn triplet_steps = Objectives::triplet_steps
+    fn recognition_steps = Objectives::recognition_steps
+    fn distance_steps = Objectives::distance_steps
+    fn cosine_steps = Objectives::cosine_steps
     fn distance_signals = Pairs::distances
     fn cosine_signals = Pairs::cosines
     fn triplet_signals = Pairs::triplets

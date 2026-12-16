@@ -141,6 +141,9 @@ in the two halves of each step. Supply one `alike` mark per pair, either
 shared across steps or concatenated in step order.
 Each step must split into three equal groups for active triplet objectives
 and two equal groups of at least two rows for active recognition objectives.
+Standalone and collected objectives use the same native comparisons. A
+standalone call crosses into Elisa once for the entire block. Each step
+compares only its own rows, and the returned loss averages the step losses.
 Recognition reuses its likelihood workspace across the steps in a block.
 Each member keeps its own parameters. Members that use the same named input
 share its buffer, so its shape must satisfy all of them.

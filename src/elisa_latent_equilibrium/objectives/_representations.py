@@ -95,23 +95,14 @@ class Sparsity(Objective):
 class Invariance(PairedObjective):
     """Two views of the same thing should look the same: the two halves of each step's batch."""
 
-    def _compare(self, backend, block, step, rows, rates, signals, weight):
-        none, (left, right) = array("f"), rates
-        loss = backend.squared_signals(left, right, none, block.width, weight, signals[0])
-        backend.squared_signals(right, left, none, block.width, weight, signals[1])
-        return loss
+    def _compare_block(self, backend, block, signals, weight):
+        return backend.invariance_steps(block.rates, block.width, block.batch, weight, signals)
 
 
 class _Alike(PairedObjective):
     def __init__(self, weight: float = 1.0, *, margin: float):
         super().__init__(weight)
         self.margin = _finite_fp32(margin, "margin")
-
-    def _compare(self, backend, block, step, rows, rates, signals, weight):
-        alike = memoryview(block.input("alike"))
-        # One mark per pair, for every step or once for all of them.
-        marks = alike if len(alike) == rows else alike[step * rows:(step + 1) * rows]
-        return getattr(backend, self._kernel)(*rates, marks, self.margin, weight, *signals)
 
 
 class DistanceContrast(_Alike):
@@ -121,19 +112,23 @@ class DistanceContrast(_Alike):
     they lead to the same consequences, not only when they look the same.
     """
 
-    _kernel = "distance_signals"
-
     def __init__(self, weight: float = 1.0, *, margin: float = 1.0):
         super().__init__(weight, margin=margin)
+
+    def _compare_block(self, backend, block, signals, weight):
+        return backend.distance_steps(block.rates, block.width, block.batch, block.input("alike"),
+                                      self.margin, weight, signals)
 
 
 class CosineContrast(_Alike):
     """Pairs marked one in `alike` should point the same way; the others' cosine should stay below `margin`."""
 
-    _kernel = "cosine_signals"
-
     def __init__(self, weight: float = 1.0, *, margin: float = 0.0):
         super().__init__(weight, margin=margin)
+
+    def _compare_block(self, backend, block, signals, weight):
+        return backend.cosine_steps(block.rates, block.width, block.batch, block.input("alike"),
+                                    self.margin, weight, signals)
 
 
 class TripletContrast(PairedObjective):
@@ -145,8 +140,8 @@ class TripletContrast(PairedObjective):
         super().__init__(weight)
         self.margin = _finite_fp32(margin, "margin")
 
-    def _compare(self, backend, block, step, rows, rates, signals, weight):
-        return backend.triplet_signals(*rates, rows, self.margin, weight, *signals)
+    def _compare_block(self, backend, block, signals, weight):
+        return backend.triplet_steps(block.rates, block.width, block.batch, self.margin, weight, signals)
 
 
 class Recognition(PairedObjective):
@@ -159,8 +154,8 @@ class Recognition(PairedObjective):
         super().__init__(weight)
         self.temperature = _positive(temperature, "temperature")
 
-    def _compare(self, backend, block, step, rows, rates, signals, weight):
-        return backend.recognition_signals(*rates, rows, self.temperature, weight, *signals)
+    def _compare_block(self, backend, block, signals, weight):
+        return backend.recognition_steps(block.rates, block.width, block.batch, self.temperature, weight, signals)
 
 
 class Consequences(Objective):
