@@ -69,7 +69,11 @@ single `step(eta)`. Pass the total number of rows as `over` to each
 `backward` for a mean over the combined batches. Each expert that received
 gradients steps once, including nested experts. An intervening inference
 pass does not replace the pending updates. Keep the team layout fixed
-until the step finishes. A step that applies gradients consumes the forward
+until the step finishes. Pending updates belong to the child that received
+credit. Replacing a list entry cannot transfer its update to another child.
+Finish the update before routing new rows to a replacement.
+
+A step that applies gradients consumes the forward
 pass. Run `rows` again before the next `backward` or `reward`. Calling
 `step` without new gradients leaves optimizer counters and weights unchanged.
 Reward-only training steps the routers that received credit, even after a

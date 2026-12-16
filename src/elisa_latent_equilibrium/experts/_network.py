@@ -13,6 +13,16 @@ from .._layers import _cpu_backend, _latest_change
 from ..plasticity import resized
 
 
+class _NestedRoute:
+    """One child owns both the latest forward pass and any pending update at its slot."""
+
+    __slots__ = ("owner", "generation")
+
+    def __init__(self, owner):
+        self.owner = owner
+        self.generation = None
+
+
 class _PendingUpdates:
     """Reusable native schedule for gradients spanning several forward passes."""
 
@@ -93,9 +103,8 @@ class ExpertNetwork:
         self._networks = {place: expert.network for place, expert in enumerate(self.experts)
                           if isinstance(expert, RowTrainer)}
         self._forward_valid = False
-        self._children = {place: None for place, expert in enumerate(self.experts)
+        self._children = {place: _NestedRoute(expert) for place, expert in enumerate(self.experts)
                           if isinstance(expert, ExpertNetwork)}
-        self._child_steps = dict.fromkeys(self._children)
         self._bound_at = self._gradients = None
 
     @property
@@ -208,19 +217,27 @@ class ExpertNetwork:
         if not backend.run_team(*bindings, self._own_inputs, self._rates, self._own_answers):
             raise ValueError("inputs must match the experts' dimensions")
         for position in self._inner_ran:
+            route = self._children[position]
             child = self.experts[position]
+            if child is not route.owner:
+                pending = self._pending
+                if position in self._rewarded_children or (
+                        pending is not None and pending.counts is not None
+                        and pending.starts[position] != pending.starts[position + 1]):
+                    raise RuntimeError("call step() before replacing a child with pending updates")
+                route.owner = child
             self._part(self._own_answers, position)[:] = child.rows(
                 self._part(self._own_inputs, position), explore=explore)
-            self._children[position] = child
-            self._child_steps[position] = child._step
+            route.generation = child._step
 
     def _check_forward(self):
         """Check the entire active route before any branch accumulates gradients."""
         if not self._forward_valid:
             raise RuntimeError("run a successful forward pass before training")
         for position in self._inner_ran:
-            child = self.experts[position]
-            if child is not self._children[position] or child._step != self._child_steps[position]:
+            route = self._children[position]
+            child = route.owner
+            if child is not self.experts[position] or child._step != route.generation:
                 raise RuntimeError("nested expert changed since forward pass")
             child._check_forward()
 
@@ -314,8 +331,9 @@ class ExpertNetwork:
         backend, kept = _cpu_backend(), self._choice["kept"]
         own_below = zeros(rows * kept * self._inputs)
         for position in self._inner_ran:
-            asked = self.experts[position]._backward(self._part(self._own_signals, position),
-                                                     input_signals=bool(rows), over=self._over)
+            child = self._children[position].owner
+            asked = child._backward(self._part(self._own_signals, position),
+                                    input_signals=bool(rows), over=self._over)
             if rows:
                 self._part(memoryview(own_below), position)[:] = asked
         bindings = self._selected_bindings()
@@ -360,7 +378,7 @@ class ExpertNetwork:
             places = self._part(self._places, position)
             own = self._kept.take("rewards", len(places))
             _cpu_backend().gather_rows(rewards, places, self._choice["kept"], own)
-            child = self.experts[position]
+            child = self._children[position].owner
             child._reward(own)
             if not self._taught:
                 self._rewarded_children[position] = child
@@ -393,7 +411,7 @@ class ExpertNetwork:
                 active, nested = self._ran, self._inner_ran
             self._step_experts(rate, active, pending)
             for position in nested:
-                self.experts[position].step(eta)
+                self._children[position].owner.step(eta)
                 if self._rewarded_children:
                     self._rewarded_children.pop(position, None)
             if accumulated:

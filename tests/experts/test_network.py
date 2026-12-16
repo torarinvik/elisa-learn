@@ -127,6 +127,40 @@ class NestedForwardTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "forward"):
             parent.backward()
 
+    def test_replacement_never_consumes_another_childs_update(self):
+        inputs = noise(ROWS * INPUTS)
+        signals = noise(ROWS * OUTPUTS, seed=3)
+        for mode in ("direct", "accumulated", "reward"):
+            with self.subTest(mode=mode):
+                owner = team(optimizer="adam")
+                replacement = team(optimizer="adam")
+                parent = ExpertNetwork([owner], network(INPUTS, 1))
+                parent.rows(inputs, explore=mode == "reward")
+                if mode == "reward":
+                    parent.reward(noise(ROWS))
+                else:
+                    parent.backward(signals)
+                if mode == "accumulated":
+                    parent.rows(inputs)
+                    parent.backward(signals)
+                replacement.rows(inputs)
+                replacement.backward(signals)
+                saved = [buffer[:] for buffer in parameters(replacement)]
+                parent.experts[0] = replacement
+                if mode != "direct":
+                    with self.assertRaisesRegex(RuntimeError, "pending"):
+                        parent.rows(inputs)
+                parent.step(0.01)
+                self.assertEqual(owner.router.network._adam_steps, 1)
+                self.assertEqual(saved, parameters(replacement))
+                self.assertTrue(all(model._adam_steps == 0 for model in every_network(replacement)))
+                replacement.step(0.01)
+                self.assertEqual(replacement.router.network._adam_steps, 1)
+                parent.rows(inputs)
+                parent.backward(signals)
+                parent.step(0.01)
+                self.assertEqual(replacement.router.network._adam_steps, 2)
+
     def test_idle_child_can_run_independently(self):
         idle = team()
         parent = ExpertNetwork([team(), idle], network(INPUTS, 2))
