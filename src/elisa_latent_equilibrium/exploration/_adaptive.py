@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .._layers import _cpu_backend
+
 
 class ExplorationRate:
     """Explore more where there is something to find out, and less once there is not.
@@ -29,6 +31,14 @@ class ExplorationRate:
         drive = min(1.0, max(0.0, uncertainty)) if progress > 0.0 or self._left else 0.0
         self.rate += self._speed * (self._low + drive * (self._high - self._low) - self.rate)
         return self.rate
+
+    def update_into(self, uncertainty, rates, *, progress=(), changed=b"") -> None:
+        """Write successive rates into a double buffer. Omitted progress and change flags are zero."""
+        state = _cpu_backend().explore(uncertainty, progress, changed, rates, self._low, self._high,
+                                       self._speed, self._patience, self._left, self.rate)
+        if state is None:
+            raise ValueError("provide one rate and each supplied progress value or change flag per step")
+        self._left, self.rate = state["remaining"], state["rate"]
 
     def mixed(self, probabilities) -> tuple[float, ...]:
         """Action probabilities that explore at the rate: that share of the time, any action."""

@@ -125,3 +125,11 @@ that only reveals the selected reward can still use `choose` and `learn`.
 `HorizonChooser` uses a bandit to learn which of a learner's critics
 should teach it, and `ExplorationRate` says how often to explore at all:
 more when unsure and getting somewhere, less when neither.
+
+For a sequence, `rate.update_into(uncertainty, rates, progress=progress, changed=changed)`
+writes one rate per step into a writable double buffer. Use double buffers for
+uncertainty and progress and one byte per change flag. Omitted progress and
+flags default to zero. Each batch continues from the previous rate and patience
+budget, including changes made through `update`. A change resets both before
+the current step. Native fused arithmetic can differ from individual Python
+updates by rounding.

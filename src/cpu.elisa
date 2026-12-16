@@ -135,6 +135,7 @@ export pymodule _cpu:
     fn withhold_rows = Amounts::withhold
     fn follow_progress = Progress::follow
     fn regulate = Progress::regulate
+    fn explore = Progress::explore
     fn progress_made = Progress::made
     fn run_team = DenseLayer::run_team
     fn reverse_sparse_team = DenseLayer::reverse_sparse_team

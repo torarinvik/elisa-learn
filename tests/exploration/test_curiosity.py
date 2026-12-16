@@ -1,4 +1,5 @@
 """Curiosity is for what can be learned: every source of it must grow tired of noise."""
+from array import array
 from math import exp, log
 from random import Random
 import unittest
@@ -139,6 +140,38 @@ class InformationTests(unittest.TestCase):
 
 
 class RateTests(unittest.TestCase):
+    def test_batches_continue_after_changes_progress_and_interactive_steps(self):
+        uncertainty = array("d", [-1., .4, 1.2, .5, .3, .7, .8, .2, 1.])
+        progress = array("d", [0., .1, .1, 0., 0., 0., .1, 0., 0.])
+        changed = bytes([0, 0, 1, 0, 0, 0, 0, 1, 0])
+        for patience in (0, 1, 3):
+            reference = ExplorationRate(patience=patience)
+            policy = ExplorationRate(patience=patience)
+            expected = [reference.update(u, progress=p, changed=c)
+                        for u, p, c in zip(uncertainty, progress, changed, strict=True)]
+            actual = array("d", [0.]) * len(expected)
+            for span in (slice(0, 4), slice(4, 4), slice(4, 9)):
+                policy.update_into(uncertainty[span], memoryview(actual)[span],
+                                   progress=progress[span], changed=changed[span])
+            whole = array("d", [0.]) * len(expected)
+            ExplorationRate(patience=patience).update_into(uncertainty, whole, progress=progress, changed=changed)
+            self.assertEqual(actual, whole)
+            # Native multiply-adds may round once where Python rounds twice.
+            for rate, target in zip(actual, expected, strict=True):
+                self.assertAlmostEqual(rate, target, delta=2e-16)
+            self.assertAlmostEqual(policy.update(.6), reference.update(.6), delta=2e-16)
+            policy.update_into([.5], memoryview(actual)[:1])
+            self.assertAlmostEqual(actual[0], reference.update(.5), delta=2e-16)
+
+    def test_invalid_batch_does_not_spend_patience_or_write_rates(self):
+        policy = ExplorationRate(patience=2)
+        rates = array("d", [9., 9.])
+        for options in (dict(progress=[.5]), dict(changed=b"x")):
+            with self.assertRaises(ValueError):
+                policy.update_into([.2, .3], rates, **options)
+            self.assertEqual(list(rates), [9., 9.])
+        self.assertEqual(policy.update(1.), .5)
+
     def test_it_falls_where_uncertainty_will_not(self):
         rate = ExplorationRate()
         noisy = [rate.update(1.0) for _ in range(300)]

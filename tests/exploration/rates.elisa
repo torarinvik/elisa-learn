@@ -1,0 +1,17 @@
+include "std:elisacore_math.elisa"
+include "../../src/estimation/progress.elisa"
+
+def main() -> i32:
+    rates: mutable f64[4] = []
+    result =
+        uncertainty: f64[4] = [0.5, 1.0, 0.0, 1.0]
+        progress: f64[4] = [0.0, 0.0, 0.0, 1.0]
+        changed: u8[4] = [0, 0, 1, 0]
+        Progress::explore(uncertainty[:], progress[:], changed[:], rates[:], 0.0, 1.0, 0.5, 2, 2, 1.0)
+    if result is state:
+        return 1 if state.remaining != 2 or state.rate != 0.75
+        return 2 if rates[0] != 0.75 or rates[1] != 0.375
+        return 3 if rates[2] != 0.5 or rates[3] != state.rate
+        0
+    else:
+        4
