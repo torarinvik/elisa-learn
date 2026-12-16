@@ -79,6 +79,7 @@ class ExpertNetwork:
         # Which experts answered the latest rows.
         self._active = memoryview(array("I", [0]) * count)
         self._nested = memoryview(array("I", [0]) * count)
+        self._empty_depths = array("I", [0]) * count
         self._taken = array("I", [0]) * count
         self._ran, self._inner_ran, self._kept = (), (), Workspace()
         self._over, self._router_taught = 1, False
@@ -159,7 +160,7 @@ class ExpertNetwork:
             self._choice.update(chosen=array("I", [0]) * (rows * kept), shares=zeros(rows * kept),
                                 places=array("I", [0]) * (rows * kept))
             self._places = memoryview(self._choice["places"])
-        bindings = self._bound()
+        self._bound()
         selection = backend.choose_team(scores, self._awake, self._choice, explore, self._seed, self._step,
                                         self._widths, self._active, self._nested)
         if not selection["active"]:
@@ -169,7 +170,8 @@ class ExpertNetwork:
         self._inner_ran = self._nested[:selection["nested"]]
         for position in self._ran:
             self.usage[position] += self._starts[position + 1] - self._starts[position]
-        self._run_experts(inputs, rows * kept, explore, bindings, selection["rates"])
+        self._selected = None
+        self._run_experts(inputs, rows * kept, explore, self._selected_bindings(), selection["rates"])
         answers = self._kept.take("joined", rows * self._outputs)
         backend.fill_values(answers, 0.0)
         backend.put_back_rows(self._own_answers, self._places, kept, self._choice["shares"], answers)
@@ -210,22 +212,54 @@ class ExpertNetwork:
     def _bound(self):
         """The layer records and models of the experts that run in one native call, and which layers are whose."""
         if self._bound_at != _latest_change[0]:
-            self._bound_at, records, models = _latest_change[0], [], []
+            change, records, models = _latest_change[0], [], []
             widths = array("I", [0]) * len(self.experts)
-            for place, network in self._networks.items():
+            self._selected = None
+            depths = array("I", [0]) * len(self.experts)
+            self._parts = {}
+            self._offsets = array("Q", [0])
+            for place in range(len(self.experts)):
+                network = self._networks.get(place)
+                if network is None:
+                    self._offsets.append(self._offsets[-1])
+                    continue
                 widths[place] = sum(layer.outputs for layer in network._layers)
                 own, own_models = network._cpu_bindings(1.0)
+                own_models = own_models or [layer._model(1.0) for layer in network._layers]
                 records += own
-                models += own_models or [layer._model(1.0) for layer in network._layers]
-            depths = array("I", (len(self._networks[place]._layers) if place in self._networks else 0
-                                 for place in range(len(self.experts))))
-            size = sum(len(record["weights"]) + len(record["bias"]) for record in records)
+                models += own_models
+                depths[place] = len(own)
+                self._parts[place] = own, own_models
+                size = sum(len(record["weights"]) + len(record["bias"]) for record in own)
+                self._offsets.append(self._offsets[-1] + size)
+            size = self._offsets[-1]
             if self._gradients is None or len(self._gradients) != size:
                 self._gradients = zeros(size)
             self._records, self._models = records, models
             self._widths = widths
             self._team = dict(depths=depths, starts=self._starts, threads=self.router._threads)
+            self._compact = [], [], dict(self._team, depths=array("I", [0]) * len(depths))
+            self._bound_at = change
         return self._records, self._models, self._team
+
+    def _selected_bindings(self):
+        full = self._bound()
+        if len(self._ran) == len(self.experts):
+            return full
+        if self._selected is None:
+            records, models, team = self._compact
+            records.clear()
+            models.clear()
+            depths = team["depths"]
+            depths[:] = self._empty_depths
+            for place in self._ran:
+                if place in self._parts:
+                    own, configurations = self._parts[place]
+                    depths[place] = len(own)
+                    records.extend(own)
+                    models.extend(configurations)
+            self._selected = self._compact
+        return self._selected
 
     def _part(self, values, expert):
         """One expert's part of something that every place has its share of."""
@@ -264,8 +298,14 @@ class ExpertNetwork:
                                                      input_signals=bool(rows), over=self._over)
             if rows:
                 self._part(memoryview(own_below), position)[:] = asked
-        if not backend.reverse_team(*self._bound(), self._own_inputs, self._rates, self._own_signals,
-                                    1.0 / self._over, self._gradients, own_below):
+        bindings = self._selected_bindings()
+        if self._selected is None:
+            accepted = backend.reverse_team(*bindings, self._own_inputs, self._rates, self._own_signals,
+                                            1.0 / self._over, self._gradients, own_below)
+        else:
+            accepted = backend.reverse_sparse_team(*bindings, self._own_inputs, self._rates, self._own_signals,
+                                                   1.0 / self._over, self._gradients, own_below, self._offsets)
+        if not accepted:
             raise ValueError("the experts must keep the shape they had when they answered")
         self._taught = True
         below = zeros(rows * self._inputs)
@@ -340,9 +380,12 @@ class ExpertNetwork:
                     network._start_moments(moments)
                     if adam["stepping"]:
                         self._taken[position] = network._adam_steps
-        records, _, team = self._bound()
+        records, _, team = self._selected_bindings() if mask is None else self._bound()
         keep = _weight_keep(eta, self.router._weight_decay)
-        if mask is None:
+        if mask is None and self._selected:
+            moved = _cpu_backend().step_sparse_team(records, team, self._gradients, self._taken, eta,
+                                                    keep, momentum, nesterov, adam, self._offsets)
+        elif mask is None:
             moved = _cpu_backend().step_team(records, team, self._gradients, self._taken, eta,
                                              keep, momentum, nesterov, adam)
         else:

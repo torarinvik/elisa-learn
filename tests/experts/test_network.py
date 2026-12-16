@@ -79,6 +79,40 @@ class NestedForwardTests(unittest.TestCase):
         self.assertFalse(idle._taught)
 
 
+class SparseBindingTests(unittest.TestCase):
+    def test_selected_layers_keep_their_original_gradient_slots(self):
+        models = [network(INPUTS, 4, OUTPUTS), network(INPUTS, OUTPUTS), network(INPUTS, 7, OUTPUTS)]
+        experts = ExpertNetwork(models, network(INPUTS, 3), keep=2)
+        experts.sleep(1)
+        experts.rows(noise(ROWS * INPUTS))
+        layers, configurations, layout = experts._selected_bindings()
+        self.assertEqual(list(layout["depths"]), [2, 0, 2])
+        self.assertEqual(len(layers), 4)
+        self.assertEqual(len(configurations), 4)
+        start, stop = experts._offsets[1:3]
+        experts.backward(noise(ROWS * OUTPUTS))
+        self.assertTrue(any(experts._gradients[:start]))
+        self.assertFalse(any(experts._gradients[start:stop]))
+        self.assertTrue(any(experts._gradients[stop:]))
+        experts.step(0.01)
+        self.assertFalse(any(experts._gradients))
+
+    def test_invalid_gradient_partition_is_rejected_before_writes(self):
+        experts = team()
+        experts.sleep(1)
+        experts.rows(noise(ROWS * INPUTS))
+        bindings = experts._selected_bindings()
+        for index in (0, 1, 2, 3):
+            offsets = experts._offsets[:]
+            offsets[index] += 1
+            signals = noise(len(experts._own_signals))
+            before = signals[:]
+            self.assertFalse(_cpu.reverse_sparse_team(*bindings, experts._own_inputs, experts._rates,
+                                                      signals, 0.5, experts._gradients, array("f"), offsets))
+            self.assertEqual(signals, before)
+            self.assertFalse(any(experts._gradients))
+
+
 class RunningTests(unittest.TestCase):
     def test_the_best_experts_answer_and_the_rest_do_not_run(self):
         experts = team(keep=1)

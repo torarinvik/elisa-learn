@@ -125,6 +125,8 @@ export pymodule _cpu:
     fn follow_progress = Progress::follow
     fn progress_made = Progress::made
     fn run_team = DenseLayer::run_team
+    fn reverse_sparse_team = DenseLayer::reverse_sparse_team
+    fn step_sparse_team = DenseLayer::step_sparse_team
     fn reverse_team = DenseLayer::reverse_team
     fn step_team = DenseLayer::step_team
     fn remember_team = DenseLayer::remember_team

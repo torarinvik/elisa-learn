@@ -33,6 +33,17 @@ extend DenseLayer:
         def step_team(layers: darray[LayerBuffers], team: Team, gradients: mutable view[f32], steps: view[u32], eta: f32, weight_keep: f32, momentum: f32, nesterov: bool, adam: AdamRule) -> bool:
             step_scheduled_team(layers, team, gradients, steps, eta, weight_keep, momentum, nesterov, adam, steps[0:0])
 
+        # The binding can omit idle layers while retaining the full gradient layout.
+        def reverse_sparse_team(layers: darray[LayerBuffers], models: darray[LayerModel], team: Team, inputs: view[f32], rates: view[f32], signals: mutable view[f32], share: f32, gradients: mutable view[f32], input_signals: mutable view[f32], offsets: view[u64]) -> bool:
+            return false if not sparse_fits(layers, models, team, offsets, gradients.len)
+            can VisitMember with SparseReverse(inputs, rates, signals, share, gradients, input_signals, offsets):
+                return visit_team(layers, models, team)
+
+        def step_sparse_team(layers: darray[LayerBuffers], team: Team, gradients: mutable view[f32], steps: view[u32], eta: f32, weight_keep: f32, momentum: f32, nesterov: bool, adam: AdamRule, offsets: view[u64]) -> bool:
+            return false if steps.len != team.depths.len or not sparse_fits(layers, [], team, offsets, gradients.len)
+            can VisitMember with SparseStep(gradients, steps, eta, weight_keep, momentum, nesterov, adam, offsets):
+                return visit_team(layers, [], team)
+
         struct UpdateCount:
             active: usize
             nested: usize
@@ -89,6 +100,20 @@ extend DenseLayer:
                     return false if depth == 0
                     return false if team.starts[index] != team.starts[index + 1] and layers[count - 1].bias.len != outputs
 
+        def sparse_fits(layers: darray[LayerBuffers], models: darray[LayerModel], team: Team, offsets: view[u64], size: usize) -> bool:
+            return false if not team_fits(layers, models, team) or offsets.len != team.depths.len + 1
+            return false if offsets[0] != 0 or offsets[team.depths.len] != size.u64()
+            for index, depth in team.depths.enumerate() |first: mutable usize = 0, fits: mutable bool = true| -> fits:
+                return false if not fits or offsets[index + 1] < offsets[index]
+                continue if depth == 0
+                return false if row_count(team, index) == 0
+                end = first + depth.usize()
+                fits <-
+                    width = for place in first..<end |width: usize = 0| -> width:
+                        width <- width + layers[place].weights.len + layers[place].bias.len
+                    width.u64() == offsets[index + 1] - offsets[index]
+                first <- end
+
         effect VisitMember:
             def selected(network: usize, rows: usize) -> bool
             def apply(member: Member, team: Team) -> bool
@@ -113,6 +138,20 @@ extend DenseLayer:
 
             def apply(member: Member, team: Team) -> bool:
                 step_block(member.layers, weights_part(gradients, member), 1, eta, weight_keep, momentum, nesterov, AdamRule{..adam, first_step: steps[member.network]})
+
+        handler static SparseReverse(inputs: view[f32], rates: view[f32], signals: mutable view[f32], share: f32, gradients: mutable view[f32], input_signals: mutable view[f32], offsets: view[u64]) for VisitMember:
+            def selected(network: usize, rows: usize) -> bool:
+                rows != 0
+
+            def apply(member: Member, team: Team) -> bool:
+                reverse_member(Member{..member, first_weight: offsets[member.network].usize()}, team, inputs, rates, signals, share, gradients, input_signals)
+
+        handler static SparseStep(gradients: mutable view[f32], steps: view[u32], eta: f32, weight_keep: f32, momentum: f32, nesterov: bool, adam: AdamRule, offsets: view[u64]) for VisitMember:
+            def selected(network: usize, rows: usize) -> bool:
+                rows != 0
+
+            def apply(member: Member, team: Team) -> bool:
+                step_block(member.layers, gradients[offsets[member.network].usize():offsets[member.network + 1].usize()], 1, eta, weight_keep, momentum, nesterov, AdamRule{..adam, first_step: steps[member.network]})
 
         # Inactive members still occupy parameter space. Nested teams have depth zero
         # and their own tape, so they take no space in this team's layer buffers.

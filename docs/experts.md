@@ -42,8 +42,12 @@ Teach them in either way, or in both at once:
 so the router learns to send easy questions to a small expert. An expert
 may itself be an `ExpertNetwork`, with a router and experts of its own.
 Ordinary experts share a native pass for each of forward evaluation, backpropagation
-and the optimizer step. Each pass walks the layer layout once. An inactive expert
-keeps its parameter slots and takes no space for answers. Nested networks keep
+and the optimizer step. For a sparse batch, the Python binding sends only
+the selected layers and their configurations. Each expert keeps its original
+gradient slots. Elisa checks the offsets and layer sizes before writing to
+the buffer. When several batches contribute to a single update, the optimizer
+uses the full layout with a mask covering all contributing experts.
+Nested networks keep
 their own forward state and run separately. The native router lists active
 experts in index order and sizes the shared forward tape for the current
 batch. Python uses the nested subset to call each selected child and updates
