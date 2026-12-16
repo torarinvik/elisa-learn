@@ -200,6 +200,30 @@ return the unweighted loss. The collection computes each signal’s root mean
 square and applies the weight to the loss when summing. A zero weight skips
 the call and clears both report entries.
 
+### Native objectives with persistent state
+
+Implement `StatefulObjective` when a contribution depends on previous
+terms or batches. Store configuration and state on each receiver. Declare
+its associated `Input` type and implement two methods.
+
+1. `prepare(index)` reads the receiver and returns the input for this
+   position in the order array.
+2. `contribute(input, rates, width, weight, signals)` consumes that input
+   on the same receiver. It can update the receiver, writes weighted
+   signals into zeroed scratch and returns the unweighted loss.
+
+Pack each mutable receiver once with `dyn StatefulObjective(&objective)`.
+Use `Objectives::add_stateful` with a `view[usize]` order, or install
+`Experts::TeachStateful` for training. Repeat an index to use the updated
+state of that instance. Separate instances of the same implementation
+keep independent state. The caller owns the receivers across batches.
+
+Invalid buffer lengths, row widths and indices fail before any receiver
+runs. A zero weight skips both calls. A NaN loss stops accumulation and
+leaves any earlier writes and state changes in place. See the two input
+types in [the collection test](../tests/objectives/custom.elisa) and the
+moving target in [the training test](../tests/experts/blocks.elisa).
+
 **What the outputs should say.** Pass `targets` unless noted.
 
 | Objective | The network learns to say |

@@ -18,3 +18,9 @@ extend Experts:
                 Matrices::fill(signals, 0.0)
                 total = Objectives::add_all(objectives, weights, answers, width, signals, scratch, losses, sizes) can[Memory.Allocate, Abort.Panic]
                 total == total
+
+        handler static TeachStateful(objectives: view[dyn StatefulObjective], order: view[usize], weights: view[f64], width: usize, scratch: mutable view[f32], losses: mutable view[f64], sizes: mutable view[f64]) for SupplySignals:
+            def request(answers: view[f32], signals: mutable view[f32]) -> bool:
+                Matrices::fill(signals, 0.0)
+                total = Objectives::add_stateful(objectives, order, weights, answers, width, signals, scratch, losses, sizes) can[Memory.Allocate, Abort.Panic]
+                total == total

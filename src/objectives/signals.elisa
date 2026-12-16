@@ -6,6 +6,12 @@ before it is added to the caller's signals.
 protocol SignalObjective:
     def contribute(self: Self&, index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]
 
+# The selected instance prepares its own input and owns any state across calls.
+protocol StatefulObjective:
+    type Input
+    def prepare(self: Self&, index: usize) -> Input can[Memory.Allocate, Abort.Panic]
+    def contribute(self: mutable Self&, input: Input, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]
+
 module Amounts:
     public:
         # Adds one buffer of signals to another and returns the added signals' root mean square.
@@ -25,40 +31,53 @@ module Objectives:
         def add(objectives: view[dyn SignalObjective], order: view[u8], weights: view[f64], rates: view[f32], width: usize, signals: mutable view[f32], scratch: mutable view[f32], losses: mutable view[f64], sizes: mutable view[f64]) -> f64 can[Memory.Allocate, Abort.Panic]:
             return 0.0 / 0.0 if weights.len != order.len
             return 0.0 / 0.0 if any choice in order where choice.usize() >= objectives.len
-            can Selection with Compact(order):
-                return accumulate(objectives, weights, rates, width, signals, scratch, losses, sizes) can[Memory.Allocate, Abort.Panic]
+            can Contribution with Compact(objectives, order):
+                return accumulate(weights, rates, width, signals, scratch, losses, sizes) can[Memory.Allocate, Abort.Panic]
 
         # Native indices can address every instance in a shared table.
         def add_indexed(objectives: view[dyn SignalObjective], order: view[usize], weights: view[f64], rates: view[f32], width: usize, signals: mutable view[f32], scratch: mutable view[f32], losses: mutable view[f64], sizes: mutable view[f64]) -> f64 can[Memory.Allocate, Abort.Panic]:
             return 0.0 / 0.0 if weights.len != order.len
             return 0.0 / 0.0 if any choice in order where choice >= objectives.len
-            can Selection with Indexed(order):
-                return accumulate(objectives, weights, rates, width, signals, scratch, losses, sizes) can[Memory.Allocate, Abort.Panic]
+            can Contribution with Indexed(objectives, order):
+                return accumulate(weights, rates, width, signals, scratch, losses, sizes) can[Memory.Allocate, Abort.Panic]
+
+        # Validate the complete order before any receiver can advance.
+        def add_stateful(objectives: view[dyn StatefulObjective], order: view[usize], weights: view[f64], rates: view[f32], width: usize, signals: mutable view[f32], scratch: mutable view[f32], losses: mutable view[f64], sizes: mutable view[f64]) -> f64 can[Memory.Allocate, Abort.Panic]:
+            return 0.0 / 0.0 if weights.len != order.len
+            return 0.0 / 0.0 if any choice in order where choice >= objectives.len
+            can Contribution with Stateful(objectives, order):
+                return accumulate(weights, rates, width, signals, scratch, losses, sizes) can[Memory.Allocate, Abort.Panic]
 
         # One borrowed instance per term, without a selector buffer.
         def add_all(objectives: view[dyn SignalObjective], weights: view[f64], rates: view[f32], width: usize, signals: mutable view[f32], scratch: mutable view[f32], losses: mutable view[f64], sizes: mutable view[f64]) -> f64 can[Memory.Allocate, Abort.Panic]:
             return 0.0 / 0.0 if weights.len != objectives.len
-            can Selection with Declared():
-                return accumulate(objectives, weights, rates, width, signals, scratch, losses, sizes) can[Memory.Allocate, Abort.Panic]
+            can Contribution with Declared(objectives):
+                return accumulate(weights, rates, width, signals, scratch, losses, sizes) can[Memory.Allocate, Abort.Panic]
 
     private:
-        effect Selection:
-            def slot(index: usize) -> usize
+        effect Contribution:
+            def apply(index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64
 
-        handler static Declared() for Selection:
-            def slot(index: usize) -> usize:
-                index
+        handler static Declared(objectives: view[dyn SignalObjective]) for Contribution:
+            def apply(index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64:
+                objectives[index].contribute(index, rates, width, weight, signals) can[Memory.Allocate, Abort.Panic]
 
-        handler static Compact(order: view[u8]) for Selection:
-            def slot(index: usize) -> usize:
-                order[index].usize()
+        handler static Compact(objectives: view[dyn SignalObjective], order: view[u8]) for Contribution:
+            def apply(index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64:
+                objectives[order[index].usize()].contribute(index, rates, width, weight, signals) can[Memory.Allocate, Abort.Panic]
 
-        handler static Indexed(order: view[usize]) for Selection:
-            def slot(index: usize) -> usize:
-                order[index]
+        handler static Indexed(objectives: view[dyn SignalObjective], order: view[usize]) for Contribution:
+            def apply(index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64:
+                objectives[order[index]].contribute(index, rates, width, weight, signals) can[Memory.Allocate, Abort.Panic]
+
+        handler static Stateful(objectives: view[dyn StatefulObjective], order: view[usize]) for Contribution:
+            def apply(index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64:
+                objective = objectives[order[index]]
+                input = objective.prepare(index) can[Memory.Allocate, Abort.Panic]
+                objective.contribute(input, rates, width, weight, signals) can[Memory.Allocate, Abort.Panic]
 
         @inline(always)
-        def accumulate(objectives: view[dyn SignalObjective], weights: view[f64], rates: view[f32], width: usize, signals: mutable view[f32], scratch: mutable view[f32], losses: mutable view[f64], sizes: mutable view[f64]) -> f64 can[Selection, Memory.Allocate, Abort.Panic]:
+        def accumulate(weights: view[f64], rates: view[f32], width: usize, signals: mutable view[f32], scratch: mutable view[f32], losses: mutable view[f64], sizes: mutable view[f64]) -> f64 can[Contribution, Memory.Allocate, Abort.Panic]:
             return 0.0 / 0.0 if width == 0 or rates.len == 0 or rates.len % width != 0
             return 0.0 / 0.0 if signals.len != rates.len or scratch.len != rates.len
             return 0.0 / 0.0 if losses.len != weights.len or sizes.len != weights.len
@@ -68,9 +87,7 @@ module Objectives:
                     sizes[index] <- 0.0
                     continue
                 Matrices::fill(scratch, 0.0)
-                loss: f64 =
-                    slot = Selection.slot(index)
-                    objectives[slot].contribute(index, rates, width, weight.f32(), scratch) can[Memory.Allocate, Abort.Panic]
+                loss = Contribution.apply(index, rates, width, weight.f32(), scratch) can[Memory.Allocate, Abort.Panic]
                 losses[index] <- loss
                 return loss if loss != loss
                 sizes[index] <- Amounts::add_signals(signals, scratch)
