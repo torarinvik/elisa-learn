@@ -23,19 +23,36 @@ module Objectives:
     public:
         # Return the weighted loss. Each loss in the report is unweighted.
         def add(objectives: view[dyn SignalObjective], order: view[u8], weights: view[f64], rates: view[f32], width: usize, signals: mutable view[f32], scratch: mutable view[f32], losses: mutable view[f64], sizes: mutable view[f64]) -> f64 can[Memory.Allocate, Abort.Panic]:
+            return 0.0 / 0.0 if weights.len != order.len
+            return 0.0 / 0.0 if any choice in order where choice.usize() >= objectives.len
+            accumulate(objectives, order, weights, rates, width, signals, scratch, losses, sizes) can[Memory.Allocate, Abort.Panic]
+
+        # One borrowed instance per term, without a selector buffer.
+        def add_all(objectives: view[dyn SignalObjective], weights: view[f64], rates: view[f32], width: usize, signals: mutable view[f32], scratch: mutable view[f32], losses: mutable view[f64], sizes: mutable view[f64]) -> f64 can[Memory.Allocate, Abort.Panic]:
+            return 0.0 / 0.0 if weights.len != objectives.len
+            accumulate(objectives, null, weights, rates, width, signals, scratch, losses, sizes) can[Memory.Allocate, Abort.Panic]
+
+    private:
+        @inline(always)
+        def accumulate(objectives: view[dyn SignalObjective], order: view[u8]?, weights: view[f64], rates: view[f32], width: usize, signals: mutable view[f32], scratch: mutable view[f32], losses: mutable view[f64], sizes: mutable view[f64]) -> f64 can[Memory.Allocate, Abort.Panic]:
             return 0.0 / 0.0 if width == 0 or rates.len == 0 or rates.len % width != 0
             return 0.0 / 0.0 if signals.len != rates.len or scratch.len != rates.len
-            return 0.0 / 0.0 if weights.len != order.len or losses.len != order.len or sizes.len != order.len
-            return 0.0 / 0.0 if any choice in order where choice.usize() >= objectives.len
-            for index, choice in order.enumerate() |total: f64 = 0.0, signals, scratch, losses, sizes| -> total:
-                if weights[index] == 0.0:
+            return 0.0 / 0.0 if losses.len != weights.len or sizes.len != weights.len
+            for index, weight in weights.enumerate() |total: f64 = 0.0, signals, scratch, losses, sizes| -> total:
+                if weight == 0.0:
                     losses[index] <- 0.0
                     sizes[index] <- 0.0
                     continue
                 Matrices::fill(scratch, 0.0)
-                loss: f64 = objectives[choice.usize()].contribute(index, rates, width, weights[index].f32(), scratch) can[Memory.Allocate, Abort.Panic]
+                loss: f64 =
+                    slot: usize =
+                        if order is slots:
+                            slots[index].usize()
+                        else:
+                            index
+                    objectives[slot].contribute(index, rates, width, weight.f32(), scratch) can[Memory.Allocate, Abort.Panic]
                 losses[index] <- loss
                 return loss if loss != loss
                 sizes[index] <- Amounts::add_signals(signals, scratch)
                 # Round the weighted term before adding it, as in the public API.
-                total <- total + fma(weights[index], loss, 0.0)
+                total <- total + fma(weight, loss, 0.0)

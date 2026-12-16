@@ -158,8 +158,17 @@ after the call because the next objective reuses that storage.
 To use custom objectives without the network or Python runtime, include
 `std:elisacore_math.elisa`, `src/matrices/rows.elisa` and
 `src/objectives/signals.elisa` in that order. Implement `SignalObjective`
-and pass the borrowed implementations to `Objectives::add`. Run
-`make test-native-objectives` for an executable example.
+and pass one borrowed implementation per weight to `Objectives::add_all`.
+Each instance can carry its own inputs and configuration. The contribution
+receives its zero-based position, including any disabled terms before it.
+This path needs no selector buffer and supports more than 256 instances.
+
+Use `Objectives::add` when several terms select from a shared table of up
+to 256 implementations. Its byte selectors can repeat in any order. Both
+paths add to the existing signal buffer and reuse caller-provided scratch.
+For expert training, the static handlers `Experts::TeachAll` and
+`Experts::Teach` respectively clear the signal buffer first. Run
+`make test-native-objectives` and `make test-native-experts` for examples.
 
 The order array selects implementations by zero-based index.
 The index passed to `contribute` is the position in that order, so one
