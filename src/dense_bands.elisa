@@ -180,26 +180,29 @@ extend DenseLayer:
             step_alone(step)
             Walk{phase: walk.phase, total: with_squared_errors(step, walk.total)}
 
+        def worker_step(work: ChunkWork&, frame: Frame, position: usize) -> LayerStep:
+            layer_step(work.layers, work.models, work.memory, frame, work.chunk.batch, work.chunk.rule, position)
+
         # Whether the first worker stepped the layer before `position`, the last layer for the first.
-        def follows_lone_layer(work: ChunkWork&, layers: darray[LayerBuffers]&, position: usize) -> bool:
-            previous: usize = position - 1 if position != 0 else layers.count - 1
-            threads_for_layer(layers, previous, work.chunk.batch, work.thread_count) <= 1
+        def follows_lone_layer(work: ChunkWork&, position: usize) -> bool:
+            previous: usize = position - 1 if position != 0 else work.layers.count - 1
+            threads_for_layer(work.layers, previous, work.chunk.batch, work.thread_count) <= 1
 
         """
         Steps one layer as worker `worker`. Before a layer the workers share,
         they wait for the first worker if it stepped the layer before alone.
         """
-        def work_layer(work: ChunkWork&, layers: darray[LayerBuffers]&, step: LayerStep&, worker: usize, position: usize, walk: Walk) -> Walk can[Unsafe.PointerCast]:
-            helpers: usize = threads_for_layer(layers, position, work.chunk.batch, work.thread_count)
+        def work_layer(work: ChunkWork&, step: LayerStep&, worker: usize, position: usize, walk: Walk) -> Walk can[Unsafe.PointerCast]:
+            helpers: usize = threads_for_layer(work.layers, position, work.chunk.batch, work.thread_count)
             return work_alone(step, worker, walk) if helpers <= 1
-            if follows_lone_layer(work, layers, position):
+            if follows_lone_layer(work, position):
                 barrier_wait(work.barrier)
             work_together(work, step, worker, worker < helpers, walk)
 
-        def work_layers(work: ChunkWork&, layers: darray[LayerBuffers]&, models: darray[LayerModel]&, worker: usize, frame: Frame, walk: Walk) -> Walk can[Unsafe.PointerCast]:
-            for position in 0..<layers.count |walked: Walk = walk| -> walked:
-                step: LayerStep = layer_step(layers, models, work.memory, frame, work.chunk.batch, work.chunk.rule, position)
-                walked <- work_layer(work, layers, &step, worker, position, walked)
+        def work_layers(work: ChunkWork&, worker: usize, frame: Frame, walk: Walk) -> Walk can[Unsafe.PointerCast]:
+            for position in 0..<work.layers.count |walked: Walk = walk| -> walked:
+                step: LayerStep = worker_step(work, frame, position)
+                walked <- work_layer(work, &step, worker, position, walked)
 
         """
         One step of the chunk as worker `worker` when the workers sweep the
@@ -207,34 +210,34 @@ extend DenseLayer:
         every layer learns, all of them taking runs from one count. The
         first worker sums the squared errors between the two phases.
         """
-        def sweep_layers(work: ChunkWork&, layers: darray[LayerBuffers]&, models: darray[LayerModel]&, worker: usize, frame: Frame, walk: Walk) -> Walk can[Unsafe.PointerCast]:
-            sweep_runs(work, layers, models, frame, runs_of(work, walk.phase, RUN_LENGTH, work.chunk.batch))
+        def sweep_layers(work: ChunkWork&, worker: usize, frame: Frame, walk: Walk) -> Walk can[Unsafe.PointerCast]:
+            sweep_runs(work, frame, runs_of(work, walk.phase, RUN_LENGTH, work.chunk.batch))
             finish_phase(work, worker, walk.phase)
-            total: f64 = walk.total if worker != 0 else network_squared_errors(work, layers, models, frame, walk.total)
-            learn_swept(work, layers, models, frame, runs_of(work, walk.phase + 1, 1, learning_runs_of_network(work, layers, models, frame)))
+            total: f64 = walk.total if worker != 0 else network_squared_errors(work, frame, walk.total)
+            learn_swept(work, frame, runs_of(work, walk.phase + 1, 1, learning_runs_of_network(work, frame)))
             finish_phase(work, worker, walk.phase + 1)
             Walk{phase: walk.phase + 2, total: total}
 
         # Advances each run of samples the worker takes through every layer in turn.
-        def sweep_runs(work: ChunkWork&, layers: darray[LayerBuffers]&, models: darray[LayerModel]&, frame: Frame, runs: Runs) -> void can[Unsafe.PointerCast]:
+        def sweep_runs(work: ChunkWork&, frame: Frame, runs: Runs) -> void can[Unsafe.PointerCast]:
             while first < runs.stop |first: usize = next_run(runs)|:
-                for position in 0..<layers.count:
-                    step: LayerStep = layer_step(layers, models, work.memory, frame, work.chunk.batch, work.chunk.rule, position)
+                for position in 0..<work.layers.count:
+                    step: LayerStep = worker_step(work, frame, position)
                     forward_samples(&step, first, run_end(runs, first))
                 first <- next_run(runs)
 
         # `total` plus the squared error of the last layer, when it is trained on targets.
-        def network_squared_errors(work: ChunkWork&, layers: darray[LayerBuffers]&, models: darray[LayerModel]&, frame: Frame, total: f64) -> f64:
-            last: LayerStep = layer_step(layers, models, work.memory, frame, work.chunk.batch, work.chunk.rule, layers.count - 1)
+        def network_squared_errors(work: ChunkWork&, frame: Frame, total: f64) -> f64:
+            last: LayerStep = worker_step(work, frame, work.layers.count - 1)
             with_squared_errors(&last, total)
 
         # How many runs a layer's learning splits into: its panels, or its outputs four at a time.
         def learning_runs(step: LayerStep&) -> usize:
             panel_count(step.outputs) if learns_by_panel(step) else (step.outputs + RUN_LENGTH - 1) / RUN_LENGTH
 
-        def learning_runs_of_network(work: ChunkWork&, layers: darray[LayerBuffers]&, models: darray[LayerModel]&, frame: Frame) -> usize:
-            for position in 0..<layers.count |total: usize = 0| -> total:
-                step: LayerStep = layer_step(layers, models, work.memory, frame, work.chunk.batch, work.chunk.rule, position)
+        def learning_runs_of_network(work: ChunkWork&, frame: Frame) -> usize:
+            for position in 0..<work.layers.count |total: usize = 0| -> total:
+                step: LayerStep = worker_step(work, frame, position)
                 total <- total + learning_runs(&step)
 
         """
@@ -242,9 +245,9 @@ extend DenseLayer:
         other in one count, and a worker's taken runs only grow, so it walks
         the layers once, learning each run it holds in the layer that has it.
         """
-        def learn_swept(work: ChunkWork&, layers: darray[LayerBuffers]&, models: darray[LayerModel]&, frame: Frame, runs: Runs) -> void can[Unsafe.PointerCast]:
-            _ = for position in 0..<layers.count |taken: usize = next_run(runs), first_of_layer: usize = 0| -> taken:
-                step: LayerStep = layer_step(layers, models, work.memory, frame, work.chunk.batch, work.chunk.rule, position)
+        def learn_swept(work: ChunkWork&, frame: Frame, runs: Runs) -> void can[Unsafe.PointerCast]:
+            _ = for position in 0..<work.layers.count |taken: usize = next_run(runs), first_of_layer: usize = 0| -> taken:
+                step: LayerStep = worker_step(work, frame, position)
                 taken <- learn_layer_runs(&step, runs, taken, first_of_layer)
                 first_of_layer <- first_of_layer + learning_runs(&step)
 
@@ -270,18 +273,15 @@ extend DenseLayer:
         """
         def work_frame(work: ChunkWork&, worker: usize, iteration: usize, walk: Walk) -> Walk can[Unsafe.PointerCast]:
             stepped: Walk =
-                layers: darray[LayerBuffers]& = work.layers.cast[darray[LayerBuffers]&] can Unsafe.PointerCast
-                models: darray[LayerModel]& = work.models.cast[darray[LayerModel]&] can Unsafe.PointerCast
                 frame: Frame = frame_at(work.chunk, iteration)
-                sweep_layers(work, layers, models, worker, frame, walk) if work.memory.sweeps else work_layers(work, layers, models, worker, frame, walk)
+                sweep_layers(work, worker, frame, walk) if work.memory.sweeps else work_layers(work, worker, frame, walk)
             record_together(work, worker, iteration)
             stepped
 
         def record_together(work: ChunkWork&, worker: usize, iteration: usize) -> void can[Unsafe.PointerCast]:
-            layers: darray[LayerBuffers]& = work.layers.cast[darray[LayerBuffers]&] can Unsafe.PointerCast
-            if recorded_width(layers, work.chunk.record_layer) != 0:
+            if recorded_width(work.layers, work.chunk.record_layer) != 0:
                 if worker == 0:
-                    record_rates(layers, work.chunk, iteration)
+                    record_rates(work.layers, work.chunk, iteration)
                 barrier_wait(work.barrier)
 
         def walk_chunk(work: ChunkWork&, worker: usize) -> Walk can[Unsafe.PointerCast]:
@@ -310,11 +310,11 @@ extend DenseLayer:
             memory
 
         # Steps the network once per frame on `thread_count` workers that last the whole chunk, and returns the summed squared error.
-        def frames_on_workers(layers: darray[LayerBuffers]&, models: darray[LayerModel]&, memory: StepMemory, chunk: Chunk, thread_count: Dimension) -> f64 can[Unsafe.PointerCast]:
+        def frames_on_workers(layers: darray[LayerBuffers], models: darray[LayerModel], memory: StepMemory, chunk: Chunk, thread_count: Dimension) -> f64 can[Unsafe.PointerCast]:
             sync_memory: mutable darray[i64] = zeroed_sync_memory()
             total: mutable darray[f64] = zeroed_errors(1)
             region work_scope:
-                work: ChunkWork = ChunkWork{layers: address_of_layers(layers), models: address_of_models(models), memory: memory, chunk: chunk, thread_count: thread_count, barrier: barrier_make(&sync_memory, thread_count.i64()), even_taken: address_of_slot(&sync_memory, SYNC_SPACING), odd_taken: address_of_slot(&sync_memory, 2 * SYNC_SPACING), total: total[0:1]}
+                work: ChunkWork = ChunkWork{layers: layers, models: models, memory: memory, chunk: chunk, thread_count: thread_count, barrier: barrier_make(&sync_memory, thread_count.i64()), even_taken: address_of_slot(&sync_memory, SYNC_SPACING), odd_taken: address_of_slot(&sync_memory, 2 * SYNC_SPACING), total: total[0:1]}
                 run_chunk_workers(address_of_chunk_work(&work), thread_count)
             total[0]
 

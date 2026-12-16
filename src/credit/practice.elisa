@@ -129,7 +129,7 @@ extend DenseLayer:
         # Goes through the examples once and returns their mean loss, or no number where something does not fit.
         def practise_round(layers: darray[LayerBuffers], models: darray[LayerModel], examples: Examples, desk: Desk, goal: Goal, practice: Practice, pace: Pace) -> f64:
             total: mutable f64 = 0.0
-            _ = learn_batches(Learned{layers: &layers, models: &models, desk: desk, goal: goal, practice: practice, pace: pace, examples: examples.order.len}, examples, &total)
+            _ = learn_batches(Learned{layers: layers, models: models, desk: desk, goal: goal, practice: practice, pace: pace, examples: examples.order.len}, examples, &total)
             total
 
         # Learns from the round's batches; returns how many it learned from before it stopped.
@@ -152,8 +152,8 @@ extend DenseLayer:
 
         # What every step of a round learns with.
         struct Learned:
-            layers: darray[LayerBuffers]&
-            models: darray[LayerModel]&
+            layers: darray[LayerBuffers]
+            models: darray[LayerModel]
             desk: Desk
             goal: Goal
             practice: Practice
@@ -166,7 +166,7 @@ extend DenseLayer:
         handler static Learning(learned: Learned, total: mutable f64&) for Generators::Generate[Batch, usize]:
             def yield(batch: Batch, rest: Effects::Resume[void, usize]) -> usize:
                 loss: f64 = practise_step(learned.layers, learned.models, batch, learned.desk, Goal{..learned.goal, weight: learned.goal.weight * learned.practice.count.f32() / batch.places.len.f32()}, learned.practice, Pace{..learned.pace, adam: later_step(learned.pace.adam, batch.step.u32())})
-                total <- total + loss * batch.places.len.f64() / learned.examples.f64()
+                total[0] <- total[0] + loss * batch.places.len.f64() / learned.examples.f64()
                 if loss == loss:
                     return Effects::proceed(move rest)
                 else:

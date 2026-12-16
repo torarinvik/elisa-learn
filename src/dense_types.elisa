@@ -220,14 +220,14 @@ extend DenseLayer:
 
         """
         A chunk that `thread_count` workers step together. `layers` and `models` are
-        the addresses of the network's LayerBuffers and LayerModel arrays, and
-        `even_taken` and `odd_taken` those of the run counters that even and odd
+        the shared network arrays.
+        `even_taken` and `odd_taken` are the addresses of the run counters that even and odd
         phases take runs from. The workers meet at `barrier` between phases, and
         the first leaves the chunk's summed squared error in `total`.
         """
         struct ChunkWork:
-            layers: uintptr
-            models: uintptr
+            layers: darray[LayerBuffers]
+            models: darray[LayerModel]
             memory: StepMemory
             chunk: Chunk
             thread_count: usize
@@ -253,11 +253,11 @@ extend DenseLayer:
 
         """
         Networks of one shape, each with its own chunk. `layers` and `models` are
-        the addresses of their LayerBuffers and LayerModel arrays.
+        the concatenated layer buffers and model settings in network order.
         """
         struct PopulationRun:
-            layers: uintptr
-            models: uintptr
+            layers: darray[LayerBuffers]
+            models: darray[LayerModel]
             layer_count: usize
             network_count: Dimension
             inputs: view[f32]

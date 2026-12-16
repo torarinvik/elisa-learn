@@ -91,14 +91,12 @@ extend DenseLayer:
             values[start:start + count * frame]
 
         # The layers of network `network` of the run.
-        def network_layers(run: PopulationRun&, network: usize) -> darray[LayerBuffers] can[Unsafe.PointerCast]:
-            every_layer: darray[LayerBuffers]& = run.layers.cast[darray[LayerBuffers]&] can Unsafe.PointerCast
-            share_of[LayerBuffers](every_layer, network, run.layer_count)
+        def network_layers(run: PopulationRun&, network: usize) -> darray[LayerBuffers]:
+            share_of[LayerBuffers](run.layers, network, run.layer_count)
 
         # The models of network `network` of the run, none where every layer is plain.
-        def network_models(run: PopulationRun&, network: usize) -> darray[LayerModel] can[Unsafe.PointerCast]:
-            every_model: darray[LayerModel]& = run.models.cast[darray[LayerModel]&] can Unsafe.PointerCast
-            share_of[LayerModel](every_model, network, run.layer_count)
+        def network_models(run: PopulationRun&, network: usize) -> darray[LayerModel]:
+            share_of[LayerModel](run.models, network, run.layer_count)
 
         # Steps network `network` through the piece that starts at step `first` on the calling thread, and returns `total` plus its squared error.
         def piece_total(work: PieceWork&, network: usize, first: usize, total: f64) -> f64 can[Unsafe.PointerCast]:
@@ -139,7 +137,7 @@ extend DenseLayer:
                         submit train_pieces(address)
 
         # Whether network `network`'s share of the run's inputs and targets fits its layers.
-        def network_fits(run: PopulationRun&, network: usize) -> bool can[Unsafe.PointerCast]:
+        def network_fits(run: PopulationRun&, network: usize) -> bool:
             batch: usize = run.batch
             steps: usize = run.steps
             return false if batch == 0 or steps == 0 or run.layer_count == 0
@@ -151,7 +149,7 @@ extend DenseLayer:
         piece of a network whose buffers do not fit its layers counts as done,
         so no worker claims it.
         """
-        def starting_progress(run: PopulationRun&, piece_count: usize) -> mutable darray[i64] can[Unsafe.PointerCast]:
+        def starting_progress(run: PopulationRun&, piece_count: usize) -> mutable darray[i64]:
             progress: mutable darray[i64] = []
             progress <- progress.resize(2 * run.network_count)
             for network in 0..<run.network_count:

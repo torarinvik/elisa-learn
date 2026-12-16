@@ -161,6 +161,25 @@ class ModelTests(unittest.TestCase):
             for rate, expected in zip(recorded[0], layer(second, layer(first, frame[0]))):
                 self.assertTrue(isclose(rate, expected, rel_tol=1e-5, abs_tol=1e-6), (rate, expected))
 
+    def test_cpu_workers_record_the_same_hidden_states_as_one_thread(self):
+        # The narrow network sweeps all layers together. The wide one shares
+        # one layer at a time, with the output layer left to a single worker.
+        batch = 16
+        for width in (32, 144):
+            with self.subTest(width=width):
+                random = Random(17)
+                inputs = [matrix(random, batch, width, .2) for _ in range(4)]
+                targets = [matrix(random, batch, 3, .1) for _ in inputs]
+                alone = MultilayerGLE.from_widths(batch, (width, width, 3), seed=42, activation="tanh",
+                                                  device="cpu")
+                together = MultilayerGLE.from_state_dict(alone.state_dict(), device="cpu")
+                options = dict(dt=DT, tau_m=.5, tau_r=.3, eta=.01, record_layer=0)
+                loss, rates = alone.train(inputs, targets, threads=1, **options)
+                shared_loss, shared_rates = together.train(inputs, targets, threads=2, **options)
+                self.assertEqual(loss, shared_loss)
+                self.assertEqual(rates.tolist(), shared_rates.tolist())
+                self.assertEqual(alone.state_dict(), together.state_dict())
+
     def test_populations_and_threads_train_the_same_networks(self):
         inputs, targets = frames(6, WIDTHS[0]), frames(7, WIDTHS[-1], .5)
         alone = [build(seed)[0] for seed in (31, 32, 33)]
