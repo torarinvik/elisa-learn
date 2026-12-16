@@ -24,7 +24,7 @@ class _NestedRoute:
 
 
 class _PendingUpdates:
-    """Reusable native schedule for gradients spanning several forward passes."""
+    """Reusable native schedule for credit spanning several forward passes."""
 
     def __init__(self, count):
         self.starts = array("I", [0]) * (count + 1)
@@ -35,9 +35,11 @@ class _PendingUpdates:
         self.nested = memoryview(array("I", [0]) * count)
         self.counts = None
 
-    def remember(self, team):
-        counts = _cpu_backend().schedule_team(team["depths"], team["starts"], self.counts is None,
-                                              self.starts, self.active, self.nested)
+    def remember(self, team, gradients):
+        backend = _cpu_backend()
+        schedule = backend.schedule_team if gradients else backend.schedule_routers
+        counts = schedule(team["depths"], team["starts"], self.counts is None,
+                          self.starts, self.active, self.nested)
         if not counts["active"]:
             raise ValueError("the expert schedule must match the network layout")
         self.counts = counts
@@ -97,7 +99,7 @@ class ExpertNetwork:
         self._ran, self._inner_ran, self._kept = (), (), Workspace()
         self._over, self._router_taught = 1, False
         self._pending = None
-        self._rewarded_children = {}
+        self._rewarded = False
         self._taught = False
         # The experts that are ExpertNetworks run on their own, and all the others in one native call.
         self._networks = {place: expert.network for place, expert in enumerate(self.experts)
@@ -171,7 +173,7 @@ class ExpertNetwork:
         """
         self._forward_valid = False
         backend, inputs = _cpu_backend(), flat(inputs, "inputs")
-        if self._taught:
+        if self._taught or self._rewarded:
             self._remember_updates()
         scores = self.router.rows(inputs)
         rows, kept = len(inputs) // self._inputs, self._choice["kept"]
@@ -222,8 +224,7 @@ class ExpertNetwork:
             child = self.experts[position]
             if child is not route.owner:
                 pending = self._pending
-                if position in self._rewarded_children or (
-                        pending is not None and pending.counts is not None
+                if (pending is not None and pending.counts is not None
                         and pending.starts[position] != pending.starts[position + 1]):
                     raise RuntimeError("call step() before replacing a child with pending updates")
                 route.owner = child
@@ -382,15 +383,14 @@ class ExpertNetwork:
             _cpu_backend().gather_rows(rewards, places, self._choice["kept"], own)
             child = self._children[position].owner
             child._reward(own)
-            if not self._taught:
-                self._rewarded_children[position] = child
+        self._rewarded = bool(self._inner_ran)
         return earned
 
     def _remember_updates(self):
         if self._pending is None:
             self._pending = _PendingUpdates(len(self.experts))
-        self._pending.remember(self._team)
-        self._taught = False
+        self._pending.remember(self._team, self._taught)
+        self._taught = self._rewarded = False
 
     def step(self, eta):
         """Apply accumulated gradients once to each participating expert and the trained router."""
@@ -403,28 +403,24 @@ class ExpertNetwork:
         if self._router_taught:
             self.router.step(eta)
             self._router_taught = False
-        if accumulated or self._taught:
-            if accumulated:
-                if self._taught:
-                    self._remember_updates()
-                active = pending.active[:pending.counts["active"]]
-                nested = pending.nested[:pending.counts["nested"]]
-            else:
-                active, nested = self._ran, self._inner_ran
-            if len(active) != len(nested):
-                self._step_experts(rate, active, pending)
-            for position in nested:
-                self._children[position].owner.step(eta)
-                if self._rewarded_children:
-                    self._rewarded_children.pop(position, None)
-            if accumulated:
-                pending.counts = None
-            self._taught = False
-        # A reward can train a child router without any leaf gradients.
-        if self._rewarded_children:
-            for child in self._rewarded_children.values():
-                child.step(eta)
-            self._rewarded_children.clear()
+        if accumulated:
+            if self._taught or self._rewarded:
+                self._remember_updates()
+            active = pending.active[:pending.counts["active"]]
+            nested = pending.nested[:pending.counts["nested"]]
+        elif self._taught:
+            active, nested = self._ran, self._inner_ran
+        elif self._rewarded:
+            active = nested = self._inner_ran
+        else:
+            return
+        if len(active) != len(nested):
+            self._step_experts(rate, active, pending)
+        for position in nested:
+            self._children[position].owner.step(eta)
+        if accumulated:
+            pending.counts = None
+        self._taught = self._rewarded = False
 
     def _step_experts(self, eta, active, pending):
         momentum, nesterov, adam = _descent(*self.router._descent, 0)

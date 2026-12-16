@@ -79,7 +79,10 @@ A step that applies gradients consumes the forward
 pass. Run `rows` again before the next `backward` or `reward`. Calling
 `step` without new gradients leaves optimizer counters and weights unchanged.
 Reward-only training steps the routers that received credit, even after a
-later inference pass selects different children.
+later inference pass selects different children. Before a new route replaces
+the current one, Elisa merges rewarded routers into the same schedule as
+pending gradients. A child with both kinds of credit steps once. A dense
+expert selected only during reward training keeps its optimizer state.
 
 `sleep(expert)` keeps an expert from being chosen until `wake(expert)`.
 `split(expert)` adds a slightly different copy of one, and

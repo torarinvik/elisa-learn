@@ -156,6 +156,7 @@ export pymodule _cpu:
     fn reverse_team = DenseLayer::reverse_team
     fn step_team = DenseLayer::step_team
     fn schedule_team = DenseLayer::schedule_team
+    fn schedule_routers = DenseLayer::schedule_routers
     fn remember_team = DenseLayer::remember_team
     fn step_scheduled_team = DenseLayer::step_scheduled_team
     fn choose_experts = Routing::choose
