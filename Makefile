@@ -14,6 +14,12 @@ CPU_LIBRARIES := $(if $(filter Darwin,$(shell uname -s 2>/dev/null)),-link "-fra
 $(CPU_MODULE): $(CPU_SOURCES)
 	PYTHON_BIN="$(PYTHON)" "$(ELISAC)" -Wnever-leak=strict -O2 -emit pymodule-so $(CPU_LIBRARIES) -o "$@" "$<"
 
+.PHONY: test-native-objectives
+test-native-objectives:
+	mkdir -p build
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_objectives tests/objectives/custom.elisa
+	./build/test_objectives
+
 .PHONY: test
 test: $(CPU_MODULE)
 	PYTHONPATH="src$${PYTHONPATH:+:$$PYTHONPATH}" $(PYTHON) -m unittest discover -s tests -v

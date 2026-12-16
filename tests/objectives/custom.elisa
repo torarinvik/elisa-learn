@@ -1,0 +1,50 @@
+include "../../src/credit/rows.elisa"
+include "../../src/reward/actor_credit.elisa"
+include "../../src/reward/actor_batch.elisa"
+include "../../src/reward/hidden_credit.elisa"
+include "../../src/credit/amounts.elisa"
+include "../../src/objectives/representations.elisa"
+include "../../src/objectives/pairs.elisa"
+include "../../src/objectives/quantiles.elisa"
+include "../../src/objectives/collection.elisa"
+
+# Repeated configurations share an implementation. Calling the disabled slot would fail.
+struct Configured:
+    values: view[f32]
+
+struct SparseWrite:
+    value: f32
+
+impl SignalObjective for Configured:
+    def contribute(self: Self&, index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]:
+        return 0.0 / 0.0 if index == 1
+        signals[0] <- self.values[index] * weight
+        self.values[index].f64()
+
+impl SignalObjective for SparseWrite:
+    def contribute(self: Self&, index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]:
+        signals[1] <- self.value * weight
+        self.value.f64()
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    signals: mutable darray[f32] = [1.0, 1.0]
+    losses: mutable darray[f64] = [1.0, 1.0, 1.0, 1.0]
+    sizes: mutable darray[f64] = [1.0, 1.0, 1.0, 1.0]
+    total: f64 =
+        rates: darray[f32] = [1.0, 2.0]
+        values: darray[f32] = [3.0, 4.0, 5.0, 6.0]
+        first = Configured{values: values[:]}
+        second = SparseWrite{value: 2.0}
+        choices: array[dyn SignalObjective, 2] = [dyn SignalObjective(&first), dyn SignalObjective(&second)]
+        order: darray[u8] = [0, 0, 1, 0]
+        weights: darray[f64] = [2.0, 0.0, 0.5, 3.0]
+        scratch: mutable darray[f32] = [8.0, 9.0]
+        Objectives::add(choices[:], order[:], weights[:], rates[:], 2, signals[:], scratch[:], losses[:], sizes[:]) can[Memory.Allocate, Abort.Panic]
+    if total != 25.0 or signals[0] != 25.0 or signals[1] != 2.0:
+        1
+    elif losses[0] != 3.0 or losses[1] != 0.0 or losses[2] != 2.0 or losses[3] != 6.0:
+        2
+    elif sizes[0] != sqrt(18.0) or sizes[1] != 0.0 or sizes[2] != sqrt(0.5) or sizes[3] != sqrt(162.0):
+        3
+    else:
+        0
