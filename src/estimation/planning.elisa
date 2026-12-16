@@ -16,7 +16,18 @@ module Planning:
             curiosity: f64
             width: usize
 
+        permission Scoring:
+            includes Objective
+
+        effect Objective:
+            def value(model: Forecast, discounts: view[f64], count: usize, plan: usize) -> f64
+
         def scores(models: darray[Forecast], trust: view[f64], rule: PlanScoring, discounts: mutable view[f64], totals: mutable view[f64]) -> bool:
+            can Objective as Scoring:
+                can Objective with ForecastValue():
+                    return scores_with(models, trust, rule, discounts, totals)
+
+        def scores_with(models: darray[Forecast], trust: view[f64], rule: PlanScoring, discounts: mutable view[f64], totals: mutable view[f64]) -> bool can[Objective]:
             return false if discounts.len == 0 or totals.len == 0 or rule.width == 0 or trust.len == 0 or models.len != trust.len
             for model in models:
                 return false if not fits(model, discounts.len, totals.len, rule.width)
@@ -26,12 +37,16 @@ module Planning:
             true
 
     private:
-        def score_candidates(models: darray[Forecast]&, trust: view[f64], rule: PlanScoring, discounts: view[f64], totals: mutable view[f64]) -> void:
+        handler static ForecastValue() for Objective:
+            def value(model: Forecast, discounts: view[f64], count: usize, plan: usize) -> f64:
+                reward(model, discounts, count, plan) if model.values.len == 0 else model.values[plan]
+
+        def score_candidates(models: darray[Forecast]&, trust: view[f64], rule: PlanScoring, discounts: view[f64], totals: mutable view[f64]) -> void can[Objective]:
             for plan in 0..<totals.len |count: usize = totals.len, steps: usize = discounts.len|:
                 totals[plan] <-
                     expected = for index, model in models.enumerate() |total: f64 = 0.0| -> total:
                         total <-
-                            worth = reward(model, discounts, count, plan) if model.values.len == 0 else model.values[plan]
+                            worth = Objective.value(model, discounts, count, plan)
                             doubt = uncertainty(model.variances, rule.width, steps, count, plan) if rule.caution != 0.0 else 0.0
                             total + trust[index] * (worth - rule.caution * doubt)
                     if rule.curiosity != 0.0 and trust.len > 1:

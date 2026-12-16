@@ -1,17 +1,28 @@
 include "std:elisacore_math.elisa"
 include "../../src/estimation/planning.elisa"
 
+handler static Terminal(scale: f64) for Planning::Objective:
+    def value(model: Planning::Forecast, discounts: view[f64], count: usize, plan: usize) -> f64:
+        last = discounts.len - 1
+        scale * model.observations[plan].f64() + discounts[last] * model.rewards[last * count + plan].f64()
+
 def main() -> i32:
     scores: mutable f64[2] = []
-    valid =
-        means: f32[4] = [0.0, 1.0, 0.0, 1.0]
-        others: f32[4] = [4.0, 1.0, 0.0, 1.0]
-        spreads: f32[4] = [1.0, 1.0, 1.0, 1.0]
-        rewards: f32[4] = [2.0, 3.0, 8.0, -4.0]
-        ended: f32[4] = [1.0, 0.5, 0.0, 0.0]
-        empty: darray[f64] = []
-        models: darray[Planning::Forecast] = [Planning::Forecast{observations: means[:], variances: spreads[:], rewards: rewards[:], ended: ended[:], values: empty[:]}, Planning::Forecast{observations: others[:], variances: spreads[:], rewards: rewards[:], ended: ended[:], values: empty[:]}]
-        trust: f64[2] = [0.75, 0.25]
-        discounts: mutable f64[2] = []
-        Planning::scores(models, trust[:], Planning::PlanScoring{gamma: 0.5, caution: 0.25, curiosity: 3.0, width: 1}, discounts[:], scores[:])
-    0 if valid and scores[0] == 10.5 and scores[1] == 1.5 else 1
+    means: f32[4] = [0.0, 1.0, 0.0, 1.0]
+    others: f32[4] = [4.0, 1.0, 0.0, 1.0]
+    spreads: f32[4] = [1.0, 1.0, 1.0, 1.0]
+    rewards: f32[4] = [2.0, 3.0, 8.0, -4.0]
+    ended: f32[4] = [1.0, 0.5, 0.0, 0.0]
+    empty: darray[f64] = []
+    models: darray[Planning::Forecast] = [Planning::Forecast{observations: means[:], variances: spreads[:], rewards: rewards[:], ended: ended[:], values: empty[:]}, Planning::Forecast{observations: others[:], variances: spreads[:], rewards: rewards[:], ended: ended[:], values: empty[:]}]
+    trust: f64[2] = [0.75, 0.25]
+    discounts: mutable f64[2] = []
+    rule = Planning::PlanScoring{gamma: 0.5, caution: 0.25, curiosity: 3.0, width: 1}
+    can Planning::Scoring:
+        return 1 if not Planning::scores(models, trust[:], rule, discounts[:], scores[:])
+    return 2 if scores[0] != 10.5 or scores[1] != 1.5
+    can Planning::Objective with Terminal(2.0):
+        return 3 if Planning::scores_with(models, trust[0:1], rule, discounts[:], scores[:])
+        return 4 if scores[0] != 10.5 or scores[1] != 1.5
+        return 5 if not Planning::scores_with(models, trust[:], rule, discounts[:], scores[:])
+        return 0 if scores[0] == 14.5 and scores[1] == -0.5 else 6

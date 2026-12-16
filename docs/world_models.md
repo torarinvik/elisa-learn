@@ -85,6 +85,20 @@ combines their forecasts using current trust, discounting future rewards
 by the probability of reaching each step. A custom `score=` callback
 runs once per model and replaces only its reward calculation.
 
+Native Elisa callers can compute a value directly for each forecast and
+plan without storing a separate array of values. Install a static handler
+for `Planning::Objective` around `Planning::scores_with`. Its
+`value(model, discounts, count, plan)` receives the forecast, one discount
+per step, the number of plans and the zero-based plan index. Reward and
+termination rows use `step * count + plan`. The handler determines the
+whole value, including any discounting or termination. The scorer still
+applies trust, caution and curiosity. It checks every forecast shape
+before calling the handler. See [the native example](../tests/models/planning.elisa).
+
+For the built-in objective, use `Planning::scores` under
+`can Planning::Scoring`. It uses each forecast's supplied values when
+present and discounted rewards otherwise.
+
 ## Learn a code for what is seen
 
 Raw observations are often large and full of detail that does not matter.
