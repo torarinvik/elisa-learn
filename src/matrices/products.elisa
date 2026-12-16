@@ -149,7 +149,9 @@ module MatrixProducts:
         def address_of_work(work: RunWork&) -> uintptr can[Unsafe.PointerCast]:
             work.cast[uintptr]
 
-        def share_runs(address: uintptr, threads: usize is Positive, shares: usize) -> void:
+        law ParallelWidth(self: usize) = self >= 2
+
+        def share_runs(address: uintptr, threads: usize is ParallelWidth, shares: usize) -> void:
             can Parallel:
                 nursery workers(threads):
                     for position in 0..<shares:
