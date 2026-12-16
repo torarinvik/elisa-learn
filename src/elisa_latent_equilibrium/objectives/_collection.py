@@ -24,6 +24,7 @@ class _Batch:
         self.members = tuple(objectives.values())
         self.order = bytes(_BUILTINS[type(member)] for member in self.members)
         self.by_type = {type(member): member for member in self.members}
+        self.paired = tuple(member for member in self.members if type(member) is Invariance)
         self.weights = array("d", [0.0]) * len(self.members)
         self.losses = self.weights[:]
         self.sizes = self.weights[:]
@@ -41,8 +42,7 @@ class _Batch:
         if error and error.weight:
             targets = block.input("targets")
             precision = error._precision(block)
-        paired = self.by_type.get(Invariance)
-        if paired and paired.weight and block.batch % 2:
+        if block.batch % 2 and any(member.weight for member in self.paired):
             raise ValueError("Invariance splits each step's batch into 2 equal parts")
         spread = self.by_type.get(VarianceFloor)
         decorrelation = self.by_type.get(Decorrelation)
@@ -79,8 +79,16 @@ class Objectives:
         self.losses: dict[str, float] = {}
         self.sizes: dict[str, float] = {}
         self._room = array("f")
-        kinds = set(map(type, objectives.values()))
-        self._batch = _Batch(objectives) if len(kinds) == len(objectives) and kinds <= _BUILTINS.keys() else None
+        kinds = tuple(map(type, objectives.values()))
+        # Each configured kernel borrows one set of buffers or parameters per call.
+        configured = [kind for kind in kinds if kind not in (Sparsity, Invariance)]
+        compatible = set(kinds) <= _BUILTINS.keys() and len(set(configured)) == len(configured)
+        self._batch = _Batch(objectives) if compatible else None
+
+    @property
+    def native_batch(self) -> bool:
+        """Whether add evaluates active objectives together in one native call."""
+        return self._batch is not None
 
     def __getitem__(self, name: str) -> Objective:
         return self._objectives[name]

@@ -149,7 +149,8 @@ class CollectionTests(unittest.TestCase):
 
         def members():
             return dict(paired=Invariance(25), quiet=Sparsity(0.5), error=SquaredError(0),
-                        spread=VarianceFloor(0.4), independent=Decorrelation(0.7, group=2, seed=9))
+                        spread=VarianceFloor(0.4), independent=Decorrelation(0.7, group=2, seed=9),
+                        again=Invariance(0.2), quieter=Sparsity(0.1))
 
         rates = shaped(noise(128), 2, 4, 16)
         batch = Objectives(**members())
@@ -173,6 +174,24 @@ class CollectionTests(unittest.TestCase):
             self.assertEqual(actual, expected)
             self.assertEqual(list(batch.losses.items()), list(losses.items()))
             self.assertEqual(batch.sizes, sizes)
+
+    def test_repeated_pairs_validate_only_active_members(self):
+        batch = Objectives(first=Invariance(), second=Invariance(0), quiet=Sparsity())
+        self.assertTrue(batch.native_batch)
+        rates = shaped(noise(12), 3, 4)
+        signals = array("f", [0.0]) * 12
+        with self.assertRaisesRegex(ValueError, "2 equal parts"):
+            batch.add(rates, signals)
+        batch["first"].weight = 0
+        batch.add(rates, signals)
+        self.assertEqual(batch.losses["first"], 0.0)
+        self.assertEqual(batch.sizes["second"], 0.0)
+
+    def test_independent_configurations_keep_their_own_parameters(self):
+        batch = Objectives(low=VarianceFloor(floor=0.1), high=VarianceFloor(floor=2))
+        self.assertFalse(batch.native_batch)
+        batch.add(shaped(noise(12), 3, 4), noise(12))
+        self.assertLess(batch.losses["low"], batch.losses["high"])
 
     def test_objectives_add_up_and_are_measured_alone(self):
         rates, targets = noise(24), noise(24, 5)

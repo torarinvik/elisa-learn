@@ -132,10 +132,11 @@ The first number of each is its weight. `losses` then holds what each aim
 found, and `sizes` how strongly it pulls, so each can be judged alone. Set
 `aims["variety"].weight = 0` to turn one off.
 
-A collection containing at most one each of `SquaredError`, `Sparsity`,
-`VarianceFloor`, `Decorrelation` and `Invariance` runs in one native call.
+Check `aims.native_batch` to see whether active objectives run in one native call.
+A batch can contain any number of `Sparsity` and `Invariance` objectives and
+at most one each of `SquaredError`, `VarianceFloor` and `Decorrelation`.
 Elisa visits the objectives in declaration order and reuses a scratch buffer
-for their signals. Disabled objectives require no inputs. Repeated types,
+for their signals. Disabled objectives require no inputs. Repeated configurations,
 custom objectives and other combinations use the individual Python calls.
 
 **What the outputs should say.** Pass `targets` unless noted.
