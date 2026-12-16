@@ -48,6 +48,14 @@ module Objectives:
         struct Invariant:
             batch: usize
 
+        struct Triplet:
+            batch: usize
+            margins: view[f32]
+
+        struct Recognition:
+            batch: usize
+            temperatures: view[f32]
+
         # Configuration views follow declaration order, including disabled members.
         # Only the selected implementation reads its entry.
         def add_block(order: view[u8], weights: view[f64], rates: view[f32], width: usize, batch: usize, targets: view[f32], precision: view[f32], floors: view[f32], powers: view[f32], counts: view[u64], answers: view[f32], permutation: view[u32], group: usize, signals: mutable view[f32], scratch: mutable view[f32], losses: mutable view[f64], sizes: mutable view[f64]) -> f64 can[Memory.Allocate, Abort.Panic]:
@@ -83,11 +91,13 @@ module Objectives:
             choice = ChoiceLikelihood{answers: answers, any_right: counts}
             binary = YesNoLikelihood{targets: targets}
             quantile = QuantileError{targets: targets, knees: floors, counts: counts}
-            available: array[dyn SignalObjective, 10] = [
+            triplet = Triplet{batch: batch, margins: floors}
+            recognition = Recognition{batch: batch, temperatures: floors}
+            available: array[dyn SignalObjective, 12] = [
                 squared, dyn SignalObjective(&sparse), dyn SignalObjective(&spread),
                 independent, dyn SignalObjective(&invariant), dyn SignalObjective(&normal),
                 dyn SignalObjective(&mixture), dyn SignalObjective(&choice), dyn SignalObjective(&binary),
-                dyn SignalObjective(&quantile)]
+                dyn SignalObjective(&quantile), dyn SignalObjective(&triplet), dyn SignalObjective(&recognition)]
             add(available[:], order, weights, rates, width, signals, scratch, losses, sizes) can[Memory.Allocate, Abort.Panic]
 
         # Return the weighted loss. Each loss in the report is unweighted.
@@ -182,3 +192,29 @@ impl SignalObjective for Objectives::IndependentTerms:
         return 0.0 / 0.0 if index >= self.slots.len or self.slots[index] >= self.groups.count.u64()
         term = self.groups[self.slots[index].usize()]
         Representations::decorrelation(rates, width, term.order, term.group, weight, signals)
+
+impl SignalObjective for Objectives::Triplet:
+    def contribute(self: Self&, index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]:
+        return 0.0 / 0.0 if index >= self.margins.len or width == 0 or self.batch == 0 or self.batch % 3 != 0 or rates.len % width != 0
+        steps: usize =
+            rows: usize = rates.len / width
+            return 0.0 / 0.0 if rows == 0 or rows % self.batch != 0 or signals.len != rates.len
+            rows / self.batch
+        total: f64 =
+            rows: usize = self.batch / 3
+            size: usize = rows * width
+            for step in 0..<steps |sum: f64 = 0.0, signals| -> sum:
+                start: usize = 3 * size * step
+                middle: usize = start + size
+                end: usize = middle + 2 * size
+                sum <- sum + Pairs::ranked_candidates(rates[start:middle], rates[middle:end], rows, self.margins[index], weight, signals[start:middle], signals[middle:end])
+        total / steps.f64()
+
+impl SignalObjective for Objectives::Recognition:
+    def contribute(self: Self&, index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]:
+        return 0.0 / 0.0 if index >= self.temperatures.len or width == 0 or self.batch == 0 or self.batch % 2 != 0 or rates.len % width != 0
+        steps: usize =
+            rows: usize = rates.len / width
+            return 0.0 / 0.0 if rows == 0 or rows % self.batch != 0 or signals.len != rates.len
+            rows / self.batch
+        Pairs::recognition_block(rates, self.batch / 2, steps, self.temperatures[index], weight, signals)

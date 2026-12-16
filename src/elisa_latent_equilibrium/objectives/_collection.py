@@ -10,10 +10,11 @@ from .._descent import _descent
 from .._layers import _cpu_backend
 from ._objective import Block, Objective
 from ._outcomes import ChoiceLikelihood, MixtureLikelihood, NormalLikelihood, QuantileError, SquaredError, YesNoLikelihood
-from ._representations import Decorrelation, Invariance, Sparsity, VarianceFloor
+from ._representations import Decorrelation, Invariance, Recognition, Sparsity, TripletContrast, VarianceFloor
 
 _BUILTINS = {SquaredError: 0, Sparsity: 1, VarianceFloor: 2, Decorrelation: 3, Invariance: 4,
-             NormalLikelihood: 5, MixtureLikelihood: 6, ChoiceLikelihood: 7, YesNoLikelihood: 8, QuantileError: 9}
+             NormalLikelihood: 5, MixtureLikelihood: 6, ChoiceLikelihood: 7, YesNoLikelihood: 8, QuantileError: 9,
+             TripletContrast: 10, Recognition: 11}
 _EMPTY = array("f")
 _NO_ORDER = array("I")
 
@@ -29,12 +30,14 @@ class _Batch:
         self.errors = tuple(member for member in self.members if type(member) is SquaredError)
         self.groups = tuple(member for member in self.members if type(member) is Decorrelation)
         self.repeated = len(self.errors) > 1 or len(self.groups) > 1
-        self.paired = tuple(member for member in self.members if type(member) is Invariance)
+        self.paired = tuple(member for member in self.members if type(member) in (Invariance, TripletContrast, Recognition))
 
         def indexed(*types):
             return tuple((i, member) for i, member in self.bindings if type(member) in types)
 
         self.spreads = indexed(VarianceFloor, NormalLikelihood, MixtureLikelihood)
+        self.triplets = indexed(TripletContrast)
+        self.recognitions = indexed(Recognition)
         self.normals = indexed(NormalLikelihood)
         self.mixtures = indexed(MixtureLikelihood)
         self.quantiles = indexed(QuantileError)
@@ -70,8 +73,15 @@ class _Batch:
                 if not self.repeated:
                     precision = error._precision(block)
                 break
-        if block.batch % 2 and any(member.weight for member in self.paired):
-            raise ValueError("Invariance splits each step's batch into 2 equal parts")
+        for member in self.paired:
+            if member.weight and block.batch % member.parts:
+                raise ValueError(f"{type(member).__name__} splits each step's batch into {member.parts} equal parts")
+        for index, member in self.triplets:
+            if member.weight:
+                self.scales[index] = member.margin
+        for index, member in self.recognitions:
+            if member.weight:
+                self.scales[index] = member.temperature
         if targets is _EMPTY:
             for _, member in self.targets:
                 if member.weight:

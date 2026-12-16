@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from elisa_latent_equilibrium import _cpu
 from elisa_latent_equilibrium.objectives import (Decorrelation, NormalLikelihood, Objectives, QuantileError, Sparsity,
-                                                SquaredError, VarianceFloor)
+                                                Recognition, SquaredError, TripletContrast, VarianceFloor)
 
 
 def individual(batch, rates, signals, inputs):
@@ -67,12 +67,13 @@ def measure(name, members, rates, inputs, repeats):
         elapsed = process_time_ns() - before
     if len(calls) != repeats:
         raise RuntimeError(f"{name} expected one native batch call per iteration")
-    print(f"{name} ({rates.shape[0]} rows), native calls per batch = {len(calls) // repeats}, "
+    rows = rates.nbytes // (4 * rates.shape[-1])
+    print(f"{name} ({rows} rows), native calls per batch = {len(calls) // repeats}, "
           f"CPU outside {entry} = {100 * (elapsed - sum(calls)) / elapsed:.3f}%")
     for mode, label in enumerate(("individual", "batch")):
         latency = median(wall[mode])
         print(f"  {label:10} CPU {median(cpu[mode]) / 1000:.1f} us, wall {latency / 1000:.1f} us, "
-              f"{rates.shape[0] * 1e9 / latency:.0f} rows/s")
+              f"{rows * 1e9 / latency:.0f} rows/s")
 
 
 def main():
@@ -91,6 +92,11 @@ def main():
                                c=SquaredError(.7, precision=targets)), rates, dict(targets=targets), args.repeats)
     measure("groups", dict(a=Decorrelation(group=2, seed=1), b=Decorrelation(.3, group=4, seed=5)),
             rates, {}, args.repeats)
+    if args.rows >= 12:
+        steps = args.rows // 12
+        sequence = rates.cast("B")[:steps * 12 * 16 * 4].cast("f", (steps, 12, 16))
+        measure("contrast", dict(near=TripletContrast(.4), match=Recognition(.3),
+                                 closer=TripletContrast(.7, margin=.1)), sequence, {}, args.repeats)
     measure("variance", dict(low=VarianceFloor(floor=.2), high=VarianceFloor(floor=1.5), quiet=Sparsity(.3)),
             rates, {}, args.repeats)
     measure("quantiles", dict(first=QuantileError(4, knee=.2), second=QuantileError(4, .7, knee=1.2)),

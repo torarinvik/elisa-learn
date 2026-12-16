@@ -135,7 +135,10 @@ found, and `sizes` how strongly it pulls, so each can be judged alone. Set
 Check `aims.native_batch` to see whether active objectives run in one native call.
 A batch can contain any number of `Sparsity`, `Invariance`, `VarianceFloor`,
 `NormalLikelihood`, `MixtureLikelihood`, `ChoiceLikelihood`, `YesNoLikelihood`, `QuantileError`,
-`SquaredError` and `Decorrelation` objectives.
+`SquaredError`, `Decorrelation`, `TripletContrast` and `Recognition` objectives.
+Each step must split into three equal groups for active triplet objectives
+and two equal groups of at least two rows for active recognition objectives.
+Recognition reuses its likelihood workspace across the steps in a block.
 Each member keeps its own parameters. Members that use the same named input
 share its buffer, so its shape must satisfy all of them.
 Elisa visits the objectives in declaration order and reuses a scratch buffer

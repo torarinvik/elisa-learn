@@ -150,15 +150,17 @@ class CollectionTests(unittest.TestCase):
         def members():
             return dict(paired=Invariance(25), quiet=Sparsity(0.5), error=SquaredError(0),
                         spread=VarianceFloor(0.4), independent=Decorrelation(0.7, group=2, seed=9),
-                        again=Invariance(0.2), quieter=Sparsity(0.1))
+                        again=Invariance(0.2), quieter=Sparsity(0.1),
+                        near=TripletContrast(0.3), match=Recognition(0.5, temperature=0.25),
+                        closer=TripletContrast(0.7, margin=0.25), sharp=Recognition(0.1))
 
-        rates = shaped(noise(128), 2, 4, 16)
+        rates = shaped(noise(192), 2, 6, 16)
         batch = Objectives(**members())
         reference = members()
         for weight in (0.0, 1.2, 0.0):
             batch["error"].weight = reference["error"].weight = weight
-            inputs = {"targets": noise(128, 7)} if weight else {}
-            actual = noise(128, 3)
+            inputs = {"targets": noise(192, 7)} if weight else {}
+            actual = noise(192, 3)
             expected = actual[:]
             losses, sizes = {}, {}
             total = 0.0
@@ -174,6 +176,17 @@ class CollectionTests(unittest.TestCase):
             self.assertEqual(actual, expected)
             self.assertEqual(list(batch.losses.items()), list(losses.items()))
             self.assertEqual(batch.sizes, sizes)
+
+    def test_contrast_partition_depends_on_active_members(self):
+        batch = Objectives(match=Recognition(), near=TripletContrast(0))
+        self.assertTrue(batch.native_batch)
+        batch.add(shaped(noise(24), 2, 4, 3), noise(24))
+        batch["near"].weight = 0.5
+        with self.assertRaisesRegex(ValueError, "TripletContrast.*3 equal parts"):
+            batch.add(shaped(noise(24), 2, 4, 3), noise(24))
+        batch["match"].weight = 0
+        batch.add(shaped(noise(24), 2, 3, 4), noise(24))
+        self.assertEqual(batch.losses["match"], 0.0)
 
     def test_repeated_pairs_validate_only_active_members(self):
         batch = Objectives(first=Invariance(), second=Invariance(0), quiet=Sparsity())

@@ -42,6 +42,28 @@ module Pairs:
                     total <- total + lack.f64()
             total / rows.f64()
 
+        # A packed candidate block stores all positive rows followed by all negative rows.
+        @inline(never)
+        def ranked_candidates(anchors: view[f32], candidates: view[f32], rows: usize, margin: f32, weight: f32, anchor_signals: mutable view[f32], candidate_signals: mutable view[f32]) -> f64:
+            size: usize = anchors.len
+            return 0.0 / 0.0 if candidates.len != candidate_signals.len or size > candidates.len or candidates.len - size != size
+            triplets(anchors, candidates[0:size], candidates[size:candidates.len], rows, margin, weight, anchor_signals, candidate_signals[0:size], candidate_signals[size:candidate_signals.len])
+
+        # Reuse one pair of likelihood rows across every step in the block.
+        def recognition_block(rates: view[f32], rows: usize, steps: usize, temperature: f32, weight: f32, signals: mutable view[f32]) -> f64:
+            return 0.0 / 0.0 if rows < 2 or steps == 0 or not temperature > 0.0 or rates.len != signals.len
+            return 0.0 / 0.0 if rates.len % steps != 0 or rows > rates.len / steps / 2 or rates.len / steps % (2 * rows) != 0
+            total: f64 =
+                size: usize = rates.len / steps / 2
+                likely: mutable darray[f32] = []
+                likely <- likely.resize(2 * rows)
+                for step in 0..<steps |sum: f64 = 0.0, signals| -> sum:
+                    start: usize = 2 * size * step
+                    middle: usize = start + size
+                    end: usize = middle + size
+                    sum <- sum + recognise_rows(rates[start:middle], rates[middle:end], rows, temperature, weight, likely[0:likely.count], signals[start:middle], signals[middle:end])
+            total / steps.f64()
+
         """
         Asks each row of `left` to tell its own partner from every other row of
         `right`, by their cosines over `temperature`: the negative log of the
@@ -51,8 +73,7 @@ module Pairs:
             return 0.0 / 0.0 if rows < 2 or not temperature > 0.0 or not pairs_fit(left, right, rows, left_signals, right_signals)
             likely: mutable darray[f32] = []
             likely <- likely.resize(2 * rows)
-            total: f64 = recognise_rows(left, right, rows, temperature, weight, likely[0:likely.count], left_signals, right_signals)
-            total / rows.f64()
+            recognise_rows(left, right, rows, temperature, weight, likely[0:likely.count], left_signals, right_signals)
 
         """
         Makes distance mean difference in consequence. Rows `apart` places from
@@ -117,12 +138,15 @@ module Pairs:
                 right_signals[b] <- right_signals[b] + change.push * (left[a] / left_length - change.cosine * right[b] / right_length) / right_length
 
         # `room` holds one row's cosines and then the probabilities they give.
+        # Keep the per-step division here so single and batched losses round identically.
+        @inline(never)
         def recognise_rows(left: view[f32], right: view[f32], rows: usize, temperature: f32, weight: f32, room: mutable view[f32], left_signals: mutable view[f32], right_signals: mutable view[f32]) -> f64:
-            for row in 0..<rows |total: f64 = 0.0, width: usize = left.len / rows| -> total:
+            loss: f64 = for row in 0..<rows |total: f64 = 0.0, width: usize = left.len / rows| -> total:
                 fill_likelihoods(left, right, row, width, temperature, room)
                 for other in 0..<rows:
                     turn(left, right, Turn{left_row: row, right_row: other, width: width, cosine: room[other], push: weight * ((1.0 if other == row else 0.0) - room[rows + other]) / temperature}, left_signals, right_signals)
                 total <- total - log((room[rows + row] if room[rows + row] > 1.0e-30 else 1.0e-30).f64())
+            loss / rows.f64()
 
         def fill_likelihoods(left: view[f32], right: view[f32], row: usize, width: usize, temperature: f32, room: mutable view[f32]) -> void:
             for other in 0..<room.len / 2:
