@@ -1,0 +1,136 @@
+include "std:elisacore_math.elisa"
+include "../../src/estimation/linear.elisa"
+include "../../src/estimation/beliefs.elisa"
+include "../../src/estimation/kalman.elisa"
+include "../../src/estimation/mixtures.elisa"
+
+def magnitude(value: f64) -> f64:
+    -value if value < 0.0 else value
+
+
+def check(short_draws: bool) -> i32 can[Memory.Allocate, Abort.Panic, Kalman::Filtering, Beliefs::Filtering]:
+    origin: mutable darray[f64] = [0.0]
+    covariance: mutable darray[f64] = [1.0]
+    identity: darray[f64] = [1.0]
+    noise: darray[f64] = [0.0]
+    controls: darray[f64] = []
+    filtered: mutable darray[f64] = [0.0, 0.0]
+    prior: mutable darray[f64] = [0.0, 0.0]
+    predicted: mutable darray[f64] = [0.0, 0.0]
+    spread: mutable darray[f64] = [0.0, 0.0]
+    first: mutable LinearEstimator = LinearEstimator{
+        belief: Kalman::Gaussian{mean: origin[:], covariance: covariance[:]},
+        model: Kalman::LinearModel{transition: identity[:], control: controls[:], noise: noise[:], observation: identity[:], observation_noise: identity[:]},
+        filtered: Kalman::Gaussian{mean: filtered[:], covariance: prior[:]},
+        expected: Kalman::Gaussian{mean: predicted[:], covariance: spread[:]}}
+    samples: mutable darray[f64] = [2.0, 2.0]
+    weights: mutable darray[f64] = [0.5, 0.5]
+    scratch: mutable darray[f64] = [0.0, 0.0]
+    chosen: mutable darray[u32] = [0, 0]
+    snapshot: mutable darray[f64] = [0.0, 0.0]
+    increments: darray[f64] = [0.0, 0.0, 0.0, 0.0]
+    draws: darray[f64] = [0.5, 0.5]
+    second: mutable WalkEstimator = WalkEstimator{
+        cloud: Beliefs::Particles{states: samples[:], weights: weights[:]},
+        work: Beliefs::ParticleWorkspace{evidence: scratch[:], chosen: chosen[:], snapshot: snapshot[:]},
+        increments: increments[:], draws: draws[0:1] if short_draws else draws[:], noise: 1.0, renew: 0.5}
+    trust: mutable darray[f64] = [0.75, 0.25]
+    scores: mutable darray[f64] = [0.0, 0.0]
+    likelihoods: mutable darray[f64] = [0.0, 0.0, 0.0, 0.0]
+    evidence: mutable darray[f64] = [0.0, 0.0]
+    means: mutable darray[f64] = [0.0, 0.0]
+    variances: mutable darray[f64] = [0.0, 0.0]
+    mean: mutable darray[f64] = [0.0]
+    variance: mutable darray[f64] = [0.0]
+    observations: darray[f64] = [0.0, 0.0 / 0.0]
+    actions: darray[f64] = []
+    batch = EstimatorBatch{actions: actions[:], observations: observations[:], steps: 2}
+    work = Mixtures::Workspace{likelihoods: likelihoods[:], evidence: evidence[:], estimates: Estimate{mean: means[:], variance: variances[:]}}
+    output = Estimate{mean: mean[:], variance: variance[:]}
+    models: mutable array[dyn SequenceEstimator, 2] = [dyn SequenceEstimator(&first), dyn SequenceEstimator(&second)]
+    accepted = Mixtures::filter(models[:], batch, trust[:], 0.25, work, scores[:], output) can[Memory.Allocate, Abort.Panic, Kalman::Filtering, Beliefs::Filtering]
+    if short_draws:
+        # The second model rejects the batch. The first must not have run.
+        return 1 if accepted
+        return 2 if covariance[0] != 1.0 or prior[0] != 0.0 or trust[0] != 0.75
+        return 0
+    return 3 if not accepted
+    linear = 0.625 / sqrt(12.566370614359172)
+    walk = 0.375 * exp(-2.0) / sqrt(6.283185307179586)
+    posterior = 0.25 + 0.5 * linear / (linear + walk)
+    return 4 if not (magnitude(scores[0] - log(linear + walk)) <= 1e-12 and magnitude(scores[1]) <= 1e-12)
+    return 5 if not (magnitude(trust[0] - posterior) <= 1e-12)
+    return 6 if not (magnitude(mean[0] - 2.0 * (1.0 - posterior)) <= 1e-12)
+    0 if magnitude(variance[0] - posterior * (0.5 + 4.0 * (1.0 - posterior))) < 1e-12 else 7
+
+
+# Two differently configured instances share an implementation but keep
+# independent state across batches, even when one starts with zero trust.
+struct Drift:
+    position: mutable f64
+    velocity: f64
+
+impl SequenceEstimator for Drift:
+    def accepts(self: Self&, shape: EstimatorShape) -> bool:
+        shape.width == 2 and shape.observations == 1 and shape.actions == 0
+
+    def estimate(self: mutable Self&, actions: view[f64], observations: view[f64], scores: mutable view[f64], mean: mutable view[f64], variance: mutable view[f64]) -> bool:
+        for index, reading in observations.enumerate():
+            self.position <- self.position + self.velocity
+            scores[index] <- reading
+        mean[0] <- self.position
+        mean[1] <- self.velocity
+        variance[0] <- 1.0
+        variance[1] <- 0.0
+        true
+
+
+def repeated() -> i32 can[Memory.Allocate, Abort.Panic, Kalman::Filtering, Beliefs::Filtering]:
+    left: mutable Drift = Drift{position: 0.0, velocity: -1.0}
+    right: mutable Drift = Drift{position: 0.0, velocity: 3.0}
+    models: mutable array[dyn SequenceEstimator, 2] = [dyn SequenceEstimator(&left), dyn SequenceEstimator(&right)]
+    trust: mutable darray[f64] = [1.0, 0.0]
+    actions: darray[f64] = []
+    observations: darray[f64] = [-1.0]
+    batch = EstimatorBatch{actions: actions[:], observations: observations[:], steps: 1}
+    scores: mutable darray[f64] = [0.0]
+    likelihoods: mutable darray[f64] = [0.0, 0.0]
+    evidence: mutable darray[f64] = [0.0, 0.0]
+    means: mutable darray[f64] = [0.0, 0.0, 0.0, 0.0]
+    variances: mutable darray[f64] = [0.0, 0.0, 0.0, 0.0]
+    mean: mutable darray[f64] = [0.0, 0.0]
+    variance: mutable darray[f64] = [0.0, 0.0]
+    work = Mixtures::Workspace{likelihoods: likelihoods[:], evidence: evidence[:], estimates: Estimate{mean: means[:], variance: variances[:]}}
+    output = Estimate{mean: mean[:], variance: variance[:]}
+    for step in 0..<2:
+        chance = 0.0 if step == 0 else 0.5
+        return 8 if not (Mixtures::filter(models[:], batch, trust[:], chance, work, scores[:], output) can[Memory.Allocate, Abort.Panic, Kalman::Filtering, Beliefs::Filtering])
+        return 9 if not (magnitude(scores[0] + 1.0) < 1e-12)
+    return 10 if mean[0] != 2.0 or mean[1] != 1.0
+    0 if variance[0] == 17.0 and variance[1] == 4.0 else 11
+
+
+# Each pair of rows is one step. Three blocks leave the posterior in
+# the same destination as two blocks, with no mutation of the prior.
+def check_posterior() -> i32:
+    prior: f64[2] = [0.5, 0.5]
+    rows: f64[6] = [0.0, log(2.0), log(3.0), 0.0, 0.0, log(4.0)]
+    scratch: mutable f64[2] = []
+    result: mutable f64[2] = []
+    scores: mutable f64[3] = []
+    return 12 if Beliefs::posterior_sequence(prior[:], 0.0, rows[:], scratch[:], scores[:], 2, result[:])
+    return 13 if not Beliefs::posterior_sequence(prior[:], 0.0, rows[:4], scratch[:], scores[:2], 1, result[:])
+    return 14 if not (magnitude(result[0] - 0.6) < 1e-12)
+    return 15 if not Beliefs::posterior_sequence(prior[:], 0.0, rows[:], scratch[:], scores[:], 1, result[:])
+    return 16 if not (magnitude(result[0] - 3.0 / 11.0) < 1e-12)
+    0 if prior[0] == 0.5 and prior[1] == 0.5 else 17
+
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic, Kalman::Filtering, Beliefs::Filtering]:
+    can Memory.Allocate, Abort.Panic, Kalman::Filtering, Beliefs::Filtering:
+        error_code = check(true)
+        return error_code if error_code != 0
+        valid = check(false)
+        return valid if valid != 0
+        drift = repeated()
+        check_posterior() if drift == 0 else drift

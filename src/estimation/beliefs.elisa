@@ -119,6 +119,9 @@ module Beliefs:
             chosen: (mutable view[u32])
             snapshot: (mutable view[f64])
 
+        permission Filtering:
+            includes ParticleModel
+
         effect ParticleModel:
             def move(step: usize, index: usize, state: mutable view[f64]) -> void
             def observed(step: usize) -> bool
@@ -156,15 +159,21 @@ module Beliefs:
                     else:
                         0.0
 
+        def walk_fits(cloud: Particles, work: ParticleWorkspace, increments: view[f64], draws: view[f64], steps: usize, variance: f64, renew: f64) -> bool:
+            count = cloud.weights.len
+            return false if count == 0 or count > 4294967295 or cloud.states.len != count
+            return false if work.snapshot.len != count or work.evidence.len != count or work.chosen.len != count
+            return false if increments.len / count != steps or increments.len % count != 0 or draws.len != steps
+            variance > 0.0 and variance < 1.0 / 0.0 and renew >= 0.0 and renew <= 1.0
+
         # One independent increment per particle and step. NaN skips a reading.
         def particle_walk(states: mutable view[f64], weights: mutable view[f64], increments: view[f64], readings: view[f64], draws: view[f64], variance: f64, renew: f64, scores: mutable view[f64], evidence: mutable view[f64], chosen: mutable view[u32], snapshot: mutable view[f64]) -> bool:
-            count = weights.len
-            return false if count == 0 or states.len != count or increments.len % count != 0 or increments.len / count != scores.len
-            return false if readings.len != scores.len or draws.len != scores.len or not (variance > 0.0 and variance < 1.0 / 0.0)
             cloud = Particles{states: states, weights: weights}
             work = ParticleWorkspace{evidence: evidence, chosen: chosen, snapshot: snapshot}
-            can ParticleModel with Walk(increments, readings, draws, count, variance, -0.5 * (log(variance) + log(6.283185307179586))):
-                return filter_particles(cloud, work, renew, scores)
+            return false if readings.len != scores.len or not walk_fits(cloud, work, increments, draws, scores.len, variance, renew)
+            can ParticleModel as Filtering:
+                can ParticleModel with Walk(increments, readings, draws, weights.len, variance, -0.5 * (log(variance) + log(6.283185307179586))):
+                    return filter_particles(cloud, work, renew, scores)
 
         # Draws guesses evenly by their weights into `chosen`, after a shared start `draw` in [0, 1). Returns how many guesses' worth the weights were.
         def resample(weights: view[f64], draw: f64, chosen: mutable view[u32]) -> f64:
@@ -215,6 +224,27 @@ module Beliefs:
             for index, own in trust.enumerate() |alternatives: f64 = (trust.len - 1).f64()|:
                 trust[index] <- switched_probability(own, chance, alternatives)
 
+        # The in-place form needs only one scratch row.
+        def combine_sequence(trust: mutable view[f64], chance: f64, likelihoods: view[f64], scratch: mutable view[f64], scores: mutable view[f64], block: usize) -> bool:
+            return false if not sequence_fits(trust.len, chance, likelihoods.len, scratch.len, scores.len, block)
+            return false if not combine_rows(trust, scratch, chance, likelihoods, scores, block, 0)
+            if scores.len % 2 != 0:
+                for index, weight in scratch.enumerate():
+                    trust[index] <- weight
+            true
+
+        # Keep the prior untouched so the caller can publish the posterior
+        # only on success. Choose the first destination by the final parity.
+        def posterior_sequence(prior: view[f64], chance: f64, likelihoods: view[f64], scratch: mutable view[f64], scores: mutable view[f64], block: usize, posterior: mutable view[f64]) -> bool:
+            return false if posterior.len != prior.len or scores.len == 0
+            return false if not sequence_fits(prior.len, chance, likelihoods.len, scratch.len, scores.len, block)
+            if scores.len % 2 == 0:
+                scores[0] <- combine_step(prior, chance, likelihoods, block, 0, scratch)
+                scores[0] == scores[0] and combine_rows(posterior, scratch, chance, likelihoods, scores, block, 1)
+            else:
+                scores[0] <- combine_step(prior, chance, likelihoods, block, 0, posterior)
+                scores[0] == scores[0] and combine_rows(scratch, posterior, chance, likelihoods, scores, block, 1)
+
         # Keep the prior intact until every estimator has supplied its evidence.
         def combine_evidence(trust: view[f64], evidence: mutable view[f64]) -> f64:
             return 0.0 / 0.0 if evidence.len != trust.len
@@ -255,6 +285,34 @@ module Beliefs:
             if peak > 0.0:
                 for index in 0..<later.len:
                     later[index] <- later[index] / peak
+
+        def sequence_fits(count: usize, chance: f64, entries: usize, scratch: usize, steps: usize, block: usize) -> bool:
+            return false if count == 0 or scratch != count or not (chance >= 0.0 and chance < 1.0)
+            return false if block == 0 or steps % block != 0
+            entries % count == 0 and entries / count == steps
+
+        # Each consecutive block has one contiguous row per estimator.
+        def combine_rows(even: mutable view[f64], odd: mutable view[f64], chance: f64, likelihoods: view[f64], scores: mutable view[f64], block: usize, first: usize) -> bool:
+            for batch in 0..<(scores.len / block):
+                start = batch * block
+                begin = first if batch == 0 else 0
+                for offset in begin..<block:
+                    step = start + offset
+                    column = start * even.len + offset
+                    scores[step] <-
+                        if step % 2 == 0:
+                            combine_step(even, chance, likelihoods, block, column, odd)
+                        else:
+                            combine_step(odd, chance, likelihoods, block, column, even)
+                    return false if scores[step] != scores[step]
+            true
+
+        def combine_step(prior: view[f64], chance: f64, likelihoods: view[f64], stride: usize, column: usize, destination: mutable view[f64]) -> f64:
+            for index, own in prior.enumerate() |alternatives: f64 = prior.len.f64() - 1.0|:
+                destination[index] <-
+                    weight = switched_probability(own, chance, alternatives) if prior.len > 1 and chance != 0.0 else own
+                    likelihoods[index * stride + column] + (log(weight) if weight > 0.0 else -1.0 / 0.0)
+            normalise(destination)
 
         # Preserve the scalar division rounding when the number of alternatives
         # is constant across the loop. A shared reciprocal changes later posteriors.

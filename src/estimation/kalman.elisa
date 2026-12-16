@@ -49,16 +49,24 @@ module Kalman:
             observation: view[f64]
             observation_noise: view[f64]
 
+        def linear_fits(belief: Gaussian, model: LinearModel, controls: usize, width: usize, steps: usize, filtered: Gaussian, expected: Gaussian) -> bool:
+            return false if steps == 0 or not matrices_fit(model, belief.mean.len, controls, width)
+            history_fits_sequence(belief, model.noise, model.observation_noise, width, steps, filtered, expected)
+
         # The filtered row precedes the transition. The expected row follows
         # it, before correction. The last corrected state stays in belief.
         def filter_sequence(belief: Gaussian, model: LinearModel, actions: view[f64], observations: view[f64], filtered: Gaussian, expected: Gaussian, likelihoods: mutable view[f64]) -> bool:
-            return false if likelihoods.len == 0 or model.control.len != belief.mean.len * (actions.len / likelihoods.len)
-            return false if model.transition.len != belief.mean.len * belief.mean.len or model.observation.len != belief.mean.len * (observations.len / likelihoods.len)
-            can Linearize with Fixed(model):
-                return filter_extended(belief, model.noise, model.observation_noise, actions, observations, filtered, expected, likelihoods)
+            steps = likelihoods.len
+            return false if steps == 0 or not matrices_fit(model, belief.mean.len, actions.len / steps, observations.len / steps)
+            can Linearize as Filtering:
+                can Linearize with Fixed(model):
+                    return filter_extended(belief, model.noise, model.observation_noise, actions, observations, filtered, expected, likelihoods)
 
         # Return a row-major Jacobian borrowed from the handler. The predicted
         # values are written into caller storage. An empty Jacobian stops the pass.
+        permission Filtering:
+            includes Linearize
+
         effect Linearize:
             def move(step: usize, mean: view[f64], action: view[f64], predicted: mutable view[f64]) -> view[f64]
             def observe(step: usize, mean: view[f64], predicted: mutable view[f64]) -> view[f64]
@@ -69,8 +77,7 @@ module Kalman:
             return false if size == 0 or steps == 0 or observations.len % steps != 0 or actions.len % steps != 0
             width = observations.len / steps
             controls = actions.len / steps
-            return false if width == 0 or observation_noise.len != width * width or noise.len != size * size or belief.covariance.len != noise.len
-            return false if filtered.mean.len / size != steps or filtered.mean.len % size != 0 or expected.mean.len != filtered.mean.len or filtered.covariance.len / size != filtered.mean.len or filtered.covariance.len % size != 0 or expected.covariance.len != filtered.covariance.len
+            return false if not history_fits_sequence(belief, noise, observation_noise, width, steps, filtered, expected)
             workspace: mutable darray[f64] = []
             workspace <- workspace.resize(sequence_size(width, size))
             places: mutable darray[u32] = []
@@ -114,6 +121,18 @@ module Kalman:
                 return sweep(history, expected, transitions, size)
 
     private:
+        def matrices_fit(model: LinearModel, size: usize, controls: usize, width: usize) -> bool:
+            return false if size == 0 or model.transition.len != model.noise.len
+            return false if model.control.len / size != controls or model.control.len % size != 0
+            model.observation.len / size == width and model.observation.len % size == 0
+
+        def history_fits_sequence(belief: Gaussian, noise: view[f64], observation_noise: view[f64], width: usize, steps: usize, filtered: Gaussian, expected: Gaussian) -> bool:
+            size = belief.mean.len
+            return false if width == 0 or size == 0 or observation_noise.len / width != width or observation_noise.len % width != 0
+            return false if noise.len / size != size or noise.len % size != 0 or belief.covariance.len != noise.len
+            return false if filtered.mean.len / size != steps or filtered.mean.len % size != 0 or expected.mean.len != filtered.mean.len or filtered.covariance.len / size != filtered.mean.len or filtered.covariance.len % size != 0 or expected.covariance.len != filtered.covariance.len
+            true
+
         def has_measurement(values: view[f64]) -> bool:
             for value in values:
                 return true if value == value

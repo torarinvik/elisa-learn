@@ -1,0 +1,98 @@
+"""Run independent filters in blocks and combine their evidence in time order."""
+
+struct EstimatorShape:
+    actions: usize
+    observations: usize
+    steps: usize
+    width: usize
+
+struct EstimatorBatch:
+    actions: view[f64]
+    observations: view[f64]
+    steps: usize
+
+struct Estimate:
+    mean: (mutable view[f64])
+    variance: (mutable view[f64])
+
+protocol SequenceEstimator:
+    def accepts(self: Self&, shape: EstimatorShape) -> bool
+    def estimate(self: mutable Self&, actions: view[f64], observations: view[f64], scores: mutable view[f64], mean: mutable view[f64], variance: mutable view[f64]) -> bool can[Memory.Allocate, Abort.Panic, Kalman::Filtering, Beliefs::Filtering]
+
+module Mixtures:
+    public:
+        struct Workspace:
+            likelihoods: (mutable view[f64])
+            evidence: (mutable view[f64])
+            estimates: Estimate
+
+        def filter(models: mutable view[dyn SequenceEstimator], batch: EstimatorBatch, trust: mutable view[f64], chance: f64, work: Workspace, scores: mutable view[f64], output: Estimate) -> bool can[Memory.Allocate, Abort.Panic, Kalman::Filtering, Beliefs::Filtering]:
+            shape =
+                width = output.mean.len
+                steps = batch.steps
+                return false if models.len == 0 or width == 0 or steps == 0 or not (chance >= 0.0 and chance < 1.0)
+                return false if batch.actions.len % steps != 0 or batch.observations.len % steps != 0
+                return false if trust.len != models.len or scores.len != steps or work.evidence.len != models.len or output.variance.len != width
+                return false if work.likelihoods.len / models.len != steps or work.likelihoods.len % models.len != 0
+                return false if work.estimates.mean.len / models.len != width or work.estimates.mean.len % models.len != 0 or work.estimates.variance.len != work.estimates.mean.len
+                EstimatorShape{actions: batch.actions.len / steps, observations: batch.observations.len / steps, steps: steps, width: width}
+            for model in models:
+                return false if not model.accepts(shape)
+            for index, model in models.enumerate() |width: usize = shape.width, steps: usize = shape.steps|:
+                row = Estimate{mean: work.estimates.mean[index * width:(index + 1) * width], variance: work.estimates.variance[index * width:(index + 1) * width]}
+                return false if not (model.estimate(batch.actions, batch.observations, work.likelihoods[index * steps:(index + 1) * steps], row.mean, row.variance) can[Memory.Allocate, Abort.Panic, Kalman::Filtering, Beliefs::Filtering])
+            return false if not Beliefs::combine_sequence(trust, chance, work.likelihoods, work.evidence, scores, shape.steps)
+            combine(trust, work.estimates, output)
+            true
+
+    private:
+        def combine(trust: view[f64], estimates: Estimate, output: Estimate) -> void:
+            for column in 0..<output.mean.len |width: usize = output.mean.len|:
+                middle = for index, weight in trust.enumerate() |total: f64 = 0.0| -> total:
+                    total <- total + weight * estimates.mean[index * width + column]
+                output.mean[column] <- middle
+                output.variance[column] <- for index, weight in trust.enumerate() |total: f64 = 0.0| -> total:
+                    place = index * width + column
+                    distance = estimates.mean[place] - middle
+                    total <- total + weight * (estimates.variance[place] + distance * distance)
+
+struct LinearEstimator:
+    belief: Kalman::Gaussian
+    model: Kalman::LinearModel
+    filtered: Kalman::Gaussian
+    expected: Kalman::Gaussian
+
+impl SequenceEstimator for LinearEstimator:
+    def accepts(self: Self&, shape: EstimatorShape) -> bool:
+        self.belief.mean.len == shape.width and Kalman::linear_fits(self.belief, self.model, shape.actions, shape.observations, shape.steps, self.filtered, self.expected)
+
+    def estimate(self: mutable Self&, actions: view[f64], observations: view[f64], scores: mutable view[f64], mean: mutable view[f64], variance: mutable view[f64]) -> bool can[Memory.Allocate, Abort.Panic, Kalman::Filtering]:
+        return false if mean.len != self.belief.mean.len or variance.len != mean.len
+        return false if not (Kalman::filter_sequence(self.belief, self.model, actions, observations, self.filtered, self.expected, scores) can[Memory.Allocate, Abort.Panic, Kalman::Filtering])
+        for index, value in self.belief.mean.enumerate():
+            mean[index] <- value
+            variance[index] <- self.belief.covariance[index * mean.len + index]
+        true
+
+struct WalkEstimator:
+    cloud: Beliefs::Particles
+    work: Beliefs::ParticleWorkspace
+    increments: view[f64]
+    draws: view[f64]
+    noise: f64
+    renew: f64
+
+impl SequenceEstimator for WalkEstimator:
+    def accepts(self: Self&, shape: EstimatorShape) -> bool:
+        shape.width == 1 and shape.observations == 1 and shape.actions == 0 and Beliefs::walk_fits(self.cloud, self.work, self.increments, self.draws, shape.steps, self.noise, self.renew)
+
+    def estimate(self: mutable Self&, actions: view[f64], observations: view[f64], scores: mutable view[f64], mean: mutable view[f64], variance: mutable view[f64]) -> bool can[Memory.Allocate, Abort.Panic, Beliefs::Filtering]:
+        return false if mean.len != 1 or variance.len != 1 or actions.len != 0
+        return false if not (Beliefs::particle_walk(self.cloud.states, self.cloud.weights, self.increments, observations, self.draws, self.noise, self.renew, scores, self.work.evidence, self.work.chosen, self.work.snapshot) can[Memory.Allocate, Abort.Panic, Beliefs::Filtering])
+        middle = for index, weight in self.cloud.weights.enumerate() |total: f64 = 0.0| -> total:
+            total <- total + weight * self.cloud.states[index]
+        mean[0] <- middle
+        variance[0] <- for index, weight in self.cloud.weights.enumerate() |total: f64 = 0.0| -> total:
+            distance = self.cloud.states[index] - middle
+            total <- total + weight * distance * distance
+        true

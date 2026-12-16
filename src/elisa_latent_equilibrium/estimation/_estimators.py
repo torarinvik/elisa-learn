@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from array import array
+from functools import partial
 from itertools import islice
 from math import isnan
 from operator import index
@@ -499,6 +500,7 @@ class MixtureEstimator(Estimator):
         if len(self._trust) != count:
             raise ValueError("prior must give every estimator a weight")
         self._evidence = array("d", [0.0]) * count
+        self._scratch = None
         self._switch = switch
 
     @property
@@ -520,6 +522,54 @@ class MixtureEstimator(Estimator):
         found = _cpu_backend().combine_evidence(self._trust, self._evidence)
         self._trust, self._evidence = self._evidence, self._trust
         return found
+
+    def combine_into(self, likelihoods: array, scores: array, *, block: int | None = None) -> None:
+        """Update trust from member-major log likelihoods without advancing members.
+
+        Each consecutive block holds one row per member, with block steps
+        per row. By default the entire sequence is one block.
+        Each step includes switching. On failure trust stays unchanged and
+        scores may contain a partial result.
+        """
+        width = self._validate_batch(likelihoods, scores, block)
+        if scores:
+            self._combine(_cpu_backend().combine_sequence, likelihoods, scores, width)
+
+    def prepare_combination(self, likelihoods: array, scores: array, *, block: int | None = None):
+        """Bind reusable arrays and return a zero-argument trust update.
+
+        Fill the likelihoods in place before each call. Both buffers stay
+        fixed in size until the returned operation is released.
+        """
+        width = self._validate_batch(likelihoods, scores, block)
+        if not scores:
+            raise ValueError("a prepared batch must contain at least one step")
+        rows, output = memoryview(likelihoods), memoryview(scores)
+        kernel = _cpu_backend().combine_sequence
+        return partial(self._combine, kernel, rows, output, width)
+
+    def _validate_batch(self, likelihoods, scores, block):
+        count = len(self._trust)
+        if len(self.estimators) != count:
+            raise ValueError("each estimator needs a trust weight")
+        if (likelihoods is scores or not isinstance(likelihoods, array) or not isinstance(scores, array)
+                or likelihoods.typecode != "d" or scores.typecode != "d"
+                or len(likelihoods) != count * len(scores)):
+            raise ValueError("provide separate double arrays with one likelihood row per estimator")
+        if block is not None:
+            block = index(block)
+            if block <= 0 or len(scores) % block:
+                raise ValueError("block must be positive and divide the number of steps")
+        if self._scratch is None:
+            self._scratch = array("d", [0.0]) * count
+        return block or len(scores)
+
+    def _combine(self, kernel, rows, output, width):
+        if len(self.estimators) != len(self._trust):
+            raise ValueError("each estimator needs a trust weight")
+        if not kernel(self._trust, self._switch, rows, self._scratch, output, width, self._evidence):
+            raise ValueError("mixture evidence could not be normalized")
+        self._trust, self._evidence = self._evidence, self._trust
 
     def belief(self) -> Belief:
         """The estimators' beliefs, averaged by trust. Where they differ, that adds to the variance."""

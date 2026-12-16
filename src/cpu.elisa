@@ -112,6 +112,7 @@ export pymodule _cpu:
     fn particle_walk = Beliefs::particle_walk
     fn switch_trust = Beliefs::switch_trust
     fn combine_evidence = Beliefs::combine_evidence
+    fn combine_sequence = Beliefs::posterior_sequence
     fn normalise_weights = Beliefs::normalise
     fn run_loop = DenseLayer::run_loop
     fn reverse_loop = DenseLayer::reverse_loop

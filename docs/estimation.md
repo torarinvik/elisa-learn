@@ -132,6 +132,62 @@ evidence with the prior weights and normalizes them in one call. A
 for particles with zero weight. Custom estimator and likelihood callbacks
 still run in Python.
 
+When members have already processed a batch independently, call
+`mixture.combine_into(likelihoods, scores)` with separate double arrays.
+Concatenate one row of log likelihoods per member in registration order.
+Each row has one entry per step, matching the length of `scores`. The call
+applies switching before each correction and writes the combined log
+likelihoods. It updates only trust. If normalization fails, trust stays
+unchanged and the caller should discard the partial scores.
+
+For a stream of equal-sized batches, pass `block=steps_per_batch`. Store
+each batch as consecutive member rows and place the next batch immediately
+after it. For two members and two steps per batch the layout is
+`[a0, a1, b0, b1, a2, a3, b2, b3]`. Trust carries across batch boundaries.
+The number of scores must be a multiple of the block length.
+
+For repeated updates with fixed buffers, bind them once with
+`update = mixture.prepare_combination(likelihoods, scores, block=1024)`.
+Fill the likelihoods in place and call `update()` for each new batch.
+The operation reads the current trust and overwrites the scores.
+It holds both buffers at their original lengths until released.
+
+### Independent estimators in Elisa
+
+Use `Mixtures::filter` when the members can process a whole sequence
+independently. Each member sees the same actions and observations. The
+mixture checks every member's shape before advancing any of them. It then
+calls each member once per batch and updates trust in time order. Even a
+member with zero initial trust must advance because switching can restore
+its weight. Use the single-step API when a member depends on another
+member's intermediate predictions or on the mixture's current trust.
+
+Implement `SequenceEstimator` for a model that accepts an `EstimatorShape`
+and writes one log likelihood per step, plus its final mean and marginal
+variance. Keep `accepts` free of state changes. `LinearEstimator` and
+`WalkEstimator` adapt fixed Kalman models and scalar particle walks.
+Their checked `Filtering` permissions account for internally installed
+handlers. The caller supplies no additional model callbacks.
+
+For `m` independent models, `t` steps and state width `n`, supply the following
+disjoint buffers. The registry borrows each concrete estimator exclusively.
+
+| Buffer | Entries |
+| --- | --- |
+| Trust and workspace evidence | `m` each |
+| Workspace log likelihoods | `m * t`, one row per model |
+| Workspace means and variances | `m * n` each, one row per model |
+| Output log likelihoods | `t` |
+| Output mean and variance | `n` each |
+
+The output variance includes the variance within each model and the
+variance between model means. Reuse the workspace for subsequent batches.
+A numerical failure can leave model state or trust partially advanced.
+See `tests/estimation/mixtures.elisa` for the buffer layout and a worked
+two-model example. Run `make test-native-estimation` to check it.
+
+### Particle walks
+
 For scalar random walks with Gaussian measurement noise, use `ParticleWalk`
 to process a sequence in a single native call. Supply one increment per
 particle per step in step order. Each observed step consumes one uniform
