@@ -5,6 +5,7 @@ to compare as its arguments.
 
 | Command | What it measures |
 | --- | --- |
+| `python3 -m benchmarks.teams` | CPU and wall time per 32-row training step, throughput and a digest of answers, input gradients and routing decisions as the number of experts grows. |
 | `python3 -m benchmarks.objectives` | Compare CPU signal batches and individual objectives with identical inputs. Use `--rows` and `--repeats` to change the workload. The separate timing pass includes validation, packing, reports and timer overhead outside the extension. Time inside the extension includes Python binding work, so this measure alone cannot certify the Python CPU budget. |
 | `python3 -m benchmarks.devices cpu metal` | Training on each device, here the CPU and Metal; name `cuda` or `rocm` for those backends. `--sweep` compares batch sizes, and `--phases` times each phase of a GPU's training step. |
 | `python3 -m benchmarks.population cpu cuda` | A population against the number of networks trained together. |
