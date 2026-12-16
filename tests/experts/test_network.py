@@ -3,7 +3,7 @@ from array import array
 from random import Random
 import unittest
 
-from elisa_latent_equilibrium import MultilayerGLE, _cpu
+from elisa_latent_equilibrium import MultilayerGLE, RowTrainer, _cpu
 from elisa_latent_equilibrium.experts import ExpertNetwork
 
 ROWS, INPUTS, OUTPUTS = 12, 3, 2
@@ -101,6 +101,60 @@ class RunningTests(unittest.TestCase):
         self.assertEqual(experts.usage, [11, 19, 16])
         self.assertEqual((left._adam_steps, right._adam_steps), (3, 3))
         self.assertEqual(sum(inner.usage), 2 * 19)
+
+    def test_step_uses_all_backward_batches_once_even_after_inference(self):
+        for nested in (False, True):
+            with self.subTest(nested=nested):
+                left, right, idle = [network(INPUTS, OUTPUTS, seed=i) for i in range(3)]
+                first = (ExpertNetwork([left], network(INPUTS, 1), optimizer="adam")
+                         if nested else left)
+                experts = ExpertNetwork([first, right, idle], network(INPUTS, 3), optimizer="adam")
+                inputs, signals = noise(ROWS * INPUTS), noise(ROWS * OUTPUTS, 2)
+                before = [model.layers[0].weights[:] for model in (left, right, idle)]
+                for position in (0, 1, 0, 2):
+                    for index in range(3):
+                        experts.wake(index)
+                    for index in range(3):
+                        if index != position:
+                            experts.sleep(index)
+                    experts.rows(inputs)
+                    if position != 2:
+                        experts.backward(signals, over=3 * ROWS)
+                experts.step(0.01)
+                self.assertEqual([model._adam_steps for model in (left, right, idle)], [1, 1, 0])
+                self.assertNotEqual(left.layers[0].weights, before[0])
+                self.assertNotEqual(right.layers[0].weights, before[1])
+                self.assertEqual(idle.layers[0].weights, before[2])
+                self.assertFalse(any(experts._gradients))
+                experts.rows(inputs)
+                experts.learn(0.01, signals)
+                self.assertEqual([model._adam_steps for model in (left, right, idle)], [1, 1, 1])
+
+    def test_disjoint_routes_match_one_update_per_expert_across_steps(self):
+
+        models = [network(INPUTS, OUTPUTS, seed=i) for i in range(3)]
+        references = [RowTrainer(model.copy()) for model in models]
+        experts = ExpertNetwork(models, network(INPUTS, 3))
+        for route in ((0, 1, 0), (2, 1), (2, 2), (0, 2, 1)):
+            for step, position in enumerate(route):
+                experts.wake(position)
+                for index in range(3):
+                    if index != position:
+                        experts.sleep(index)
+                inputs, signals = noise(ROWS * INPUTS, step), noise(ROWS * OUTPUTS, step + 3)
+                experts.rows(inputs)
+                references[position].rows(inputs)
+                for trainer in (experts, references[position]):
+                    trainer.backward(signals, over=len(route) * ROWS)
+            experts.step(0.1)
+            for position in sorted(set(route)):
+                references[position].step(0.1)
+            for model, reference in zip(models, references):
+                for field in ("weights", "bias"):
+                    actual = getattr(model.layers[0], field)
+                    expected = getattr(reference.network.layers[0], field)
+                    for value, target in zip(actual, expected):
+                        self.assertAlmostEqual(value, target, places=6)
 
     def test_shapes_are_checked(self):
         good = [network(INPUTS, OUTPUTS) for _ in range(2)]

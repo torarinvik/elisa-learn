@@ -13,6 +13,23 @@ from .._layers import _cpu_backend, _latest_change
 from ..plasticity import resized
 
 
+class _PendingUpdates:
+    """Reusable native schedule for gradients spanning several forward passes."""
+
+    def __init__(self, count):
+        self.mask = array("I", [0]) * count
+        self.active = memoryview(array("I", [0]) * count)
+        self.nested = memoryview(array("I", [0]) * count)
+        self.counts = None
+
+    def remember(self, team):
+        counts = _cpu_backend().remember_team(team["depths"], team["starts"], self.counts is None,
+                                              self.mask, self.active, self.nested)
+        if not counts["active"]:
+            raise ValueError("the expert schedule must match the network layout")
+        self.counts = counts
+
+
 class ExpertNetwork:
     """A router and the experts it sends each row of inputs to. Experts that are not chosen do not run.
 
@@ -65,6 +82,8 @@ class ExpertNetwork:
         self._taken = array("I", [0]) * count
         self._ran, self._inner_ran, self._kept = (), (), Workspace()
         self._over, self._router_taught = 1, False
+        self._pending = None
+        self._taught = False
         # The experts that are ExpertNetworks run on their own, and all the others in one native call.
         self._networks = {place: expert.network for place, expert in enumerate(self.experts)
                           if isinstance(expert, RowTrainer)}
@@ -127,6 +146,8 @@ class ExpertNetwork:
         With explore=True the router draws the experts, as reward() needs.
         """
         backend, inputs = _cpu_backend(), flat(inputs, "inputs")
+        if self._taught:
+            self._remember_updates()
         scores = self.router.rows(inputs)
         rows, kept = len(inputs) // self._inputs, self._choice["kept"]
         if len(self._choice["chosen"]) != rows * kept or len(self._choice["places"]) != rows * kept:
@@ -223,6 +244,7 @@ class ExpertNetwork:
         if not backend.reverse_team(*self._bound(), self._own_inputs, self._rates, self._own_signals,
                                     1.0 / self._over, self._gradients, own_below):
             raise ValueError("the experts must keep the shape they had when they answered")
+        self._taught = True
         below = zeros(rows * self._inputs)
         if rows:
             backend.put_back_rows(own_below, self._places, kept, array("f"), below)
@@ -255,31 +277,55 @@ class ExpertNetwork:
             self.experts[position].reward(own)
         return earned
 
+    def _remember_updates(self):
+        if self._pending is None:
+            self._pending = _PendingUpdates(len(self.experts))
+        self._pending.remember(self._team)
+        self._taught = False
+
     def step(self, eta):
-        """Move the weights of the router and of the experts that answered, and clear their gradients."""
+        """Apply accumulated gradients once to each participating expert and the trained router."""
         if self._router_taught:
             self.router.step(eta)
             self._router_taught = False
-        self._step_experts(_finite_fp32(eta, "eta"))
-        for position in self._inner_ran:
+        pending = self._pending
+        if pending is not None and pending.counts is not None:
+            if self._taught:
+                self._remember_updates()
+            active = pending.active[:pending.counts["active"]]
+            nested = pending.nested[:pending.counts["nested"]]
+            mask = pending.mask
+        else:
+            active, nested, mask = self._ran, self._inner_ran, None
+        self._step_experts(_finite_fp32(eta, "eta"), active, mask)
+        for position in nested:
             self.experts[position].step(eta)
+        if pending is not None:
+            pending.counts = None
+        self._taught = False
 
-    def _step_experts(self, eta):
+    def _step_experts(self, eta, active, mask):
         momentum, nesterov, adam = _descent(*self.router._descent, 0)
         moments = _wanted_moments(momentum, adam)
         if moments:
-            for position in self._ran:
+            for position in active:
                 network = self._networks.get(position)
                 if network is not None:
                     network._start_moments(moments)
                     if adam["stepping"]:
                         self._taken[position] = network._adam_steps
         records, _, team = self._bound()
-        if not _cpu_backend().step_team(records, team, self._gradients, self._taken, eta,
-                                        _weight_keep(eta, self.router._weight_decay), momentum, nesterov, adam):
+        keep = _weight_keep(eta, self.router._weight_decay)
+        if mask is None:
+            moved = _cpu_backend().step_team(records, team, self._gradients, self._taken, eta,
+                                             keep, momentum, nesterov, adam)
+        else:
+            moved = _cpu_backend().step_scheduled_team(records, team, self._gradients, self._taken, eta,
+                                                       keep, momentum, nesterov, adam, mask)
+        if not moved:
             raise ValueError("the experts must keep the shape they had when they answered")
         if adam["stepping"]:
-            for position in self._ran:
+            for position in active:
                 if position in self._networks:
                     self._networks[position]._adam_steps += 1
 

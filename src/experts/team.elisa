@@ -33,8 +33,31 @@ extend DenseLayer:
 
         # Moves the weights of every network that answered along their gradients, and clears those. `steps` counts the Adam steps each took before.
         def step_team(layers: darray[LayerBuffers], team: Team, gradients: mutable view[f32], steps: view[u32], eta: f32, weight_keep: f32, momentum: f32, nesterov: bool, adam: AdamRule) -> bool:
+            step_scheduled_team(layers, team, gradients, steps, eta, weight_keep, momentum, nesterov, adam, steps[0:0])
+
+        struct UpdateCount:
+            active: usize
+            nested: usize
+
+        # Preserve pending updates before the next forward pass replaces its routing.
+        # Emit each member once, in layout order, even when several batches used it.
+        def remember_team(depths: view[u32], starts: view[u32], reset: bool, pending: mutable view[u32], active: mutable view[u32], nested: mutable view[u32]) -> UpdateCount:
+            if starts.len != depths.len + 1 or pending.len != depths.len or active.len < depths.len or nested.len < depths.len:
+                return UpdateCount{active: 0, nested: 0}
+            count, inner = for index, depth in depths.enumerate() |count: mutable usize = 0, inner: mutable usize = 0, pending, active, nested| -> (count, inner):
+                pending[index] <- 1 if starts[index + 1] > starts[index] else (0 if reset else pending[index])
+                continue if pending[index] == 0
+                active[count] <- index.u32()
+                count <- count + 1
+                if depth == 0:
+                    nested[inner] <- index.u32()
+                    inner <- inner + 1
+            UpdateCount{active: count, nested: inner}
+
+        def step_scheduled_team(layers: darray[LayerBuffers], team: Team, gradients: mutable view[f32], steps: view[u32], eta: f32, weight_keep: f32, momentum: f32, nesterov: bool, adam: AdamRule, pending: view[u32]) -> bool:
+            return false if pending.len != 0 and pending.len != team.depths.len
             return false if not team_fits(layers, [], team) or parameter_count(layers) != gradients.len or steps.len != team.depths.len
-            can VisitMember with StepTeam(gradients, steps, eta, weight_keep, momentum, nesterov, adam):
+            can VisitMember with StepTeam(gradients, steps, eta, weight_keep, momentum, nesterov, adam, pending):
                 return visit_team(layers, [], team)
 
     private:
@@ -55,17 +78,27 @@ extend DenseLayer:
             count == layers.count and team.starts[team.depths.len] != 0
 
         effect VisitMember:
+            def selected(network: usize, rows: usize) -> bool
             def apply(member: Member, team: Team) -> bool
 
         handler static ForwardTeam(inputs: view[f32], rates: mutable view[f32], answers: mutable view[f32]) for VisitMember:
+            def selected(network: usize, rows: usize) -> bool:
+                rows != 0
+
             def apply(member: Member, team: Team) -> bool:
                 run_member(member, team, inputs, rates, answers)
 
         handler static ReverseTeam(inputs: view[f32], rates: view[f32], signals: mutable view[f32], share: f32, gradients: mutable view[f32], input_signals: mutable view[f32]) for VisitMember:
+            def selected(network: usize, rows: usize) -> bool:
+                rows != 0
+
             def apply(member: Member, team: Team) -> bool:
                 reverse_member(member, team, inputs, rates, signals, share, gradients, input_signals)
 
-        handler static StepTeam(gradients: mutable view[f32], steps: view[u32], eta: f32, weight_keep: f32, momentum: f32, nesterov: bool, adam: AdamRule) for VisitMember:
+        handler static StepTeam(gradients: mutable view[f32], steps: view[u32], eta: f32, weight_keep: f32, momentum: f32, nesterov: bool, adam: AdamRule, pending: view[u32]) for VisitMember:
+            def selected(network: usize, rows: usize) -> bool:
+                rows != 0 if pending.len == 0 else pending[network] != 0
+
             def apply(member: Member, team: Team) -> bool:
                 step_block(member.layers, weights_part(gradients, member), 1, eta, weight_keep, momentum, nesterov, AdamRule{..adam, first_step: steps[member.network]})
 
@@ -77,7 +110,7 @@ extend DenseLayer:
                 continue if depth == 0
                 _ = |first_rate, first_weight|
                     rows: usize = row_count(team, network)
-                    if rows != 0:
+                    if VisitMember.selected(network, rows):
                         member = Member{
                             layers: [layers[first + position] for position in 0..<depth],
                             models: [models[first + position] for position in 0..<(depth if models.count != 0 else 0)],

@@ -49,6 +49,13 @@ experts in index order and sizes the shared forward tape for the current
 batch. Python uses the nested subset to call each selected child and updates
 the public `usage` list only for experts that answered.
 
+To accumulate gradients, call `rows` and `backward` for each batch before a
+single `step(eta)`. Pass the total number of rows as `over` to each
+`backward` for a mean over the combined batches. Each expert that received
+gradients steps once, including nested experts. An intervening inference
+pass does not replace the pending updates. Keep the team layout fixed
+until the step finishes.
+
 `sleep(expert)` keeps an expert from being chosen until `wake(expert)`.
 `split(expert)` adds a slightly different copy of one, and
 `remove(expert)` takes one out.
