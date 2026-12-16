@@ -5,7 +5,7 @@ from random import Random
 from statistics import median
 from time import process_time_ns
 
-from elisa_latent_equilibrium.exploration import ThompsonSampling, UCB
+from elisa_latent_equilibrium.exploration import LinearBandit, ThompsonSampling, UCB
 
 
 class Replay:
@@ -28,25 +28,33 @@ def measure(kind, steps=16384, arms=16, repeats=3):
     draws = array("d", (rng.random() for _ in range(steps)))
     samples = array("d", (rng.gauss(0, 1) for _ in rewards))
     extra = dict(samples=samples) if kind is ThompsonSampling else {}
+    settings = dict(discount=0.98)
+    width = 4
+    contexts = None
+    if kind is LinearBandit:
+        settings.update(features=width, drift=0.01)
+        contexts = array("d", (rng.uniform(-1, 1) for _ in range(steps * width)))
+        extra = dict(contexts=contexts)
     expected = array("I", [0]) * steps
     actual = expected[:]
     scalar, batch, prepared = [], [], []
     for _ in range(repeats):
-        policy = kind(arms, discount=0.98)
+        policy = kind(arms, **settings)
         replay = Replay(draws, samples, arms)
         policy._random = replay
         start = process_time_ns()
         for step in range(steps):
             replay.step, replay.arm = step, 0
-            arm = policy.choose()
+            row = contexts[step * width:(step + 1) * width] if contexts is not None else None
+            arm = policy.choose(row)
             expected[step] = arm
-            policy.learn(arm, rewards[step * arms + arm])
+            policy.learn(arm, rewards[step * arms + arm], context=row)
         scalar.append(process_time_ns() - start)
-        native = kind(arms, discount=0.98)
+        native = kind(arms, **settings)
         start = process_time_ns()
         native.run_into(rewards, draws, actual, **extra)
         batch.append(process_time_ns() - start)
-        bound = kind(arms, discount=0.98)
+        bound = kind(arms, **settings)
         output = array("I", [0]) * steps
         run = bound.prepare_batch(rewards, draws, output, **extra)
         start = process_time_ns()
@@ -62,3 +70,4 @@ def measure(kind, steps=16384, arms=16, repeats=3):
 if __name__ == "__main__":
     for policy in UCB, ThompsonSampling:
         measure(policy)
+    measure(LinearBandit, steps=4096, arms=8)

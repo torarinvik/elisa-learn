@@ -65,12 +65,12 @@ class Bandit:
     def counts(self, values):
         self._counts = values
 
-    def _arguments(self, rewards, draws, choices, costs, available, parameter):
+    def _arguments(self, rewards, draws, choices, costs, available, *parameters):
         if self._ties is None:
             self._ties = array("I", [0]) * self.arms
         limit = inf if self._cost_limit is None else self._cost_limit
         return (self._native_counts, self._sums, self._squares, self._costs, rewards, costs,
-                available, draws, self._discount, limit, self._ties, choices, parameter)
+                available, draws, self._discount, limit, self._ties, choices, *parameters)
 
     def _execute(self, kernel, arguments):
         # Only synchronize a list when a caller has obtained a mutable reference.
@@ -86,13 +86,13 @@ class Bandit:
         if not ok:
             raise ValueError("check bandit batch dimensions, finite inputs, available arms and draws in [0, 1)")
 
-    def _prepare(self, kernel, rewards, draws, choices, costs, available, parameter):
+    def _prepare(self, kernel, rewards, draws, choices, costs, available, *parameters):
         output = memoryview(choices)
         if output.readonly or not output.c_contiguous or output.format != "I":
             raise ValueError("provide writable contiguous unsigned integer choices")
         args = self._arguments(memoryview(rewards), memoryview(draws), output,
                                memoryview(costs) if costs is not None else memoryview(b"").cast("d"),
-                               memoryview(available), parameter)
+                               memoryview(available), *parameters)
         pinned = tuple(memoryview(value) if isinstance(value, array) else value for value in args)
         return partial(self._execute, kernel, pinned)
 
@@ -181,12 +181,30 @@ class LinearBandit(Bandit):
         super().__init__(arms, **options)
         size = features
         self._confidence, self._noise_variance, self._drift = confidence, array("d", [noise]), drift
+        self._workspace = None
         self._lines = [dict(mean=array("d", bytes(8 * size)),
                             covariance=array("d", (prior * (row == column) for row in range(size)
                                                    for column in range(size)))) for _ in range(arms)]
 
     def decision_context(self, context):
         return array("d", context)
+
+    def _model(self, contexts):
+        if self._workspace is None:
+            self._workspace = array("d", [0]) * (3 * len(self._lines[0]["mean"]) + 3)
+        return dict(rows=contexts, confidence=self._confidence, drift=self._drift,
+                    variance=self._noise_variance[0], workspace=self._workspace)
+
+    def run_into(self, rewards, draws, choices, *, contexts, costs=(), available=b"") -> None:
+        """Choose and update one model per step using a flat row of features per step."""
+        args = self._arguments(rewards, draws, choices, costs, available, self._lines, self._model(contexts))
+        self._execute(_cpu_backend().linear_batch, args)
+
+    def prepare_batch(self, rewards, draws, choices, *, contexts, costs=None, available=b""):
+        """Bind reusable trials and one context row per step."""
+        model = self._model(memoryview(contexts))
+        return self._prepare(_cpu_backend().linear_batch, rewards, draws, choices, costs, available,
+                             self._lines, model)
 
     def _check_context(self, context):
         if len(context) != len(self._lines[0]["mean"]):

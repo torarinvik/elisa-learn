@@ -31,6 +31,17 @@ module Kalman:
             return 0.0 if count == 0
             correct_seen(belief, miss, seen, noise, count, size)
 
+        # One scalar reading, with caller-owned workspace reused across trials.
+        def correct_scalar(belief: Gaussian, residual: f64, seen: view[f64], noise: f64, workspace: mutable view[f64]) -> f64:
+            size = belief.mean.len
+            return 0.0 / 0.0 if size == 0 or seen.len != size or belief.covariance.len != size * size
+            return 0.0 / 0.0 if workspace.len < correction_size(1, size)
+            return 0.0 if residual != residual
+            miss: f64[1] = [residual]
+            variance: f64[1] = [noise]
+            places: mutable u32[1] = []
+            correct_using(belief, miss[:], seen, variance[:], 1, size, workspace, places[:])
+
         """
         Works back from the end of a history to what each state was, given all
         that came after. The buffers hold one state after another; `expected` is
@@ -56,8 +67,7 @@ module Kalman:
         # The filtered row precedes the transition. The expected row follows
         # it, before correction. The last corrected state stays in belief.
         def filter_sequence(belief: Gaussian, model: LinearModel, actions: view[f64], observations: view[f64], filtered: Gaussian, expected: Gaussian, likelihoods: mutable view[f64]) -> bool:
-            steps = likelihoods.len
-            return false if steps == 0 or not matrices_fit(model, belief.mean.len, actions.len / steps, observations.len / steps)
+            return false if likelihoods.len == 0 or not matrices_fit(model, belief.mean.len, actions.len / likelihoods.len, observations.len / likelihoods.len)
             can Linearize as Filtering:
                 can Linearize with Fixed(model):
                     return filter_extended(belief, model.noise, model.observation_noise, actions, observations, filtered, expected, likelihoods)
@@ -130,8 +140,7 @@ module Kalman:
             size = belief.mean.len
             return false if width == 0 or size == 0 or observation_noise.len / width != width or observation_noise.len % width != 0
             return false if noise.len / size != size or noise.len % size != 0 or belief.covariance.len != noise.len
-            return false if filtered.mean.len / size != steps or filtered.mean.len % size != 0 or expected.mean.len != filtered.mean.len or filtered.covariance.len / size != filtered.mean.len or filtered.covariance.len % size != 0 or expected.covariance.len != filtered.covariance.len
-            true
+            filtered.mean.len / size == steps and filtered.mean.len % size == 0 and expected.mean.len == filtered.mean.len and filtered.covariance.len / size == filtered.mean.len and filtered.covariance.len % size == 0 and expected.covariance.len == filtered.covariance.len
 
         def has_measurement(values: view[f64]) -> bool:
             for value in values:

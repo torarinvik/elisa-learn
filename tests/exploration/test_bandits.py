@@ -1,5 +1,6 @@
 """Choosing among options by how they turn out."""
 from array import array
+from copy import deepcopy
 from random import Random
 import unittest
 
@@ -54,6 +55,94 @@ class BanditTests(unittest.TestCase):
                     for field in ("counts", "_sums", "_squares", "_costs"):
                         for left, right in zip(getattr(policy, field), getattr(reference, field), strict=True):
                             self.assertAlmostEqual(left, right, places=12)
+
+    def test_batch_tracks_contextual_means_covariances_and_drift(self):
+        arms, width, steps = 4, 3, 128
+        rng = Random(48)
+        rows = array("d", (rng.uniform(-1, 1) for _ in range(steps * width)))
+        rewards = array("d", (rng.random() for _ in range(arms * steps)))
+        costs = array("d", (rng.random() for _ in rewards))
+        mask = bytes(index % 5 != 0 for index in range(len(rewards)))
+        draws = array("d", (rng.random() for _ in range(steps)))
+        for drift, limit in ((0.0, None), (0.03, 0.35), (0.05, -0.1)):
+            with self.subTest(drift=drift, limit=limit):
+                settings = dict(noise=0.3, confidence=1.2, discount=0.97, cost_limit=limit, drift=drift)
+                native = LinearBandit(arms, width, **settings)
+                reference = LinearBandit(arms, width, **settings)
+                expected = []
+                for step, draw in enumerate(draws):
+                    row = rows[step * width:(step + 1) * width]
+                    reference._random.choice = lambda options: options[int(draw * len(options))]
+                    allowed = [arm for arm in range(arms) if mask[step * arms + arm]]
+                    arm = reference.choose(row, available=allowed)
+                    expected.append(arm)
+                    index = step * arms + arm
+                    reference.learn(arm, rewards[index], cost=costs[index], context=row)
+                actual = array("I", [0]) * steps
+                for start, end in ((0, 50), (50, steps)):
+                    batch = slice(start * arms, end * arms)
+                    native.run_into(rewards[batch], draws[start:end], memoryview(actual)[start:end],
+                                    contexts=rows[start * width:end * width], costs=costs[batch],
+                                    available=mask[batch])
+                self.assertEqual(list(actual), expected)
+                self.assertEqual(native.counts, reference.counts)
+                for left, right in zip(native._lines, reference._lines, strict=True):
+                    for key in ("mean", "covariance"):
+                        for value, target in zip(left[key], right[key], strict=True):
+                            self.assertAlmostEqual(value, target, places=12)
+
+    def test_prepared_contextual_batches_share_interactive_beliefs(self):
+        policy = LinearBandit(2, 1)
+        choices = array("I", [9])
+        contexts = array("d", [1.0])
+        rewards = array("d", [2.0, 4.0])
+        play_batch = policy.prepare_batch(rewards, array("d", [0.0]), choices, contexts=contexts)
+        with self.assertRaises(BufferError):
+            contexts.append(0.0)
+        play_batch()
+        self.assertEqual(choices[0], 0)
+        self.assertAlmostEqual(policy._lines[0]["mean"][0], 1.0)
+        contexts[0] = -1.0
+        play_batch()
+        self.assertEqual(choices[0], 1)
+        self.assertAlmostEqual(policy._lines[1]["mean"][0], -2.0)
+        self.assertEqual(policy.choose([1.0]), 0)
+        policy.learn(1, 10.0, context=[1.0])
+        contexts[0] = 1.0
+        play_batch()
+        self.assertEqual(choices[0], 1)
+        self.assertEqual(policy.counts, [1, 3])
+        del play_batch
+        contexts.append(2.0)
+
+    def test_batch_rejects_bad_context_before_updates(self):
+        policy = LinearBandit(2, 2)
+        for rows in ([1.0], [1.0, float("nan")]):
+            with self.assertRaises(ValueError):
+                policy.run_into([1.0, 2.0], [0.0], array("I", [0]), contexts=rows)
+            self.assertEqual(policy.counts, [0, 0])
+
+    def test_prepared_invalid_final_context_preserves_feedback_and_choices(self):
+        policy = LinearBandit(2, 1, drift=.1, discount=.9)
+        policy.learn(0, 3., cost=2., context=[1.])
+        rows = array("d", [1., -1.])
+        choices = array("I", [9, 9])
+        run = policy.prepare_batch(array("d", [1., 2., 3., 4.]), array("d", [.2, .4]),
+                                   choices, contexts=rows)
+
+        def state():
+            return policy.counts, policy._sums, policy._squares, policy._costs, policy._lines
+
+        original = deepcopy(state())
+        rows[1] = float("nan")
+        with self.assertRaises(ValueError):
+            run()
+        self.assertEqual(state(), original)
+        self.assertEqual(list(choices), [9, 9])
+        rows[1] = -1.
+        run()
+        self.assertTrue(all(arm < 2 for arm in choices))
+        self.assertAlmostEqual(sum(policy.counts), .9 ** 2 + .9 + 1.)
 
     def test_prepared_buffers_replay_and_release(self):
         for kind in self.KINDS:

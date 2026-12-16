@@ -106,7 +106,7 @@ can override `decision_context` to snapshot their own mutable inputs.
 one where options change.
 
 For repeated trials with known outcomes, use `policy.run_into(rewards,
-draws, choices, costs=..., available=...)` on UCB or Thompson sampling.
+draws, choices, costs=..., available=...)` on UCB, Thompson sampling or a linear bandit.
 Pack each step's arms consecutively in a flat double buffer for rewards
 and optional costs. An optional byte mask uses the same order, with
 nonzero entries for available arms. Each row needs an available arm.
@@ -114,6 +114,13 @@ Supply one uniform draw in [0, 1) per step to break ties. Thompson sampling
 also takes `samples=`, a flat double buffer of independent standard normal
 draws, one per step and arm. Supply finite numbers and a separate writable
 `array("I")` with one slot per step for the selected arm indices.
+
+With `LinearBandit`, pass `contexts=` as a flat double buffer with one
+feature row per step, shared by every arm at that step. The policy scores
+even untried arms using the context and each arm's uncertainty. After a
+choice, drift increases the uncertainty of all arms. Only the chosen model
+receives the Kalman correction. The policy reuses its correction workspace
+and shares the fitted models with interactive calls.
 
 For repeated batches of the same shape, bind the buffers once with
 `play = policy.prepare_batch(rewards, draws, choices, ...)`. Fill the

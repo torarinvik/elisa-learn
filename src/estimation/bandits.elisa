@@ -17,7 +17,7 @@ module Bandits:
             limit: f64
 
         permission Selection:
-            includes Ranking
+            includes Ranking, Learning
 
         effect Ranking:
             def score(index: usize, mean: f64, count: f64, noise: f64, growth: f64) -> f64
@@ -40,15 +40,92 @@ module Bandits:
             return false if not finite(confidence)
             can Ranking as Selection:
                 can Ranking with Optimistic(confidence):
-                    return run(state, trials, ties, choices)
+                    can Bandits::Selection:
+                        return run(state, trials, ties, choices)
 
         def thompson(state: Statistics, trials: Trials, ties: mutable view[u32], choices: mutable view[u32], samples: view[f64]) -> bool:
             return false if samples.len != trials.rewards.len or not all_finite(samples)
             can Ranking as Selection:
                 can Ranking with Sampled(samples):
-                    return run(state, trials, ties, choices)
+                    can Bandits::Selection:
+                        return run(state, trials, ties, choices)
+
+        struct Contexts:
+            rows: view[f64]
+            confidence: f64
+            drift: f64
+            variance: f64
+            workspace: (mutable view[f64])
+
+        def linear_batch(counts: mutable view[f64], sums: mutable view[f64], squares: mutable view[f64], accumulated: mutable view[f64], rewards: view[f64], costs: view[f64], available: view[u8], draws: view[f64], discount: f64, limit: f64, ties: mutable view[u32], choices: mutable view[u32], lines: darray[Kalman::Gaussian], contexts: Contexts) -> bool:
+            state = Statistics{counts: counts, sums: sums, squares: squares, costs: accumulated}
+            trials = Trials{rewards: rewards, costs: costs, available: available, draws: draws, discount: discount, limit: limit}
+            can Bandits::Selection:
+                return linear(state, trials, ties, choices, lines[:], contexts)
+
+        def linear(state: Statistics, trials: Trials, ties: mutable view[u32], choices: mutable view[u32], lines: view[Kalman::Gaussian], contexts: Contexts) -> bool:
+            return false if lines.len == 0 or lines.len != state.counts.len
+            width = lines[0].mean.len
+            return false if width == 0 or contexts.rows.len % width != 0 or contexts.rows.len / width != choices.len
+            return false if not all_finite(contexts.rows) or not finite(contexts.confidence)
+            return false if not finite(contexts.drift) or not finite(contexts.variance)
+            return false if contexts.workspace.len < 3 * width + 3
+            for line in lines:
+                return false if line.mean.len != width or line.covariance.len != width * width
+            can Ranking as Selection:
+                can Ranking with ContextRank(lines, contexts.rows, contexts.confidence, width):
+                    can Learning as Selection:
+                        can Learning with ContextUpdate(lines, contexts, width):
+                            return play(state, trials, ties, choices)
+
+        effect Learning:
+            def from_history() -> bool
+            def observe(step: usize, arm: usize, reward: f64) -> bool
 
         def run(state: Statistics, trials: Trials, ties: mutable view[u32], choices: mutable view[u32]) -> bool can[Ranking]:
+            can Learning as Selection:
+                can Learning with Rewards():
+                    return play(state, trials, ties, choices)
+
+    private:
+        handler static Rewards() for Learning:
+            def from_history() -> bool:
+                true
+
+            def observe(step: usize, arm: usize, reward: f64) -> bool:
+                true
+
+        handler static ContextRank(lines: view[Kalman::Gaussian], rows: view[f64], confidence: f64, width: usize) for Ranking:
+            def score(index: usize, mean: f64, count: f64, noise: f64, growth: f64) -> f64:
+                row =
+                    step = index / lines.len
+                    rows[step * width:(step + 1) * width]
+                line = lines[index % lines.len]
+                doubt = for i, own in row.enumerate() |total: f64 = 0.0| -> total:
+                    for j, other in row.enumerate() |total|:
+                        total <- total + own * other * line.covariance[i * width + j]
+                prediction(line.mean, row) + confidence * sqrt(doubt if doubt > 0.0 else 0.0)
+
+        handler static ContextUpdate(lines: view[Kalman::Gaussian], contexts: Contexts, width: usize) for Learning:
+            def from_history() -> bool:
+                false
+
+            def observe(step: usize, arm: usize, reward: f64) -> bool:
+                if contexts.drift != 0.0:
+                    for line in lines:
+                        for index in 0..<width:
+                            line.covariance[index * (width + 1)] <- line.covariance[index * (width + 1)] + contexts.drift
+                row = contexts.rows[step * width:(step + 1) * width]
+                likelihood =
+                    residual = reward - prediction(lines[arm].mean, row)
+                    Kalman::correct_scalar(lines[arm], residual, row, contexts.variance, contexts.workspace)
+                likelihood == likelihood
+
+        def prediction(mean: view[f64], row: view[f64]) -> f64:
+            for i, value in mean.enumerate() |total: f64 = 0.0| -> total:
+                total <- total + value * row[i]
+
+        def play(state: Statistics, trials: Trials, ties: mutable view[u32], choices: mutable view[u32]) -> bool can[Ranking, Learning]:
             arms = state.counts.len
             return false if arms == 0 or arms > 4294967295 or ties.len != arms
             return false if state.sums.len != arms or state.squares.len != arms or state.costs.len != arms
@@ -57,14 +134,17 @@ module Bandits:
                 offset = step * arms
                 arm =
                     size =
-                        growth, noise = pooled(state)
-                        candidates(state, trials, ties, offset, growth, noise)
+                        if not Learning.from_history() and trials.limit == 1.0 / 0.0:
+                            candidates(state, trials, ties, offset, 0.0, 0.0)
+                        else:
+                            growth, noise = pooled(state)
+                            candidates(state, trials, ties, offset, growth, noise)
                     return false if size == 0
                     ties[(draw * size.f64()).usize()].usize()
                 choices[step] <- arm.u32()
                 update(state, trials, arm, offset + arm)
+                return false if not Learning.observe(step, arm, trials.rewards[offset + arm])
 
-    private:
         handler static Optimistic(confidence: f64) for Ranking:
             def score(index: usize, mean: f64, count: f64, noise: f64, growth: f64) -> f64:
                 mean + confidence * noise * sqrt(growth / count)
@@ -104,13 +184,17 @@ module Bandits:
                     tried <- tried + 1.0
                     spread <- spread + (state.squares[arm] - state.sums[arm] * state.sums[arm] / count)
 
-        def candidates(state: Statistics, trials: Trials, ties: mutable view[u32], offset: usize, growth: f64, noise: f64) -> usize can[Ranking]:
+        def candidates(state: Statistics, trials: Trials, ties: mutable view[u32], offset: usize, growth: f64, noise: f64) -> usize can[Ranking, Learning]:
             scale = -trials.limit if trials.limit < 0.0 else trials.limit
             for arm, count in state.counts.enumerate() |ties, size: usize = 0, best: f64 = -1.0 / 0.0, cheapest: f64 = 1.0 / 0.0, fallback: usize = 0| -> (size if size > 0 else fallback):
                 if trials.available.len == 0 or trials.available[offset + arm] != 0:
                     low = state.costs[arm] / count - scale * sqrt(0.5 * growth / count) if count > 0.0 and trials.limit < 1.0 / 0.0 else -1.0 / 0.0
                     if low <= trials.limit:
-                        score = Ranking.score(offset + arm, state.sums[arm] / count, count, noise, growth) if count > 0.0 else 1.0 / 0.0
+                        score =
+                            if count == 0.0 and Learning.from_history():
+                                1.0 / 0.0
+                            else:
+                                Ranking.score(offset + arm, state.sums[arm] / count if count > 0.0 else 0.0, count, noise, growth)
                         return 0 if score != score
                         if score > best:
                             best <- score
