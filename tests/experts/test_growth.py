@@ -74,6 +74,31 @@ class CompetingTests(unittest.TestCase):
 
 
 class ChangingTests(unittest.TestCase):
+    def test_layout_changes_preserve_pending_gradients_until_step(self):
+        inputs, _ = Quarters().rows(8)
+        for operation in ("split", "remove"):
+            for mode in ("direct", "accumulated", "router"):
+                with self.subTest(operation=operation, mode=mode):
+                    team = experts(2)
+                    team.rows(inputs, explore=True)
+                    if mode == "router":
+                        team.reward([1.] * 8)
+                    else:
+                        team.backward([1.] * 8)
+                        if mode == "accumulated":
+                            team.rows(inputs)
+                    before = team.router, tuple(team.experts), team._gradients[:]
+                    with self.assertRaisesRegex(RuntimeError, "step"):
+                        getattr(team, operation)(0)
+                    self.assertEqual((team.router, tuple(team.experts), team._gradients), before)
+                    team.step(.01)
+                    if mode == "router":
+                        self.assertEqual(team.router.network._adam_steps, 1)
+                    else:
+                        self.assertTrue(any(member.network._adam_steps for member in team.experts))
+                    getattr(team, operation)(0)
+                    self.assertEqual(len(team.experts), 3 if operation == "split" else 1)
+
     def test_a_copy_answers_alike(self):
         team, (inputs, _) = experts(3), Quarters().rows(100)
         answers, chosen = list(team.rows(inputs)), team.chosen

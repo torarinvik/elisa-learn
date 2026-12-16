@@ -75,7 +75,8 @@ later inference pass selects different children.
 
 `sleep(expert)` keeps an expert from being chosen until `wake(expert)`.
 `split(expert)` adds a slightly different copy of one, and
-`remove(expert)` takes one out.
+`remove(expert)` takes one out. Both operations reject pending gradients
+before changing the team. Apply them with `step(eta)` first.
 
 ## Train a native block
 

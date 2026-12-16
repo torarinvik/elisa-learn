@@ -118,8 +118,13 @@ class ExpertNetwork:
     def wake(self, expert):
         self._awake[expert] = 1
 
+    def _check_layout_change(self):
+        if self._router_taught or self._taught or (self._pending is not None and self._pending.counts is not None):
+            raise RuntimeError("call step() before changing a team with pending gradients")
+
     def split(self, expert, *, nudge=0.1, seed=None):
         """Add a copy of an expert, scored as it is and with weights `nudge` away from its own, and return its place."""
+        self._check_layout_change()
         if not isinstance(self.experts[expert], RowTrainer):
             raise ValueError("an ExpertNetwork among the experts cannot be split")
         generator, network = Random(seed), self.experts[expert].network.copy()
@@ -137,6 +142,7 @@ class ExpertNetwork:
 
     def remove(self, expert):
         """Do without an expert. Those after it move one place forward."""
+        self._check_layout_change()
         if sum(self._awake) - self._awake[expert] < self._choice["kept"]:
             raise ValueError("as many experts as answer a row must be left awake")
         self._score([place for place in range(len(self.experts)) if place != expert])
