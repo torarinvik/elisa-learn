@@ -196,7 +196,8 @@ starts each cycle again from `eta` and makes each one `growth` times longer,
 and `warmup(schedule, epochs)` build common schedules. `reduce_on_plateau(eta, factor=0.5, patience=3)`
 multiplies `eta` by `factor` once the loss has not improved for `patience`
 passes; it hears the validation loss when `fit` has validation data, and
-the training loss otherwise, so each fit takes a new one.
+the training loss otherwise. Wrapping it in `warmup` preserves this feedback
+from the first pass. Use a fresh adaptive schedule for each fit.
 
 `validation=(inputs, targets)` evaluates the network from rest after each
 pass. `patience=` stops training once the validation loss has not improved

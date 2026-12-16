@@ -87,6 +87,7 @@ class PopulationFitting:
         if length < 1:
             raise ValueError("chunk_steps must be at least 1")
         history, best_state, waited = FitHistory(), None, 0
+        observe = getattr(schedule, "observe", None)
         for epoch in range(epochs):
             started = perf_counter()
             if reset_each_epoch:
@@ -111,8 +112,8 @@ class PopulationFitting:
                 else:
                     waited += 1
             history.seconds.append(perf_counter() - started)
-            if hasattr(schedule, "observe"):
-                schedule.observe(_mean(history.validation[-1] if validation is not None else history[-1]))
+            if observe is not None:
+                observe(_mean(history.validation[-1] if validation is not None else history[-1]))
             if checkpoint is not None and (history.best_epoch == epoch or (validation is None and score is None)):
                 self.save(checkpoint)
             if verbose:

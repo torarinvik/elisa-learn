@@ -55,11 +55,26 @@ def cosine_restarts(eta, period, floor=0.0, growth=1):
     return rate
 
 
+class _Warmup:
+    __slots__ = ("_schedule", "_epochs")
+
+    def __init__(self, schedule, epochs):
+        self._schedule = schedule
+        self._epochs = epochs
+
+    def __call__(self, epoch):
+        return self._schedule(epoch) * min(1.0, (epoch + 1) / self._epochs)
+
+    @property
+    def observe(self):
+        return self._schedule.observe
+
+
 def warmup(schedule, epochs):
-    """schedule, scaled up in even steps over the first `epochs` passes."""
+    """Scale up over the first `epochs` passes and preserve schedule feedback."""
     epochs = index(epochs)
     _positive(epochs, "epochs")
-    return lambda epoch: schedule(epoch) * min(1.0, (epoch + 1) / epochs)
+    return _Warmup(schedule, epochs)
 
 
 class PlateauSchedule:

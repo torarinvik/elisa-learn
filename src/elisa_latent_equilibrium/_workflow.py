@@ -359,6 +359,7 @@ class NetworkWorkflow:
             raise ValueError("hold must be at least 1 and divide the number of frames")
         history = FitHistory()
         best_state, waited = None, 0
+        observe = getattr(schedule, "observe", None)
         for epoch in range(epochs):
             started = perf_counter()
             rate = eta if schedule is None else schedule(epoch)
@@ -386,8 +387,8 @@ class NetworkWorkflow:
                 else:
                     waited += 1
             history.seconds.append(perf_counter() - started)
-            if hasattr(schedule, "observe"):
-                schedule.observe(history.validation[-1] if validation is not None else history[-1])
+            if observe is not None:
+                observe(history.validation[-1] if validation is not None else history[-1])
             if checkpoint is not None and (history.best_epoch == epoch or (validation is None and score is None)):
                 self.save(checkpoint)
             if verbose:

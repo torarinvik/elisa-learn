@@ -8,7 +8,7 @@ from random import Random
 import tempfile
 import unittest
 
-from elisa_latent_equilibrium import DenseGLE, GLEPopulation, MultilayerGLE, reduce_on_plateau
+from elisa_latent_equilibrium import DenseGLE, GLEPopulation, MultilayerGLE, reduce_on_plateau, warmup
 from elisa_latent_equilibrium._gpu_training._gpu import DeviceFrames
 
 
@@ -231,6 +231,16 @@ class PopulationTests(unittest.TestCase):
         for wrong in (source.state_dicts()[:-1], [network(0).with_batch(BATCH + 1).state_dict()] * NETWORKS):
             with self.assertRaises(ValueError):
                 target.load_state_dicts(wrong)
+
+    def test_warmup_reports_mean_validation_loss_to_inner_schedule(self):
+        inputs, targets = chunks(9, WIDTHS[0]), chunks(10, WIDTHS[-1])
+        population = GLEPopulation((network(seed) for seed in range(NETWORKS)), device=DEVICE)
+        schedule = reduce_on_plateau(.05, patience=1)
+        population.evaluate = lambda *args, **kwargs: list(range(NETWORKS))
+        population.fit(inputs, targets, epochs=2, schedule=warmup(schedule, 2),
+                       validation=(inputs, targets), **OPTIONS)
+        self.assertEqual(schedule.best, (NETWORKS - 1) / 2)
+        self.assertEqual(schedule.eta, .025)
 
     def test_fit_saves_each_pass_and_feeds_the_mean_loss_to_a_plateau_schedule(self):
         inputs, targets = chunks(9, WIDTHS[0]), chunks(10, WIDTHS[-1])

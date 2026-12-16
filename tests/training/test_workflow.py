@@ -404,6 +404,22 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(history.best_epoch, 0)
         self.assertIn(", score 0.2,", printed.getvalue().splitlines()[0])
 
+    def test_warmup_keeps_adaptive_feedback_through_nested_schedules(self):
+        inputs, targets = frames(40, WIDTHS[0]), frames(41, WIDTHS[-1])
+        trained, manual = network(), network()
+        adaptive = reduce_on_plateau(.08, patience=1)
+        scheduled = warmup(warmup(adaptive, 2), 4)
+        self.assertFalse(hasattr(warmup(lambda epoch: 1.0, 2), "observe"))
+        scripted = iter([.2, .3, .4, .5])
+        trained.evaluate = lambda *args, **kwargs: next(scripted)
+        trained.fit(inputs, targets, epochs=4, eta=1., schedule=scheduled,
+                    validation=(inputs, targets), **SETTINGS)
+        rates = [.01, .04, .03, .02]
+        manual.fit(inputs, targets, epochs=4, eta=1., schedule=rates.__getitem__, **SETTINGS)
+        self.assertEqual(trained.state_dict(), manual.state_dict())
+        self.assertEqual(adaptive.best, .2)
+        self.assertEqual(adaptive.eta, .01)
+
     def test_fit_lowers_eta_on_a_plateau_and_saves_each_best_pass(self):
         trained, manual = network(), network()
         # The validation loss improves until pass 1, so pass 3 runs at half the rate.
