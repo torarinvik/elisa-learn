@@ -49,6 +49,10 @@ class Bandit:
         self._squares[arm] += reward * reward
         self._costs[arm] += cost
 
+    def decision_context(self, context):
+        """Keep the context for delayed feedback. Override for mutable inputs."""
+        return context
+
     def mean(self, arm: int) -> float:
         """What an option has brought on average, or zero before its first try."""
         return self._sums[arm] / self.counts[arm] if self.counts[arm] else 0.0
@@ -115,7 +119,15 @@ class LinearBandit(Bandit):
                             covariance=array("d", (prior * (row == column) for row in range(size)
                                                    for column in range(size)))) for _ in range(arms)]
 
+    def decision_context(self, context):
+        return array("d", context)
+
+    def _check_context(self, context):
+        if len(context) != len(self._lines[0]["mean"]):
+            raise ValueError("a context has as many numbers as the bandit has features")
+
     def choose(self, context=None, *, available=None) -> int:
+        self._check_context(context)
         allowed = self._affordable(list(range(self.arms) if available is None else available))
         scores = [self._score(arm, context) for arm in allowed]
         best = max(scores)
@@ -129,16 +141,34 @@ class LinearBandit(Bandit):
         return mean + self._confidence * sqrt(max(doubt, 0.0))
 
     def learn(self, arm: int, reward: float, *, cost: float = 0.0, context=None) -> None:
+        row = context if isinstance(context, array) and context.typecode == "d" else array("d", context)
+        self._check_context(row)
+        line = self._lines[arm]
         super().learn(arm, reward, cost=cost)
-        line, row = self._lines[arm], array("d", context)
-        if len(row) != len(line["mean"]):
-            raise ValueError("a context has as many numbers as the bandit has features")
         if self._drift:
             for own in self._lines:
                 for place in range(len(row)):
                     own["covariance"][place * (len(row) + 1)] += self._drift
         miss = array("d", [reward - sum(map(float.__mul__, line["mean"], row))])
         _cpu_backend().kalman_correct(line, miss, row, self._noise_variance)
+
+
+class Decision:
+    """A tuner's option and the policy that should receive its feedback."""
+
+    __slots__ = ("name", "settings", "_policy", "_arm", "_context")
+
+    def __init__(self, name, settings, policy, arm, context):
+        self.name, self.settings = name, settings
+        self._policy, self._arm, self._context = policy, arm, context
+
+    def report(self, score: float, *, cost: float = 0.0) -> None:
+        """Credit this choice once, even if a different policy is now active."""
+        policy = self._policy
+        if policy is None:
+            raise RuntimeError("this decision has already received feedback")
+        self._policy = None
+        policy.learn(self._arm, score, cost=cost, context=self._context)
 
 
 class Tuner:
@@ -157,18 +187,27 @@ class Tuner:
             raise ValueError("the bandit must have an arm for each option")
         self._chosen = None
 
+    def decide(self, context=None) -> Decision:
+        """Choose independently of the latest choose/report pair."""
+        policy = self.bandit
+        if policy.arms != len(self._names):
+            raise ValueError("the bandit must have an arm for each option")
+        context = policy.decision_context(context)
+        arm = policy.choose(context)
+        name = self._names[arm]
+        return Decision(name, self.options[name], policy, arm, context)
+
     def choose(self, context=None):
         """The name and settings to use now."""
-        self._chosen = self.bandit.choose(context), context
-        name = self._names[self._chosen[0]]
-        return name, self.options[name]
+        self._chosen = self.decide(context)
+        return self._chosen.name, self._chosen.settings
 
     def report(self, score: float, *, cost: float = 0.0) -> None:
         """Say how well the latest choice did."""
         if self._chosen is None:
             raise RuntimeError("choose() before reporting a score")
-        arm, context = self._chosen
-        self.bandit.learn(arm, score, cost=cost, context=context)
+        decision, self._chosen = self._chosen, None
+        decision.report(score, cost=cost)
 
     @property
     def best(self):

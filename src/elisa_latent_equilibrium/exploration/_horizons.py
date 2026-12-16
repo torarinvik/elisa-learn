@@ -22,25 +22,29 @@ class HorizonChooser:
             raise ValueError("names must be some of the learner's critics")
         bandit = ThompsonSampling(len(self.names), discount=0.98) if bandit is None else bandit
         self.tuner = Tuner({name: {other: float(other == name) for other in self.names} for name in self.names}, bandit)
-        self._total = None
+        self._decision = None
 
     def begin(self) -> str:
         """Choose a critic for the next episode and return its name."""
-        name, mix = self.tuner.choose()
-        self._learner.set_critic_mix(mix)
+        if self._decision is not None:
+            raise RuntimeError("end() the current episode before beginning another")
+        decision = self.tuner.decide()
+        self._learner.set_critic_mix(decision.settings)
+        self._decision = decision
         self._total, self._scale = 0.0, 1.0
-        return name
+        return decision.name
 
     def reward(self, reward: float, *, elapsed: float = 1.0) -> None:
-        if self._total is None:
+        if self._decision is None:
             raise RuntimeError("begin() an episode before its rewards")
         self._total += self._scale * reward
         self._scale *= self._gamma ** elapsed
 
     def end(self) -> float:
         """Score the choice by the episode's return, and return that."""
-        if self._total is None:
+        if self._decision is None:
             raise RuntimeError("begin() an episode before ending it")
-        total, self._total = self._total, None
-        self.tuner.report(total)
+        decision, self._decision = self._decision, None
+        total = self._total
+        decision.report(total)
         return total

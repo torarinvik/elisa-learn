@@ -65,6 +65,16 @@ class BanditTests(unittest.TestCase):
 
 
 class LinearTests(unittest.TestCase):
+    def test_bad_context_preserves_statistics_before_discount(self):
+        policy = LinearBandit(2, 2, discount=0.5, drift=0.25)
+        policy.learn(0, 5, context=[1, 0])
+        with self.assertRaisesRegex(ValueError, "features"):
+            policy.learn(1, 2, context=[1])
+        self.assertEqual(policy.counts, [1, 0])
+        self.assertEqual(policy.mean(0), 5)
+        with self.assertRaisesRegex(ValueError, "features"):
+            policy.choose([1])
+
     def test_the_context_decides(self):
         generator, bandit = Random(3), LinearBandit(2, 2, noise=0.1)
         right = 0
@@ -92,6 +102,35 @@ class LinearTests(unittest.TestCase):
 
 
 class TunerTests(unittest.TestCase):
+    def test_feedback_follows_original_policy_out_of_order(self):
+        first, second = UCB(2), ThompsonSampling(2)
+        tuner = Tuner({"left": 0, "right": 1}, first)
+        old = tuner.decide()
+        tuner.bandit = second
+        new = tuner.decide()
+        new.report(4)
+        old.report(9, cost=3)
+        self.assertEqual(first.mean(old.settings), 9)
+        self.assertEqual(second.mean(new.settings), 4)
+        with self.assertRaisesRegex(RuntimeError, "already"):
+            old.report(2)
+        self.assertEqual(sum(first.counts), 1)
+
+    def test_latest_choice_keeps_numeric_context_and_policy(self):
+        original = LinearBandit(1, 2)
+        tuner = Tuner({"only": 1}, original)
+        context = [1, 0]
+        tuner.choose(context)
+        context[:] = [0, 1]
+        tuner.bandit = UCB(1)
+        tuner.report(6)
+        self.assertEqual(original.mean(0), 6)
+        self.assertAlmostEqual(original._lines[0]["mean"][0], 3)
+        self.assertEqual(original._lines[0]["mean"][1], 0)
+        self.assertEqual(tuner.bandit.counts, [0])
+        with self.assertRaisesRegex(RuntimeError, "choose"):
+            tuner.report(6)
+
     def test_it_settles_on_what_works(self):
         tuner, generator = Tuner({"slow": dict(eta=0.01), "fast": dict(eta=0.1)}, UCB(2)), Random(5)
         for _ in range(100):
@@ -109,6 +148,21 @@ class HorizonTests(unittest.TestCase):
         return ActorCritic(MultilayerGLE.from_widths(1, [2, 4, 1]), 2, dt=0.1, tau_m=0.1, tau_r=0.1,
                            actor_learning_rate=0.1, critic_learning_rate=0.1, gamma=0.5,
                            critics={"far": Critic(0.99)})
+
+    def test_episode_feedback_survives_interleaved_choices(self):
+        policy = UCB(2)
+        chooser = HorizonChooser(self.learner(), bandit=policy)
+        name = chooser.begin()
+        with self.assertRaisesRegex(RuntimeError, "end"):
+            chooser.begin()
+        chooser.tuner.bandit = UCB(2)
+        chooser.tuner.choose()
+        chooser.reward(7)
+        self.assertEqual(chooser.end(), 7)
+        self.assertEqual(policy.mean(chooser.names.index(name)), 7)
+        self.assertEqual(sum(chooser.tuner.bandit.counts), 0)
+        chooser.tuner.report(2)
+        self.assertEqual(sum(chooser.tuner.bandit.counts), 1)
 
     def test_every_horizon_is_scored_by_the_same_return(self):
         chooser = HorizonChooser(self.learner(), gamma=0.9, bandit=UCB(2))

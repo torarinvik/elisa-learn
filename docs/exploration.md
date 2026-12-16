@@ -80,6 +80,15 @@ for _ in range(60):
 print(tuner.best)                                  # medium
 ```
 
+For delayed or out-of-order feedback, keep the result of
+`decision = tuner.decide(context)`. Use `decision.name` and
+`decision.settings`, then call `decision.report(score, cost=cost)` once.
+Feedback goes to the policy that made the choice even if the tuner now
+uses another one. The simpler `choose()` and `report()` pair keeps only
+the latest choice. Reporting twice raises `RuntimeError`.
+`LinearBandit` snapshots the context at decision time. Custom bandits
+can override `decision_context` to snapshot their own mutable inputs.
+
 `UCB` and `ThompsonSampling` are the bandits themselves, and
 `LinearBandit` chooses by what the situation looks like. All take
 `cost_limit=` for options that may cost too much, and `discount=` below
