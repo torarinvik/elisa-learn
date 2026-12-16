@@ -135,7 +135,10 @@ found, and `sizes` how strongly it pulls, so each can be judged alone. Set
 Check `aims.native_batch` to see whether active objectives run in one native call.
 A batch can contain any number of `Sparsity`, `Invariance`, `VarianceFloor`,
 `NormalLikelihood`, `MixtureLikelihood`, `ChoiceLikelihood`, `YesNoLikelihood`, `QuantileError`,
-`SquaredError`, `Decorrelation`, `TripletContrast` and `Recognition` objectives.
+`SquaredError`, `Decorrelation`, `TripletContrast`, `Recognition`, `DistanceContrast`
+and `CosineContrast` objectives. Distance and cosine pair corresponding rows
+in the two halves of each step. Supply one `alike` mark per pair, either
+shared across steps or concatenated in step order.
 Each step must split into three equal groups for active triplet objectives
 and two equal groups of at least two rows for active recognition objectives.
 Recognition reuses its likelihood workspace across the steps in a block.

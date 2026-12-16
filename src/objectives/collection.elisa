@@ -3,11 +3,29 @@ An objective borrows its own targets and configuration for a block. All objectiv
 see the same rates. Each writes a fresh contribution so that its size is measured
 before it is added to the caller's signals.
 """
+protocol PairMetric:
+    def compare(left: view[f32], right: view[f32], marks: view[f32], margin: f32, weight: f32, first: mutable view[f32], second: mutable view[f32]) -> f64
+
 protocol SignalObjective:
     def contribute(self: Self&, index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]
 
 module Objectives:
     public:
+        def compare_steps[Metric: PairMetric](rates: view[f32], width: usize, batch: usize, marks: view[f32], margin: f32, weight: f32, signals: mutable view[f32]) -> f64:
+            return 0.0 / 0.0 if width == 0 or batch == 0 or batch % 2 != 0 or signals.len != rates.len
+            return 0.0 / 0.0 if rates.len == 0 or rates.len % width != 0 or rates.len / width % batch != 0
+            steps: usize = rates.len / width / batch
+            total: f64 =
+                rows: usize = batch / 2
+                return 0.0 / 0.0 if marks.len != rows and marks.len != steps * rows
+                for step in 0..<steps |sum: f64 = 0.0, signals| -> sum:
+                    start: usize = step * batch * width
+                    middle: usize = start + rows * width
+                    end: usize = middle + rows * width
+                    offset: usize = 0 if marks.len == rows else step * rows
+                    sum <- sum + Metric.compare(rates[start:middle], rates[middle:end], marks[offset:offset + rows], margin, weight, signals[start:middle], signals[middle:end])
+            total / steps.f64()
+
         struct Squared:
             targets: view[f32]
             precision: view[f32]
@@ -48,6 +66,16 @@ module Objectives:
         struct Invariant:
             batch: usize
 
+        struct Distance:
+            batch: usize
+            margins: view[f32]
+            marks: view[f32]
+
+        struct Cosine:
+            batch: usize
+            margins: view[f32]
+            marks: view[f32]
+
         struct Triplet:
             batch: usize
             margins: view[f32]
@@ -61,7 +89,7 @@ module Objectives:
         def add_block(order: view[u8], weights: view[f64], rates: view[f32], width: usize, batch: usize, targets: view[f32], precision: view[f32], floors: view[f32], powers: view[f32], counts: view[u64], answers: view[f32], permutation: view[u32], group: usize, signals: mutable view[f32], scratch: mutable view[f32], losses: mutable view[f64], sizes: mutable view[f64]) -> f64 can[Memory.Allocate, Abort.Panic]:
             squared = Squared{targets: targets, precision: precision}
             independent = Independent{order: permutation, group: group}
-            add_bound(order, weights, rates, width, batch, targets, dyn SignalObjective(&squared), floors, powers, counts, answers, dyn SignalObjective(&independent), signals, scratch, losses, sizes) can[Memory.Allocate, Abort.Panic]
+            add_bound(order, weights, rates, width, batch, targets, dyn SignalObjective(&squared), floors, powers, counts, answers, rates[0:0], dyn SignalObjective(&independent), signals, scratch, losses, sizes) can[Memory.Allocate, Abort.Panic]
 
         struct Precision:
             values: view[f32]
@@ -78,11 +106,14 @@ module Objectives:
         # Repeated objectives borrow their own buffers. The configuration slot
         # is local to the objective kind, separate from the report index.
         def add_configured(order: view[u8], weights: view[f64], rates: view[f32], width: usize, batch: usize, targets: view[f32], precisions: darray[Precision], floors: view[f32], powers: view[f32], counts: view[u64], answers: view[f32], groups: darray[Independent], signals: mutable view[f32], scratch: mutable view[f32], losses: mutable view[f64], sizes: mutable view[f64]) -> f64 can[Memory.Allocate, Abort.Panic]:
+            add_marked(order, weights, rates, width, batch, targets, precisions, floors, powers, counts, answers, rates[0:0], groups, signals, scratch, losses, sizes) can[Memory.Allocate, Abort.Panic]
+
+        def add_marked(order: view[u8], weights: view[f64], rates: view[f32], width: usize, batch: usize, targets: view[f32], precisions: darray[Precision], floors: view[f32], powers: view[f32], counts: view[u64], answers: view[f32], marks: view[f32], groups: darray[Independent], signals: mutable view[f32], scratch: mutable view[f32], losses: mutable view[f64], sizes: mutable view[f64]) -> f64 can[Memory.Allocate, Abort.Panic]:
             squared = SquaredTerms{targets: targets, slots: counts, precisions: precisions}
             independent = IndependentTerms{slots: counts, groups: groups}
-            add_bound(order, weights, rates, width, batch, targets, dyn SignalObjective(&squared), floors, powers, counts, answers, dyn SignalObjective(&independent), signals, scratch, losses, sizes) can[Memory.Allocate, Abort.Panic]
+            add_bound(order, weights, rates, width, batch, targets, dyn SignalObjective(&squared), floors, powers, counts, answers, marks, dyn SignalObjective(&independent), signals, scratch, losses, sizes) can[Memory.Allocate, Abort.Panic]
 
-        def add_bound(order: view[u8], weights: view[f64], rates: view[f32], width: usize, batch: usize, targets: view[f32], squared: dyn SignalObjective, floors: view[f32], powers: view[f32], counts: view[u64], answers: view[f32], independent: dyn SignalObjective, signals: mutable view[f32], scratch: mutable view[f32], losses: mutable view[f64], sizes: mutable view[f64]) -> f64 can[Memory.Allocate, Abort.Panic]:
+        def add_bound(order: view[u8], weights: view[f64], rates: view[f32], width: usize, batch: usize, targets: view[f32], squared: dyn SignalObjective, floors: view[f32], powers: view[f32], counts: view[u64], answers: view[f32], marks: view[f32], independent: dyn SignalObjective, signals: mutable view[f32], scratch: mutable view[f32], losses: mutable view[f64], sizes: mutable view[f64]) -> f64 can[Memory.Allocate, Abort.Panic]:
             sparse = Sparse{width: width}
             spread = Spread{floors: floors}
             invariant = Invariant{batch: batch}
@@ -93,11 +124,14 @@ module Objectives:
             quantile = QuantileError{targets: targets, knees: floors, counts: counts}
             triplet = Triplet{batch: batch, margins: floors}
             recognition = Recognition{batch: batch, temperatures: floors}
-            available: array[dyn SignalObjective, 12] = [
+            distance = Distance{batch: batch, margins: floors, marks: marks}
+            cosine = Cosine{batch: batch, margins: floors, marks: marks}
+            available: array[dyn SignalObjective, 14] = [
                 squared, dyn SignalObjective(&sparse), dyn SignalObjective(&spread),
                 independent, dyn SignalObjective(&invariant), dyn SignalObjective(&normal),
                 dyn SignalObjective(&mixture), dyn SignalObjective(&choice), dyn SignalObjective(&binary),
-                dyn SignalObjective(&quantile), dyn SignalObjective(&triplet), dyn SignalObjective(&recognition)]
+                dyn SignalObjective(&quantile), dyn SignalObjective(&triplet), dyn SignalObjective(&recognition),
+                dyn SignalObjective(&distance), dyn SignalObjective(&cosine)]
             add(available[:], order, weights, rates, width, signals, scratch, losses, sizes) can[Memory.Allocate, Abort.Panic]
 
         # Return the weighted loss. Each loss in the report is unweighted.
@@ -218,3 +252,21 @@ impl SignalObjective for Objectives::Recognition:
             return 0.0 / 0.0 if rows == 0 or rows % self.batch != 0 or signals.len != rates.len
             rows / self.batch
         Pairs::recognition_block(rates, self.batch / 2, steps, self.temperatures[index], weight, signals)
+
+impl SignalObjective for Objectives::Distance:
+    def contribute(self: Self&, index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]:
+        return 0.0 / 0.0 if index >= self.margins.len
+        Objectives::compare_steps[Objectives::Distance](rates, width, self.batch, self.marks, self.margins[index], weight, signals)
+
+impl SignalObjective for Objectives::Cosine:
+    def contribute(self: Self&, index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]:
+        return 0.0 / 0.0 if index >= self.margins.len
+        Objectives::compare_steps[Objectives::Cosine](rates, width, self.batch, self.marks, self.margins[index], weight, signals)
+
+impl PairMetric for Objectives::Distance:
+    def compare(left: view[f32], right: view[f32], marks: view[f32], margin: f32, weight: f32, first: mutable view[f32], second: mutable view[f32]) -> f64:
+        Pairs::distances(left, right, marks, margin, weight, first, second)
+
+impl PairMetric for Objectives::Cosine:
+    def compare(left: view[f32], right: view[f32], marks: view[f32], margin: f32, weight: f32, first: mutable view[f32], second: mutable view[f32]) -> f64:
+        Pairs::cosines(left, right, marks, margin, weight, first, second)

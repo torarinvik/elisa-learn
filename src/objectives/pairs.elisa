@@ -13,6 +13,7 @@ module Pairs:
         apart: half the squared distance of the first, and half the square of what
         the others' distance lacks of `margin`.
         """
+        @inline(never)
         def distances(left: view[f32], right: view[f32], alike: view[f32], margin: f32, weight: f32, left_signals: mutable view[f32], right_signals: mutable view[f32]) -> f64:
             return 0.0 / 0.0 if not pairs_fit(left, right, alike.len, left_signals, right_signals)
             total: f64 = for row in 0..<alike.len |total: f64 = 0.0, width: usize = left.len / alike.len| -> total:
@@ -21,6 +22,7 @@ module Pairs:
             total / alike.len.f64()
 
         # Turns the pairs marked one in `alike` the same way, and keeps the others' cosine below `margin`.
+        @inline(never)
         def cosines(left: view[f32], right: view[f32], alike: view[f32], margin: f32, weight: f32, left_signals: mutable view[f32], right_signals: mutable view[f32]) -> f64:
             return 0.0 / 0.0 if not pairs_fit(left, right, alike.len, left_signals, right_signals)
             total: f64 = for row in 0..<alike.len |total: f64 = 0.0, width: usize = left.len / alike.len| -> total:

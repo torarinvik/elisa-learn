@@ -177,6 +177,39 @@ class CollectionTests(unittest.TestCase):
             self.assertEqual(list(batch.losses.items()), list(losses.items()))
             self.assertEqual(batch.sizes, sizes)
 
+    def test_marked_contrast_shares_marks_or_reads_one_row_per_step(self):
+        from unittest.mock import patch
+        from elisa_latent_equilibrium import _cpu
+
+        rates = shaped(noise(72), 3, 6, 4)
+        members = dict(distance=DistanceContrast(0.4), angle=CosineContrast(0.8, margin=0.2),
+                       another=DistanceContrast(0.3, margin=0.5), quiet=Sparsity())
+        batch = Objectives(**members)
+        self.assertTrue(batch.native_batch)
+        for marks in (array("f", [1, 0, 1]), array("f", [1, 0, 1, 0, 1, 0, 1, 1, 0])):
+            actual = noise(72, 2)
+            expected = actual[:]
+            losses, sizes = {}, {}
+            total = 0.0
+            for name, member in members.items():
+                part = array("f", [0.0]) * 72
+                losses[name] = member.add(rates, part, alike=marks)
+                sizes[name] = _cpu.add_signals(expected, part)
+                total += member.weight * losses[name]
+            with patch.object(_cpu, "add_marked_objectives", wraps=_cpu.add_marked_objectives) as native:
+                self.assertEqual(batch.add(rates, actual, alike=marks), total)
+                native.assert_called_once()
+            self.assertEqual(actual, expected)
+            self.assertEqual(batch.losses, losses)
+            self.assertEqual(batch.sizes, sizes)
+        with self.assertRaisesRegex(ValueError, "needs alike"):
+            batch.add(rates, noise(72))
+        with self.assertRaisesRegex(ValueError, "cannot read buffers"):
+            batch.add(rates, noise(72), alike=array("f", [1, 0]))
+        for name in ("angle", "distance", "another"):
+            batch[name].weight = 0
+        batch.add(rates, noise(72))
+
     def test_contrast_partition_depends_on_active_members(self):
         batch = Objectives(match=Recognition(), near=TripletContrast(0))
         self.assertTrue(batch.native_batch)

@@ -10,11 +10,12 @@ from .._descent import _descent
 from .._layers import _cpu_backend
 from ._objective import Block, Objective
 from ._outcomes import ChoiceLikelihood, MixtureLikelihood, NormalLikelihood, QuantileError, SquaredError, YesNoLikelihood
-from ._representations import Decorrelation, Invariance, Recognition, Sparsity, TripletContrast, VarianceFloor
+from ._representations import (CosineContrast, Decorrelation, DistanceContrast, Invariance, Recognition,
+                               Sparsity, TripletContrast, VarianceFloor)
 
 _BUILTINS = {SquaredError: 0, Sparsity: 1, VarianceFloor: 2, Decorrelation: 3, Invariance: 4,
              NormalLikelihood: 5, MixtureLikelihood: 6, ChoiceLikelihood: 7, YesNoLikelihood: 8, QuantileError: 9,
-             TripletContrast: 10, Recognition: 11}
+             TripletContrast: 10, Recognition: 11, DistanceContrast: 12, CosineContrast: 13}
 _EMPTY = array("f")
 _NO_ORDER = array("I")
 
@@ -31,13 +32,15 @@ class _Batch:
         self.reports = tuple((slots.get(name), name) for name in objectives)
         self.errors = tuple(member for member in self.members if type(member) is SquaredError)
         self.groups = tuple(member for member in self.members if type(member) is Decorrelation)
-        self.repeated = len(self.errors) > 1 or len(self.groups) > 1
-        self.paired = tuple(member for member in self.members if type(member) in (Invariance, TripletContrast, Recognition))
+        self.paired = tuple(member for member in self.members if type(member) in
+                            (Invariance, TripletContrast, Recognition, DistanceContrast, CosineContrast))
 
         def indexed(*types):
             return tuple((i, member) for i, member in self.bindings if type(member) in types)
 
         self.spreads = indexed(VarianceFloor, NormalLikelihood, MixtureLikelihood)
+        self.marked = indexed(DistanceContrast, CosineContrast)
+        self.configured = len(self.errors) > 1 or len(self.groups) > 1 or bool(self.marked)
         self.triplets = indexed(TripletContrast)
         self.recognitions = indexed(Recognition)
         self.normals = indexed(NormalLikelihood)
@@ -48,7 +51,7 @@ class _Batch:
         self.scales = array("f", [0.0]) * len(self.members)
         self.powers = self.scales[:]
         self.counts = array("Q", [0]) * len(self.members)
-        if self.repeated:
+        if self.configured:
             self.precisions = [dict(values=_EMPTY) for _ in self.errors]
             self.permutations = [dict(order=_NO_ORDER, group=0) for _ in self.groups]
             self.precision_bindings = tuple(zip(self.errors, self.precisions))
@@ -72,12 +75,18 @@ class _Batch:
         for error in self.errors:
             if error.weight:
                 targets = block.input("targets")
-                if not self.repeated:
+                if not self.configured:
                     precision = error._precision(block)
                 break
         for member in self.paired:
             if member.weight and block.batch % member.parts:
                 raise ValueError(f"{type(member).__name__} splits each step's batch into {member.parts} equal parts")
+        marks = _EMPTY
+        for index, member in self.marked:
+            if member.weight:
+                if marks is _EMPTY:
+                    marks = block.input("alike")
+                self.scales[index] = member.margin
         for index, member in self.triplets:
             if member.weight:
                 self.scales[index] = member.margin
@@ -108,7 +117,7 @@ class _Batch:
                 if answers is _EMPTY:
                     answers = block.input("answers")
                 self.counts[index] = member.any_right
-        if self.repeated:
+        if self.configured:
             try:
                 for member, record in self.precision_bindings:
                     if member.weight:
@@ -117,10 +126,16 @@ class _Batch:
                     if member.weight:
                         record["order"] = member._order(block.width)
                         record["group"] = member.group
-                total = _cpu_backend().add_configured_objectives(
-                    self.order, self.weights, block.rates, block.width, block.batch, targets, self.precisions,
-                    self.scales, self.powers, self.counts, answers, self.permutations,
-                    signals, collection._room, self.losses, self.sizes)
+                if self.marked:
+                    total = _cpu_backend().add_marked_objectives(
+                        self.order, self.weights, block.rates, block.width, block.batch, targets, self.precisions,
+                        self.scales, self.powers, self.counts, answers, marks, self.permutations,
+                        signals, collection._room, self.losses, self.sizes)
+                else:
+                    total = _cpu_backend().add_configured_objectives(
+                        self.order, self.weights, block.rates, block.width, block.batch, targets, self.precisions,
+                        self.scales, self.powers, self.counts, answers, self.permutations,
+                        signals, collection._room, self.losses, self.sizes)
             finally:
                 # Reuse the descriptors, but never keep a caller's buffer exported.
                 for record in self.precisions:

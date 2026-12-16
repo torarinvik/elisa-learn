@@ -7,7 +7,8 @@ from time import perf_counter_ns, process_time_ns
 from unittest.mock import patch
 
 from elisa_latent_equilibrium import _cpu
-from elisa_latent_equilibrium.objectives import (Decorrelation, NormalLikelihood, Objectives, QuantileError, Sparsity,
+from elisa_latent_equilibrium.objectives import (CosineContrast, Decorrelation, DistanceContrast, NormalLikelihood,
+                                                Objectives, QuantileError, Sparsity,
                                                 Recognition, SquaredError, TripletContrast, VarianceFloor)
 
 
@@ -50,7 +51,9 @@ def measure(name, members, rates, inputs, repeats):
         raise ValueError(f"{name} changed accumulated signals")
 
     # Keep instrumentation out of the latency comparison.
-    entry = "add_configured_objectives" if batch._batch.repeated else "add_objectives"
+    entry = "add_configured_objectives" if batch._batch.configured else "add_objectives"
+    if batch._batch.marked:
+        entry = "add_marked_objectives"
     kernel = getattr(_cpu, entry)
     calls = []
 
@@ -97,6 +100,9 @@ def main():
         sequence = rates.cast("B")[:steps * 12 * 16 * 4].cast("f", (steps, 12, 16))
         measure("contrast", dict(near=TripletContrast(.4), match=Recognition(.3),
                                  closer=TripletContrast(.7, margin=.1)), sequence, {}, args.repeats)
+        measure("marked", dict(distance=DistanceContrast(.4), angle=CosineContrast(.8, margin=.2),
+                               another=DistanceContrast(.3, margin=.5)), sequence,
+                dict(alike=array("f", [1., 0.]) * (steps * 3)), args.repeats)
     measure("variance", dict(low=VarianceFloor(floor=.2), high=VarianceFloor(floor=1.5), quiet=Sparsity(.3)),
             rates, {}, args.repeats)
     measure("quantiles", dict(first=QuantileError(4, knee=.2), second=QuantileError(4, .7, knee=1.2)),
