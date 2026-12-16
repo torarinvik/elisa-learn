@@ -1,0 +1,78 @@
+"""Compare statically known and dynamically selected objectives on the same batches."""
+import argparse
+from array import array
+from importlib.util import module_from_spec, spec_from_file_location
+import os
+from pathlib import Path
+from statistics import median
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from time import perf_counter_ns, process_time_ns
+
+
+def build(compiler, directory):
+    binary = Path(directory) / ("stateful.pyd" if sys.platform == "win32" else "stateful.so")
+    source = Path(__file__).with_suffix(".elisa")
+    subprocess.run([compiler, "-Wnever-leak=strict", "-fstrict-fp", "-O2", "-emit", "pymodule-so", "-o", binary, source],
+                   check=True, env={**os.environ, "PYTHON_BIN": sys.executable})
+    spec = spec_from_file_location("stateful", binary)
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.evaluate
+
+
+def measure(evaluate, batches, rows, repeats):
+    rates = array("f", ((i % 251 - 121) * .01 for i in range(batches * rows)))
+    signals = array("f", [0]) * len(rates)
+    scratch = array("f", [0]) * rows
+    totals = array("d", [0]) * batches
+    losses = array("d", [0]) * (3 * batches)
+    sizes = array("d", [0]) * len(losses)
+
+    def run(dynamic):
+        if not evaluate(dynamic, rates, signals, scratch, totals, losses, sizes):
+            raise RuntimeError("native batch rejected")
+
+    run(False)
+    outputs = signals, totals, losses, sizes
+    reference = tuple(buffer.tobytes() for buffer in outputs)
+    for buffer in outputs:
+        buffer[:] = array(buffer.typecode, [float("nan")]) * len(buffer)
+    run(True)
+    if reference != tuple(buffer.tobytes() for buffer in outputs):
+        raise ValueError("dispatch changed the signals or reports")
+    del reference
+
+    cpu = [[], []]
+    wall = [[], []]
+    for sample in range(repeats):
+        for dynamic in (False, True) if sample % 2 == 0 else (True, False):
+            start = perf_counter_ns()
+            before = process_time_ns()
+            run(dynamic)
+            cpu[dynamic].append(process_time_ns() - before)
+            wall[dynamic].append(perf_counter_ns() - start)
+    print(f"{batches} batches x {rows} rows, three terms per batch, {len(scratch) * scratch.itemsize} scratch bytes")
+    for mode, name in enumerate(("direct", "dynamic")):
+        print(f"  {name:7} {median(cpu[mode]) / batches:.1f} ns CPU/batch, "
+              f"{median(wall[mode]) / batches:.1f} ns wall/batch, "
+              f"{len(rates) * 1e9 / median(wall[mode]):.0f} rows/s")
+    print(f"  paired CPU ratio {median(d / s for s, d in zip(*cpu)):.4f}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--compiler", default=os.environ.get("ELISAC", "elisac-stage1"))
+    parser.add_argument("--rows", type=int, default=256)
+    parser.add_argument("--batches", type=int, default=4096)
+    parser.add_argument("--repeats", type=int, default=20)
+    args = parser.parse_args()
+    if min(args.rows, args.batches, args.repeats) < 1:
+        parser.error("rows, batches and repeats must be positive")
+    with TemporaryDirectory() as directory:
+        measure(build(args.compiler, directory), args.batches, args.rows, args.repeats)
+
+
+if __name__ == "__main__":
+    main()

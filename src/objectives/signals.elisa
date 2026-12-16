@@ -54,10 +54,38 @@ module Objectives:
             can Contribution with Declared(objectives):
                 return accumulate(weights, rates, width, signals, scratch, losses, sizes) can[Memory.Allocate, Abort.Panic]
 
-    private:
         effect Contribution:
             def apply(index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64
 
+        # One total per batch. Term reports are stored in batch-major order.
+        struct BatchReport:
+            totals: (mutable view[f64])
+            losses: (mutable view[f64])
+            sizes: (mutable view[f64])
+
+        def add_stateful_batches(objectives: view[dyn StatefulObjective], order: view[usize], weights: view[f64], rates: view[f32], width: usize, signals: mutable view[f32], scratch: mutable view[f32], report: BatchReport) -> bool can[Memory.Allocate, Abort.Panic]:
+            return false if weights.len != order.len or any choice in order where choice >= objectives.len
+            can Contribution with Stateful(objectives, order):
+                return accumulate_batches(weights, rates, width, signals, scratch, report) can[Memory.Allocate, Abort.Panic]
+
+        # A static handler can supply contributions directly for a fixed training plan.
+        def accumulate_batches(weights: view[f64], rates: view[f32], width: usize, signals: mutable view[f32], scratch: mutable view[f32], report: BatchReport) -> bool can[Contribution, Memory.Allocate, Abort.Panic]:
+            count = report.totals.len
+            return false if count == 0 or width == 0 or rates.len == 0 or rates.len % count != 0
+            return false if signals.len != rates.len or scratch.len != rates.len / count or scratch.len % width != 0
+            return false if report.losses.len != report.sizes.len or report.losses.len % count != 0 or report.losses.len / count != weights.len
+            totals: mutable view[f64] = report.totals
+            for batch in 0..<count |signals, scratch, totals, valid: mutable bool = true| -> valid:
+                totals[batch] <- |signals, scratch|
+                    first = batch * scratch.len
+                    end = first + scratch.len
+                    start = batch * weights.len
+                    stop = start + weights.len
+                    accumulate_terms(weights, rates[first:end], width, signals[first:end], scratch, report.losses[start:stop], report.sizes[start:stop]) can[Memory.Allocate, Abort.Panic]
+                valid <- totals[batch] == totals[batch]
+                break if not valid
+
+    private:
         handler static Declared(objectives: view[dyn SignalObjective]) for Contribution:
             def apply(index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64:
                 objectives[index].contribute(index, rates, width, weight, signals) can[Memory.Allocate, Abort.Panic]
@@ -81,6 +109,10 @@ module Objectives:
             return 0.0 / 0.0 if width == 0 or rates.len == 0 or rates.len % width != 0
             return 0.0 / 0.0 if signals.len != rates.len or scratch.len != rates.len
             return 0.0 / 0.0 if losses.len != weights.len or sizes.len != weights.len
+            accumulate_terms(weights, rates, width, signals, scratch, losses, sizes) can[Memory.Allocate, Abort.Panic]
+
+        @inline(always)
+        def accumulate_terms(weights: view[f64], rates: view[f32], width: usize, signals: mutable view[f32], scratch: mutable view[f32], losses: mutable view[f64], sizes: mutable view[f64]) -> f64 can[Contribution, Memory.Allocate, Abort.Panic]:
             for index, weight in weights.enumerate() |total: f64 = 0.0, signals, scratch, losses, sizes| -> total:
                 if weight == 0.0:
                     losses[index] <- 0.0

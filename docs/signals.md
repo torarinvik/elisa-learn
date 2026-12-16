@@ -224,6 +224,30 @@ leaves any earlier writes and state changes in place. See the two input
 types in [the collection test](../tests/objectives/custom.elisa) and the
 moving target in [the training test](../tests/experts/blocks.elisa).
 
+### Process consecutive batches in Elisa
+
+Use `Objectives::add_stateful_batches` when the same order and weights
+apply to consecutive batches of equal size. Pack rates and signals in
+batch order. Lend a scratch buffer the size of **one** batch. The receiver
+state carries forward, while the term index starts at zero in each batch.
+
+Supply an `Objectives::BatchReport` with one total per batch. For example,
+four batches of three terms need four totals, twelve losses and twelve
+sizes. The term reports for batch `b` begin at `b * weights.len`. All
+report buffers must be disjoint. Input and output buffers must satisfy
+the same borrowing rules as a single batch.
+
+The call returns false before touching state or outputs for invalid shapes
+or indices. A NaN total stops execution after recording that total. Earlier
+contributions remain applied and later batches stay untouched.
+
+For a fixed plan, install a static `Objectives::Contribution` handler and
+call `Objectives::accumulate_batches` with the same buffers. Its `apply`
+operation receives the term index, one batch of rates, the row width, the
+weight and zeroed scratch. Call the concrete objective directly here to
+avoid dynamic calls on small batches. The [benchmark](../benchmarks/stateful.elisa)
+uses both paths for identical work.
+
 **What the outputs should say.** Pass `targets` unless noted.
 
 | Objective | The network learns to say |

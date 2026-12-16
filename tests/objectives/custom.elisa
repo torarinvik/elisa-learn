@@ -171,6 +171,55 @@ def stateful() -> i32 can[Memory.Allocate, Abort.Panic]:
     else:
         0
 
+def batches() -> i32 can[Memory.Allocate, Abort.Panic]:
+    schedule: mutable Schedule = Schedule{base: 3.0, steps: 0}
+    position: mutable Position = Position{calls: 0}
+    signals: mutable f32[4] = [1.0, 1.0, 1.0, 1.0]
+    totals: mutable f64[2] = []
+    losses: mutable f64[6] = []
+    sizes: mutable f64[6] = []
+    accepted: bool = |signals, totals, losses, sizes|
+        objectives: array[dyn StatefulObjective, 2] = [dyn StatefulObjective(&schedule), dyn StatefulObjective(&position)]
+        order: usize[3] = [0, 1, 0]
+        weights: f64[3] = [1.0, 2.0, 0.5]
+        rates: f32[4] = [1.0, 2.0, 3.0, 4.0]
+        scratch: mutable f32[2] = []
+        report = Objectives::BatchReport{totals: totals[:], losses: losses[:], sizes: sizes[:]}
+        return 17 if (Objectives::add_stateful_batches(objectives[:], order[:], weights[:], rates[:], 2, signals[:], scratch[:1], report) can[Memory.Allocate, Abort.Panic])
+        Objectives::add_stateful_batches(objectives[:], order[:], weights[:], rates[:], 2, signals[:], scratch[:], report) can[Memory.Allocate, Abort.Panic]
+    if not accepted or schedule.steps != 4 or position.calls != 2:
+        18
+    elif totals[0] != 7.0 or totals[1] != 10.0:
+        19
+    elif signals[0] != 6.0 or signals[1] != 3.0 or signals[2] != 9.0 or signals[3] != 3.0:
+        20
+    elif losses[2] != 4.0 or losses[3] != 5.0 or sizes[2] != sqrt(2.0) or sizes[5] != sqrt(4.5):
+        21
+    else:
+        0
+
+handler static Positive() for Objectives::Contribution:
+    def apply(index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64:
+        return 0.0 / 0.0 if rates[0] < 0.0 or index != 1
+        signals[0] <- weight * rates[0]
+        rates[0].f64()
+
+def stopped() -> i32 can[Memory.Allocate, Abort.Panic]:
+    signals: mutable f32[3] = [1.0, 1.0, 1.0]
+    totals: mutable f64[3] = [5.0, 5.0, 5.0]
+    losses: mutable f64[6] = [5.0, 5.0, 5.0, 5.0, 5.0, 5.0]
+    sizes: mutable f64[6] = [5.0, 5.0, 5.0, 5.0, 5.0, 5.0]
+    rates: f32[3] = [2.0, -1.0, 3.0]
+    weights: f64[2] = [0.0, 0.5]
+    scratch: mutable f32[1] = []
+    can Objectives::Contribution with Positive():
+        return 22 if (Objectives::accumulate_batches(weights[:], rates[:], 1, signals[:], scratch[:], Objectives::BatchReport{totals: totals[:], losses: losses[:5], sizes: sizes[:5]}) can[Memory.Allocate, Abort.Panic])
+        return 23 if signals[0] != 1.0 or totals[0] != 5.0 or losses[0] != 5.0
+        return 24 if (Objectives::accumulate_batches(weights[:], rates[:], 1, signals[:], scratch[:], Objectives::BatchReport{totals: totals[:], losses: losses[:], sizes: sizes[:]}) can[Memory.Allocate, Abort.Panic])
+        return 25 if signals[0] != 2.0 or totals[0] != 1.0 or losses[0] != 0.0 or sizes[0] != 0.0
+        return 26 if totals[1] == totals[1] or losses[3] == losses[3] or signals[1] != 1.0
+        return 0 if signals[2] == 1.0 and totals[2] == 5.0 and losses[4] == 5.0 and sizes[4] == 5.0 else 27
+
 def main() -> i32 can[Memory.Allocate, Abort.Panic]:
     can Memory.Allocate, Abort.Panic:
         return 1 if indexed() != 0
@@ -178,4 +227,6 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
         return 3 if wide() != 0
         return 4 if reordered(256) != 0
         return 5 if reordered(257) != 0
-        return stateful()
+        return 6 if stateful() != 0
+        return 7 if batches() != 0
+        return stopped()

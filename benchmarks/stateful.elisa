@@ -1,0 +1,60 @@
+"""Compare direct and existential dispatch over the same state transitions."""
+include "std:elisacore_math.elisa"
+include "../src/matrices/rows.elisa"
+include "../src/objectives/signals.elisa"
+
+struct Center:
+    target: mutable f32
+
+impl StatefulObjective for Center:
+    type Input = f32
+
+    def prepare(self: Self&, index: usize) -> f32 can[Memory.Allocate, Abort.Panic]:
+        self.target
+
+    def contribute(self: mutable Self&, input: f32, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]:
+        self.target <- input + 0.125 * (rates[0] - input)
+        for i, rate in rates.enumerate() |signals, loss: f64 = 0.0| -> loss:
+            delta = input - rate
+            signals[i] <- delta * weight
+            loss <- loss + (delta * delta).f64() * 0.5
+
+struct Decay:
+    steps: mutable usize
+
+impl StatefulObjective for Decay:
+    type Input = usize
+
+    def prepare(self: Self&, index: usize) -> usize can[Memory.Allocate, Abort.Panic]:
+        self.steps + 1
+
+    def contribute(self: mutable Self&, input: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]:
+        self.steps <- input
+        factor: f32 = 1.0 / input.f32()
+        for i, rate in rates.enumerate() |signals, loss: f64 = 0.0| -> loss:
+            signals[i] <- -rate * factor * weight
+            loss <- loss + (rate * rate * factor).f64() * 0.5
+
+handler static Direct(center: mutable Center&, decay: mutable Decay&) for Objectives::Contribution:
+    def apply(index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64:
+        if index == 1:
+            input = decay.prepare(index) can[Memory.Allocate, Abort.Panic]
+            return decay.contribute(input, rates, width, weight, signals) can[Memory.Allocate, Abort.Panic]
+        input = center.prepare(index) can[Memory.Allocate, Abort.Panic]
+        center.contribute(input, rates, width, weight, signals) can[Memory.Allocate, Abort.Panic]
+
+def evaluate(dynamic: bool, rates: view[f32], signals: mutable view[f32], scratch: mutable view[f32], totals: mutable view[f64], losses: mutable view[f64], sizes: mutable view[f64]) -> bool can[Memory.Allocate, Abort.Panic]:
+    center: mutable Center = Center{target: 0.25}
+    decay: mutable Decay = Decay{steps: 0}
+    weights: f64[3] = [0.25, 0.5, 0.75]
+    report = Objectives::BatchReport{totals: totals, losses: losses, sizes: sizes}
+    Matrices::fill(signals, 0.0)
+    if dynamic:
+        order: usize[3] = [0, 1, 0]
+        objectives: array[dyn StatefulObjective, 2] = [dyn StatefulObjective(&center), dyn StatefulObjective(&decay)]
+        return Objectives::add_stateful_batches(objectives[:], order[:], weights[:], rates, 1, signals, scratch, report) can[Memory.Allocate, Abort.Panic]
+    can Objectives::Contribution with Direct(&center, &decay):
+        return Objectives::accumulate_batches(weights[:], rates, 1, signals, scratch, report) can[Memory.Allocate, Abort.Panic]
+
+export pymodule stateful:
+    fn evaluate = evaluate
