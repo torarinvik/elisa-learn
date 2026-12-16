@@ -106,6 +106,19 @@ and `src/experts/teaching.elisa`. The `Experts::Teach` handler resets signals
 and uses caller-provided scratch and report buffers. Run
 `make test-native-experts` for the complete example and failure cases.
 
+For heterogeneous members, call `Experts::train_group` with pregrouped
+rows. Supply one more row offset than members, starting at zero and ending
+at the positive total row count. Equal adjacent offsets skip a member.
+Each row has a common input width and a common answer width. Signals match
+the answers. Supply an input-sized `below` buffer or an empty view if all
+active members accept omitted input signals.
+
+Active members run forward in order. Each stack frame keeps its member
+and tape together until the handler has seen all answers once. Rejecting
+the request skips every backward call. On acceptance, backward runs in
+reverse order and stops at the first failure without undoing earlier
+writes. Stack use grows with the number of active members.
+
 For dense leaves that already have grouped rows, use
 `DenseLayer::train_fused` from `src/experts/fused.elisa` with the same
 `Experts::SupplySignals` handler. The caller lends a `DenseLayer::Fused`

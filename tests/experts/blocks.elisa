@@ -15,7 +15,7 @@ struct InputTape:
 impl TrainableBlock for Scale:
     type Tape = InputTape
     def forward(self: mutable Self&, inputs: view[f32], answers: mutable view[f32]) -> InputTape error[TrainingFailure]:
-        raise TrainingFailure.InvalidForward if inputs.len != answers.len
+        raise TrainingFailure.InvalidForward if inputs.len == 0 or inputs.len != answers.len
         for i in 0..<inputs.len:
             answers[i] <- self.factor * inputs[i]
         InputTape{length: inputs.len, factor: self.factor}
@@ -78,6 +78,59 @@ def teach_all() -> i32 can[Memory.Allocate, Abort.Panic]:
             TrainingFailure.InvalidBackward: 4
         return 0 if result == 0 and scale.gradient == 1.5 else 5
 
+struct Bias:
+    value: f32
+    gradient: mutable f32
+
+impl TrainableBlock for Bias:
+    type Tape = usize
+    def forward(self: mutable Self&, inputs: view[f32], answers: mutable view[f32]) -> usize error[TrainingFailure]:
+        raise TrainingFailure.InvalidForward if inputs.len != answers.len
+        for i in 0..<inputs.len:
+            answers[i] <- inputs[i] + self.value
+        inputs.len
+    def backward(self: mutable Self&, tape: usize, inputs: view[f32], signals: mutable view[f32], share: f32, below: mutable view[f32]) -> bool:
+        return false if below.len != tape
+        for i in 0..<tape:
+            below[i] <- signals[i]
+            self.gradient <- self.gradient + signals[i] * share
+        true
+
+handler static Coupled(accept: bool, calls: mutable view[u32]) for Experts::SupplySignals:
+    def request(answers: view[f32], signals: mutable view[f32]) -> bool:
+        calls[0] <- calls[0] + 1
+        return false if not accept
+        signals[0] <- answers[1] - answers[0]
+        signals[1] <- -signals[0]
+        true
+
+def grouped(starts: view[u32], accept: bool, capacity: usize, expected: i32) -> i32 can[Memory.Allocate, Abort.Panic]:
+    left: mutable Scale = Scale{factor: 2.0, gradient: 0.0}
+    idle: mutable Scale = Scale{factor: 3.0, gradient: 0.0}
+    right: mutable Bias = Bias{value: 4.0, gradient: 0.0}
+    members: array[dyn TrainableBlock, 3] = [dyn TrainableBlock(&left), dyn TrainableBlock(&idle), dyn TrainableBlock(&right)]
+    calls: mutable u32[1] = []
+    inputs: f32[2] = [3.0, 5.0]
+    answers: mutable f32[2] = []
+    signals: mutable f32[2] = []
+    below: mutable f32[2] = []
+    can Experts::SupplySignals with Coupled(accept, calls[:]):
+        result: i32 = catch Experts::train_group(members[:], starts, inputs[:], answers[:], signals[:], 0.5, below[0:capacity]) can[Memory.Allocate, Abort.Panic]:
+            ok: 0 if below[0] == 6.0 and below[1] == -3.0 else 1
+            TrainingFailure.InvalidForward: 2
+            TrainingFailure.InvalidSignals: 3
+            TrainingFailure.InvalidBackward: 4
+        if result != expected or idle.gradient != 0.0:
+            return 5
+        elif expected == 0:
+            return 0 if calls[0] == 1 and left.gradient == 4.5 and right.gradient == -1.5 else 6
+        elif left.gradient != 0.0 or right.gradient != 0.0:
+            return 7
+        elif expected == 3 or (expected == 4 and capacity == 0):
+            return 0 if calls[0] == 1 and answers[0] == 6.0 and answers[1] == 9.0 else 8
+        else:
+            return 0 if calls[0] == 0 and answers[0] == 0.0 and answers[1] == 0.0 else 9
+
 def main() -> i32 can[Memory.Allocate, Abort.Panic]:
     can Memory.Allocate, Abort.Panic, Experts::SupplySignals:
         return 1 if exercise(1, 0, 1) != 0
@@ -85,4 +138,14 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
         return 3 if exercise(1, 1, 1) != 3
         return 4 if exercise(1, 0, 0) != 4
         return 5 if teach_all() != 0
+        layouts: u32[20] = [0, 1, 1, 2, 0, 2, 1, 2, 0, 1, 2, 3, 1, 1, 1, 2, 0, 0, 0, 0]
+        return 6 if grouped(layouts[0:4], true, 2, 0) != 0
+        return 7 if grouped(layouts[0:4], false, 2, 3) != 0
+        return 8 if grouped(layouts[0:4], true, 1, 4) != 0
+        return 9 if grouped(layouts[0:3], true, 2, 2) != 0
+        return 10 if grouped(layouts[4:8], true, 2, 2) != 0
+        return 11 if grouped(layouts[8:12], true, 2, 2) != 0
+        return 12 if grouped(layouts[12:16], true, 2, 2) != 0
+        return 13 if grouped(layouts[16:20], true, 2, 2) != 0
+        return 14 if grouped(layouts[0:4], true, 0, 4) != 0
     0
