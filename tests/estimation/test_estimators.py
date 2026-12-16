@@ -40,6 +40,53 @@ class KalmanTests(unittest.TestCase):
         model.reset()
         self.assertEqual(model.smooth(), [model.belief()])
 
+    def test_native_smoothing_checks_the_entire_history_before_writing(self):
+        from array import array
+        from elisa_latent_equilibrium import _cpu
+
+        model = kalman()
+        model.predict()
+        means, squares = array("d", [-1]) * 4, array("d", [-1]) * 8
+        for name in ("mean", "covariance"):
+            for source in (model._filtered, model._state, model._expected):
+                filtered, current, expected = model._filtered, model._state, model._expected
+                broken = dict(source)
+                broken[name] = source[name][:-1]
+                inputs = [broken if old is source else old for old in (filtered, current, expected)]
+                self.assertFalse(_cpu.kalman_smooth_into(*inputs, model._moves, means, squares))
+                self.assertEqual(list(means), [-1] * 4)
+                self.assertEqual(list(squares), [-1] * 8)
+
+    def test_smoothing_rejects_outputs_that_alias_the_live_filter(self):
+        from array import array
+
+        model = kalman()
+        model.correct([1.0])
+        before = model.belief()
+        means = array("d", [-1.0, -1.0])
+        with self.assertRaisesRegex(ValueError, "shares memory"):
+            model.smooth_into(means, model._state["covariance"])
+        self.assertEqual(list(means), [-1.0, -1.0])
+        self.assertEqual(model.belief(), before)
+
+    def test_native_smoothing_matches_in_place_with_multiple_corrections(self):
+        from array import array
+        from elisa_latent_equilibrium import _cpu
+
+        model = kalman()
+        for step in range(12):
+            model.predict(dt=0.5 + step % 2)
+            model.correct([step])
+            model.correct([step + 0.5])
+        saved = {name: values[:] for name, values in model._filtered.items()}
+        history = {name: values + model._state[name] for name, values in saved.items()}
+        self.assertTrue(_cpu.kalman_smooth(history, model._expected, model._moves, 2))
+        means, squares = array("d", [0]) * 26, array("d", [0]) * 52
+        model.smooth_into(means, squares)
+        self.assertEqual(means, history["mean"])
+        self.assertEqual(squares, history["covariance"])
+        self.assertEqual(model._filtered, saved)
+
     def test_invalid_move_does_not_append_a_phantom_step(self):
         model = ExtendedKalmanFilter(lambda state, action, dt: ([], [[1.0]]), lambda state: (state, [[1.0]]),
                                      mean=[1.0], covariance=[2.0], noise=[0.1], observation_noise=[1.0])

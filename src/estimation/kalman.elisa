@@ -38,8 +38,51 @@ module Kalman:
         step leads into it. `history` is changed in place.
         """
         def smooth(history: Gaussian, expected: Gaussian, transitions: view[f64], size: usize) -> bool:
-            return false if size == 0 or history.mean.len == 0 or history.mean.len % size != 0
+            return false if size == 0 or not history_fits(history, expected, transitions, size)
+            can LoadState with InPlace():
+                return sweep(history, expected, transitions, size)
+
+        struct Filtered:
+            mean: view[f64]
+            covariance: view[f64]
+
+        # Keep saved estimates intact. The endpoint is the live filter state,
+        # which may have received several observations since the last prediction.
+        def smooth_into(filtered: Filtered, current: Filtered, expected: Gaussian, transitions: view[f64], means: mutable view[f64], covariances: mutable view[f64]) -> bool:
+            size = current.mean.len
+            history = Gaussian{mean: means, covariance: covariances}
+            return false if size == 0 or not history_fits(history, expected, transitions, size)
+            return false if current.covariance.len != size * size or filtered.mean.len != means.len - size or filtered.covariance.len != covariances.len - size * size
+            load(current, 0, step_of(history, means.len / size - 1, size))
+            can LoadState with FromHistory(filtered):
+                return sweep(history, expected, transitions, size)
+
+    private:
+        effect LoadState:
+            def prepare(index: usize, state: Gaussian) -> void
+
+        handler static InPlace() for LoadState:
+            def prepare(index: usize, state: Gaussian) -> void:
+                pass
+
+        handler static FromHistory(filtered: Filtered) for LoadState:
+            def prepare(index: usize, state: Gaussian) -> void:
+                load(filtered, index, state)
+
+        def load(filtered: Filtered, index: usize, state: Gaussian) -> void:
+            for place in 0..<state.mean.len:
+                state.mean[place] <- filtered.mean[index * state.mean.len + place]
+            for place in 0..<state.covariance.len:
+                state.covariance[place] <- filtered.covariance[index * state.covariance.len + place]
+
+        def history_fits(history: Gaussian, expected: Gaussian, transitions: view[f64], size: usize) -> bool:
+            requires size > 0
+            return false if history.mean.len == 0 or history.mean.len % size != 0
             return false if history.covariance.len / size != history.mean.len or history.covariance.len % size != 0 or expected.mean.len != history.mean.len or expected.covariance.len != history.covariance.len or transitions.len != history.covariance.len
+            true
+
+        def sweep(history: Gaussian, expected: Gaussian, transitions: view[f64], size: usize) -> bool can[LoadState]:
+            requires size > 0
             return true if history.mean.len == size
             square = size * size
             arena: mutable darray[f64] = []
@@ -49,11 +92,11 @@ module Kalman:
             while now > 0 |now: usize = history.mean.len / size - 1| -> true:
                 now <- now - 1
                 state = step_of(history, now, size)
+                LoadState.prepare(now, state)
                 prediction = step_of(expected, now + 1, size)
                 return false if not find_gain(state, prediction, transitions[(now + 1) * square:(now + 2) * square], back, size)
                 move_back(state, step_of(history, now + 1, size), prediction, back, size)
 
-    private:
         def spread_by(belief: Gaussian, transition: view[f64], noise: view[f64], size: usize) -> void:
             requires size > 0
             moved: mutable darray[f64] = []

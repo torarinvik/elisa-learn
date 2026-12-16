@@ -94,6 +94,7 @@ export pymodule _cpu:
     fn watch_changes = Averages::watch
     fn kalman_spread = Kalman::spread
     fn kalman_correct = Kalman::correct
+    fn kalman_smooth_into = Kalman::smooth_into
     fn kalman_smooth = Kalman::smooth
     fn least_squares = LeastSquares::solve
     fn advance_belief = Beliefs::advance

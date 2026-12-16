@@ -14,6 +14,17 @@ def measure(width, steps=2048, repeats=12):
     transition = [[0.9 if i == j else 0.01 for i in range(width)] for j in range(width)]
     model = KalmanFilter(transition, [[1.0] + [0.0] * (width - 1)], mean=[0.5] * width,
                          covariance=[2.0] * width, noise=[0.01] * width, observation_noise=[0.25])
+    # A single state exercises argument conversion, validation, and endpoint
+    # writes without a reverse step. Time blocks to amortize clock overhead.
+    initial = array("d", [0.0]) * width
+    covariance = array("d", [0.0]) * (width * width)
+    model.smooth_into(initial, covariance)
+    controls = []
+    for _ in range(repeats):
+        start = process_time_ns()
+        for _ in range(1000):
+            model.smooth_into(initial, covariance)
+        controls.append((process_time_ns() - start) / 1000)
     for step in range(steps):
         model.predict(dt=1 + step % 2)
         if step % 4:
@@ -27,7 +38,7 @@ def measure(width, steps=2048, repeats=12):
             list(squares) != [x for state in reference for row in state.covariance for x in row]):
         raise ValueError("packed smoothing differs from belief objects")
 
-    kernel = _cpu.kalman_smooth
+    kernel = _cpu.kalman_smooth_into
     calls = []
 
     def timed(*args):
@@ -39,7 +50,7 @@ def measure(width, steps=2048, repeats=12):
     for operation, arguments in ((model.smooth, ()), (model.smooth_into, (means, squares))):
         calls.clear()
         cpu, wall = [], []
-        with patch.object(_cpu, "kalman_smooth", timed):
+        with patch.object(_cpu, "kalman_smooth_into", timed):
             for _ in range(repeats):
                 start = perf_counter_ns()
                 before = process_time_ns()
@@ -48,6 +59,15 @@ def measure(width, steps=2048, repeats=12):
                 wall.append(perf_counter_ns() - start)
         if len(calls) != repeats:
             raise RuntimeError("expected one native call per history")
+        outside = 100 * (1 - sum(calls) / sum(cpu))
+        cpu.clear()
+        wall.clear()
+        for _ in range(repeats):
+            start = perf_counter_ns()
+            before = process_time_ns()
+            operation(*arguments)
+            cpu.append(process_time_ns() - before)
+            wall.append(perf_counter_ns() - start)
         tracemalloc.start()
         try:
             operation(*arguments)
@@ -57,7 +77,10 @@ def measure(width, steps=2048, repeats=12):
         print(f"{width} dimensions, {operation.__name__}: CPU {median(cpu) / 1000:.1f} us, "
               f"wall {median(wall) / 1000:.1f} us, {(steps + 1) * 1e9 / median(wall):.0f} states/s, "
               f"peak Python allocation {peak} bytes, CPU outside extension "
-              f"{100 * (1 - sum(calls) / sum(cpu)):.3f}%")
+              f"{outside:.3f}% (instrumented)")
+        if arguments:
+            print(f"  One-state control {median(controls) / 1000:.3f} us, "
+                  f"{100 * median(controls) / median(cpu):.3f}% of packed history CPU")
 
 
 if __name__ == "__main__":

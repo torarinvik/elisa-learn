@@ -46,6 +46,13 @@ separate `array("d")` buffers. For a state of width `n` and `k` predictions
 since reset, allocate `(k + 1) * n` means and `(k + 1) * n * n` covariance
 entries. Each covariance matrix is stored row by row. Both interfaces use
 one native backward pass with three square matrices of temporary storage.
+Elisa loads the latest state and then each saved estimate directly into its
+output slot. Output arrays must be disjoint from each other and the filter.
+
+`python3 -m benchmarks.prediction.kalman` measures end-to-end latency without
+instrumentation. A separate run times calls into the extension. The one-state
+control includes Python validation, buffer conversion and the endpoint write.
+It estimates fixed call costs and cannot certify total Python CPU share.
 
 For a `CategoricalFilter`, use `predict(action, dt=steps)` when the action stays
 the same and there are no observations between steps. The filter applies the

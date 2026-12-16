@@ -269,18 +269,12 @@ class ExtendedKalmanFilter(Estimator):
 
     def smooth_into(self, means, covariances) -> None:
         """Write one mean and row-major covariance per state, including the initial state."""
-        history = dict(mean=means, covariance=covariances)
-        if means is covariances or any(
-            not isinstance(values, array) or values.typecode != "d" or len(values) != len(self._expected[name])
-            for name, values in history.items()
-        ):
+        if (means is covariances or not isinstance(means, array) or not isinstance(covariances, array)
+                or means.typecode != "d" or covariances.typecode != "d"
+                or len(means) != len(self._expected["mean"]) or len(covariances) != len(self._expected["covariance"])):
             raise ValueError("provide separate double arrays for every mean and covariance since reset")
-        for name, values in history.items():
-            split = len(self._filtered[name])
-            with memoryview(values) as output:
-                output[:split] = self._filtered[name]
-                output[split:] = self._state[name]
-        if not _cpu_backend().kalman_smooth(history, self._expected, self._moves, len(self._start)):
+        if not _cpu_backend().kalman_smooth_into(self._filtered, self._state, self._expected, self._moves,
+                                                means, covariances):
             raise ValueError("a step's covariance is not one, so its state cannot be smoothed")
 
     def smooth(self) -> list[Belief]:
