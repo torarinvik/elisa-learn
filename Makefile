@@ -25,6 +25,8 @@ test-native-estimation:
 	./build/test_mixtures
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_plan_scores tests/models/planning.elisa
 	./build/test_plan_scores
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_bandits tests/exploration/bandits.elisa
+	./build/test_bandits
 
 .PHONY: test-native-experts
 test-native-experts:

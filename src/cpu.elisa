@@ -14,6 +14,7 @@ include "./reward/rollouts.elisa"
 include "./reward/acting.elisa"
 include "./estimation/averages.elisa"
 include "./estimation/planning.elisa"
+include "./estimation/bandits.elisa"
 include "./estimation/progress.elisa"
 include "./estimation/linear.elisa"
 include "./estimation/least_squares.elisa"
@@ -68,6 +69,8 @@ export pymodule _cpu:
     fn yes_no_signals = Outcomes::yes_no
     fn choice_probabilities = Outcomes::probabilities
     fn plan_scores = Planning::scores
+    fn ucb_batch = Bandits::ucb
+    fn thompson_batch = Bandits::thompson
     fn forecast = Outcomes::forecast
     fn yes_chances = Outcomes::chances
     fn spread_variances = Outcomes::variances

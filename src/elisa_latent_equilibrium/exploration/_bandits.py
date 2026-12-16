@@ -23,8 +23,8 @@ class Bandit:
             raise ValueError("a bandit needs arms, and a discount in (0, 1]")
         self.arms, self._discount, self._cost_limit = int(arms), discount, cost_limit
         self._random = Random(seed)
-        self.counts, self._sums = [0.0] * arms, [0.0] * arms
-        self._squares, self._costs = [0.0] * arms, [0.0] * arms
+        self.counts, self._sums = [0.0] * arms, array("d", [0.0]) * arms
+        self._squares, self._costs = array("d", [0.0]) * arms, array("d", [0.0]) * arms
 
     def choose(self, context=None, *, available=None) -> int:
         """The option to take now, among the available ones."""
@@ -43,11 +43,28 @@ class Bandit:
         """Take in what an option brought."""
         if self._discount < 1.0:
             for values in (self.counts, self._sums, self._squares, self._costs):
-                values[:] = (value * self._discount for value in values)
+                for index in range(self.arms):
+                    values[index] *= self._discount
         self.counts[arm] += 1.0
         self._sums[arm] += reward
         self._squares[arm] += reward * reward
         self._costs[arm] += cost
+
+    def _run_into(self, kernel, parameter, rewards, draws, choices, costs, available):
+        if not hasattr(self, "_batch"):
+            self._batch = dict(counts=array("d"), sums=self._sums, squares=self._squares, costs=self._costs)
+            self._ties = array("I", [0]) * self.arms
+        state = self._batch
+        counts = state["counts"]
+        del counts[:]
+        counts.extend(self.counts)
+        trials = dict(rewards=rewards, draws=draws, costs=costs, available=available,
+                      discount=self._discount, limit=inf if self._cost_limit is None else self._cost_limit)
+        try:
+            if not kernel(state, trials, self._ties, choices, parameter):
+                raise ValueError("check bandit batch dimensions, finite inputs, available arms and draws in [0, 1)")
+        finally:
+            self.counts[:] = counts
 
     def decision_context(self, context):
         """Keep the context for delayed feedback. Override for mutable inputs."""
@@ -91,6 +108,10 @@ class UCB(Bandit):
         super().__init__(arms, **options)
         self._confidence = confidence
 
+    def run_into(self, rewards, draws, choices, *, costs=(), available=b"") -> None:
+        """Play rows of rewards in Elisa with a uniform tie draw per step."""
+        self._run_into(_cpu_backend().ucb_batch, self._confidence, rewards, draws, choices, costs, available)
+
     def _score(self, arm, context):
         total = max(2.0, sum(self.counts))
         return self.mean(arm) + self._confidence * self._noise() * sqrt(log(total) / self.counts[arm])
@@ -98,6 +119,10 @@ class UCB(Bandit):
 
 class ThompsonSampling(Bandit):
     """Draws how good each option is from what is known of it, and takes the best draw."""
+
+    def run_into(self, rewards, draws, choices, *, samples, costs=(), available=b"") -> None:
+        """Play rows in Elisa with independent standard normal samples per arm and step."""
+        self._run_into(_cpu_backend().thompson_batch, samples, rewards, draws, choices, costs, available)
 
     def _score(self, arm, context):
         return self._random.gauss(self.mean(arm), self._noise() / sqrt(self.counts[arm]))

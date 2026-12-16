@@ -94,6 +94,22 @@ can override `decision_context` to snapshot their own mutable inputs.
 `cost_limit=` for options that may cost too much, and `discount=` below
 one where options change.
 
+For repeated trials with known outcomes, use `policy.run_into(rewards,
+draws, choices, costs=..., available=...)` on UCB or Thompson sampling.
+Pack each step's arms consecutively in a flat double buffer for rewards
+and optional costs. An optional byte mask uses the same order, with
+nonzero entries for available arms. Each row needs an available arm.
+Supply one uniform draw in [0, 1) per step to break ties. Thompson sampling
+also takes `samples=`, a flat double buffer of independent standard normal
+draws, one per step and arm. Supply finite numbers and a separate writable
+`array("I")` with one slot per step for the selected arm indices.
+
+Elisa updates the same policy statistics used by `choose` and `learn`,
+using only the chosen arm's outcome. Splitting a run at a row boundary
+preserves these statistics. The draws are explicit so batches replay
+without advancing the interactive random generator. A live environment
+that only reveals the selected reward can still use `choose` and `learn`.
+
 `HorizonChooser` uses a bandit to learn which of a learner's critics
 should teach it, and `ExplorationRate` says how often to explore at all:
 more when unsure and getting somewhere, less when neither.

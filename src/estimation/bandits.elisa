@@ -1,0 +1,124 @@
+"""Repeated choices with one reward and optional cost per step and arm."""
+
+module Bandits:
+    public:
+        struct Statistics:
+            counts: mutable view[f64]
+            sums: mutable view[f64]
+            squares: mutable view[f64]
+            costs: mutable view[f64]
+
+        struct Trials:
+            rewards: view[f64]
+            costs: view[f64]
+            available: view[u8]
+            draws: view[f64]
+            discount: f64
+            limit: f64
+
+        permission Selection:
+            includes Ranking
+
+        effect Ranking:
+            def score(index: usize, mean: f64, count: f64, noise: f64, growth: f64) -> f64
+
+        def ucb(state: Statistics, trials: Trials, ties: mutable view[u32], choices: mutable view[u32], confidence: f64) -> bool:
+            return false if not finite(confidence)
+            can Ranking as Selection:
+                can Ranking with Optimistic(confidence):
+                    return run(state, trials, ties, choices)
+
+        def thompson(state: Statistics, trials: Trials, ties: mutable view[u32], choices: mutable view[u32], samples: view[f64]) -> bool:
+            return false if samples.len != trials.rewards.len or not all_finite(samples)
+            can Ranking as Selection:
+                can Ranking with Sampled(samples):
+                    return run(state, trials, ties, choices)
+
+        def run(state: Statistics, trials: Trials, ties: mutable view[u32], choices: mutable view[u32]) -> bool can[Ranking]:
+            arms = state.counts.len
+            return false if arms == 0 or arms > 4294967295 or ties.len != arms
+            return false if state.sums.len != arms or state.squares.len != arms or state.costs.len != arms
+            return false if not valid(trials, arms, choices.len)
+            for step, draw in trials.draws.enumerate() |choices| -> true:
+                offset = step * arms
+                arm =
+                    size =
+                        growth, noise = pooled(state)
+                        candidates(state, trials, ties, offset, growth, noise)
+                    return false if size == 0
+                    ties[(draw * size.f64()).usize()].usize()
+                choices[step] <- arm.u32()
+                update(state, trials, arm, offset + arm)
+
+    private:
+        handler static Optimistic(confidence: f64) for Ranking:
+            def score(index: usize, mean: f64, count: f64, noise: f64, growth: f64) -> f64:
+                mean + confidence * noise * sqrt(growth / count)
+
+        handler static Sampled(samples: view[f64]) for Ranking:
+            def score(index: usize, mean: f64, count: f64, noise: f64, growth: f64) -> f64:
+                mean + samples[index] * (noise / sqrt(count))
+
+        def finite(value: f64) -> bool:
+            value > -1.0 / 0.0 and value < 1.0 / 0.0
+
+        def all_finite(values: view[f64]) -> bool:
+            for value in values:
+                return false if not finite(value)
+            true
+
+        def valid(trials: Trials, arms: usize, steps: usize) -> bool:
+            _ =
+                return false if trials.rewards.len % arms != 0 or trials.rewards.len / arms != steps or trials.draws.len != steps
+                return false if trials.costs.len != 0 and trials.costs.len != trials.rewards.len
+                return false if trials.available.len != 0 and trials.available.len != trials.rewards.len
+            return false if not (trials.limit > -1.0 / 0.0)
+            return false if not all_finite(trials.rewards) or not all_finite(trials.costs)
+            return false if not (trials.discount > 0.0 and trials.discount <= 1.0)
+            for step, draw in trials.draws.enumerate():
+                return false if not (draw >= 0.0 and draw < 1.0)
+                if trials.available.len != 0:
+                    any_open = for flag in trials.available[step * arms:(step + 1) * arms] |found: bool = false| -> found:
+                        found <- found or flag != 0
+                    return false if not any_open
+            true
+
+        def pooled(state: Statistics) -> (growth: f64, noise: f64):
+            for arm, count in state.counts.enumerate() |total: f64 = 0.0, spread: f64 = 0.0, tried: f64 = 0.0| -> (log(total if total > 2.0 else 2.0), sqrt(spread / (total - tried if total - tried > 1.0 else 1.0)) if spread > 0.0 else 0.001):
+                if count > 0.0:
+                    total <- total + count
+                    tried <- tried + 1.0
+                    spread <- spread + (state.squares[arm] - state.sums[arm] * state.sums[arm] / count)
+
+        def candidates(state: Statistics, trials: Trials, ties: mutable view[u32], offset: usize, growth: f64, noise: f64) -> usize can[Ranking]:
+            scale = -trials.limit if trials.limit < 0.0 else trials.limit
+            for arm, count in state.counts.enumerate() |ties, size: usize = 0, best: f64 = -1.0 / 0.0, cheapest: f64 = 1.0 / 0.0, fallback: usize = 0| -> (size if size > 0 else fallback):
+                if trials.available.len == 0 or trials.available[offset + arm] != 0:
+                    low = state.costs[arm] / count - scale * sqrt(0.5 * growth / count) if count > 0.0 and trials.limit < 1.0 / 0.0 else -1.0 / 0.0
+                    if low <= trials.limit:
+                        score = Ranking.score(offset + arm, state.sums[arm] / count, count, noise, growth) if count > 0.0 else 1.0 / 0.0
+                        return 0 if score != score
+                        if score > best:
+                            best <- score
+                            size <- 0
+                        if score == best:
+                            ties[size] <- arm.u32()
+                            size <- size + 1
+                    elif size == 0 and (fallback == 0 or low < cheapest):
+                        fallback <- 1
+                        cheapest <- low
+                        ties[0] <- arm.u32()
+
+        def update(state: Statistics, trials: Trials, arm: usize, index: usize) -> void:
+            if trials.discount < 1.0:
+                for item in 0..<state.counts.len:
+                    state.counts[item] <- state.counts[item] * trials.discount
+                    state.sums[item] <- state.sums[item] * trials.discount
+                    state.squares[item] <- state.squares[item] * trials.discount
+                    state.costs[item] <- state.costs[item] * trials.discount
+            if trials.costs.len != 0:
+                state.costs[arm] <- state.costs[arm] + trials.costs[index]
+            reward = trials.rewards[index]
+            state.counts[arm] <- state.counts[arm] + 1.0
+            state.sums[arm] <- state.sums[arm] + reward
+            state.squares[arm] <- state.squares[arm] + reward * reward

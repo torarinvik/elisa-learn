@@ -1,4 +1,5 @@
 """Choosing among options by how they turn out."""
+from array import array
 from random import Random
 import unittest
 
@@ -18,6 +19,72 @@ def play(bandit, means, rounds, seed=1, noise=0.3):
 
 class BanditTests(unittest.TestCase):
     KINDS = UCB, ThompsonSampling
+
+    def test_batches_match_interactive_policies(self):
+        arms, steps = 5, 120
+        rng = Random(71)
+        rewards = array("d", (rng.random() for _ in range(arms * steps)))
+        costs = array("d", (rng.random() for _ in rewards))
+        draws = array("d", (rng.random() for _ in range(steps)))
+        samples = array("d", (rng.gauss(0, 1) for _ in rewards))
+        available = bytes(index % 3 != 0 for index in range(len(rewards)))
+        for kind in self.KINDS:
+            for limit in (None, 0.4, -0.1):
+                with self.subTest(kind=kind, limit=limit):
+                    policy = kind(arms, discount=0.98, cost_limit=limit)
+                    reference = kind(arms, discount=0.98, cost_limit=limit)
+                    expected = []
+                    for step, draw in enumerate(draws):
+                        start = step * arms
+                        allowed = [arm for arm in range(arms) if available[start + arm]]
+                        ranked = reference._affordable(allowed)
+                        normals = iter(samples[start + arm] for arm in ranked)
+                        reference._random.choice = lambda options: options[int(draw * len(options))]
+                        reference._random.gauss = lambda mean, scale: mean + next(normals) * scale
+                        arm = reference.choose(available=allowed)
+                        expected.append(arm)
+                        reference.learn(arm, rewards[start + arm], cost=costs[start + arm])
+                    actual = array("I", [0]) * steps
+                    for first, stop in ((0, 43), (43, steps)):
+                        rows = slice(first * arms, stop * arms)
+                        extra = dict(samples=samples[rows]) if kind is ThompsonSampling else {}
+                        policy.run_into(rewards[rows], draws[first:stop], memoryview(actual)[first:stop],
+                                        costs=costs[rows], available=available[rows], **extra)
+                    self.assertEqual(list(actual), expected)
+                    for field in ("counts", "_sums", "_squares", "_costs"):
+                        for left, right in zip(getattr(policy, field), getattr(reference, field), strict=True):
+                            self.assertAlmostEqual(left, right, places=12)
+
+    def test_batch_validates_before_learning(self):
+        policy = UCB(2)
+        choices = array("I", [9, 9])
+        for draws, mask in (([0.0, 1.0], b""), ([0.0, 0.0], bytes([1, 1, 0, 0]))):
+            with self.assertRaises(ValueError):
+                policy.run_into([1.0] * 4, draws, choices, available=mask)
+            self.assertEqual(policy.counts, [0, 0])
+            self.assertEqual(list(choices), [9, 9])
+        policy.run_into([1.0] * 4, [0.7, 0.0], choices)
+        self.assertEqual(list(choices), [1, 0])
+
+    def test_batch_output_must_not_overlap_inputs(self):
+        rewards = array("d", [1, 2, 3, 4])
+        choices = memoryview(rewards).cast("B").cast("I")[:2]
+        policy = UCB(2)
+        with self.assertRaisesRegex(ValueError, "shares memory"):
+            policy.run_into(rewards, [0.0, 0.0], choices)
+        self.assertEqual(rewards.tolist(), [1, 2, 3, 4])
+        self.assertEqual(policy.counts, [0, 0])
+
+    def test_batch_continues_interactive_feedback(self):
+        policy = ThompsonSampling(2)
+        policy.learn(1, 2.0)
+        choices = array("I", [0])
+        policy.run_into([1.0, 2.0], [0.0], choices, samples=[0.0, 0.0])
+        self.assertEqual(choices[0], 0)
+        self.assertEqual(policy.best(), 1)
+        policy.learn(0, 7.0)
+        self.assertEqual(policy.mean(0), 4.0)
+        self.assertEqual(policy.best(), 0)
 
     def test_the_best_option_wins(self):
         for kind in self.KINDS:
