@@ -1,0 +1,26 @@
+extend DenseLayer:
+    public:
+        # Keep the activations and their consuming kernels in the same call.
+        # Dense members share one layout and need no per-member dispatch.
+        struct Fused:
+            layers: darray[LayerBuffers]
+            models: darray[LayerModel]
+            team: Team
+            rates: (mutable view[f32])
+            gradients: (mutable view[f32])
+
+        def train_fused(block: mutable Fused&, inputs: view[f32], answers: mutable view[f32], signals: mutable view[f32], share: f32, below: mutable view[f32]) -> void error[TrainingFailure] can[Experts::SupplySignals, Memory.Allocate, Abort.Panic]:
+            raise TrainingFailure.InvalidSignals if answers.len != signals.len
+            raise TrainingFailure.InvalidForward if not layout_fits(block, inputs.len, answers.len)
+            raise TrainingFailure.InvalidBackward if parameter_count(block.layers) != block.gradients.len or share == 0.0 or (below.len != 0 and below.len != inputs.len)
+            raise TrainingFailure.InvalidForward if not run_team_validated(block.layers, block.models, block.team, inputs, block.rates, answers)
+            raise TrainingFailure.InvalidSignals if not (Experts::SupplySignals.request(answers, signals) can[Memory.Allocate, Abort.Panic])
+            raise TrainingFailure.InvalidBackward if not reverse_team_validated(block.layers, block.models, block.team, inputs, block.rates, signals, share, block.gradients, below)
+
+    private:
+        # The fused kernels take already grouped rows. Validate the partition
+        # before any kernel can truncate a partial row or read an idle slot.
+        def layout_fits(block: Fused&, inputs: usize, answers: usize) -> bool:
+            return false if block.team.starts.len != block.team.depths.len + 1
+            rows = block.team.starts[block.team.depths.len].usize()
+            rows > 0 and inputs > 0 and answers > 0 and inputs % rows == 0 and answers % rows == 0 and team_fits(block.layers, block.models, block.team, answers / rows)

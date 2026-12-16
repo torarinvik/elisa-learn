@@ -82,7 +82,22 @@ and `src/experts/teaching.elisa`. The `Experts::Teach` handler resets signals
 and uses caller-provided scratch and report buffers. Run
 `make test-native-experts` for the complete example and failure cases.
 
-This interface is for native Elisa callers. Python's `ExpertNetwork`
+For dense leaves that already have grouped rows, use
+`DenseLayer::train_fused` from `src/experts/fused.elisa` with the same
+`Experts::SupplySignals` handler. The caller lends a `DenseLayer::Fused`
+block for the whole pass, keeping its activation workspace paired with
+its backward kernel. The dense implementation is known at compile time.
+The signal handler runs once for the grouped answers.
+
+Use a positive depth for every member. Row offsets start at zero. Equal
+adjacent offsets skip a member while preserving its gradient slots. Supply
+one input and one answer row per routed place, a matching signal buffer,
+and either an empty `below` buffer or one entry per input value. Use a
+finite nonzero gradient share. The call accumulates gradients without
+updating weights. Use `DenseLayer::step_team` to apply a single batch.
+See `tests/experts/fused.elisa` for a sparse example.
+
+These interfaces are for native Elisa callers. Python's `ExpertNetwork`
 continues to schedule the fused dense kernels and nested networks separately.
 
 ## Let them find their own specialities

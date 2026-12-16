@@ -19,6 +19,8 @@ test-native-experts:
 	mkdir -p build
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_experts tests/experts/blocks.elisa
 	./build/test_experts
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_fused_experts tests/experts/fused.elisa
+	./build/test_fused_experts
 
 .PHONY: test-native-objectives
 test-native-objectives:
