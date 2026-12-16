@@ -88,7 +88,7 @@ impl SequenceEstimator for WalkEstimator:
 
     def estimate(self: mutable Self&, actions: view[f64], observations: view[f64], scores: mutable view[f64], mean: mutable view[f64], variance: mutable view[f64]) -> bool can[Memory.Allocate, Abort.Panic, Beliefs::Filtering]:
         return false if mean.len != 1 or variance.len != 1 or actions.len != 0
-        return false if not (Beliefs::particle_walk(self.cloud.states, self.cloud.weights, self.increments, observations, self.draws, self.noise, self.renew, scores, self.work.evidence, self.work.chosen, self.work.snapshot) can[Memory.Allocate, Abort.Panic, Beliefs::Filtering])
+        return false if not (Beliefs::filter_walk(self.cloud, self.work, self.increments, observations, self.draws, self.noise, self.renew, scores) can[Memory.Allocate, Abort.Panic, Beliefs::Filtering])
         middle = for index, weight in self.cloud.weights.enumerate() |total: f64 = 0.0| -> total:
             total <- total + weight * self.cloud.states[index]
         mean[0] <- middle

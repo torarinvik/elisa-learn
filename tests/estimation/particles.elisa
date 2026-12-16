@@ -28,6 +28,13 @@ def main() -> i32:
     draws: darray[f64] = [0.25, 1.0, 0.75]
     cloud = Beliefs::Particles{states: states[:], weights: weights[:]}
     work = Beliefs::ParticleWorkspace{snapshot: snapshot[:], chosen: chosen[:], evidence: evidence[:]}
+    # The scalar walk must reject a multivariate cloud before prediction.
+    can Beliefs::Filtering:
+        return 11 if Beliefs::filter_walk(cloud, work, draws[:], draws[0:1], draws[0:1], 1.0, 0.5, scores[0:1])
+    can Beliefs::ParticleModel with Sensor(draws[:], 8.0):
+        short = Beliefs::ParticleWorkspace{snapshot: snapshot[0:5], chosen: chosen[:], evidence: evidence[:]}
+        return 12 if Beliefs::filter_particles(cloud, short, 0.5, scores[:])
+    return 13 if states[0] != 1.0 or weights[0] != 0.0 or scores[1] != 1.0
     can Beliefs::ParticleModel with Sensor(draws[:], 8.0):
         return 1 if not Beliefs::filter_particles(cloud, work, 0.5, scores[:])
     return 2 if scores[0] != log(0.5) or scores[1] != 0.0
@@ -43,4 +50,4 @@ def main() -> i32:
     return 8 if states[0] != 10.0 or weights[0] != 1.0 / 3.0
     can Beliefs::ParticleModel with Sensor(draws[:], 8.0):
         return 9 if Beliefs::filter_particles(cloud, work, -0.5, scores[:])
-    0 if states[0] == 10.0 else 10
+        return 0 if states[0] == 10.0 else 10

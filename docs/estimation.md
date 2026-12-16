@@ -205,6 +205,14 @@ walk.filter_into(array("d", [0.1, -0.2, 0.3, 0.1]),
                  array("d", [0.4, 0.7]), array("d", [0.6, 0.2]), scores)
 ```
 
+In Elisa, pass a `Beliefs::Particles` cloud and a
+`Beliefs::ParticleWorkspace` to `Beliefs::filter_walk` under
+`can Beliefs::Filtering`. The scalar walk takes one increment per particle
+per step in step-major order, one reading and one draw per step, the
+variance, the renewal threshold and the output scores. It checks all
+buffer lengths before moving any particle. A NaN reading skips correction
+and ignores the corresponding draw.
+
 For other models, install a static `Beliefs::ParticleModel` handler around
 `Beliefs::filter_particles` in Elisa. Provide normalized nonnegative weights,
 equal-width state rows, one score per step and disjoint reusable workspace

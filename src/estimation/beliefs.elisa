@@ -131,14 +131,10 @@ module Beliefs:
         # Prediction advances every row. Correction commits new weights only
         # after the whole observation has a finite log likelihood.
         def filter_particles(cloud: Particles, work: ParticleWorkspace, renew: f64, scores: mutable view[f64]) -> bool can[ParticleModel]:
-            count = cloud.weights.len
-            return false if count == 0 or count > 4294967295 or cloud.states.len % count != 0
-            return false if work.evidence.len != count or work.chosen.len != count or work.snapshot.len != cloud.states.len
-            return false if not (renew >= 0.0 and renew <= 1.0)
-            width = cloud.states.len / count
+            width = particle_width(cloud, work, renew)
             return false if width == 0
             for step in 0..<scores.len |scores| -> true:
-                for index in 0..<count:
+                for index in 0..<cloud.weights.len:
                     ParticleModel.move(step, index, cloud.states[index * width:(index + 1) * width])
                 scores[step] <-
                     if ParticleModel.observed(step):
@@ -146,33 +142,28 @@ module Beliefs:
                             evidence[index] <- ParticleModel.likelihood(step, index, cloud.states[index * width:(index + 1) * width]) if weight > 0.0 else 0.0
                         score = combine_evidence(cloud.weights, work.evidence)
                         return false if not (score > -1.0 / 0.0 and score < 1.0 / 0.0)
-                        _ =
-                            draw = ParticleModel.draw(step)
-                            return false if not (draw >= 0.0 and draw < 1.0)
-                            if renew > 0.0 and effective_count(work.evidence) < renew * count.f64():
-                                select_guesses(work.evidence, draw, work.chosen)
-                                renew_particles(cloud, work, width)
-                            else:
-                                for index, weight in work.evidence.enumerate() |weights: mutable view[f64] = cloud.weights|:
-                                    weights[index] <- weight
+                        return false if not apply_posterior(cloud, work, width, renew, ParticleModel.draw(step))
                         score
                     else:
                         0.0
 
         def walk_fits(cloud: Particles, work: ParticleWorkspace, increments: view[f64], draws: view[f64], steps: usize, variance: f64, renew: f64) -> bool:
+            return false if particle_width(cloud, work, renew) != 1
+            return false if draws.len != steps or not (variance > 0.0 and variance < 1.0 / 0.0)
             count = cloud.weights.len
-            return false if count == 0 or count > 4294967295 or cloud.states.len != count
-            return false if work.snapshot.len != count or work.evidence.len != count or work.chosen.len != count
-            return false if increments.len / count != steps or increments.len % count != 0 or draws.len != steps
-            variance > 0.0 and variance < 1.0 / 0.0 and renew >= 0.0 and renew <= 1.0
+            increments.len / count == steps and increments.len % count == 0
 
         # One independent increment per particle and step. NaN skips a reading.
         def particle_walk(states: mutable view[f64], weights: mutable view[f64], increments: view[f64], readings: view[f64], draws: view[f64], variance: f64, renew: f64, scores: mutable view[f64], evidence: mutable view[f64], chosen: mutable view[u32], snapshot: mutable view[f64]) -> bool:
             cloud = Particles{states: states, weights: weights}
             work = ParticleWorkspace{evidence: evidence, chosen: chosen, snapshot: snapshot}
+            can Beliefs::Filtering:
+                return filter_walk(cloud, work, increments, readings, draws, variance, renew, scores)
+
+        def filter_walk(cloud: Particles, work: ParticleWorkspace, increments: view[f64], readings: view[f64], draws: view[f64], variance: f64, renew: f64, scores: mutable view[f64]) -> bool can[Beliefs::Filtering]:
             return false if readings.len != scores.len or not walk_fits(cloud, work, increments, draws, scores.len, variance, renew)
             can ParticleModel as Filtering:
-                can ParticleModel with Walk(increments, readings, draws, weights.len, variance, -0.5 * (log(variance) + log(6.283185307179586))):
+                can ParticleModel with Walk(increments, readings, draws, cloud.weights.len, variance, -0.5 * (log(variance) + log(6.283185307179586))):
                     return filter_particles(cloud, work, renew, scores)
 
         # Draws guesses evenly by their weights into `chosen`, after a shared start `draw` in [0, 1). Returns how many guesses' worth the weights were.
@@ -195,6 +186,25 @@ module Beliefs:
 
             def draw(step: usize) -> f64:
                 draws[step]
+
+        # Zero denotes a malformed cloud or a workspace that cannot hold it.
+        def particle_width(cloud: Particles, work: ParticleWorkspace, renew: f64) -> usize:
+            return 0 if not (renew >= 0.0 and renew <= 1.0)
+            count = cloud.weights.len
+            return 0 if count == 0 or count > 4294967295 or cloud.states.len % count != 0
+            return 0 if work.evidence.len != count or work.chosen.len != count or work.snapshot.len != cloud.states.len
+            cloud.states.len / count
+
+        def apply_posterior(cloud: Particles, work: ParticleWorkspace, width: usize, renew: f64, draw: f64) -> bool:
+            requires width > 0
+            return false if not (draw >= 0.0 and draw < 1.0)
+            if renew > 0.0 and effective_count(work.evidence) < renew * cloud.weights.len.f64():
+                select_guesses(work.evidence, draw, work.chosen)
+                renew_particles(cloud, work, width)
+            else:
+                for index, weight in work.evidence.enumerate() |weights: mutable view[f64] = cloud.weights|:
+                    weights[index] <- weight
+            true
 
         def renew_particles(cloud: Particles, work: ParticleWorkspace, width: usize) -> void:
             requires width > 0
@@ -298,8 +308,8 @@ module Beliefs:
                 begin = first if batch == 0 else 0
                 for offset in begin..<block:
                     step = start + offset
-                    column = start * even.len + offset
                     scores[step] <-
+                        column = start * even.len + offset
                         if step % 2 == 0:
                             combine_step(even, chance, likelihoods, block, column, odd)
                         else:
