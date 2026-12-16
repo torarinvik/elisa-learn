@@ -3,23 +3,14 @@ What training needs between its kernels: sums over whole buffers, and buffers
 whose rows hold several things side by side.
 """
 
-module Amounts:
+include "../objectives/signals.elisa"
+
+extend Amounts:
     public:
         # IEEE 754 binary32 reserves the all-ones exponent for infinities and NaNs.
         # Check the representation so fast floating-point optimizations cannot discard the test.
         def finite_fp32_bits(words: view[u32]) -> bool:
             not (any word in words where (word & 0x7F800000) == 0x7F800000)
-
-        # Adds one buffer of signals to another and returns the added signals' root mean square.
-        # Keep the same RMS rounding in a batch and a single call. Inlining into a
-        # loop can turn division by the length into multiplication by its reciprocal.
-        @inline(never)
-        def add_signals(total: mutable view[f32], added: view[f32]) -> f64:
-            return 0.0 / 0.0 if total.len != added.len or added.len == 0
-            Matrices::add_row(added, total)
-            squares: f64 = for value in added |sum: f64 = 0.0| -> sum:
-                sum <- sum + (value * value).f64()
-            sqrt(squares / added.len.f64())
 
         @inline(always)
         def between(value: f32, least: f32, most: f32) -> f32:

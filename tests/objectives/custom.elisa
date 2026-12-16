@@ -1,12 +1,6 @@
-include "../../src/credit/rows.elisa"
-include "../../src/reward/actor_credit.elisa"
-include "../../src/reward/actor_batch.elisa"
-include "../../src/reward/hidden_credit.elisa"
-include "../../src/credit/amounts.elisa"
-include "../../src/objectives/representations.elisa"
-include "../../src/objectives/pairs.elisa"
-include "../../src/objectives/quantiles.elisa"
-include "../../src/objectives/collection.elisa"
+include "std:elisacore_math.elisa"
+include "../../src/matrices/rows.elisa"
+include "../../src/objectives/signals.elisa"
 
 # Repeated configurations share an implementation. Calling the disabled slot would fail.
 struct Configured:

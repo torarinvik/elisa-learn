@@ -1,15 +1,7 @@
-"""
-An objective borrows its own targets and configuration for a block. All objectives
-see the same rates. Each writes a fresh contribution so that its size is measured
-before it is added to the caller's signals.
-"""
 protocol PairMetric:
     def compare(left: view[f32], right: view[f32], marks: view[f32], margin: f32, weight: f32, first: mutable view[f32], second: mutable view[f32]) -> f64
 
-protocol SignalObjective:
-    def contribute(self: Self&, index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]
-
-module Objectives:
+extend Objectives:
     public:
         def compare_steps[Metric: PairMetric](rates: view[f32], width: usize, batch: usize, marks: view[f32], margin: f32, weight: f32, signals: mutable view[f32]) -> f64:
             return 0.0 / 0.0 if width == 0 or batch == 0 or batch % 2 != 0 or signals.len != rates.len
@@ -133,25 +125,6 @@ module Objectives:
                 dyn SignalObjective(&quantile), dyn SignalObjective(&triplet), dyn SignalObjective(&recognition),
                 dyn SignalObjective(&distance), dyn SignalObjective(&cosine)]
             add(available[:], order, weights, rates, width, signals, scratch, losses, sizes) can[Memory.Allocate, Abort.Panic]
-
-        # Return the weighted loss. Each loss in the report is unweighted.
-        def add(objectives: view[dyn SignalObjective], order: view[u8], weights: view[f64], rates: view[f32], width: usize, signals: mutable view[f32], scratch: mutable view[f32], losses: mutable view[f64], sizes: mutable view[f64]) -> f64 can[Memory.Allocate, Abort.Panic]:
-            return 0.0 / 0.0 if width == 0 or rates.len == 0 or rates.len % width != 0
-            return 0.0 / 0.0 if signals.len != rates.len or scratch.len != rates.len
-            return 0.0 / 0.0 if weights.len != order.len or losses.len != order.len or sizes.len != order.len
-            return 0.0 / 0.0 if any choice in order where choice.usize() >= objectives.len
-            for index, choice in order.enumerate() |total: f64 = 0.0, signals, scratch, losses, sizes| -> total:
-                if weights[index] == 0.0:
-                    losses[index] <- 0.0
-                    sizes[index] <- 0.0
-                    continue
-                Matrices::fill(scratch, 0.0)
-                loss: f64 = objectives[choice.usize()].contribute(index, rates, width, weights[index].f32(), scratch) can[Memory.Allocate, Abort.Panic]
-                losses[index] <- loss
-                return loss if loss != loss
-                sizes[index] <- Amounts::add_signals(signals, scratch)
-                # Round the weighted term before adding it, as in the public API.
-                total <- total + fma(weights[index], loss, 0.0)
 
 impl SignalObjective for Objectives::Squared:
     def contribute(self: Self&, index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]:

@@ -1,0 +1,15 @@
+module Matrices:
+    public:
+        def copy_row(source: view[f32], destination: mutable view[f32]) -> void:
+            requires source.len == destination.len
+            for position in 0..<destination.len:
+                destination[position] <- source[position]
+
+        def add_row(source: view[f32], destination: mutable view[f32]) -> void:
+            requires source.len == destination.len
+            for position in 0..<destination.len:
+                destination[position] <- destination[position] + source[position]
+
+        def fill(values: mutable view[f32], value: f32) -> void:
+            for position in 0..<values.len:
+                values[position] <- value

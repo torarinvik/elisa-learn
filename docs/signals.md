@@ -155,9 +155,13 @@ Each active objective receives a zeroed scratch buffer. Write only the entries
 you need and leave the buffer at its original length. Copy any values you need
 after the call because the next objective reuses that storage.
 
-For a custom native objective, implement `SignalObjective` from
-`src/objectives/collection.elisa` and pass the borrowed implementations to
-`Objectives::add`. The order array selects implementations by zero-based index.
+To use custom objectives without the network or Python runtime, include
+`std:elisacore_math.elisa`, `src/matrices/rows.elisa` and
+`src/objectives/signals.elisa` in that order. Implement `SignalObjective`
+and pass the borrowed implementations to `Objectives::add`. Run
+`make test-native-objectives` for an executable example.
+
+The order array selects implementations by zero-based index.
 The index passed to `contribute` is the position in that order, so one
 implementation can serve several configurations. Write weighted signals and
 return the unweighted loss. The collection computes each signal’s root mean

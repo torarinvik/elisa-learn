@@ -5,7 +5,9 @@ gradient. A matrix is stored row after row. Rows of weights belong to outputs,
 and rows of everything else to frames.
 """
 
-module Matrices:
+include "./rows.elisa"
+
+extend Matrices:
     public:
         """
         Adds `row_count` rows of a matrix to `totals`, each scaled by its own
@@ -85,20 +87,6 @@ module Matrices:
             requires source.len > 0
             for row in 0..<rows.len / source.len:
                 copy_row(source, rows[row * source.len:(row + 1) * source.len])
-
-        def copy_row(source: view[f32], destination: mutable view[f32]) -> void:
-            requires source.len == destination.len
-            for position in 0..<destination.len:
-                destination[position] <- source[position]
-
-        def add_row(source: view[f32], destination: mutable view[f32]) -> void:
-            requires source.len == destination.len
-            for position in 0..<destination.len:
-                destination[position] <- destination[position] + source[position]
-
-        def fill(values: mutable view[f32], value: f32) -> void:
-            for position in 0..<values.len:
-                values[position] <- value
 
         # Adds a row, each value times `scale`.
         def add_scaled(values: mutable view[f32], steps: view[f32], scale: f32) -> void:
