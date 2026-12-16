@@ -93,6 +93,7 @@ export pymodule _cpu:
     fn triplet_signals = Pairs::triplets
     fn recognition_signals = Pairs::recognition
     fn consequence_signals = Pairs::consequences
+    fn streaming_block = LocalObjectives::block
     fn streaming_signals = LocalObjectives::step
     fn streaming_stable_rate = LocalObjectives::stable_rate
     fn trace_block = DenseLayer::trace_block

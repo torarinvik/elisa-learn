@@ -44,11 +44,4 @@ class LocalObjective(Objective):
         return _cpu_backend().streaming_stable_rate(self._local, abs(self.wishes["decorrelate"] * self.weight))
 
     def _add(self, backend, block, signals, weight):
-        wishes = {name: value * weight if name in ("spread", "decorrelate", "homeostasis", "sparse") else value
-                  for name, value in self.wishes.items()}
-        valid = all(backend.streaming_signals(self._local, block.step(block.rates, step, block.width), wishes,
-                                              block.step(signals, step, block.width)) for step in range(block.steps))
-        variance = self._local["variance"]
-        # What the running variances still lack of the floor.
-        lack = sum(max(0.0, self.wishes["floor"] - value ** 0.5) for value in variance) / len(variance)
-        return lack if valid else float("nan")
+        return backend.streaming_block(self._local, block.rates, block.width, block.batch, self.wishes, weight, signals)

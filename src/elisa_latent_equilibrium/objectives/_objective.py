@@ -33,11 +33,6 @@ class Block:
         except KeyError:
             raise ValueError(f"this objective needs {name}") from None
 
-    def step(self, values, step, per_row):
-        """One step's share of a flat buffer with `per_row` values for each row."""
-        size = self.batch * per_row
-        return memoryview(values)[step * size:(step + 1) * size]
-
 
 class Objective:
     """Something for a network's rates to aim at. `weight` scales its signals; zero turns it off."""

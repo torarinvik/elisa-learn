@@ -227,6 +227,11 @@ targets from giving the same answer to everything.
 Those that compare things split each step's batch in equal parts: row one
 of the first half goes with row one of the second, and so on.
 
+`LocalObjective.add` processes the entire block in Elisa. Each row updates
+the running statistics before contributing to the signals. The update rate
+is divided by the batch size of one step, even for a long sequence. The loss
+is the mean shortfall of the final standard deviations below the floor.
+
 `measure(rates)` says how a representation is doing: how many dimensions
 it really uses, how many neurons hardly vary, and how much they repeat
 one another.
