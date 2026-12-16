@@ -134,13 +134,15 @@ found, and `sizes` how strongly it pulls, so each can be judged alone. Set
 
 Check `aims.native_batch` to see whether active objectives run in one native call.
 A batch can contain any number of `Sparsity`, `Invariance`, `VarianceFloor`,
-`NormalLikelihood`, `MixtureLikelihood`, `ChoiceLikelihood`, `YesNoLikelihood` and `QuantileError`
-objectives, plus at most one each of `SquaredError` and `Decorrelation`.
+`NormalLikelihood`, `MixtureLikelihood`, `ChoiceLikelihood`, `YesNoLikelihood`, `QuantileError`,
+`SquaredError` and `Decorrelation` objectives.
 Each member keeps its own parameters. Members that use the same named input
 share its buffer, so its shape must satisfy all of them.
 Elisa visits the objectives in declaration order and reuses a scratch buffer
-for their signals. Disabled objectives require no inputs. Repeated squared errors or decorrelations,
-custom objectives and other combinations use the individual Python calls.
+for their signals. Disabled objectives require no inputs. Each squared error
+borrows its own precision buffer unless the block supplies a shared one.
+Each grouped decorrelation draws its own permutation only when active.
+Custom Python objectives and unsupported combinations use individual calls.
 
 **What the outputs should say.** Pass `targets` unless noted.
 

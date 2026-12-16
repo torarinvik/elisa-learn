@@ -1,12 +1,13 @@
 """Compare native signal batches with individual contributions on the same CPU kernels."""
 import argparse
 from array import array
+from copy import deepcopy
 from statistics import median
 from time import perf_counter_ns, process_time_ns
 from unittest.mock import patch
 
 from elisa_latent_equilibrium import _cpu
-from elisa_latent_equilibrium.objectives import (NormalLikelihood, Objectives, QuantileError, Sparsity,
+from elisa_latent_equilibrium.objectives import (Decorrelation, NormalLikelihood, Objectives, QuantileError, Sparsity,
                                                 SquaredError, VarianceFloor)
 
 
@@ -23,7 +24,7 @@ def individual(batch, rates, signals, inputs):
 
 
 def measure(name, members, rates, inputs, repeats):
-    reference = Objectives(**members)
+    reference = Objectives(**deepcopy(members))
     batch = Objectives(**members)
     if not batch.native_batch:
         raise RuntimeError(f"{name} fell back to individual objectives")
@@ -49,7 +50,8 @@ def measure(name, members, rates, inputs, repeats):
         raise ValueError(f"{name} changed accumulated signals")
 
     # Keep instrumentation out of the latency comparison.
-    kernel = _cpu.add_objectives
+    entry = "add_configured_objectives" if batch._batch.repeated else "add_objectives"
+    kernel = getattr(_cpu, entry)
     calls = []
 
     def timed(*args):
@@ -58,7 +60,7 @@ def measure(name, members, rates, inputs, repeats):
         calls.append(process_time_ns() - before)
         return value
 
-    with patch.object(_cpu, "add_objectives", timed):
+    with patch.object(_cpu, entry, timed):
         before = process_time_ns()
         for _ in range(repeats):
             batch.add(rates, actual, **inputs)
@@ -66,7 +68,7 @@ def measure(name, members, rates, inputs, repeats):
     if len(calls) != repeats:
         raise RuntimeError(f"{name} expected one native batch call per iteration")
     print(f"{name} ({rates.shape[0]} rows), native calls per batch = {len(calls) // repeats}, "
-          f"CPU outside add_objectives = {100 * (elapsed - sum(calls)) / elapsed:.3f}%")
+          f"CPU outside {entry} = {100 * (elapsed - sum(calls)) / elapsed:.3f}%")
     for mode, label in enumerate(("individual", "batch")):
         latency = median(wall[mode])
         print(f"  {label:10} CPU {median(cpu[mode]) / 1000:.1f} us, wall {latency / 1000:.1f} us, "
@@ -85,6 +87,10 @@ def main():
     rates = memoryview(array("f", ((i % 251 - 121) * .01 for i in range(size)))).cast("B").cast("f", (args.rows, 16))
     targets = array("f", ((i % 19) * .02 for i in range(size)))
     measure("supervised", dict(error=SquaredError(2), quiet=Sparsity(.5)), rates, dict(targets=targets), args.repeats)
+    measure("precisions", dict(a=SquaredError(precision=array("f", [.2]) * 16), b=SquaredError(.3),
+                               c=SquaredError(.7, precision=targets)), rates, dict(targets=targets), args.repeats)
+    measure("groups", dict(a=Decorrelation(group=2, seed=1), b=Decorrelation(.3, group=4, seed=5)),
+            rates, {}, args.repeats)
     measure("variance", dict(low=VarianceFloor(floor=.2), high=VarianceFloor(floor=1.5), quiet=Sparsity(.3)),
             rates, {}, args.repeats)
     measure("quantiles", dict(first=QuantileError(4, knee=.2), second=QuantileError(4, .7, knee=1.2)),
