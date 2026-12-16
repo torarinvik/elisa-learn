@@ -171,8 +171,13 @@ class ExpertNetwork:
                                 places=array("I", [0]) * (rows * kept))
             self._places = memoryview(self._choice["places"])
         self._bound()
-        selection = backend.choose_team(scores, self._awake, self._choice, explore, self._seed, self._step,
-                                        self._widths, self._active, self._nested)
+        if explore:
+            tried = self._kept.take("routing", len(scores))
+            selection = backend.explore_team(scores, self._awake, self._choice, tried, self._seed, self._step,
+                                             self._widths, self._active, self._nested)
+        else:
+            selection = backend.choose_team(scores, self._awake, self._choice, False, self._seed, self._step,
+                                            self._widths, self._active, self._nested)
         if not selection["active"]:
             raise ValueError("as many experts as answer a row must be awake")
         self._step, self._scores = self._step + 1, scores

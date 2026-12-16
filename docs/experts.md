@@ -37,6 +37,8 @@ Teach them in either way, or in both at once:
 - **By rewards**, which teach the router whom to choose. Let it try things
   out with `rows(inputs, explore=True)`, and call
   `experts.learn(eta, rewards=...)` with a reward for each row.
+  Exploration reuses one float per row and expert for random rankings.
+  The original scores remain available for reward learning.
 
 `price` makes each reward smaller by what the chosen expert costs to run,
 so the router learns to send easy questions to a small expert. An expert

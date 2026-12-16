@@ -258,6 +258,41 @@ class RunningTests(unittest.TestCase):
         experts.rows(noise(ROWS * 10 * INPUTS), explore=True)
         self.assertGreater(experts.usage[1], 0)
 
+    def test_exploration_reuses_rankings_and_matches_seeded_selection(self):
+        experts = team()
+        experts.rows(noise(ROWS * INPUTS))
+        self.assertNotIn("routing", experts._kept._kept)
+        storage = None
+        for rows in (ROWS, ROWS // 2, ROWS):
+            step = experts._step
+            experts.rows(noise(rows * INPUTS, 45), explore=True)
+            tried = experts._kept.take("routing", rows * 3)
+            if storage is None:
+                storage = tried.obj
+            self.assertIs(tried.obj, storage)
+            observed = {key: list(experts._choice[key]) for key in ("chosen", "shares", "places", "starts")}
+            args = experts._scores, experts._awake, experts._choice
+            schedule = experts._seed, step, experts._widths, experts._active, experts._nested
+            rejected = _cpu.explore_team(*args, tried[:-1], *schedule)
+            self.assertEqual(rejected, dict(active=0, nested=0, rates=0))
+            for key, values in observed.items():
+                self.assertEqual(list(experts._choice[key]), values)
+            reference = {key: array(experts._choice[key].typecode, [0]) * len(values)
+                         for key, values in observed.items()}
+            reference["kept"] = experts._choice["kept"]
+            result = _cpu.choose_team(experts._scores, experts._awake, reference, True, *schedule)
+            self.assertEqual(result["active"], len(experts._ran))
+            for key, values in observed.items():
+                self.assertEqual(list(reference[key]), values)
+
+    def test_awake_mask_counts_each_available_expert_once(self):
+        experts = team(keep=2)
+        experts.rows(noise(ROWS * INPUTS))
+        selected = experts.chosen
+        awake = array("I", [2, 0, 0])
+        self.assertFalse(_cpu.choose_experts(experts._scores, awake, experts._choice, False, 0, 0))
+        self.assertEqual(experts.chosen, selected)
+
     def test_short_schedule_buffers_are_rejected_before_routing(self):
         experts = team()
         experts.rows(noise(ROWS * INPUTS))

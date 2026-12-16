@@ -33,17 +33,14 @@ module Routing:
         lists each expert's places.
         """
         def choose(scores: view[f32], awake: view[u32], choice: Choice, exploring: bool, seed: usize, step: usize) -> bool:
-            return false if choice.kept == 0 or choice.chosen.len != choice.shares.len or not choice_fits(scores.len, awake.len, choice)
-            return false if choice.places.len != choice.chosen.len or choice.starts.len != awake.len + 1
-            return false if awake_count(awake) < choice.kept
+            return false if not ready(scores, awake, choice)
             if exploring:
                 tried: mutable darray[f32] = []
                 tried <- tried.resize(scores.len)
-                add_luck(scores, Noise::key(seed.u32(), step.u32(), 0), tried[0:tried.count])
-                choose_best(scores, tried[0:tried.count], awake, choice)
+                explore_rows(scores, awake, choice, seed, step, tried[0:tried.count])
             else:
                 choose_best(scores, scores, awake, choice)
-            list_places(choice.chosen, choice.starts, choice.places)
+                list_places(choice.chosen, choice.starts, choice.places)
             true
 
         struct TeamSelection:
@@ -54,18 +51,16 @@ module Routing:
         # A nested team owns its tape, so its width in the outer tape is zero.
         # An empty selection indicates invalid input. A valid batch always routes at least one row.
         def choose_team(scores: view[f32], awake: view[u32], choice: Choice, exploring: bool, seed: usize, step: usize, widths: view[u32], active_indices: mutable view[u32], nested_indices: mutable view[u32]) -> TeamSelection:
-            if widths.len != awake.len or active_indices.len < awake.len or nested_indices.len < awake.len or not choose(scores, awake, choice, exploring, seed, step):
-                return TeamSelection{active: 0, nested: 0, rates: 0}
-            count, inner, size = for position, width in widths.enumerate() |active: mutable usize = 0, nested: mutable usize = 0, rates: mutable usize = 0, active_indices, nested_indices| -> (active, nested, rates):
-                rows: usize = (choice.starts[position + 1] - choice.starts[position]).usize()
-                continue if rows == 0
-                active_indices[active] <- position.u32()
-                active <- active + 1
-                if width == 0:
-                    nested_indices[nested] <- position.u32()
-                    nested <- nested + 1
-                rates <- rates + rows * width.usize()
-            TeamSelection{active: count, nested: inner, rates: size}
+            return TeamSelection{active: 0, nested: 0, rates: 0} if not schedule_fits(awake, widths, active_indices, nested_indices)
+            return TeamSelection{active: 0, nested: 0, rates: 0} if not choose(scores, awake, choice, exploring, seed, step)
+            schedule(choice, widths, active_indices, nested_indices)
+
+        # A sustained caller lends one score-sized buffer for the perturbed rankings.
+        def explore_team(scores: view[f32], awake: view[u32], choice: Choice, tried: mutable view[f32], seed: usize, step: usize, widths: view[u32], active_indices: mutable view[u32], nested_indices: mutable view[u32]) -> TeamSelection:
+            return TeamSelection{active: 0, nested: 0, rates: 0} if tried.len != scores.len or not schedule_fits(awake, widths, active_indices, nested_indices)
+            return TeamSelection{active: 0, nested: 0, rates: 0} if not ready(scores, awake, choice)
+            explore_rows(scores, awake, choice, seed, step, tried)
+            schedule(choice, widths, active_indices, nested_indices)
 
         # Copies the rows of some places next to each other.
         def gather(values: view[f32], places: view[u32], kept: usize, rows: mutable view[f32]) -> bool:
@@ -123,6 +118,33 @@ module Routing:
             credit_rows(scores, choice, rewards, lesson, likely[0:experts], signals)
 
     private:
+        def ready(scores: view[f32], awake: view[u32], choice: Choice) -> bool:
+            return false if choice.kept == 0 or choice.chosen.len != choice.shares.len or not choice_fits(scores.len, awake.len, choice)
+            return false if choice.places.len != choice.chosen.len or choice.starts.len != awake.len + 1
+            return false if awake_count(awake) < choice.kept
+            true
+
+        def explore_rows(scores: view[f32], awake: view[u32], choice: Choice, seed: usize, step: usize, tried: mutable view[f32]) -> void:
+            requires scores.len == tried.len
+            add_luck(scores, Noise::key(seed.u32(), step.u32(), 0), tried)
+            choose_best(scores, tried, awake, choice)
+            list_places(choice.chosen, choice.starts, choice.places)
+
+        def schedule_fits(awake: view[u32], widths: view[u32], active_indices: view[u32], nested_indices: view[u32]) -> bool:
+            widths.len == awake.len and active_indices.len >= awake.len and nested_indices.len >= awake.len
+
+        def schedule(choice: Choice, widths: view[u32], active_indices: mutable view[u32], nested_indices: mutable view[u32]) -> TeamSelection:
+            count, inner, size = for position, width in widths.enumerate() |active: mutable usize = 0, nested: mutable usize = 0, rates: mutable usize = 0, active_indices, nested_indices| -> (active, nested, rates):
+                rows: usize = (choice.starts[position + 1] - choice.starts[position]).usize()
+                continue if rows == 0
+                active_indices[active] <- position.u32()
+                active <- active + 1
+                if width == 0:
+                    nested_indices[nested] <- position.u32()
+                    nested <- nested + 1
+                rates <- rates + rows * width.usize()
+            TeamSelection{active: count, nested: inner, rates: size}
+
         def choice_fits(scores: usize, experts: usize, choice: Choice) -> bool:
             return false if experts == 0 or scores == 0 or scores % experts != 0 or choice.kept > experts
             choice.chosen.len == scores / experts * choice.kept
@@ -151,7 +173,7 @@ module Routing:
 
         def awake_count(awake: view[u32]) -> usize:
             for expert in awake |count: usize = 0| -> count:
-                count <- count + expert.usize()
+                count <- count + (1 if expert != 0 else 0)
 
         def taken(chosen: view[u32], expert: usize) -> bool:
             for other in chosen:
@@ -170,7 +192,7 @@ module Routing:
         # The expert that is scored best among those awake and not chosen yet.
         def best_left(scores: view[f32], awake: view[u32], chosen: view[u32]) -> usize:
             best, _ = for expert in 0..<scores.len |best: usize = scores.len, highest: f32 = 0.0| -> (best, highest):
-                if awake[expert] != 0 and not taken(chosen, expert) and (best == scores.len or scores[expert] > highest):
+                if awake[expert] != 0 and (best == scores.len or scores[expert] > highest) and not taken(chosen, expert):
                     best <- expert
                     highest <- scores[expert]
             best

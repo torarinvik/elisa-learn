@@ -150,6 +150,7 @@ export pymodule _cpu:
     fn step_scheduled_team = DenseLayer::step_scheduled_team
     fn choose_experts = Routing::choose
     fn choose_team = Routing::choose_team
+    fn explore_team = Routing::explore_team
     fn gather_rows = Routing::gather
     fn put_back_rows = Routing::put_back
     fn credit_expert = Routing::credit_expert
