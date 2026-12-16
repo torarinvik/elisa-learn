@@ -45,6 +45,30 @@ transition once per whole step in a single native call, reusing two probability
 buffers. A zero duration selects the action for the next observation without
 changing the probabilities.
 
+`smooth(observations, actions)` starts from the prior and runs both passes
+in one native call. The first action selects the observation model. Each
+later action also selects the transition into that step. Supply one action
+per observation or omit the actions to use the default model. The result
+contains a tuple of probabilities per step. The filter retains the final
+filtered distribution for the next prediction.
+
+For repeated sequences with a fixed action, `smooth_into` accepts contiguous
+unsigned 32-bit codes and writes directly into a reusable double buffer.
+Zero means missing and each other code is the observation index plus one.
+
+```python
+from array import array
+
+codes = array("I", [1, 0, 2])  # observations 0, None, 1
+rows = array("d", [0.0]) * (len(codes) * len(model.belief().probabilities))
+model.smooth_into(codes, rows)
+```
+
+Run `python3 -m benchmarks.prediction.categorical` to compare the ordinary
+and prepacked interfaces. Time inside the CPU extension includes binding
+and validation. The reported outside percentage alone cannot establish
+the full Python CPU share.
+
 A `MixtureEstimator` needs one prior weight per estimator. On prediction,
 each member shares a fraction `switch` of its trust equally among the others.
 On correction, each member supplies a log likelihood. Elisa combines that

@@ -74,6 +74,42 @@ def measure(states, steps, repeats):
     print(f"  CPU outside extension {100 * (duration - sum(calls)) / duration:.3f}%, one call per prediction")
 
 
+def measure_smoothing(states, steps, repeats):
+    transition = [[0.75 if i == j else 0.25 / (states - 1) for j in range(states)] for i in range(states)]
+    model = CategoricalFilter(transition, [[0.2, 0.8] if i % 2 else [0.8, 0.2] for i in range(states)])
+    observations = ([None, 0, 1, 0] * ((steps + 3) // 4))[:steps]
+    codes = array("I", (0 if value is None else value + 1 for value in observations))
+    rows = array("d", [0.0]) * (states * steps)
+    expected = model.smooth(observations)
+    model.smooth_into(codes, rows)
+    if any(value != rows[i * states + j] for i, row in enumerate(expected) for j, value in enumerate(row)):
+        raise ValueError("packed smoothing differs from ordinary smoothing")
+
+    kernel = _cpu.smooth_belief
+    calls = []
+
+    def timed(*args):
+        start = process_time_ns()
+        result = kernel(*args)
+        calls.append(process_time_ns() - start)
+        return result
+
+    for operation, arguments in ((model.smooth, (observations,)), (model.smooth_into, (codes, rows))):
+        calls.clear()
+        with patch.object(_cpu, "smooth_belief", timed):
+            start = perf_counter_ns()
+            before = process_time_ns()
+            for _ in range(repeats):
+                operation(*arguments)
+            duration = process_time_ns() - before
+            elapsed = perf_counter_ns() - start
+        if len(calls) != repeats:
+            raise RuntimeError("expected one native call per sequence")
+        print(f"  {operation.__name__} CPU {duration / repeats / 1000:.1f} us, "
+              f"{steps * repeats * 1e9 / elapsed:.0f} rows/s, "
+              f"CPU outside extension {100 * (duration - sum(calls)) / duration:.3f}%")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--steps", type=int, default=16384)
@@ -84,6 +120,7 @@ def main():
     print(f"CPU extension: {_cpu.__file__}")
     for states in (2, 16):
         measure(states, args.steps, args.repeats)
+        measure_smoothing(states, args.steps, args.repeats)
 
 
 if __name__ == "__main__":

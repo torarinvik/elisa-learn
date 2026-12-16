@@ -202,6 +202,64 @@ class CategoricalTests(unittest.TestCase):
         filter_.correct(0)
         self.assertAlmostEqual(filter_.belief().probabilities[0], 0.9)
 
+    def test_smoothing_uses_the_arriving_action_and_retains_the_filtered_endpoint(self):
+        from itertools import product
+
+        moves = {None: self.STAY, "flip": [[0.0, 1.0], [1.0, 0.0]]}
+        sensors = {None: self.CHANCES, "look": [[0.4, 0.5, 0.1], [0.1, 0.2, 0.7]]}
+        model = CategoricalFilter(moves, sensors)
+        actions = ["flip", "flip", "other", "look"]
+        seen = [0, None, 1, -1]
+        weights = [[0.0, 0.0] for _ in seen]
+        for path in product(range(2), repeat=len(seen)):
+            weight = 0.5
+            for step, state in enumerate(path):
+                if step:
+                    weight *= moves.get(actions[step], self.STAY)[path[step - 1]][state]
+                if seen[step] is not None:
+                    weight *= sensors.get(actions[step], self.CHANCES)[state][seen[step]]
+            for row, state in zip(weights, path):
+                row[state] += weight
+        result = model.smooth(iter(seen), iter(actions))
+        self.assertEqual(len(result), len(seen))
+        for row, exact in zip(result, weights):
+            self.assertAlmostEqual(row[0], exact[0] / sum(exact), places=12)
+        self.assertAlmostEqual(model.belief().probabilities[0], result[-1][0], places=12)
+        model.correct(2)
+        self.assertEqual(model.smooth([]), [])
+        self.assertEqual(model.belief().probabilities, (0.5, 0.5))
+        self.assertEqual(model.smooth(seen, actions), result)
+
+    def test_packed_smoothing_reuses_storage_and_switches_sensors(self):
+        from array import array
+
+        model = CategoricalFilter(self.STAY, {"a": self.CHANCES, "b": self.CHANCES[::-1]})
+        rows = array("d", [-1.0]) * 8
+        codes = array("I", [1, 0, 2, 1])
+        for action in ("a", "b", "b"):
+            expected = model.smooth([0, None, 1, 0], [action] * 4)
+            endpoint = model.belief()
+            model.smooth_into(codes, rows, action=action)
+            self.assertEqual(list(rows), [value for row in expected for value in row])
+            self.assertEqual(model.belief(), endpoint)
+        before = rows[:]
+        codes[-1] = 3
+        with self.assertRaises(ValueError):
+            model.smooth_into(codes, rows, action="a")
+        self.assertEqual(rows, before)
+        with self.assertRaises(ValueError):
+            model.smooth_into(codes, rows[:-1], action="a")
+
+    def test_smoothing_rejects_invalid_sequences(self):
+        model = CategoricalFilter(self.STAY, [[1.0, 0.0], [1.0, 0.0]])
+        with self.assertRaisesRegex(ValueError, "one action"):
+            model.smooth([0, 1], [None])
+        with self.assertRaisesRegex(ValueError, "no situation"):
+            model.smooth([0, 1])
+        with self.assertRaises(IndexError):
+            model.smooth([-3])
+        self.assertEqual(model.smooth([None]), [(0.5, 0.5)])
+
     def test_smoothing_weighs_every_path(self):
         seen = [0, None, 1, 1]
         filter_ = CategoricalFilter(self.STAY, self.CHANCES, prior=[0.6, 0.4])

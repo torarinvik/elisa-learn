@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from array import array
 from math import isnan
+from operator import index
 from random import Random
+from struct import iter_unpack
 from typing import NamedTuple
 
 from .._layers import _cpu_backend
@@ -81,6 +83,10 @@ class CategoricalFilter(Estimator):
             raise ValueError("prior must give every situation a probability")
         self._action = None
         self._next_belief = array("d", [0.0]) * size
+        self._later = self._next_belief[:]
+        self._sensors, self._sensor_ids = [], {}
+        self._columns = {}
+        self._fixed_actions = array("I")
         self.reset()
 
     def reset(self) -> None:
@@ -123,28 +129,72 @@ class CategoricalFilter(Estimator):
         """The probabilities of each step's situation given every observation, before and after it."""
         observations = list(observations)
         actions = [None] * len(observations) if actions is None else list(actions)
-        size = len(self._belief)
+        if len(actions) != len(observations):
+            raise ValueError("provide one action per observation")
         self.reset()
-        forward = []
-        for step, (action, observation) in enumerate(zip(actions, observations)):
-            if step:
-                self.predict(action)
+        if not observations:
+            return []
+        size = len(self._belief)
+        sensors, codes = array("I"), array("I")
+        for action, observation in zip(actions, observations):
+            sensor = self._sensor(action, observation is not None)
+            sensors.append(sensor)
+            if observation is None:
+                codes.append(0)
             else:
-                self._action = action
-            self.correct(observation)
-            forward.append(tuple(self._belief))
-        later, smoothed = [1.0] * size, [None] * len(observations)
-        for step in reversed(range(len(observations))):
-            both = [own * rest for own, rest in zip(forward[step], later)]
-            smoothed[step] = tuple(value / sum(both) for value in both)
-            seen = later
-            if observations[step] is not None:
-                seen = [rest * row[observations[step]]
-                        for rest, row in zip(later, _of(self._chances, actions[step]))]
-            move = _of(self._transitions, actions[step])
-            later = [sum(move[own * size + next_] * seen[next_] for next_ in range(size)) for own in range(size)]
-            later = [value / (max(later) or 1.0) for value in later]
-        return smoothed
+                width = len(self._sensors[sensor]["columns"]) // size
+                column = index(observation)
+                if not -width <= column < width:
+                    raise IndexError("observation index out of range")
+                codes.append(1 + column % width)
+        rows = array("d", [0.0]) * (len(actions) * size)
+        self._action = actions[-1]
+        if not _cpu_backend().smooth_belief(self._belief, self._sensors, sensors, codes, rows,
+                                            self._later, self._next_belief):
+            raise ValueError("no situation allows this observation")
+        return list(iter_unpack(f"{size}d", rows))
+
+    def smooth_into(self, codes, rows, *, action=None) -> None:
+        """Smooth a fixed-action sequence into a flat float64 output buffer.
+
+        Supply contiguous uint32 codes, zero for missing and one plus the
+        observation index otherwise. Each output row holds one probability
+        per state. The filter restarts from its prior on each call.
+        """
+        if len(rows) != len(codes) * len(self._prior):
+            raise ValueError("provide one probability per state and step")
+        if not len(codes):
+            self.reset()
+            return
+        sensor = self._sensor(action, False)
+        if len(self._fixed_actions) != len(codes) or self._fixed_actions[0] != sensor:
+            self._fixed_actions = array("I", [sensor]) * len(codes)
+        self._belief[:] = self._prior
+        self._action = action
+        if not _cpu_backend().smooth_belief(self._belief, self._sensors, self._fixed_actions, codes, rows,
+                                            self._later, self._next_belief):
+            raise ValueError("invalid observation code or impossible observation")
+
+    def _sensor(self, action, observed):
+        """Share each transition and observation table across the sequence."""
+        move = action if action in self._transitions else None
+        see = action if action in self._chances else None
+        if observed and see not in self._chances:
+            raise KeyError(see)
+        key = move, see
+        if key not in self._sensor_ids:
+            if see not in self._columns:
+                if see not in self._chances and not observed:
+                    self._columns[see] = array("d")
+                else:
+                    rows = self._chances[see]
+                    if len(rows) != len(self._prior) or any(len(row) != len(rows[0]) for row in rows):
+                        raise ValueError("chances must give every situation the same number of outcomes")
+                    self._columns[see] = array("d", (value for column in zip(*rows) for value in column))
+            sensor = dict(transition=self._transitions[move], columns=self._columns[see])
+            self._sensor_ids[key] = len(self._sensors)
+            self._sensors.append(sensor)
+        return self._sensor_ids[key]
 
 
 def _of(matrices, action):

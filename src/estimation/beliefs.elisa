@@ -42,6 +42,45 @@ module Beliefs:
                 belief[place] <- belief[place] * likelihoods[place] / total
             log(total)
 
+        # Observations are columns packed consecutively. Code zero denotes
+        # missing evidence, so every other code is a one-based column index.
+        struct Sensor:
+            transition: view[f64]
+            columns: view[f64]
+
+        # Keep the filtered endpoint in belief. Reuse the forward rows for
+        # smoothed probabilities as the reverse sweep consumes them.
+        def smooth(belief: mutable view[f64], sensors: darray[Sensor], actions: view[u32], observations: view[u32], rows: mutable view[f64], later: mutable view[f64], scratch: mutable view[f64]) -> bool:
+            size = belief.len
+            return false if size == 0 or later.len != size or scratch.len != size
+            return false if actions.len != observations.len or rows.len % size != 0 or rows.len / size != actions.len
+            for step, action in actions.enumerate():
+                return false if action.usize() >= sensors.count
+                sensor = sensors[action.usize()]
+                return false if sensor.transition.len / size != size or sensor.transition.len % size != 0
+                return false if sensor.columns.len % size != 0 or observations[step].usize() > sensor.columns.len / size
+            for step, action in actions.enumerate() |belief, scratch, rows|:
+                _ = |belief, scratch|
+                    sensor = sensors[action.usize()]
+                    if step != 0:
+                        Linear::multiply(belief, sensor.transition, size, scratch)
+                        for index, value in scratch.enumerate():
+                            belief[index] <- value
+                    if observations[step] != 0:
+                        evidence: f64 = |belief|
+                            end = observations[step].usize() * size
+                            weigh(belief, sensor.columns[end - size:end])
+                        return false if evidence != evidence
+                for index, value in belief.enumerate():
+                    rows[step * size + index] <- value
+            for index in 0..<size:
+                later[index] <- 1.0
+            for turn in 0..<actions.len |later, scratch, rows| -> true:
+                step = actions.len - turn - 1
+                return false if not smooth_row(rows[step * size:(step + 1) * size], later)
+                if step != 0:
+                    propagate(sensors[actions[step].usize()], observations[step].usize(), size, later, scratch)
+
         # How undecided a belief is, in nats.
         def entropy(belief: view[f64]) -> f64:
             for share in belief |total: f64 = 0.0| -> total:
@@ -109,6 +148,27 @@ module Beliefs:
             highest + log(total)
 
     private:
+        def smooth_row(row: mutable view[f64], later: view[f64]) -> bool:
+            total = for index, value in later.enumerate() |total: f64 = 0.0| -> total:
+                total <- total + value * row[index]
+            if total > 0.0:
+                for index, value in later.enumerate():
+                    row[index] <- row[index] * value / total
+                true
+            else:
+                false
+
+        def propagate(sensor: Sensor, observation: usize, size: usize, later: mutable view[f64], scratch: mutable view[f64]) -> void:
+            requires size > 0
+            for index, value in later.enumerate():
+                scratch[index] <- value if observation == 0 else value * sensor.columns[(observation - 1) * later.len + index]
+            Linear::multiply(sensor.transition, scratch, size, later)
+            peak = for value in later |peak: f64 = 0.0| -> peak:
+                peak <- value if value > peak else peak
+            if peak > 0.0:
+                for index in 0..<later.len:
+                    later[index] <- later[index] / peak
+
         # Preserve the scalar division rounding when the number of alternatives
         # is constant across the loop. A shared reciprocal changes later posteriors.
         @inline(never)

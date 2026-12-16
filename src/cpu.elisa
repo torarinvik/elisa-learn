@@ -98,6 +98,7 @@ export pymodule _cpu:
     fn least_squares = LeastSquares::solve
     fn advance_belief = Beliefs::advance
     fn advance_belief_steps = Beliefs::advance_steps
+    fn smooth_belief = Beliefs::smooth
     fn weigh_belief = Beliefs::weigh
     fn belief_entropy = Beliefs::entropy
     fn expected_information = Beliefs::information
