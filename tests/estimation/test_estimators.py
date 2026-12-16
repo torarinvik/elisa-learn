@@ -129,6 +129,32 @@ class ExtendedTests(unittest.TestCase):
 class CategoricalTests(unittest.TestCase):
     STAY, CHANCES = [[0.9, 0.1], [0.2, 0.8]], [[0.7, 0.3], [0.1, 0.9]]
 
+    def test_invalid_transition_dimensions_leave_both_distributions_intact(self):
+        from array import array
+        from elisa_latent_equilibrium import _cpu
+
+        for size, entries, scratch in ((0, 0, 0), (2, 3, 2), (2, 5, 2), (2, 4, 1)):
+            with self.subTest(size=size, entries=entries, scratch=scratch):
+                current = array("d", [0.5]) * size
+                transition = array("d", [1.0]) * entries
+                following = array("d", [-1.0]) * scratch
+                before = current[:], following[:]
+                if entries != size * size or not size:
+                    self.assertFalse(_cpu.advance_belief(current, transition))
+                self.assertFalse(_cpu.advance_belief_steps(current, transition, 3, following))
+                self.assertEqual((current, following), before)
+
+    def test_overlapping_prediction_buffers_are_rejected_before_writing(self):
+        from array import array
+        from elisa_latent_equilibrium import _cpu
+
+        storage = array("d", [1.0, 0.0, 0.0])
+        swap = array("d", [0.0, 1.0, 1.0, 0.0])
+        with memoryview(storage) as values:
+            with self.assertRaisesRegex(ValueError, "shares memory"):
+                _cpu.advance_belief_steps(values[:2], swap, 3, values[1:])
+        self.assertEqual(list(storage), [1.0, 0.0, 0.0])
+
     def test_elapsed_steps_match_individual_transitions(self):
         from array import array
         from unittest.mock import patch

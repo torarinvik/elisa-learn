@@ -7,26 +7,30 @@ module Beliefs:
     public:
         # Moves a belief on by the probabilities of going from each situation, a row, to each other.
         def advance(belief: mutable view[f64], transition: view[f64]) -> bool:
-            return false if belief.len == 0 or transition.len != belief.len * belief.len
             _ =
+                size: usize = belief.len
+                return false if size == 0
+                return false if transition.len / size != size or transition.len % size != 0
                 before: mutable darray[f64] = []
-                before <- before.resize(belief.len)
-                for place in 0..<belief.len:
+                before <- before.resize(size)
+                for place in 0..<size:
                     before[place] <- belief[place]
-                Linear::multiply(before[0:before.count], transition, belief.len, belief)
+                Linear::multiply(before[0:before.count], transition, size, belief)
             true
 
         # Alternate buffers so each step reads the previous distribution intact.
         # Odd step counts finish in next_belief, even counts in belief.
         def advance_steps(belief: mutable view[f64], transition: view[f64], steps: usize, next_belief: mutable view[f64]) -> bool:
-            return false if belief.len == 0 or next_belief.len != belief.len
-            return false if transition.len / belief.len != belief.len or transition.len % belief.len != 0
-            for _ in 0..<steps / 2:
-                Linear::multiply(belief, transition, belief.len, next_belief)
-                Linear::multiply(next_belief, transition, belief.len, belief)
-            if steps % 2 != 0:
-                Linear::multiply(belief, transition, belief.len, next_belief)
-            true
+            size: usize = belief.len
+            if size > 0 and next_belief.len == size and transition.len / size == size and transition.len % size == 0:
+                for _ in 0..<steps / 2:
+                    Linear::multiply(belief, transition, size, next_belief)
+                    Linear::multiply(next_belief, transition, size, belief)
+                if steps % 2 != 0:
+                    Linear::multiply(belief, transition, size, next_belief)
+                true
+            else:
+                false
 
         # Weighs a belief by how likely each situation made what was seen. Returns the log likelihood, or NaN where nothing allows it.
         def weigh(belief: mutable view[f64], likelihoods: view[f64]) -> f64:
