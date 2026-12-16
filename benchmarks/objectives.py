@@ -24,7 +24,7 @@ def individual(batch, rates, signals, inputs):
     return total
 
 
-def measure(name, members, rates, inputs, repeats):
+def measure(name, members, rates, inputs, repeats, entry="add_objectives"):
     reference = Objectives(**deepcopy(members))
     batch = Objectives(**members)
     if not batch.native_batch:
@@ -51,9 +51,6 @@ def measure(name, members, rates, inputs, repeats):
         raise ValueError(f"{name} changed accumulated signals")
 
     # Keep instrumentation out of the latency comparison.
-    entry = "add_configured_objectives" if batch._batch.configured else "add_objectives"
-    if batch._batch.marked:
-        entry = "add_marked_objectives"
     kernel = getattr(_cpu, entry)
     calls = []
 
@@ -92,9 +89,15 @@ def main():
     targets = array("f", ((i % 19) * .02 for i in range(size)))
     measure("supervised", dict(error=SquaredError(2), quiet=Sparsity(.5)), rates, dict(targets=targets), args.repeats)
     measure("precisions", dict(a=SquaredError(precision=array("f", [.2]) * 16), b=SquaredError(.3),
-                               c=SquaredError(.7, precision=targets)), rates, dict(targets=targets), args.repeats)
+                               c=SquaredError(.7, precision=targets)), rates, dict(targets=targets), args.repeats,
+            "add_configured_objectives")
     measure("groups", dict(a=Decorrelation(group=2, seed=1), b=Decorrelation(.3, group=4, seed=5)),
-            rates, {}, args.repeats)
+            rates, {}, args.repeats, "add_sampled_objectives")
+    if size >= 2 * 4096:
+        wide = rates.cast("B")[:size // 4096 * 4096 * 4].cast("f", (size // 4096, 4096))
+        shared = Decorrelation(group=4, seed=5)
+        measure("shared groups", {"first": shared, "second": shared}, wide, {}, args.repeats,
+                "add_sampled_objectives")
     if args.rows >= 12:
         steps = args.rows // 12
         sequence = rates.cast("B")[:steps * 12 * 16 * 4].cast("f", (steps, 12, 16))
@@ -102,7 +105,7 @@ def main():
                                  closer=TripletContrast(.7, margin=.1)), sequence, {}, args.repeats)
         measure("marked", dict(distance=DistanceContrast(.4), angle=CosineContrast(.8, margin=.2),
                                another=DistanceContrast(.3, margin=.5)), sequence,
-                dict(alike=array("f", [1., 0.]) * (steps * 3)), args.repeats)
+                dict(alike=array("f", [1., 0.]) * (steps * 3)), args.repeats, "add_marked_objectives")
     measure("variance", dict(low=VarianceFloor(floor=.2), high=VarianceFloor(floor=1.5), quiet=Sparsity(.3)),
             rates, {}, args.repeats)
     measure("quantiles", dict(first=QuantileError(4, knee=.2), second=QuantileError(4, .7, knee=1.2)),

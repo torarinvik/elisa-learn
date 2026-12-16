@@ -147,7 +147,11 @@ share its buffer, so its shape must satisfy all of them.
 Elisa visits the objectives in declaration order and reuses a scratch buffer
 for their signals. Disabled objectives require no inputs. Each squared error
 borrows its own precision buffer unless the block supplies a shared one.
-Each grouped decorrelation draws its own permutation only when active.
+Elisa draws each active decorrelation permutation in the same native call,
+reusing one index buffer across terms. Seeding preserves the sequence of
+Python's `Random.shuffle`. Reusing one objective under two names draws
+twice from its stream in declaration order. A zero weight or a group
+covering the whole width consumes no draws.
 Active custom Python objectives and unsupported combinations use individual calls.
 Setting all custom weights to zero restores batching for the built-in members.
 Disabled members retain their report positions with zero loss and size.

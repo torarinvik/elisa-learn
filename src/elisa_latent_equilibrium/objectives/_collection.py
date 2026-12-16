@@ -10,14 +10,13 @@ from .._descent import _descent
 from .._layers import _cpu_backend
 from ._objective import Block, Objective
 from ._outcomes import ChoiceLikelihood, MixtureLikelihood, NormalLikelihood, QuantileError, SquaredError, YesNoLikelihood
-from ._representations import (CosineContrast, Decorrelation, DistanceContrast, Invariance, Recognition,
+from ._representations import (_NO_ORDER, CosineContrast, Decorrelation, DistanceContrast, Invariance, Recognition,
                                Sparsity, TripletContrast, VarianceFloor)
 
 _BUILTINS = {SquaredError: 0, Sparsity: 1, VarianceFloor: 2, Decorrelation: 3, Invariance: 4,
              NormalLikelihood: 5, MixtureLikelihood: 6, ChoiceLikelihood: 7, YesNoLikelihood: 8, QuantileError: 9,
              TripletContrast: 10, Recognition: 11, DistanceContrast: 12, CosineContrast: 13}
 _EMPTY = array("f")
-_NO_ORDER = array("I")
 
 
 class _Batch:
@@ -51,14 +50,26 @@ class _Batch:
         self.scales = array("f", [0.0]) * len(self.members)
         self.powers = self.scales[:]
         self.counts = array("Q", [0]) * len(self.members)
-        if self.configured:
+        if self.configured or self.groups:
             self.precisions = [dict(values=_EMPTY) for _ in self.errors]
-            self.permutations = [dict(order=_NO_ORDER, group=0) for _ in self.groups]
             self.precision_bindings = tuple(zip(self.errors, self.precisions))
-            self.group_bindings = tuple(zip(self.groups, self.permutations))
-            for kind in (SquaredError, Decorrelation):
-                for slot, (index, _) in enumerate(indexed(kind)):
-                    self.counts[index] = slot
+            for slot, (index, _) in enumerate(indexed(SquaredError)):
+                self.counts[index] = slot
+            # Two names may refer to one generator. Borrow its state once and
+            # let each active occurrence draw in declaration order.
+            slots = {}
+            self.samplers = []
+            bindings = []
+            self.permutation = array("I")
+            for index, member in indexed(Decorrelation):
+                key = id(member)
+                if key not in slots:
+                    slots[key] = len(self.samplers)
+                    record = {"state": member._state, "group": member.group}
+                    self.samplers.append(record)
+                    bindings.append((member, record))
+                self.counts[index] = slots[key]
+            self.group_bindings = tuple(bindings)
         self.weights = array("d", [0.0]) * len(self.members)
         self.losses = self.weights[:]
         self.sizes = self.weights[:]
@@ -71,11 +82,14 @@ class _Batch:
                 collection.losses[name] = collection.sizes[name] = 0.0
             return 0.0
         block = Block(rates, inputs)
+        sampling = bool(self.groups) and (
+            self.configured or (self.groups[0].weight and 0 < self.groups[0].group < block.width)
+        )
         targets = precision = _EMPTY
         for error in self.errors:
             if error.weight:
                 targets = block.input("targets")
-                if not self.configured:
+                if not self.configured and not sampling:
                     precision = error._precision(block)
                 break
         for member in self.paired:
@@ -117,40 +131,38 @@ class _Batch:
                 if answers is _EMPTY:
                     answers = block.input("answers")
                 self.counts[index] = member.any_right
-        if self.configured:
+        if self.configured or sampling:
             try:
                 for member, record in self.precision_bindings:
                     if member.weight:
                         record["values"] = member._precision(block)
-                for member, record in self.group_bindings:
-                    if member.weight:
-                        record["order"] = member._order(block.width)
-                        record["group"] = member.group
-                if self.marked:
+                if sampling:
+                    for member, record in self.group_bindings:
+                        record["group"] = member.group if member.weight else 0
+                        if 0 < record["group"] < block.width and len(self.permutation) != block.width:
+                            self.permutation = array("I", [0]) * block.width
+                    total = _cpu_backend().add_sampled_objectives(
+                        self.order, self.weights, block.rates, block.width, block.batch, targets, self.precisions,
+                        self.scales, self.powers, self.counts, answers, marks, self.samplers, self.permutation,
+                        signals, collection._room, self.losses, self.sizes)
+                elif self.marked:
                     total = _cpu_backend().add_marked_objectives(
                         self.order, self.weights, block.rates, block.width, block.batch, targets, self.precisions,
-                        self.scales, self.powers, self.counts, answers, marks, self.permutations,
+                        self.scales, self.powers, self.counts, answers, marks, (),
                         signals, collection._room, self.losses, self.sizes)
                 else:
                     total = _cpu_backend().add_configured_objectives(
                         self.order, self.weights, block.rates, block.width, block.batch, targets, self.precisions,
-                        self.scales, self.powers, self.counts, answers, self.permutations,
+                        self.scales, self.powers, self.counts, answers, (),
                         signals, collection._room, self.losses, self.sizes)
             finally:
                 # Reuse the descriptors, but never keep a caller's buffer exported.
                 for record in self.precisions:
                     record["values"] = _EMPTY
-                for record in self.permutations:
-                    record["order"] = _NO_ORDER
-                    record["group"] = 0
         else:
-            order, group = _NO_ORDER, 0
-            if self.groups and self.groups[0].weight:
-                member = self.groups[0]
-                order, group = member._order(block.width), member.group
             total = _cpu_backend().add_objectives(
                 self.order, self.weights, block.rates, block.width, block.batch, targets, precision,
-                self.scales, self.powers, self.counts, answers, order, group,
+                self.scales, self.powers, self.counts, answers, _NO_ORDER, 0,
                 signals, collection._room, self.losses, self.sizes)
         for index, name in self.reports:
             if index is None:

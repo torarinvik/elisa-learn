@@ -1,6 +1,6 @@
 """Objectives and the signals they send."""
 from array import array
-from math import exp, log
+from math import exp, isnan, log
 from random import Random
 import unittest
 
@@ -170,7 +170,7 @@ class CollectionTests(unittest.TestCase):
                 losses[name] = loss
                 sizes[name] = _cpu.add_signals(expected, contribution)
                 total += member.weight * loss
-            with patch.object(_cpu, "add_objectives", wraps=_cpu.add_objectives) as native:
+            with patch.object(_cpu, "add_sampled_objectives", wraps=_cpu.add_sampled_objectives) as native:
                 self.assertEqual(batch.add(rates, actual, **inputs), total)
                 native.assert_called_once()
             self.assertEqual(actual, expected)
@@ -352,6 +352,71 @@ class CollectionTests(unittest.TestCase):
             batch.add(rates, noise(24), targets=noise(3))
         self.assertTrue(Objectives(a=SquaredError(), b=SquaredError()).native_batch)
 
+    def test_grouped_stream_matches_seeded_shuffle_across_blocks(self):
+        from elisa_latent_equilibrium import _cpu
+
+        for seed in (0, -19, 2**97 + 3):
+            random = Random(seed)
+            member = Decorrelation(group=3, seed=seed)
+            batch = Objectives(left=member, right=member)
+            for width, count in ((8, 1), (3, 2), (17, 0), (1025, 2), (1025, 1), (16, 2)):
+                values = noise(4 * width)
+                rates = shaped(values, 4, width)
+                actual = noise(len(values), 13)
+                expected = actual[:]
+                member.weight = 1.0 if count else 0.0
+                total = 0.0
+                for _ in range(count):
+                    order = array("I")
+                    if width > member.group:
+                        order = array("I", range(width))
+                        random.shuffle(order)
+                    # A single objective accumulates directly. A collection
+                    # rounds each contribution in its scratch buffer first.
+                    part = expected if count == 1 else array("f", [0]) * len(values)
+                    total += _cpu.decorrelation_signals(values, width, order, member.group, 1.0, part)
+                    if count != 1:
+                        _cpu.add_signals(expected, part)
+                result = (member if count == 1 else batch).add(rates, actual)
+                self.assertEqual(result, total)
+                self.assertEqual(actual, expected)
+                self.assertEqual(tuple(member._state), random.getstate()[1])
+
+    def test_bad_shuffle_storage_is_rejected_before_draws(self):
+        from elisa_latent_equilibrium import _cpu
+
+        seed = array("I", Random(19).getstate()[1])
+        invalid = seed[:]
+        invalid[-1] = 625
+        for state, width in ((seed[:-1], 4), (invalid, 4), (seed, 3)):
+            permutation = array("I", [9]) * width
+            signals = noise(16)
+            before = state[:], permutation[:], signals[:]
+            loss = _cpu.sampled_decorrelation(noise(16), 4, state, 2, permutation, 1.0, signals)
+            self.assertTrue(isnan(loss))
+            self.assertEqual((state, permutation, signals), before)
+
+    def test_grouped_workspace_and_state_follow_active_terms(self):
+        first, second = Decorrelation(0, group=2, seed=13), Decorrelation(group=8, seed=17)
+        batch = Objectives(first=first, second=second)
+        rates = shaped(noise(32), 4, 8)
+        original = first._state[:], second._state[:]
+        batch.add(rates, noise(32))
+        self.assertEqual((first._state, second._state), original)
+        self.assertFalse(batch._batch.permutation)
+        first.weight = 1
+        batch.add(rates, noise(32))
+        workspace = batch._batch.permutation
+        self.assertEqual(len(workspace), 8)
+        self.assertNotEqual(first._state, original[0])
+        self.assertEqual(second._state, original[1])
+        first.weight, second.group = 0, 4
+        previous = first._state[:]
+        batch.add(rates, noise(32))
+        self.assertIs(batch._batch.permutation, workspace)
+        self.assertEqual(first._state, previous)
+        self.assertNotEqual(second._state, original[1])
+
     def test_repeated_buffers_and_shuffles_match_individual_objectives(self):
         from unittest.mock import patch
         from elisa_latent_equilibrium import _cpu
@@ -381,7 +446,7 @@ class CollectionTests(unittest.TestCase):
                 total += member.weight * loss
                 losses[name] = loss
                 sizes[name] = _cpu.add_signals(expected, part)
-            with patch.object(_cpu, "add_configured_objectives", wraps=_cpu.add_configured_objectives) as native:
+            with patch.object(_cpu, "add_sampled_objectives", wraps=_cpu.add_sampled_objectives) as native:
                 self.assertEqual(batch.add(rates, actual, **inputs), total)
                 native.assert_called_once()
             self.assertEqual(actual, expected)

@@ -24,6 +24,7 @@ include "./objectives/pairs.elisa"
 include "./objectives/quantiles.elisa"
 include "./objectives/streaming.elisa"
 include "./objectives/collection.elisa"
+include "./objectives/sampled.elisa"
 include "./experts/routing.elisa"
 include "./experts/rivalry.elisa"
 include "./experts/team.elisa"
@@ -59,6 +60,8 @@ export pymodule _cpu:
     fn reverse_block = DenseLayer::reverse_block
     fn step_block = DenseLayer::step_block
     fn practise = DenseLayer::practise
+    fn add_sampled_objectives = Objectives::add_sampled
+    fn sampled_decorrelation = Objectives::sampled_decorrelation
     fn add_marked_objectives = Objectives::add_marked
     fn add_objectives = Objectives::add_block
     fn add_configured_objectives = Objectives::add_configured

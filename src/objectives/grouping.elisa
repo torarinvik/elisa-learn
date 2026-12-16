@@ -1,0 +1,30 @@
+include "std:elisacore_rng.elisa"
+
+module Grouping:
+    public:
+        # Fisher-Yates with the same high-bit rejection draws as Random.shuffle.
+        # The borrowed state holds the MT words followed by the next word index.
+        def permute(state: mutable view[u32], order: mutable view[u32]) -> bool:
+            return false if state.len != MT_N + 1 or state[MT_N].usize() > MT_N or order.len > 0xFFFFFFFF.usize()
+            for index in 0..<order.len:
+                order[index] <- index.u32()
+            return true if order.len < 2
+            state[MT_N] <-
+                for turn in 0..<order.len - 1 |cursor: mutable usize = state[MT_N].usize(), shift: mutable u32 = 0, order, state| -> cursor.u32():
+                    last = order.len - 1 - turn
+                    chosen: usize =
+                        bound = (last + 1).u32()
+                        while (bound << shift) < 0x80000000 |shift|:
+                            shift <- shift + 1
+                        while true |cursor, state, draw: mutable u32 = bound| -> draw.usize():
+                            if cursor == MT_N:
+                                _ = mt_twist(state[0:MT_N])
+                                cursor <- 0
+                            draw <- mt_temper(state[cursor]) >> shift
+                            cursor <- cursor + 1
+                            break if draw < bound
+                    order[chosen] <-
+                        saved = order[last]
+                        order[last] <- order[chosen]
+                        saved
+            true

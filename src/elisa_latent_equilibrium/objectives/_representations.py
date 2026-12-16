@@ -9,6 +9,8 @@ from .._arguments import _finite_fp32
 from ._objective import Objective, PairedObjective
 from ._outcomes import _positive
 
+_NO_ORDER = array("I")
+
 
 class VarianceFloor(Objective):
     """Every neuron should vary: its standard deviation over the block should reach `floor`.
@@ -37,18 +39,17 @@ class Decorrelation(Objective):
         self.group = 0 if group is None else int(group)
         if group is not None and self.group < 2:
             raise ValueError("a group has at least two neurons")
-        self._random = Random(seed)
-
-    def _order(self, width):
-        if 0 < self.group < width:
-            order = list(range(width))
-            self._random.shuffle(order)
-            return array("I", order)
-        return array("I")
+        # Seed once through Random so all supported seed types retain their streams.
+        self._state = array("I", Random(seed).getstate()[1])
+        self._permutation = array("I")
 
     def _add(self, backend, block, signals, weight):
-        return backend.decorrelation_signals(block.rates, block.width, self._order(block.width),
-                                             self.group, weight, signals)
+        if 0 < self.group < block.width:
+            if len(self._permutation) != block.width:
+                self._permutation = array("I", [0]) * block.width
+            return backend.sampled_decorrelation(block.rates, block.width, self._state, self.group,
+                                                  self._permutation, weight, signals)
+        return backend.decorrelation_signals(block.rates, block.width, _NO_ORDER, self.group, weight, signals)
 
 
 class Sparsity(Objective):
