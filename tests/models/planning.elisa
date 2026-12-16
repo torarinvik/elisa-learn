@@ -1,0 +1,17 @@
+include "std:elisacore_math.elisa"
+include "../../src/estimation/planning.elisa"
+
+def main() -> i32:
+    scores: mutable f64[2] = []
+    valid =
+        means: f32[4] = [0.0, 1.0, 0.0, 1.0]
+        others: f32[4] = [4.0, 1.0, 0.0, 1.0]
+        spreads: f32[4] = [1.0, 1.0, 1.0, 1.0]
+        rewards: f32[4] = [2.0, 3.0, 8.0, -4.0]
+        ended: f32[4] = [1.0, 0.5, 0.0, 0.0]
+        empty: darray[f64] = []
+        models: darray[Planning::Forecast] = [Planning::Forecast{observations: means[:], variances: spreads[:], rewards: rewards[:], ended: ended[:], values: empty[:]}, Planning::Forecast{observations: others[:], variances: spreads[:], rewards: rewards[:], ended: ended[:], values: empty[:]}]
+        trust: f64[2] = [0.75, 0.25]
+        discounts: mutable f64[2] = []
+        Planning::scores(models, trust[:], Planning::PlanScoring{gamma: 0.5, caution: 0.25, curiosity: 3.0, width: 1}, discounts[:], scores[:])
+    0 if valid and scores[0] == 10.5 and scores[1] == 1.5 else 1

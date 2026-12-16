@@ -1,0 +1,57 @@
+"""Trust-weighted values of independent plan forecasts."""
+
+from array import array
+from types import SimpleNamespace
+import unittest
+
+from elisa_latent_equilibrium.models import BeliefPlanner, Imagined
+
+
+def forecast(positions, spreads, rewards, ended):
+    def frames(values, *shape):
+        return memoryview(array("f", values)).cast("B").cast("f", shape)
+
+    result = Imagined(frames(positions, 2, 2, 1), frames(spreads, 2, 2, 1),
+                      frames(rewards, 2, 2), frames(ended, 2, 2))
+    return SimpleNamespace(imagine=lambda plans: result)
+
+
+class PlanScoreTests(unittest.TestCase):
+    plans = [[0, 1], [1, 0]]
+
+    def setUp(self):
+        self.first = forecast([0, 1, 0, 1], [1] * 4, [2, 3, 8, -4], [1, 0.5, 0, 0])
+        self.second = forecast([4, 1, 0, 1], [5] * 4, [6, 1, 4, 8], [0, 1, 0, 0])
+
+    def test_discount_survival_caution_and_between_model_variance(self):
+        planner = BeliefPlanner([self.first, self.second], gamma=0.5, caution=0.25, curiosity=3)
+        planner.belief._trust[:] = array("d", [0.75, 0.25])
+        # Averages of (2, 2) and (8, 1), minus 1 for total uncertainty.
+        # Only the first plan has disagreement, 3 / 2 at its first step.
+        output = array("d", [-1, -1])
+        planner.scores_into(self.plans, output)
+        self.assertEqual(output.tolist(), [7, 0.75])
+        self.assertEqual(planner.scores(self.plans), output.tolist())
+
+    def test_custom_value_replaces_reward_once_per_model_and_keeps_caution(self):
+        calls = []
+
+        def value(imagined):
+            calls.append(imagined)
+            return iter([10, 3])
+
+        planner = BeliefPlanner([self.first, self.second], score=value, caution=0.5)
+        self.assertEqual(planner.scores(self.plans), [7, 0])
+        self.assertEqual(len(calls), 2)
+
+    def test_reject_incompatible_shapes_before_publishing_scores(self):
+        planner = BeliefPlanner([self.first, self.second])
+        scores = array("d", [9, 9])
+        bad = self.second.imagine(self.plans)
+        self.second.imagine = lambda plans: bad._replace(ended=bad.ended.cast("B").cast("f", (1, 4)))
+        with self.assertRaisesRegex(ValueError, "dimensions"):
+            planner.scores_into(self.plans, scores)
+        self.assertEqual(scores.tolist(), [9, 9])
+        for invalid in (array("d", [0]), array("f", [0, 0])):
+            with self.assertRaises(ValueError):
+                planner.scores_into(self.plans, invalid)

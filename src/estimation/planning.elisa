@@ -1,0 +1,75 @@
+"""Score a batch of candidate action sequences from independent forecasts."""
+
+module Planning:
+    public:
+        struct Forecast:
+            observations: view[f32]
+            variances: view[f32]
+            rewards: view[f32]
+            ended: view[f32]
+            # A custom objective supplies one value per plan instead of rewards.
+            values: view[f64]
+
+        struct PlanScoring:
+            gamma: f64
+            caution: f64
+            curiosity: f64
+            width: usize
+
+        def scores(models: darray[Forecast], trust: view[f64], rule: PlanScoring, discounts: mutable view[f64], totals: mutable view[f64]) -> bool:
+            return false if discounts.len == 0 or totals.len == 0 or rule.width == 0 or trust.len == 0 or models.len != trust.len
+            for model in models:
+                return false if not fits(model, discounts.len, totals.len, rule.width)
+            for step in 0..<discounts.len:
+                discounts[step] <- pow(rule.gamma, step.f64())
+            score_candidates(models, trust, rule, discounts, totals)
+            true
+
+    private:
+        def score_candidates(models: darray[Forecast]&, trust: view[f64], rule: PlanScoring, discounts: view[f64], totals: mutable view[f64]) -> void:
+            for plan in 0..<totals.len |count: usize = totals.len, steps: usize = discounts.len|:
+                totals[plan] <-
+                    expected = for index, model in models.enumerate() |total: f64 = 0.0| -> total:
+                        total <-
+                            worth = reward(model, discounts, count, plan) if model.values.len == 0 else model.values[plan]
+                            doubt = uncertainty(model.variances, rule.width, steps, count, plan) if rule.caution != 0.0 else 0.0
+                            total + trust[index] * (worth - rule.caution * doubt)
+                    if rule.curiosity != 0.0 and trust.len > 1:
+                        expected + rule.curiosity * disagreement(models, trust, rule.width, steps, count, plan)
+                    else:
+                        expected
+
+        def fits(model: Forecast, steps: usize, count: usize, width: usize) -> bool:
+            return false if model.values.len != 0 and model.values.len != count
+            rows = model.rewards.len
+            return false if rows % count != 0 or rows / count != steps or model.ended.len != rows
+            model.observations.len == model.variances.len and model.observations.len % width == 0 and model.observations.len / width == rows
+
+        def reward(model: Forecast, discounts: view[f64], count: usize, plan: usize) -> f64:
+            for step, discount in discounts.enumerate() |total: f64 = 0.0, alive: f64 = 1.0| -> total:
+                row = step * count + plan
+                total <- total + discount * alive * model.rewards[row].f64()
+                alive <- alive * (1.0 - model.ended[row].f64())
+
+        def uncertainty(variances: view[f32], width: usize, steps: usize, count: usize, plan: usize) -> f64:
+            for step in 0..<steps |total: f64 = 0.0| -> total:
+                total <-
+                    row =
+                        start = (step * count + plan) * width
+                        for value in variances[start:start + width] |sum: f64 = 0.0| -> sum:
+                            sum <- sum + value.f64()
+                    total + row
+
+        def disagreement(models: darray[Forecast]&, trust: view[f64], width: usize, steps: usize, count: usize, plan: usize) -> f64:
+            for step in 0..<steps |total: f64 = 0.0| -> total:
+                total <- for feature in 0..<width |gain: f64 = total| -> gain:
+                    gain <- gain + separation(models, trust, (step * count + plan) * width + feature)
+
+        def separation(models: darray[Forecast]&, trust: view[f64], place: usize) -> f64:
+            middle = for index, model in models.enumerate() |mean: f64 = 0.0| -> mean:
+                mean <- mean + trust[index] * model.observations[place].f64()
+            for index, model in models.enumerate() |apart: f64 = 0.0, noise: f64 = 0.0| -> apart / noise:
+                apart <-
+                    distance = model.observations[place].f64() - middle
+                    apart + trust[index] * (distance * distance)
+                noise <- noise + trust[index] * model.variances[place].f64()

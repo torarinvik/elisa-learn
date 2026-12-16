@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from array import array
 from math import sqrt
 from random import Random
 from typing import NamedTuple
 
+from .._credit._buffers import flat
+from .._layers import _cpu_backend
 from ..estimation._estimators import MixtureEstimator
 
 
@@ -35,6 +38,8 @@ class BeliefPlanner:
         self.belief = MixtureEstimator(self.models, switch=switch)
         self.gamma, self.caution, self.curiosity, self._score = gamma, caution, curiosity, score
         self._random = Random(seed)
+        self._discounts = array("d")
+        self._empty = array("d")
 
     def predict(self, action=None, dt: float = 1.0) -> None:
         """Tell every model what is being done."""
@@ -64,50 +69,38 @@ class BeliefPlanner:
 
     def scores(self, plans) -> list[float]:
         """How good each plan looks."""
+        totals = array("d", [0.0]) * len(plans)
+        self.scores_into(plans, totals)
+        return totals.tolist()
+
+    def scores_into(self, plans, totals: array) -> None:
+        """Score each plan into a reusable double array, in candidate order."""
+        count = len(plans)
+        if not count or not isinstance(totals, array) or totals.typecode != "d" or len(totals) != count:
+            raise ValueError("provide a double array with one score per plan")
         imagined = [model.imagine(plans) for model in self.models]
-        totals = [0.0] * len(plans)
-        for model, trust in zip(imagined, self.belief.trust):
-            worth = self._reward(model) if self._score is None else list(self._score(model))
-            unsure = self._total(model.variances) if self.caution else [0.0] * len(plans)
-            for place, (value, doubt) in enumerate(zip(worth, unsure)):
-                totals[place] += trust * (value - self.caution * doubt)
-        if self.curiosity and len(imagined) > 1:
-            for place, gain in enumerate(self._disagreement(imagined)):
-                totals[place] += self.curiosity * gain
-        return totals
-
-    def _reward(self, imagined):
-        rewards, ended = imagined.rewards.tolist(), imagined.ended.tolist()
-        totals, alive = [0.0] * len(rewards[0]), [1.0] * len(rewards[0])
-        for step, (row, ends) in enumerate(zip(rewards, ended)):
-            for place, (reward, end) in enumerate(zip(row, ends)):
-                totals[place] += self.gamma ** step * alive[place] * reward
-                alive[place] *= 1.0 - end
-        return totals
-
-    @staticmethod
-    def _total(values):
-        totals = [0.0] * values.shape[1]
-        for row in values.tolist():
-            for place, features in enumerate(row):
-                totals[place] += sum(features)
-        return totals
-
-    def _disagreement(self, imagined):
-        """How far the models' expected observations lie apart, in their own expected spreads."""
-        trust = self.belief.trust
-        totals = [0.0] * imagined[0].observations.shape[1]
-        means = [model.observations.tolist() for model in imagined]
-        spreads = [model.variances.tolist() for model in imagined]
-        for step in range(len(means[0])):
-            for place in range(len(totals)):
-                for feature in range(len(means[0][step][place])):
-                    guesses = [mean[step][place][feature] for mean in means]
-                    middle = sum(map(float.__mul__, guesses, trust))
-                    apart = sum(share * (guess - middle) ** 2 for guess, share in zip(guesses, trust))
-                    noise = sum(share * spread[step][place][feature] for spread, share in zip(spreads, trust))
-                    totals[place] += apart / noise
-        return totals
+        steps, candidates, width = imagined[0].observations.shape
+        if candidates != count:
+            raise ValueError("each candidate needs a forecast")
+        forecasts = []
+        for model in imagined:
+            if (model.observations.shape != (steps, count, width) or model.variances.shape != (steps, count, width)
+                    or model.rewards.shape != (steps, count) or model.ended.shape != (steps, count)):
+                raise ValueError("models must agree on forecast dimensions")
+            values = self._empty
+            if self._score is not None:
+                values = array("d", self._score(model))
+                if len(values) != count:
+                    raise ValueError("score must return one value per plan")
+            forecasts.append(dict(observations=flat(model.observations),
+                                  variances=flat(model.variances),
+                                  rewards=flat(model.rewards),
+                                  ended=flat(model.ended), values=values))
+        if len(self._discounts) != steps:
+            self._discounts = array("d", [0.0]) * steps
+        rule = dict(gamma=self.gamma, caution=self.caution, curiosity=self.curiosity, width=width)
+        if not _cpu_backend().plan_scores(forecasts, self.belief._trust, rule, self._discounts, totals):
+            raise ValueError("forecast dimensions do not match the plans")
 
     def _draw(self, kind, spread):
         if kind.discrete:

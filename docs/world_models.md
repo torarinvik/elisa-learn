@@ -77,6 +77,14 @@ should bring the most reward. `caution=` avoids what the model is unsure
 of. Give it several models, trained apart, and `curiosity=` seeks out what
 they disagree about, where there is something to learn.
 
+Use `planner.scores(plans)` to compare a fixed set of candidates. For
+repeated scoring, `planner.scores_into(plans, totals)` fills an
+`array("d")` with one score per plan, in the original order. Models must
+agree on the number of steps, plans and observation features. Elisa
+combines their forecasts using current trust, discounting future rewards
+by the probability of reaching each step. A custom `score=` callback
+runs once per model and replaces only its reward calculation.
+
 ## Learn a code for what is seen
 
 Raw observations are often large and full of detail that does not matter.
