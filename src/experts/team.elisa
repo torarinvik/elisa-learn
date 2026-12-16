@@ -51,17 +51,16 @@ extend DenseLayer:
         # Preserve pending updates before the next forward pass replaces its routing.
         # Emit each member once, in layout order, even when several batches used it.
         def remember_team(depths: view[u32], starts: view[u32], reset: bool, pending: mutable view[u32], active: mutable view[u32], nested: mutable view[u32]) -> UpdateCount:
-            if starts.len != depths.len + 1 or pending.len != depths.len or active.len < depths.len or nested.len < depths.len:
-                return UpdateCount{active: 0, nested: 0}
-            count, inner = for index, depth in depths.enumerate() |count: mutable usize = 0, inner: mutable usize = 0, pending, active, nested| -> (count, inner):
-                pending[index] <- 1 if starts[index + 1] > starts[index] else (0 if reset else pending[index])
-                continue if pending[index] == 0
-                active[count] <- index.u32()
-                count <- count + 1
-                if depth == 0:
-                    nested[inner] <- index.u32()
-                    inner <- inner + 1
-            UpdateCount{active: count, nested: inner}
+            return UpdateCount{active: 0, nested: 0} if pending.len != depths.len
+            can UpdateSchedule with MaskSchedule(pending):
+                return collect_updates(depths, starts, reset, active, nested)
+
+        # One row per pending expert makes the accumulated schedule usable by
+        # the same sparse optimizer as a single batch, independent of its last route.
+        def schedule_team(depths: view[u32], starts: view[u32], reset: bool, schedule: mutable view[u32], active: mutable view[u32], nested: mutable view[u32]) -> UpdateCount:
+            return UpdateCount{active: 0, nested: 0} if schedule.len != depths.len + 1 or schedule[0] != 0
+            can UpdateSchedule with PrefixSchedule(schedule):
+                return collect_updates(depths, starts, reset, active, nested)
 
         def step_scheduled_team(layers: darray[LayerBuffers], team: Team, gradients: mutable view[f32], steps: view[u32], eta: f32, weight_keep: f32, momentum: f32, nesterov: bool, adam: AdamRule, pending: view[u32]) -> bool:
             return false if pending.len != 0 and pending.len != team.depths.len
@@ -70,6 +69,48 @@ extend DenseLayer:
                 return visit_team(layers, [], team)
 
     private:
+        effect UpdateSchedule:
+            def remembered(index: usize) -> bool
+            def record(index: usize, before: usize, selected: bool) -> void
+            def finish(count: usize) -> void
+
+        handler static MaskSchedule(pending: mutable view[u32]) for UpdateSchedule:
+            def remembered(index: usize) -> bool:
+                pending[index] != 0
+
+            def record(index: usize, before: usize, selected: bool) -> void:
+                pending[index] <- 1 if selected else 0
+
+            def finish(count: usize) -> void:
+                pass
+
+        handler static PrefixSchedule(schedule: mutable view[u32]) for UpdateSchedule:
+            def remembered(index: usize) -> bool:
+                schedule[index + 1] != schedule[index]
+
+            # Write behind the read cursor so the next pair is still intact.
+            def record(index: usize, before: usize, selected: bool) -> void:
+                schedule[index] <- before.u32()
+
+            def finish(count: usize) -> void:
+                schedule[schedule.len - 1] <- count.u32()
+
+        def collect_updates(depths: view[u32], starts: view[u32], reset: bool, active: mutable view[u32], nested: mutable view[u32]) -> UpdateCount can[UpdateSchedule]:
+            if starts.len != depths.len + 1 or active.len < depths.len or nested.len < depths.len:
+                return UpdateCount{active: 0, nested: 0}
+            count, inner = for index, depth in depths.enumerate() |count: mutable usize = 0, inner: mutable usize = 0, active, nested| -> (count, inner):
+                if starts[index + 1] <= starts[index] and (reset or not UpdateSchedule.remembered(index)):
+                    UpdateSchedule.record(index, count, false)
+                    continue
+                UpdateSchedule.record(index, count, true)
+                active[count] <- index.u32()
+                count <- count + 1
+                if depth == 0:
+                    nested[inner] <- index.u32()
+                    inner <- inner + 1
+            UpdateSchedule.finish(count)
+            UpdateCount{active: count, nested: inner}
+
         def reverse_team_validated(layers: darray[LayerBuffers], models: darray[LayerModel], team: Team, inputs: view[f32], rates: view[f32], signals: mutable view[f32], share: f32, gradients: mutable view[f32], input_signals: mutable view[f32]) -> bool:
             can VisitMember with ReverseTeam(inputs, rates, signals, share, gradients, input_signals):
                 return visit_team(layers, models, team)

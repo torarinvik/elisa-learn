@@ -129,6 +129,7 @@ export pymodule _cpu:
     fn step_sparse_team = DenseLayer::step_sparse_team
     fn reverse_team = DenseLayer::reverse_team
     fn step_team = DenseLayer::step_team
+    fn schedule_team = DenseLayer::schedule_team
     fn remember_team = DenseLayer::remember_team
     fn step_scheduled_team = DenseLayer::step_scheduled_team
     fn choose_experts = Routing::choose

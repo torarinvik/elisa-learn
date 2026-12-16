@@ -46,9 +46,12 @@ and the optimizer step. For a sparse batch, the Python binding sends only
 the selected layers and their configurations. Each expert keeps its original
 gradient slots. Elisa checks the offsets and layer sizes before writing to
 the buffer. When several batches contribute to a single update, the optimizer
-uses the full layout with a mask covering all contributing experts.
-Nested networks keep
-their own forward state and run separately. The native router lists active
+uses a separate schedule with one entry per contributing expert. Elisa
+builds this schedule in index order and skips idle experts even if they
+answered a later inference request. At 80% coverage or above, the binding
+reuses the full layer list to avoid repacking almost every layer.
+
+Nested networks keep their own forward state and run separately. The native router lists active
 experts in index order and sizes the shared forward tape for the current
 batch. Python uses the nested subset to call each selected child and updates
 the public `usage` list only for experts that answered.

@@ -80,6 +80,54 @@ class NestedForwardTests(unittest.TestCase):
 
 
 class SparseBindingTests(unittest.TestCase):
+    def test_prefix_and_mask_schedules_agree_across_routes_and_reset(self):
+        depths = array("I", [1, 0, 2, 1, 0])
+        mask, prefix = array("I", [0]) * 5, array("I", [0]) * 6
+        active, nested = array("I", [0]) * 5, array("I", [0]) * 5
+        for reset, rows, expected in (
+            (True, [0, 0, 2, 2, 2, 3], [1, 4]),
+            (False, [0, 1, 1, 1, 3, 3], [0, 1, 3, 4]),
+            (False, [0, 1, 2, 2, 2, 2], [0, 1, 3, 4]),
+            (True, [0, 0, 0, 3, 3, 3], [2]),
+        ):
+            for update, storage in ((_cpu.schedule_team, prefix), (_cpu.remember_team, mask)):
+                counts = update(depths, array("I", rows), reset, storage, active, nested)
+                self.assertEqual(list(active[:counts["active"]]), expected)
+                self.assertEqual(list(nested[:counts["nested"]]), [i for i in expected if not depths[i]])
+            self.assertEqual(list(mask), [b - a for a, b in zip(prefix, prefix[1:])])
+
+    def test_nearly_full_schedule_preserves_idle_adam_state(self):
+        experts = team(count=5, keep=4, optimizer="adam")
+        experts.sleep(4)
+        idle = experts.experts[4].network
+        before = idle.layers[0].weights[:]
+        for seed in (3, 7):
+            experts.rows(noise(ROWS * INPUTS, seed))
+            experts.backward(noise(ROWS * OUTPUTS))
+        experts.wake(4)
+        experts.sleep(0)
+        experts.rows(noise(ROWS * INPUTS))
+        experts.step(0.01)
+        self.assertEqual([child.network._adam_steps for child in experts.experts], [1, 1, 1, 1, 0])
+        self.assertEqual(idle.layers[0].weights, before)
+        self.assertFalse(any(experts._gradients))
+
+    def test_pending_records_exclude_idle_and_inference_only_layers(self):
+        experts = team(count=8, keep=1)
+        for chosen in (2, 6, 2, 4):
+            experts.wake(chosen)
+            for place in range(8):
+                if place != chosen:
+                    experts.sleep(place)
+            experts.rows(noise(ROWS * INPUTS))
+            if chosen != 4:
+                experts.backward(noise(ROWS * OUTPUTS))
+        experts.step(0.01)
+        self.assertEqual(len(experts._pending.records), 4)
+        self.assertEqual(list(experts._pending.layout["depths"]), [0, 0, 2, 0, 0, 0, 2, 0])
+        self.assertFalse(any(experts._gradients))
+
+
     def test_selected_layers_keep_their_original_gradient_slots(self):
         models = [network(INPUTS, 4, OUTPUTS), network(INPUTS, OUTPUTS), network(INPUTS, 7, OUTPUTS)]
         experts = ExpertNetwork(models, network(INPUTS, 3), keep=2)

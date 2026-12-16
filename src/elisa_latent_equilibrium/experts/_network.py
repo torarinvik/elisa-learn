@@ -17,14 +17,17 @@ class _PendingUpdates:
     """Reusable native schedule for gradients spanning several forward passes."""
 
     def __init__(self, count):
-        self.mask = array("I", [0]) * count
+        self.starts = array("I", [0]) * (count + 1)
+        self.records = []
+        self.depths = array("I", [0]) * count
+        self.layout = dict(starts=self.starts)
         self.active = memoryview(array("I", [0]) * count)
         self.nested = memoryview(array("I", [0]) * count)
         self.counts = None
 
     def remember(self, team):
-        counts = _cpu_backend().remember_team(team["depths"], team["starts"], self.counts is None,
-                                              self.mask, self.active, self.nested)
+        counts = _cpu_backend().schedule_team(team["depths"], team["starts"], self.counts is None,
+                                              self.starts, self.active, self.nested)
         if not counts["active"]:
             raise ValueError("the expert schedule must match the network layout")
         self.counts = counts
@@ -248,18 +251,23 @@ class ExpertNetwork:
             return full
         if self._selected is None:
             records, models, team = self._compact
-            records.clear()
-            models.clear()
-            depths = team["depths"]
-            depths[:] = self._empty_depths
-            for place in self._ran:
-                if place in self._parts:
-                    own, configurations = self._parts[place]
-                    depths[place] = len(own)
-                    records.extend(own)
-                    models.extend(configurations)
+            self._pack_layers(self._ran, records, team, models)
             self._selected = self._compact
         return self._selected
+
+    def _pack_layers(self, active, records, team, models=None):
+        records.clear()
+        if models is not None:
+            models.clear()
+        depths = team["depths"]
+        depths[:] = self._empty_depths
+        for place in active:
+            if place in self._parts:
+                own, configurations = self._parts[place]
+                depths[place] = len(own)
+                records.extend(own)
+                if models is not None:
+                    models.extend(configurations)
 
     def _part(self, values, expert):
         """One expert's part of something that every place has its share of."""
@@ -360,17 +368,16 @@ class ExpertNetwork:
                 self._remember_updates()
             active = pending.active[:pending.counts["active"]]
             nested = pending.nested[:pending.counts["nested"]]
-            mask = pending.mask
         else:
-            active, nested, mask = self._ran, self._inner_ran, None
-        self._step_experts(_finite_fp32(eta, "eta"), active, mask)
+            active, nested = self._ran, self._inner_ran
+        self._step_experts(_finite_fp32(eta, "eta"), active, pending)
         for position in nested:
             self.experts[position].step(eta)
         if pending is not None:
             pending.counts = None
         self._taught = False
 
-    def _step_experts(self, eta, active, mask):
+    def _step_experts(self, eta, active, pending):
         momentum, nesterov, adam = _descent(*self.router._descent, 0)
         moments = _wanted_moments(momentum, adam)
         if moments:
@@ -380,17 +387,27 @@ class ExpertNetwork:
                     network._start_moments(moments)
                     if adam["stepping"]:
                         self._taken[position] = network._adam_steps
-        records, _, team = self._selected_bindings() if mask is None else self._bound()
+        if pending is not None and pending.counts is not None:
+            records, _, full = self._bound()
+            team = pending.layout
+            team["threads"] = full["threads"]
+            # At high coverage, reuse the existing layer list. The schedule
+            # still skips idle experts, including their optimizer state.
+            if len(active) * 5 >= len(self.experts) * 4:
+                team["depths"] = full["depths"]
+            else:
+                records = pending.records
+                team["depths"] = pending.depths
+                self._pack_layers(active, records, team)
+        else:
+            records, _, team = self._selected_bindings()
         keep = _weight_keep(eta, self.router._weight_decay)
-        if mask is None and self._selected:
-            moved = _cpu_backend().step_sparse_team(records, team, self._gradients, self._taken, eta,
-                                                    keep, momentum, nesterov, adam, self._offsets)
-        elif mask is None:
+        if records is self._records:
             moved = _cpu_backend().step_team(records, team, self._gradients, self._taken, eta,
                                              keep, momentum, nesterov, adam)
         else:
-            moved = _cpu_backend().step_scheduled_team(records, team, self._gradients, self._taken, eta,
-                                                       keep, momentum, nesterov, adam, mask)
+            moved = _cpu_backend().step_sparse_team(records, team, self._gradients, self._taken, eta,
+                                                    keep, momentum, nesterov, adam, self._offsets)
         if not moved:
             raise ValueError("the experts must keep the shape they had when they answered")
         if adam["stepping"]:
