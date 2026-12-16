@@ -1,4 +1,5 @@
 """Estimators of hidden states against what they should find."""
+from array import array
 from math import log, pi, sqrt
 from random import Random
 import unittest
@@ -12,6 +13,59 @@ MOVE, SEE = [[1.0, 1.0], [0.0, 1.0]], [[1.0, 0.0]]
 def kalman(**changes):
     return KalmanFilter(MOVE, SEE, **dict(dict(mean=[0.0, 0.0], covariance=[4.0, 4.0], noise=[0.01, 0.04],
                                                observation_noise=[0.25]), **changes))
+
+
+class LinearSequenceTests(unittest.TestCase):
+    def test_controlled_batches_match_single_steps_including_smoothing(self):
+        def build():
+            return KalmanFilter(MOVE, [[1.0, 0.5], [0.0, 1.0]], mean=[0.0, 1.0],
+                                covariance=[2.0, 1.0], noise=[0.01, 0.02],
+                                observation_noise=[[0.2, 0.05], [0.05, 0.1]], control=[[0.5], [1.0]])
+
+        batch, single = build(), build()
+        generator = Random(4)
+        for steps in (1, 5, 12):
+            actions = array("d", (generator.random() for _ in range(steps)))
+            observations = array("d", (generator.random() if i % 5 < 3 else float("nan")
+                                        for i in range(steps * 2)))
+            scores = array("d", [0.0]) * steps
+            batch.filter_into(observations, scores, actions=actions, dt=0.5)
+            for i, action in enumerate(actions):
+                single.predict([action], dt=0.5)
+                self.assertAlmostEqual(single.correct(observations[2 * i:2 * i + 2]), scores[i], places=11)
+            self.assertEqual(batch.belief(), single.belief())
+            self.assertEqual(batch.smooth(), single.smooth())
+            for model in (batch, single):
+                model.predict()
+                model.correct([None, 0.5])
+
+    def test_cancelled_large_terms_keep_the_small_state_component(self):
+        model = KalmanFilter([[1, 1, 1], [0, 1, 0], [0, 0, 1]], [[1, 0, 0]],
+                             mean=[1e16, 1.0, -1e16], covariance=[1.0] * 3,
+                             noise=[1.0] * 3, observation_noise=[1.0])
+        model.filter_into(array("d", [float("nan")]), array("d", [0.0]))
+        self.assertEqual(model.belief().mean[0], 1.0)
+
+    def test_failed_sequence_does_not_publish_a_partial_history(self):
+        model = kalman(observation_noise=[-100.0])
+        before = model.belief()
+        with self.assertRaises(ValueError):
+            model.filter_into(array("d", [float("nan"), 1.0]), array("d", [0.0, 0.0]))
+        self.assertEqual(model.belief(), before)
+        self.assertEqual(model.smooth(), [before])
+
+    def test_fixed_model_checks_dimensions_and_empty_inputs(self):
+        model = kalman()
+        model.filter_into(array("d"), array("d"))
+        with self.assertRaises(ValueError):
+            model.filter_into(array("d", [2.0]), array("d"))
+        with self.assertRaises(ValueError):
+            model.filter_into(array("d", [2.0]), array("d", [0.0]), actions=array("d", [1.0]))
+        self.assertEqual(len(model.smooth()), 1)
+        scores = array("d", [-1.0])
+        model.filter_into(array("d", [float("nan")]), scores)
+        self.assertEqual(scores[0], 0.0)
+        self.assertEqual(len(model.smooth()), 2)
 
 
 class KalmanTests(unittest.TestCase):

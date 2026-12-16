@@ -42,6 +42,43 @@ module Kalman:
             can LoadState with InPlace():
                 return sweep(history, expected, transitions, size)
 
+        struct LinearModel:
+            transition: view[f64]
+            control: view[f64]
+            noise: view[f64]
+            observation: view[f64]
+            observation_noise: view[f64]
+
+        # The filtered row precedes the transition. The expected row follows
+        # it, before correction. The last corrected state stays in belief.
+        def filter_sequence(belief: Gaussian, model: LinearModel, actions: view[f64], observations: view[f64], filtered: Gaussian, expected: Gaussian, likelihoods: mutable view[f64]) -> bool:
+            size = belief.mean.len
+            steps = likelihoods.len
+            return false if size == 0 or steps == 0 or observations.len % steps != 0 or actions.len % steps != 0
+            width = observations.len / steps
+            controls = actions.len / steps
+            return false if width == 0 or belief.covariance.len != size * size or model.transition.len != size * size or model.noise.len != size * size
+            return false if model.control.len != size * controls or model.observation.len != size * width or model.observation_noise.len != width * width
+            return false if filtered.mean.len / size != steps or filtered.mean.len % size != 0 or expected.mean.len != filtered.mean.len or filtered.covariance.len / size != filtered.mean.len or filtered.covariance.len % size != 0 or expected.covariance.len != filtered.covariance.len
+            workspace: mutable darray[f64] = []
+            workspace <- workspace.resize(sequence_size(width, size))
+            places: mutable darray[u32] = []
+            miss: mutable darray[f64] = []
+            places <- places.resize(width)
+            miss <- miss.resize(width)
+            for step in 0..<steps |workspace, places, miss, likelihoods| -> true:
+                save_state(belief, step_of(filtered, step, size))
+                predict_linear(belief, model, actions[step * controls:(step + 1) * controls], size, workspace[0:size * size])
+                save_state(belief, step_of(expected, step, size))
+                residuals(belief.mean, model.observation, observations[step * width:(step + 1) * width], miss[:])
+                likelihoods[step] <-
+                    count = known(miss[:])
+                    if count == 0:
+                        0.0
+                    else:
+                        correct_using(belief, miss[:], model.observation, model.observation_noise, count, size, workspace[:], places[:])
+                return false if likelihoods[step] != likelihoods[step]
+
         struct Filtered:
             mean: view[f64]
             covariance: view[f64]
@@ -58,6 +95,37 @@ module Kalman:
                 return sweep(history, expected, transitions, size)
 
     private:
+        def save_state(source: Gaussian, destination: Gaussian) -> void:
+            load(Filtered{mean: source.mean, covariance: source.covariance}, 0, destination)
+
+        def dot(row: view[f64], values: view[f64]) -> f64:
+            # Neumaier compensation retains small terms when large contributions cancel.
+            for index, value in values.enumerate() |sum: (high: f64, low: f64) = (high: 0.0, low: 0.0)| -> sum.high + sum.low:
+                sum <-
+                    term = row[index] * value
+                    combined = sum.high + term
+                    (high: combined, low: sum.low + ((sum.high - combined) + term if magnitude(sum.high) >= magnitude(term) else (term - combined) + sum.high))
+
+        def magnitude(value: f64) -> f64:
+            -value if value < 0.0 else value
+
+        def predict_linear(belief: Gaussian, model: LinearModel, action: view[f64], size: usize, work: mutable view[f64]) -> void:
+            requires size > 0
+            for row in 0..<size:
+                work[row] <-
+                    moved = dot(model.transition[row * size:(row + 1) * size], belief.mean)
+                    if action.len == 0:
+                        moved
+                    else:
+                        moved + dot(model.control[row * action.len:(row + 1) * action.len], action)
+            for row in 0..<size:
+                belief.mean[row] <- work[row]
+            spread_using(belief, model.transition, model.noise, size, work)
+
+        def residuals(mean: view[f64], observation: view[f64], values: view[f64], miss: mutable view[f64]) -> void:
+            for row, value in values.enumerate():
+                miss[row] <- value - dot(observation[row * mean.len:(row + 1) * mean.len], mean)
+
         effect LoadState:
             def prepare(index: usize, state: Gaussian) -> void
 
@@ -101,8 +169,12 @@ module Kalman:
             requires size > 0
             moved: mutable darray[f64] = []
             moved <- moved.resize(size * size)
-            Linear::multiply(transition, belief.covariance, size, moved[0:moved.count])
-            Linear::multiply_transposed(moved[0:moved.count], transition, size, belief.covariance)
+            spread_using(belief, transition, noise, size, moved[:])
+
+        def spread_using(belief: Gaussian, transition: view[f64], noise: view[f64], size: usize, moved: mutable view[f64]) -> void:
+            requires size > 0
+            Linear::multiply(transition, belief.covariance, size, moved)
+            Linear::multiply_transposed(moved, transition, size, belief.covariance)
             for place in 0..<size * size:
                 belief.covariance[place] <- belief.covariance[place] + noise[place]
             Linear::symmetrise(belief.covariance, size)
@@ -131,15 +203,27 @@ module Kalman:
             arena: mutable darray[f64] = []
             places: mutable darray[u32] = []
             places <- places.resize(count)
-            sight: Sight = |arena|
+            arena <- arena.resize(correction_size(count, size))
+            correct_using(belief, miss, seen, noise, count, size, arena[:], places[:])
+
+        # Prediction and correction never use the scratch matrices together.
+        def sequence_size(width: usize, size: usize) -> usize:
+            needed = correction_size(width, size)
+            needed if needed > size * size else size * size
+
+        def correction_size(count: usize, size: usize) -> usize:
+            2 * count + 3 * count * size + count * count
+
+        def correct_using(belief: Gaussian, miss: view[f64], seen: view[f64], noise: view[f64], count: usize, size: usize, arena: mutable view[f64], places: mutable view[u32]) -> f64:
+            requires count > 0 and size > 0
+            sight: Sight =
                 block: usize = count * size
-                arena <- arena.resize(2 * count + 3 * block + count * count)
                 Sight{rows: count, places: places[0:count], miss: arena[0:count], seen: arena[count:count + block], shared: arena[count + block:count + 2 * block], gain: arena[count + 2 * block:count + 3 * block], variation: arena[count + 3 * block:count + 3 * block + count * count]}
             gather_sight(sight, miss, seen)
             Linear::multiply(sight.seen, belief.covariance, size, sight.shared)
             Linear::multiply_transposed(sight.shared, sight.seen, size, sight.variation)
             add_noise(sight, noise, miss.len)
-            apply_sight(belief, sight, arena[arena.count - count:arena.count], count)
+            apply_sight(belief, sight, arena[arena.len - count:arena.len], count)
 
         def gather_sight(sight: Sight, miss: view[f64], seen: view[f64]) -> void:
             for place in 0..<miss.len |row: usize = 0, size: usize = sight.seen.len / sight.rows|:

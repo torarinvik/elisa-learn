@@ -301,6 +301,7 @@ class KalmanFilter(ExtendedKalmanFilter):
 
     def __init__(self, transition, observation, *, mean, covariance, noise, observation_noise, control=None):
         seen = [tuple(map(float, row)) for row in observation]
+        self._transition, self._observation, self._control = transition, seen, control
 
         def move(state, action, dt):
             matrix = transition(dt) if callable(transition) else transition
@@ -311,6 +312,57 @@ class KalmanFilter(ExtendedKalmanFilter):
 
         super().__init__(move, lambda state: (_apply(seen, state), seen), mean=mean, covariance=covariance,
                          noise=noise, observation_noise=observation_noise)
+
+    def filter_into(self, observations, likelihoods, *, actions=None, dt=1.0) -> None:
+        """Predict and correct once per row using a fixed linear model.
+
+        Pass flat double buffers, with one log likelihood per observation row.
+        A NaN marks a missing measurement. Each action row uses the control
+        matrix. A time-dependent transition still uses predict() and correct().
+        """
+        if callable(self._transition):
+            raise ValueError("filter_into requires a fixed transition matrix")
+        steps, width, size = len(likelihoods), len(self._observation), len(self._start)
+        if not width or len(observations) != steps * width:
+            raise ValueError("provide one likelihood per observation row")
+        if not steps:
+            if actions is not None and len(actions):
+                raise ValueError("actions require observation rows")
+            return
+        transition = _matrix(self._transition, "transition", size, size)
+        if actions is None:
+            actions, control = array("d"), array("d")
+        else:
+            if self._control is None or not len(actions) or len(actions) % steps:
+                raise ValueError("provide one action per row and a control matrix")
+            control = _matrix(self._control, "control", size, len(actions) // steps)
+        model = dict(transition=transition, control=control,
+                     observation=_matrix(self._observation, "observation", width, size),
+                     noise=self._noise if dt == 1.0 else array("d", (value * dt for value in self._noise)),
+                     observation_noise=self._observation_noise)
+        # Publish the batch only after every correction succeeds.
+        state = {name: values[:] for name, values in self._state.items()}
+        filtered = {name: array("d", [0.0]) * (steps * len(values)) for name, values in state.items()}
+        first = not self._filtered["mean"]
+        if first:
+            # Reserve the leading prediction slot used by the smoother. The native
+            # kernel writes directly into the remaining history, including step one.
+            storage = {name: values * (steps + 1) for name, values in self._expected.items()}
+            expected = {name: memoryview(values)[len(state[name]):] for name, values in storage.items()}
+        else:
+            expected = {name: values[:] for name, values in filtered.items()}
+        if not _cpu_backend().kalman_filter_sequence(state, model, actions, observations, filtered, expected,
+                                                     likelihoods):
+            raise ValueError("invalid observation model or non-positive observation covariance")
+        if first:
+            self._filtered, self._expected = filtered, storage
+            self._moves = transition * (steps + 1)
+        else:
+            for name in state:
+                self._filtered[name].extend(filtered[name])
+                self._expected[name].extend(expected[name])
+            self._moves.extend(transition * steps)
+        self._state = state
 
 
 def _apply(matrix, values):

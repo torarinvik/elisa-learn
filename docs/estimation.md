@@ -39,6 +39,26 @@ The first four are also what to compare a learned estimator with: where
 their assumptions hold, nothing does better. `smooth()` looks back over
 everything that was seen, before and after each step.
 
+For a fixed linear `KalmanFilter`, `filter_into` predicts and corrects one
+step per observation row in a single Elisa call. Supply flat contiguous
+double buffers. Use NaN for a missing component. A fully missing row still
+predicts and has zero log likelihood. The filter keeps its history for
+smoothing, including across calls.
+
+```python
+from array import array
+
+observations = array("d", [0.5, float("nan"), 2.25])  # three scalar observations
+scores = array("d", [0.0]) * 3
+ball.filter_into(observations, scores, dt=1.0)
+```
+
+With a control matrix, pass `actions=` with one action row per step. The
+same `dt` scales process noise throughout the batch. For a callable transition
+or nonlinear model use `predict` and `correct`. If a correction fails, the
+filter retains its state and history from before the batch. Discard the
+partially written likelihoods in that case.
+
 For a `KalmanFilter` or `ExtendedKalmanFilter`, smoothing includes the initial
 state and one state per prediction. It leaves the current filter unchanged.
 To reuse output storage, call `smooth_into(means, covariances)` with two

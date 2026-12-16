@@ -1,4 +1,4 @@
-"""Measure backward smoothing on a fixed history, including output construction."""
+"""Measure linear filtering and backward smoothing, including Python preparation and output."""
 
 from array import array
 from statistics import median
@@ -10,10 +10,61 @@ from elisa_latent_equilibrium import _cpu
 from elisa_latent_equilibrium.estimation import KalmanFilter
 
 
+def measure_filtering(model, steps, repeats):
+    observations = array("d", (float(i % 9) if i % 4 else float("nan") for i in range(steps)))
+    scores = array("d", [0.0]) * steps
+
+    def individual():
+        for i, value in enumerate(observations):
+            model.predict()
+            scores[i] = model.correct([value])
+
+    def packed():
+        model.filter_into(observations, scores)
+
+    model.reset()
+    individual()
+    expected = scores[:], model.belief()
+    model.reset()
+    packed()
+    if (scores, model.belief()) != expected:
+        raise ValueError("batch filtering differs from single steps")
+    kernel = _cpu.kalman_filter_sequence
+    calls = []
+
+    def timed(*args):
+        before = process_time_ns()
+        result = kernel(*args)
+        calls.append(process_time_ns() - before)
+        return result
+
+    total = 0
+    with patch.object(_cpu, "kalman_filter_sequence", timed):
+        for _ in range(repeats):
+            model.reset()
+            before = process_time_ns()
+            packed()
+            total += process_time_ns() - before
+    if len(calls) != repeats:
+        raise RuntimeError("expected one native call per sequence")
+    print(f"  Packed filtering CPU outside extension {100 * (1 - sum(calls) / total):.3f}% (instrumented)")
+    for operation in (individual, packed):
+        samples = []
+        for _ in range(repeats):
+            model.reset()
+            before = process_time_ns()
+            operation()
+            samples.append(process_time_ns() - before)
+        print(f"  {operation.__name__} filtering CPU {median(samples) / 1000:.1f} us, "
+              f"{steps * 1e9 / median(samples):.0f} steps/CPU second")
+    model.reset()
+
+
 def measure(width, steps=2048, repeats=12):
     transition = [[0.9 if i == j else 0.01 for i in range(width)] for j in range(width)]
     model = KalmanFilter(transition, [[1.0] + [0.0] * (width - 1)], mean=[0.5] * width,
                          covariance=[2.0] * width, noise=[0.01] * width, observation_noise=[0.25])
+    measure_filtering(model, steps, repeats)
     # A single state exercises argument conversion, validation, and endpoint
     # writes without a reverse step. Time blocks to amortize clock overhead.
     initial = array("d", [0.0]) * width

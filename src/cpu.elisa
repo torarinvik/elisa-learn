@@ -92,6 +92,7 @@ export pymodule _cpu:
     fn follow_averages = Averages::follow
     fn feature_precision = Averages::precision
     fn watch_changes = Averages::watch
+    fn kalman_filter_sequence = Kalman::filter_sequence
     fn kalman_spread = Kalman::spread
     fn kalman_correct = Kalman::correct
     fn kalman_smooth_into = Kalman::smooth_into
