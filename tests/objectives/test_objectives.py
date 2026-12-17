@@ -387,13 +387,22 @@ class CollectionTests(unittest.TestCase):
     def test_shuffle_seed_matches_python_before_the_first_draw(self):
         from elisa_latent_equilibrium import _cpu
 
-        for seed in (0, 1, -19, 2**32 - 1, 2**32, 2**64 - 1, -2**64, 2**97, "stream"):
+        for seed in (0, 1, -19, 2**32 - 1, 2**32, 2**64 - 1, -2**64, 2**97, -(2**19968 + 7), "stream"):
             expected = array("I", Random(seed).getstate()[1])
             self.assertEqual(Decorrelation(group=2, seed=seed)._state, expected)
         for length in (0, 624, 626):
             state = array("I", [7]) * length
             before = state[:]
             self.assertFalse(_cpu.seed_shuffle(7, state))
+            self.assertFalse(_cpu.seed_shuffle_words(array("I", [7]), state))
+            self.assertEqual(state, before)
+        state = array("I", [7]) * 625
+        before = state[:]
+        with self.assertRaises(ValueError):
+            _cpu.seed_shuffle_words(state, state)
+        self.assertEqual(state, before)
+        for key in ([], [1, 0]):
+            self.assertFalse(_cpu.seed_shuffle_words(array("I", key), state))
             self.assertEqual(state, before)
 
     def test_bad_shuffle_storage_is_rejected_before_draws(self):

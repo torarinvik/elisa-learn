@@ -24,13 +24,17 @@ module Grouping:
     public:
         def seed_shuffle(seed: u64, state: mutable view[u32]) -> bool can[Abort.Panic]:
             return false if state.len != MT_N + 1
-            generator: MT19937 =
-                value: mutable MT19937 = MT19937{mt: [], mti: 0}
-                mt_seed_int(&value, seed)
-                value
-            for index, word in generator.mt.enumerate() |state|:
-                state[index] <- word
-            state[MT_N] <- generator.mti.u32()
+            return false if not mt_seed_words(state[0:MT_N], seed)
+            state[MT_N] <- MT_N.u32()
+            true
+
+        # An arbitrary-width integer is supplied least significant word first.
+        # Its minimal representation has no high zero word except for zero.
+        def seed_shuffle_words(key: view[u32], state: mutable view[u32]) -> bool can[Abort.Panic]:
+            return false if state.len != MT_N + 1 or key.len == 0
+            return false if key.len > 1 and key[key.len - 1] == 0
+            return false if not mt_mix_words(state[0:MT_N], key)
+            state[MT_N] <- MT_N.u32()
             true
 
         # The borrowed MT state ends with the next word index.

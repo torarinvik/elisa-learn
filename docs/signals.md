@@ -159,9 +159,11 @@ covering the whole width consumes no draws.
 
 Native callers can include `objectives/grouping.elisa`. Initialize a
 625-word buffer with `Grouping::seed_shuffle(seed, state)` for an unsigned
-64-bit seed. A wrong buffer length returns false without writes. The Python
-API uses the magnitude of integer seeds and retains Python initialization
-for larger magnitudes and other supported seed formats. Use
+64-bit seed. For wider seeds, `Grouping::seed_shuffle_words(key, state)`
+takes the magnitude as u32 words, least significant first. An empty key,
+a redundant high zero or a wrong state length returns false without writes.
+The Python API uses native initialization for all plain integers and
+preserves Python initialization for other supported seed formats. Use
 `Grouping::permute` to fill a u32 index buffer or `Grouping::shuffle`
 to reorder existing elements in place. Both take the same mutable MT19937
 state (624 words and the next word index) and return false before writing

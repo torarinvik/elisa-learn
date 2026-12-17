@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from array import array
 from random import Random
 
@@ -40,12 +41,21 @@ class Decorrelation(Objective):
         self.group = 0 if group is None else int(group)
         if group is not None and self.group < 2:
             raise ValueError("a group has at least two neurons")
-        if type(seed) is int and abs(seed).bit_length() <= 64:
+        if type(seed) is int:
+            magnitude = abs(seed)
+            bits = magnitude.bit_length()
             self._state = array("I", [0]) * 625
-            if not _cpu_backend().seed_shuffle(abs(seed), self._state):
+            if bits <= 64:
+                seeded = _cpu_backend().seed_shuffle(magnitude, self._state)
+            else:
+                key = array("I", magnitude.to_bytes(4 * ((bits + 31) // 32), "little"))
+                if sys.byteorder != "little":
+                    key.byteswap()
+                seeded = _cpu_backend().seed_shuffle_words(key, self._state)
+            if not seeded:
                 raise RuntimeError("invalid shuffle state layout")
         else:
-            # Preserve Python's other seed formats, including arbitrarily wide integers.
+            # Preserve Python's other seed formats, including integer subclasses.
             self._state = array("I", Random(seed).getstate()[1])
         self._permutation = array("I")
 

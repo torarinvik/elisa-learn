@@ -63,6 +63,7 @@ export pymodule _cpu:
     fn add_sampled_objectives = Objectives::add_sampled
     fn decorrelate_blocks = Representations::decorrelate_blocks
     fn seed_shuffle = Grouping::seed_shuffle
+    fn seed_shuffle_words = Grouping::seed_shuffle_words
     fn sampled_decorrelation = Objectives::sampled_decorrelation
     fn add_marked_objectives = Objectives::add_marked
     fn add_objectives = Objectives::add_block
