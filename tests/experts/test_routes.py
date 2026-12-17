@@ -5,6 +5,7 @@ from array import array
 
 from elisa_latent_equilibrium import _cpu
 from elisa_latent_equilibrium._credit._buffers import zeros
+from elisa_latent_equilibrium.experts import TrainingRoute
 
 from .test_network import INPUTS, OUTPUTS, ROWS, noise, parameters, team
 
@@ -31,7 +32,7 @@ class NativeRouteTests(unittest.TestCase):
         grouped = {"inputs": zeros(places * INPUTS), "answers": zeros(places * OUTPUTS),
                    "signals": zeros(places * OUTPUTS), "below": zeros(places * INPUTS), "worth": zeros(places)}
         experts = {"depths": layout["depths"], "awake": native._awake, "rates": zeros(places * max(native._widths)),
-                   "gradients": native._gradients, "steps": indices(count), "pending": indices(count),
+                   "gradients": native._gradients, "steps": indices(count), "usage": array("Q", [0]) * count, "pending": indices(count),
                    "active": indices(count), "nested": indices(count)}
         size = sum(len(layer["weights"]) + len(layer["bias"]) for layer in router_layers)
         work = {"timing": router._block, "normalization": router._batch, "rates": router._rates,
@@ -60,6 +61,46 @@ class NativeRouteTests(unittest.TestCase):
         self.assertEqual(list(experts["steps"]), [expert.network._adam_steps for expert in reference.experts])
         self.assertFalse(any(experts["gradients"]))
         self.assertFalse(any(work["gradients"]))
+
+    def test_public_sequence_across_interactive_updates(self):
+        native, reference = (team(count=16, optimizer="adam") for _ in range(2))
+        for model in (native, reference):
+            model.sleep(3)
+        for rows in (8, 11):
+            routes = [TrainingRoute(noise(rows * INPUTS, i), noise(rows * OUTPUTS, i + 4),
+                                    explore=bool(i % 2), update=bool(i % 2), input_signals=not i % 2)
+                      for i in range(4)]
+            results = native.train_routes(routes, eta=0.001)
+            with self.assertRaises(RuntimeError):
+                native.backward()
+            for route, (answers, below) in zip(routes, results, strict=True):
+                expected = reference.rows(route.inputs, explore=route.explore)
+                self.assertEqual(answers, array("f", expected))
+                asked = reference.backward(route.signals, input_signals=route.input_signals)
+                self.assertEqual(below, None if asked is None else array("f", asked))
+                if route.update:
+                    reference.step(0.001)
+            self.assertEqual(native.chosen, reference.chosen)
+            self.assertEqual(native.usage, reference.usage)
+            self.assertEqual(parameters(native), parameters(reference))
+            for model in (native, reference):
+                model.rows(routes[0].inputs, explore=True)
+                model.backward(routes[0].signals)
+                model.step(0.001)
+            self.assertEqual(parameters(native), parameters(reference))
+
+    def test_public_validation_preserves_pending_gradients(self):
+        model = team()
+        route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
+        with self.assertRaises(ValueError):
+            model.train_routes([], eta=0.001)
+        with self.assertRaises(ValueError):
+            model.train_routes([route, TrainingRoute(route.inputs, [])], eta=0.001)
+        model.rows(route.inputs)
+        model.backward(route.signals)
+        with self.assertRaises(RuntimeError):
+            model.train_routes([route], eta=0.001)
+        model.step(0.001)
 
     def test_multiple_updates(self):
         self.exercise(3, 2, False)

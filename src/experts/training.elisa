@@ -22,6 +22,7 @@ extend Routing:
             rates: (mutable view[f32])
             gradients: (mutable view[f32])
             steps: (mutable view[u32])
+            usage: (mutable view[u64])
             pending: (mutable view[u32])
             active: (mutable view[u32])
             nested: (mutable view[u32])
@@ -38,7 +39,7 @@ extend Routing:
             return false if routes.count == 0 or not routes[routes.count - 1].update or router.normalization == 0 or router.timing.batch == 0 or router.timing.steps != 1 or router.timing.gates.len != 0
             return false if router_layers.count == 0 or router_layers[router_layers.count - 1].bias.len != experts.awake.len
             return false if router.credit.len != router.timing.batch * experts.awake.len or router.rates.len < router.credit.len
-            return false if experts.steps.len != experts.awake.len or experts.depths.len != experts.awake.len
+            return false if experts.usage.len != experts.awake.len or experts.steps.len != experts.awake.len or experts.depths.len != experts.awake.len
             return false if experts.pending.len != experts.awake.len or experts.active.len < experts.awake.len or experts.nested.len < experts.awake.len
             _ =
                 team = DenseLayer::Team{depths: experts.depths, starts: choice.starts, threads: router.timing.threads}
@@ -66,6 +67,11 @@ extend Routing:
                         Matrices::add_scaled(route.below, asked, 1.0)
                     active = DenseLayer::remember_team(experts.depths, choice.starts, reset, experts.pending, experts.active, experts.nested).active
                     return false if active == 0
+                    _ =
+                        usage: mutable view[u64] = experts.usage
+                        for member in experts.active[0:active]:
+                            position = member.usize()
+                            usage[position] <- usage[position] + (choice.starts[position + 1] - choice.starts[position]).u64()
                     reset <- route.update
                     continue if not route.update
                     if choice.kept > 1:

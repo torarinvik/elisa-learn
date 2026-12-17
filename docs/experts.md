@@ -196,8 +196,20 @@ before running any member. Backward passes also reject a zero or nonfinite share
 a nonempty input-signal buffer of the wrong length before scaling signals
 or accumulating gradients. Split passes allow zero-depth slots for nested teams.
 
-These interfaces are for native Elisa callers. Python's `ExpertNetwork`
-continues to schedule the fused dense kernels and nested networks separately.
+In Python, use `ExpertNetwork.train_routes` for dense experts with reverse
+credit. Finish pending updates first. Nested networks still use the
+interactive interface. Each result contains independent answers and the
+requested input signals (otherwise `None`). The final choice remains
+inspectable, but the consumed routes cannot be passed to `backward`.
+
+```python
+from elisa_latent_equilibrium.experts import TrainingRoute
+
+results = team.train_routes([
+    TrainingRoute(inputs, signals, update=False, input_signals=True),
+    TrainingRoute(other_inputs, other_signals, explore=True),
+], eta=0.001)
+```
 
 ## Let them find their own specialities
 

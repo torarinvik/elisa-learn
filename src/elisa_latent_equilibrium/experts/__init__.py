@@ -2,6 +2,7 @@
 
 from ._growth import SpecialisingExperts
 from ._network import ExpertNetwork
+from ._routes import TrainingRoute
 from ._team import ExpertTeam
 
-__all__ = ["ExpertNetwork", "ExpertTeam", "SpecialisingExperts"]
+__all__ = ["ExpertNetwork", "ExpertTeam", "SpecialisingExperts", "TrainingRoute"]

@@ -1,0 +1,89 @@
+"""Batch expert updates with supplied signals and one native call."""
+
+from array import array
+from dataclasses import dataclass
+
+from .._credit._buffers import flat, zeros
+from .._descent import _ADAM_STEP_LIMIT, _wanted_moments
+from .._layers import _cpu_backend
+
+
+@dataclass(frozen=True, slots=True)
+class TrainingRoute:
+    """One batch of rows. Set update=False to accumulate into the next batch."""
+
+    inputs: object
+    signals: object
+    explore: bool = False
+    update: bool = True
+    input_signals: bool = False
+
+
+def _pack(routes, inputs, outputs):
+    packed = []
+    rows = 0
+    for route in routes:
+        values = flat(route.inputs, "inputs")
+        signals = flat(route.signals, "signals")
+        if not packed:
+            rows = len(values) // inputs
+        if not rows or len(values) != rows * inputs or len(signals) != rows * outputs:
+            raise ValueError("all routes must contain the same positive number of complete input and signal rows")
+        packed.append({"inputs": values, "signals": signals, "answers": zeros(len(signals)),
+                       "below": zeros(len(values) if route.input_signals else 0),
+                       "explore": route.explore, "update": route.update})
+    if not packed or not packed[-1]["update"]:
+        raise ValueError("supply at least one route and end with an update")
+    return rows, packed
+
+
+def train_routes(team, routes, eta):
+    if team._children or team.router._credit != "reverse":
+        raise ValueError("train_routes requires dense experts and reverse credit")
+    batch, packed = _pack(routes, team._inputs, team._outputs)
+    team._check_layout_change()
+    router = team.router
+    count, kept = len(team.experts), team._choice["kept"]
+    places = batch * kept
+    rate, decay, momentum, nesterov, adam = router._pace(eta)
+    update = {"eta": rate, "weight_keep": decay, "momentum": momentum, "nesterov": nesterov, "adam": adam}
+    moments = _wanted_moments(momentum, adam)
+    if moments:
+        for expert in team.experts:
+            expert.network._start_moments(moments)
+    if adam["stepping"]:
+        for index, expert in enumerate(team.experts):
+            team._taken[index] = min(expert.network._adam_steps, _ADAM_STEP_LIMIT)
+    layers, models, layout = team._bound()
+    router_layers, router_models = router.network._cpu_bindings(1.0)
+    take = team._kept.take
+    below = batch * team._inputs if any(route["below"] for route in packed) else 0
+    grouped = {"inputs": take("inputs", places * team._inputs), "answers": take("answers", places * team._outputs),
+               "signals": take("signals", places * team._outputs), "below": take("below", kept * below),
+               "worth": take("worth", places)}
+    usage = array("Q", [0]) * count
+    experts = {"depths": layout["depths"], "awake": team._awake, "rates": take("rates", places * max(team._widths)),
+               "gradients": team._gradients, "steps": team._taken, "usage": usage,
+               "pending": array("I", [0]) * count, "active": team._active, "nested": team._nested}
+    empty = zeros(0)
+    timing = {**router._timing, "batch": batch, "steps": 1, "threads": router._threads,
+              "fresh": False, "elapsed": empty, "gates": empty}
+    size = sum(len(layer["weights"]) + len(layer["bias"]) for layer in router_layers)
+    work = {"timing": timing, "normalization": router._batch, "rates": take("router_rates", batch * router._neurons),
+            "gradients": zeros(size), "credit": take("router_credit", batch * count), "below": take("router_below", below)}
+    team._forward_valid = False
+    team._choice.update(chosen=array("I", [0]) * places, shares=zeros(places), places=array("I", [0]) * places)
+    team._places = memoryview(team._choice["places"])
+    if not _cpu_backend().train_routes(layers, models, router_layers, router_models, packed, team._choice,
+                                       grouped, experts, work, update, team._seed, team._step):
+        raise ValueError("native route training rejected the network layout or buffers")
+    team._step += len(packed)
+    router.network._steps += len(packed)
+    router.network._block_learner.continues = False
+    if adam["stepping"] and kept > 1:
+        router.network._adam_steps += sum(route["update"] for route in packed)
+    for index, used in enumerate(usage):
+        team.usage[index] += used
+        if adam["stepping"]:
+            team.experts[index].network._adam_steps = team._taken[index]
+    return [(route["answers"], route["below"] or None) for route in packed]

@@ -11,6 +11,7 @@ from .._credit._buffers import Workspace, flat, zeros
 from .._descent import _descent, _wanted_moments
 from .._layers import _cpu_backend, _latest_change
 from ..plasticity import resized
+from ._routes import train_routes
 
 
 class _NestedRoute:
@@ -165,6 +166,15 @@ class ExpertNetwork:
     def _score(self, experts):
         """Let the router score these experts, as it did each of them before."""
         self.router = self.router.on(resized(self.router.network, -1, experts))
+
+    def train_routes(self, routes, *, eta):
+        """Train dense experts on equally sized TrainingRoute batches in one native call.
+
+        Return independent (answers, input signals or None) buffers for each route.
+        An update applies all gradients since the previous update. The last route
+        must request an update. Finish pending interactive training first.
+        """
+        return train_routes(self, routes, eta)
 
     def rows(self, inputs, *, explore=False):
         """Answer rows of inputs, flat, and return the answers, flat and live. signals is then as long.
