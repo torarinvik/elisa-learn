@@ -217,6 +217,45 @@ handler static EchoSignals() for Experts::SupplySignals:
             signals[index] <- answer
         true
 
+struct RefusingBlock:
+    refuse_forward: bool
+    attempts: mutable u32
+
+impl TrainableBlock for RefusingBlock:
+    type Tape = f32
+    def forward(self: mutable Self&, inputs: view[f32], answers: mutable view[f32]) -> f32 error[TrainingFailure]:
+        raise TrainingFailure.InvalidForward if self.refuse_forward or inputs.len != 1 or answers.len != 1
+        answers[0] <- inputs[0]
+        inputs[0]
+
+    def backward(self: mutable Self&, tape: f32, inputs: view[f32], signals: mutable view[f32], share: f32, below: mutable view[f32]) -> bool:
+        self.attempts <- self.attempts + 1
+        false
+
+def partial_failure(refuse_forward: bool) -> i32 can[Memory.Allocate, Abort.Panic]:
+    first: mutable Scale = Scale{factor: 2.0, gradient: 0.0}
+    middle: mutable RefusingBlock = RefusingBlock{refuse_forward: refuse_forward, attempts: 0}
+    last: mutable Bias = Bias{value: 4.0, gradient: 0.0}
+    members: array[dyn TrainableBlock, 3] = [dyn TrainableBlock(&first), dyn TrainableBlock(&middle), dyn TrainableBlock(&last)]
+    starts: u32[4] = [0, 1, 2, 3]
+    inputs: f32[3] = [3.0, 2.0, 5.0]
+    answers: mutable f32[3] = []
+    signals: mutable f32[3] = []
+    below: mutable f32[3] = []
+    can Experts::SupplySignals with EchoSignals():
+        result: i32 = catch Experts::train_group(members[:], starts[:], inputs[:], answers[:], signals[:], 0.5, below[:]) can[Memory.Allocate, Abort.Panic, Experts::GroupControl]:
+            ok: 0
+            TrainingFailure.InvalidForward: 1
+            TrainingFailure.InvalidSignals: 2
+            TrainingFailure.InvalidBackward: 3
+        return 1 if answers[0] != 6.0 or first.gradient != 0.0 or below[0] != 0.0
+        if refuse_forward:
+            return 2 if result != 1 or middle.attempts != 0 or last.gradient != 0.0
+            return 3 if answers[2] != 0.0 or any signal in signals where signal != 0.0 else 0
+        else:
+            return 4 if result != 3 or middle.attempts != 1
+            return 5 if last.gradient != 4.5 or below[2] != 9.0 else 0
+
 def deep_group(count: usize, stride: usize) -> i32 can[Memory.Allocate, Abort.Panic]:
     shared: mutable Scale = Scale{factor: 2.0, gradient: 0.0}
     members: darray[dyn TrainableBlock] = [dyn TrainableBlock(&shared) for _ in 0..<count]
@@ -237,6 +276,7 @@ def deep_group(count: usize, stride: usize) -> i32 can[Memory.Allocate, Abort.Pa
 
 def main() -> i32 can[Memory.Allocate, Abort.Panic]:
     can Memory.Allocate, Abort.Panic, Experts::SupplySignals, Experts::GroupControl:
+        return 18 if partial_failure(true) != 0 or partial_failure(false) != 0
         return 16 if deep_group(1024, 1) != 0
         return 17 if deep_group(8192, 128) != 0
         for stop in 0..<4:
