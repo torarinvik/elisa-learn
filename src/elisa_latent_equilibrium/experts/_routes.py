@@ -75,9 +75,9 @@ def train_routes(team, routes, eta):
                "signals": take("signals", places * team._outputs), "below": take("below", kept * below),
                "worth": take("worth", places)}
     usage = array("Q", [0]) * count
-    experts = {"depths": layout["depths"], "awake": team._awake, "rates": take("rates", places * max(team._widths)),
+    experts = {"depths": layout["depths"], "awake": team._awake, "rates": take("rates", places * team._widest),
                "gradients": team._gradients, "steps": team._taken, "usage": usage,
-               "pending": array("I", [0]) * count, "active": team._active, "nested": team._nested}
+               "pending": team._route_pending, "active": team._active, "nested": team._nested}
     empty = zeros(0)
     timing = {**router._timing, "batch": batch, "steps": 1, "threads": router._threads,
               "fresh": False, "elapsed": empty, "gates": empty}
@@ -85,8 +85,7 @@ def train_routes(team, routes, eta):
     work = {"timing": timing, "normalization": router._batch, "rates": take("router_rates", batch * router._neurons),
             "gradients": zeros(size), "credit": take("router_credit", batch * count), "below": take("router_below", below)}
     team._forward_valid = False
-    team._choice.update(chosen=array("I", [0]) * places, shares=zeros(places), places=array("I", [0]) * places)
-    team._places = memoryview(team._choice["places"])
+    team._fit_choice(places)
     backend = _cpu_backend()
     train = backend.train_activation_routes if compact else backend.train_routes
     if not train(layers, configuration, router_layers, router_models, packed, team._choice,

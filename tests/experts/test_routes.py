@@ -229,6 +229,26 @@ class NativeRouteTests(unittest.TestCase):
         self.assertEqual(list(model._offsets), offsets[:2] + [size + extra for size in offsets[2:]])
         self.assertEqual(len(model._gradients), offsets[-1] + extra)
 
+    def test_reused_route_storage_resets_pending_experts(self):
+        model = team(keep=1, optimizer="adam")
+        route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
+        model.sleep(1)
+        model.sleep(2)
+        first, = model.train_routes([route], eta=0.001)
+        saved = first[0][:]
+        places, pending = model._places, model._route_pending
+        model.wake(1)
+        model.sleep(0)
+        model.train_routes([route], eta=0.001)
+        self.assertIs(model._places, places)
+        self.assertIs(model._route_pending, pending)
+        self.assertEqual(first[0], saved)
+        self.assertEqual(model.usage, [ROWS, ROWS, 0])
+        self.assertEqual([expert.network._adam_steps for expert in model.experts], [1, 1, 0])
+        model.rows(noise(INPUTS))
+        self.assertEqual(model.chosen, [[1]])
+        self.assertEqual(len(model._places), 1)
+
     def test_late_expert_shape_rejected_before_first_update(self):
         model = team(keep=1)
         routes = [TrainingRoute(noise(INPUTS, seed), noise(OUTPUTS)) for seed in (0, 1)]

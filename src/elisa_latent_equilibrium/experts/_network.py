@@ -88,7 +88,8 @@ class ExpertNetwork:
         count, costs = len(self.experts), self._given_costs
         if costs is None:
             costs = [expert.work for expert in self.experts]
-            costs = [work / (max(costs) or 1.0) for work in costs]
+            largest = max(costs) or 1.0
+            costs = [work / largest for work in costs]
         self._costs = array("f", (self._price * cost for cost in costs))
         self._starts = array("I", [0]) * (count + 1)
         self._choice.update(places=array("I"), starts=self._starts)
@@ -96,6 +97,7 @@ class ExpertNetwork:
         self._active = memoryview(array("I", [0]) * count)
         self._nested = memoryview(array("I", [0]) * count)
         self._empty_depths = array("I", [0]) * count
+        self._route_pending = array("I", [0]) * count
         self._taken = array("I", [0]) * count
         self._ran, self._inner_ran, self._kept = (), (), Workspace()
         self._over, self._router_taught = 1, False
@@ -177,6 +179,12 @@ class ExpertNetwork:
         """
         return train_routes(self, routes, eta)
 
+    def _fit_choice(self, places):
+        if len(self._choice["chosen"]) != places or len(self._choice["places"]) != places:
+            self._choice.update(chosen=array("I", [0]) * places, shares=zeros(places),
+                                places=array("I", [0]) * places)
+            self._places = memoryview(self._choice["places"])
+
     def rows(self, inputs, *, explore=False):
         """Answer rows of inputs, flat, and return the answers, flat and live. signals is then as long.
 
@@ -188,10 +196,7 @@ class ExpertNetwork:
             self._remember_updates()
         scores = self.router.rows(inputs)
         rows, kept = len(inputs) // self._inputs, self._choice["kept"]
-        if len(self._choice["chosen"]) != rows * kept or len(self._choice["places"]) != rows * kept:
-            self._choice.update(chosen=array("I", [0]) * (rows * kept), shares=zeros(rows * kept),
-                                places=array("I", [0]) * (rows * kept))
-            self._places = memoryview(self._choice["places"])
+        self._fit_choice(rows * kept)
         self._bound()
         if explore:
             tried = self._kept.take("routing", len(scores))
@@ -332,6 +337,7 @@ class ExpertNetwork:
             self._records, self._models = records, models
             self._route_binding = None
             self._widths = widths
+            self._widest = max(widths)
             self._team = dict(depths=depths, starts=self._starts, threads=self.router._threads)
             self._compact = [], [], dict(self._team, depths=array("I", [0]) * len(depths))
             self._moment_names, self._moment_buffers = (), ()
