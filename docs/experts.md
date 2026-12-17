@@ -168,6 +168,16 @@ as exploration scratch, so keep it separate from scores. The call replaces
 answers and router credit, and accumulates expert parameter gradients.
 The caller still runs the router and applies optimizer updates.
 
+Install a static `Experts::GroupControl` handler and call
+`Routing::train_routed_controlled` to cancel before mixing answers.
+The initial check runs after selection and gathering. Later checks count
+completed expert places, so a row routed to two members contributes two
+places. Sleeping and unselected members add no checks. Cancellation
+returns `TrainingFailure.InvalidSignals` and preserves mixed answers,
+input signals and accumulated gradients. Selection, exploration scratch
+and completed member outputs may already have changed. Once mixing
+starts, the reverse pass has no cancellation points.
+
 Keep the layer and model records across calls. Lend grouped input, answer
 and signal buffers with one row per place, plus one worth slot per place.
 To request input signals supply both original and grouped input-gradient

@@ -19,7 +19,7 @@ handler static LimitRows(stop: usize, calls: mutable view[u32]) for Experts::Gro
         calls[completed_rows] <- calls[completed_rows] + 1
         completed_rows < stop
 
-def routed(block: mutable DenseLayer::Fused&, starts: mutable view[u32], capacity: usize, explore: bool = false) -> i32 can[Memory.Allocate, Abort.Panic]:
+def routed(block: mutable DenseLayer::Fused&, starts: mutable view[u32], capacity: usize, explore: bool = false, stop: usize = 4) -> i32 can[Memory.Allocate, Abort.Panic]:
     chosen: mutable u32[2] = []
     places: mutable u32[2] = []
     shares: mutable f32[2] = []
@@ -38,7 +38,22 @@ def routed(block: mutable DenseLayer::Fused&, starts: mutable view[u32], capacit
     gradients: mutable f32[2] = []
     worth: mutable f32[2] = []
     grouped = Routing::GroupedRows{inputs: gathered[:], answers: outputs[:], signals: requested[:], below: gradients[0:(0 if explore else 2)], worth: worth[0:capacity]}
-    _ =
+    if stop <= 3:
+        calls: mutable u32[3] = []
+        can Experts::GroupControl with LimitRows(stop, calls[:]):
+            result: i32 = catch Routing::train_routed_controlled(block, choice, awake[:], rows, grouped, 0.5, explore, 0, 0):
+                ok: 0
+                TrainingFailure.InvalidForward: 1
+                TrainingFailure.InvalidSignals: 2
+                TrainingFailure.InvalidBackward: 3
+            return 9 if calls[0] != 1 or calls[1] != (1 if stop >= 1 else 0) or calls[2] != (1 if stop >= 2 else 0)
+            if stop < 3:
+                return 10 if answers[0] != 1.0 or below[0] != 1.0 or requested[0] != 0.0 or requested[1] != 0.0
+                return 11 if outputs[0] != (4.0 if stop >= 1 else 0.0) or outputs[1] != (6.0 if stop >= 2 else 0.0)
+                return 12 if any i in 0..<6 where block.gradients[i] != (i + 1).f32()
+                return result
+            return result if result != 0
+    else:
         result: i32 = catch Routing::train_routed(block, choice, awake[:], rows, grouped, 0.5, explore, 0, 0):
             ok: 0
             TrainingFailure.InvalidForward: 1
@@ -70,9 +85,12 @@ def exercise(length: usize, capacity: usize, share: f32, stop: usize = 4, rate_c
     gradients: mutable darray[f32] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
     block: mutable DenseLayer::Fused = DenseLayer::Fused{layers: layers, models: [], team: team, rates: rates[0:rate_count], gradients: gradients[:]}
     if route:
+        for limit in 0..<3:
+            return 18 if routed(&block, starts[:], 2, false, limit.usize()) != 2
+            return 19 if routed(&block, starts[:], 2, true, limit.usize()) != 2
         return 16 if routed(&block, starts[:], 1) != 2
         return 17 if routed(&block, starts[:], 2) != 0
-        return routed(&block, starts[:], 2, true)
+        return routed(&block, starts[:], 2, true, stop)
     inputs: darray[f32] = [3.0, 2.0]
     answers: mutable darray[f32] = [0.0, 0.0]
     signals: mutable darray[f32] = [7.0, 7.0]
@@ -117,6 +135,7 @@ def exercise(length: usize, capacity: usize, share: f32, stop: usize = 4, rate_c
 
 def main() -> i32:
     return 11 if exercise(2, 2, 0.5, 4, 2, true) != 0
+    return 12 if exercise(2, 2, 0.5, 3, 2, true) != 0
     for stop in 0..<3:
         return 8 if exercise(2, 2, 0.5, stop.usize()) != 3
     return 9 if exercise(2, 2, 0.5, 3) != 0

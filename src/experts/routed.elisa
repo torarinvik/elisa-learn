@@ -17,6 +17,17 @@ extend Routing:
 
         # The caller lends the grouped workspace and retains the accumulated gradients.
         def train_routed(block: mutable DenseLayer::Fused&, choice: Choice, awake: view[u32], rows: RoutedRows, grouped: GroupedRows, share: f32, exploring: bool, seed: usize, step: usize) -> void error[TrainingFailure] can[Memory.Allocate, Abort.Panic]:
+            try prepare_routed(block, choice, awake, rows, grouped, exploring, seed, step) can[Memory.Allocate, Abort.Panic]
+            can Experts::GroupControl with Experts::Uninterrupted():
+                try train_selected(block, choice, rows, grouped, share) can[Memory.Allocate, Abort.Panic]
+
+        def train_routed_controlled(block: mutable DenseLayer::Fused&, choice: Choice, awake: view[u32], rows: RoutedRows, grouped: GroupedRows, share: f32, exploring: bool, seed: usize, step: usize) -> void error[TrainingFailure] can[Experts::GroupControl, Memory.Allocate, Abort.Panic]:
+            try prepare_routed(block, choice, awake, rows, grouped, exploring, seed, step) can[Memory.Allocate, Abort.Panic]
+            try train_selected(block, choice, rows, grouped, share) can[Memory.Allocate, Abort.Panic]
+
+    private:
+        @inline(always)
+        def prepare_routed(block: DenseLayer::Fused&, choice: Choice, awake: view[u32], rows: RoutedRows, grouped: GroupedRows, exploring: bool, seed: usize, step: usize) -> void error[TrainingFailure] can[Memory.Allocate, Abort.Panic]:
             raise TrainingFailure.InvalidForward if not ready(rows.scores, awake, choice)
             raise TrainingFailure.InvalidForward if block.team.depths.len != awake.len or block.team.starts.len != choice.starts.len
             _ =
@@ -34,13 +45,15 @@ extend Routing:
                 list_places(choice.chosen, choice.starts, choice.places)
             raise TrainingFailure.InvalidForward if any i in 0..<choice.starts.len where block.team.starts[i] != choice.starts[i]
             raise TrainingFailure.InvalidForward if not gather(rows.inputs, choice.places, choice.kept, grouped.inputs)
+
+        @inline(always)
+        def train_selected(block: mutable DenseLayer::Fused&, choice: Choice, rows: RoutedRows, grouped: GroupedRows, share: f32) -> void error[TrainingFailure] can[Experts::GroupControl, Memory.Allocate, Abort.Panic]:
             can Experts::SupplySignals with Mix(choice, rows, grouped.worth):
-                try DenseLayer::train_fused(block, grouped.inputs, grouped.answers, grouped.signals, share, grouped.below) can[Memory.Allocate, Abort.Panic]
+                try DenseLayer::train_fused_controlled(block, grouped.inputs, grouped.answers, grouped.signals, share, grouped.below) can[Memory.Allocate, Abort.Panic]
             if rows.below.len != 0:
                 Matrices::fill(rows.below, 0.0)
                 raise TrainingFailure.InvalidBackward if not put_back(grouped.below, choice.places, choice.kept, grouped.worth[0:0], rows.below)
 
-    private:
         handler static Mix(choice: Choice, rows: RoutedRows, worth: mutable view[f32]) for Experts::SupplySignals:
             def request(answers: view[f32], signals: mutable view[f32]) -> bool:
                 Matrices::fill(rows.answers, 0.0)
