@@ -37,7 +37,7 @@ significant for these short calls.
 
 Add `--sequences` to measure `ExpertNetwork.train_routes` over three
 consecutive calls on the same network. Each call performs 28 updates and
-must cross into the native trainer exactly once. All three samples count,
+must enter `train_activation_routes` exactly once for these dense teams. All three samples count,
 including initial layer binding. Each timed call includes route construction,
 packing, usage accounting and Python result creation. Outside the timer,
 compare every returned answer and requested input gradient, final routing,

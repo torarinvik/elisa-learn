@@ -45,6 +45,10 @@ class NativeRouteTests(unittest.TestCase):
                            "explore": explore, "update": explore or not accumulate})
         arguments = layers, models, router_layers, router_models
         buffers = choice, grouped, experts, work, update, native._seed, 0
+        activations = [model["activation"] for model in models]
+        for wrong in (activations[:-1], activations + [0]):
+            self.assertFalse(_cpu.train_activation_routes(
+                layers, wrong, router_layers, router_models, routes, *buffers))
         self.assertFalse(_cpu.train_routes(*arguments, [{**routes[0], "update": False}], *buffers))
         initial = [array("f", values) for values in parameters(native)]
         for field in ("inputs", "answers", "signals", "below"):
@@ -109,6 +113,23 @@ class NativeRouteTests(unittest.TestCase):
                 model.backward(routes[0].signals)
                 model.step(0.001)
             self.assertEqual(parameters(native), parameters(reference))
+
+    def test_route_binding_tracks_activation_and_feedback_changes(self):
+        model = team()
+        layer = model.experts[0].network.layers[0]
+        route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
+        model.train_routes([route], eta=0.001)
+        self.assertTrue(model._route_binding[0])
+        layer.activation = "logistic" if layer.activation != "logistic" else "tanh"
+        model.rows(route.inputs)
+        model.train_routes([route], eta=0.001)
+        self.assertEqual(model._route_binding[1][0], layer._model(1.0)["activation"])
+        layer.backward_weights = array("f", layer.weights)
+        layer.error_slope = zeros(len(layer.rates))
+        layer.aligned_weights = zeros(len(layer.weights))
+        model.train_routes([route], eta=0.001)
+        self.assertFalse(model._route_binding[0])
+        self.assertIs(model._route_binding[1][0]["backward"], layer.backward_weights)
 
     def test_repeated_adam_routes_refresh_replaced_and_cleared_moments(self):
         model = team(optimizer="adam")

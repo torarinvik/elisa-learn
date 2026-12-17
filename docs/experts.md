@@ -186,6 +186,10 @@ selected layers. Choice and scratch contents may change on failure.
 
 For a sequence of equally sized batches, include `src/experts/training.elisa`
 and call `Routing::train_routes` (also exposed as `_cpu.train_routes`).
+When expert layers only specify activations, `Routing::train_activation_routes`
+accepts one `Activation::Kind` per layer in place of the model records.
+It checks the count before training. Python selects this form automatically
+and retains full records for layers with feedback or time buffers.
 Each route supplies input rows, output signals, answer storage, optional
 input-gradient storage and an exploration flag. Mark the final route of
 each accumulation group with `update`. The sequence must end on an update.

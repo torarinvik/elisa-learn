@@ -1,3 +1,10 @@
+extend DenseLayer:
+    public:
+        # Independent rows with shared timing and transposed forward weights.
+        def activation_models(layers: darray[LayerBuffers], activations: darray[Activation::Kind]) -> darray[LayerModel] can[Memory.Allocate, Abort.Panic]:
+            requires layers.count == activations.count
+            [plain_model(layers[index], kind) for index, kind in activations.enumerate()]
+
 extend Routing:
     public:
         struct TrainingRoute:
@@ -33,6 +40,12 @@ extend Routing:
             momentum: f32
             nesterov: bool
             adam: DenseLayer::AdamRule
+
+        # Bind only the activation column when all other model fields are empty.
+        def train_activation_routes(layers: darray[DenseLayer::LayerBuffers], activations: darray[Activation::Kind], router_layers: darray[DenseLayer::LayerBuffers], router_models: darray[DenseLayer::LayerModel], routes: darray[TrainingRoute], choice: Choice, grouped: GroupedRows, experts: ExpertWork, router: RouterWork, update: TeamUpdate, seed: usize, step: usize) -> bool can[Memory.Allocate, Abort.Panic]:
+            return false if layers.count != activations.count
+            models = DenseLayer::activation_models(layers, activations)
+            train_routes(layers, models, router_layers, router_models, routes, choice, grouped, experts, router, update, seed, step)
 
         # An update closes an accumulation group. Only the final choice remains live.
         def train_routes(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], router_layers: darray[DenseLayer::LayerBuffers], router_models: darray[DenseLayer::LayerModel], routes: darray[TrainingRoute], choice: Choice, grouped: GroupedRows, experts: ExpertWork, router: RouterWork, update: TeamUpdate, seed: usize, step: usize) -> bool can[Memory.Allocate, Abort.Panic]:

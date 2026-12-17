@@ -108,7 +108,7 @@ class ExpertNetwork:
         self._forward_valid = False
         self._children = {place: _NestedRoute(expert) for place, expert in enumerate(self.experts)
                           if isinstance(expert, ExpertNetwork)}
-        self._bound_at = self._gradients = None
+        self._bound_at = self._gradients = self._route_binding = None
         self._moment_names, self._moment_buffers = (), ()
 
     @property
@@ -288,6 +288,7 @@ class ExpertNetwork:
             if self._gradients is None or len(self._gradients) != size:
                 self._gradients = zeros(size)
             self._records, self._models = records, models
+            self._route_binding = None
             self._widths = widths
             self._team = dict(depths=depths, starts=self._starts, threads=self.router._threads)
             self._compact = [], [], dict(self._team, depths=array("I", [0]) * len(depths))

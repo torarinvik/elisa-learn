@@ -37,6 +37,21 @@ def _pack(routes, inputs, outputs):
     return rows, packed
 
 
+def _route_binding(team, models):
+    # Only omit buffers that do not exist. An attached empty buffer may
+    # grow in place without invalidating the network's binding revision.
+    if team._route_binding is None:
+        for network in team._networks.values():
+            for layer in network._layers:
+                if (layer.tau_m is not None or layer.tau_r is not None or layer.backward_weights is not None
+                        or layer.error_slope is not None or layer.aligned_weights is not None
+                        or layer.time_state is not None or layer.time_moments is not None):
+                    team._route_binding = (False, models)
+                    return team._route_binding
+        team._route_binding = (True, [model["activation"] for model in models])
+    return team._route_binding
+
+
 def train_routes(team, routes, eta):
     if team._children or team.router._credit != "reverse":
         raise ValueError("train_routes requires dense experts and reverse credit")
@@ -52,6 +67,7 @@ def train_routes(team, routes, eta):
         for index, expert in enumerate(team.experts):
             team._taken[index] = min(expert.network._adam_steps, _ADAM_STEP_LIMIT)
     layers, models, layout = team._bound(moments)
+    compact, configuration = _route_binding(team, models)
     router_layers, router_models = router.network._cpu_bindings(1.0)
     take = team._kept.take
     below = batch * team._inputs if any(route["below"] for route in packed) else 0
@@ -71,8 +87,10 @@ def train_routes(team, routes, eta):
     team._forward_valid = False
     team._choice.update(chosen=array("I", [0]) * places, shares=zeros(places), places=array("I", [0]) * places)
     team._places = memoryview(team._choice["places"])
-    if not _cpu_backend().train_routes(layers, models, router_layers, router_models, packed, team._choice,
-                                       grouped, experts, work, update, team._seed, team._step):
+    backend = _cpu_backend()
+    train = backend.train_activation_routes if compact else backend.train_routes
+    if not train(layers, configuration, router_layers, router_models, packed, team._choice,
+                 grouped, experts, work, update, team._seed, team._step):
         raise ValueError("native route training rejected the network layout or buffers")
     team._step += len(packed)
     router.network._steps += len(packed)

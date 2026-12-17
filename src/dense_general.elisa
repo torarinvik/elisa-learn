@@ -40,8 +40,8 @@ extend DenseLayer:
             true
 
         # The plain model, whose every part is an empty view of `layer`.
-        def plain_model(layer: LayerBuffers) -> LayerModel:
-            LayerModel{activation: Activation::Kind.Linear, tau_m: layer.bias[0:0], tau_r: layer.bias[0:0], backward: layer.weights[0:0], error_slope: layer.rates[0:0], aligned: layer.weights[0:0], time_rate: 0.0, time_state: layer.rates[0:0], time_moments: layer.bias[0:0]}
+        def plain_model(layer: LayerBuffers, activation: Activation::Kind = Activation::Kind.Linear) -> LayerModel:
+            LayerModel{activation: activation, tau_m: layer.bias[0:0], tau_r: layer.bias[0:0], backward: layer.weights[0:0], error_slope: layer.rates[0:0], aligned: layer.weights[0:0], time_rate: 0.0, time_state: layer.rates[0:0], time_moments: layer.bias[0:0]}
 
         def model_of(models: darray[LayerModel], layers: darray[LayerBuffers], position: usize) -> LayerModel:
             models[position] if models.count != 0 else plain_model(layers[position])
