@@ -183,11 +183,41 @@ module Routing:
         # Chooses each row's experts that are `tried` highest, and shares the row out among them by their `scores`.
         def choose_best(scores: view[f32], tried: view[f32], awake: view[u32], choice: Choice) -> void:
             for row in 0..<scores.len / awake.len |experts: usize = awake.len|:
-                for slot in 0..<choice.kept:
-                    expert: usize = best_left(tried[row * experts:(row + 1) * experts], awake, choice.chosen[row * choice.kept:row * choice.kept + slot])
-                    choice.chosen[row * choice.kept + slot] <- expert.u32()
-                    choice.shares[row * choice.kept + slot] <- scores[row * experts + expert]
-                soften(choice.shares[row * choice.kept:(row + 1) * choice.kept])
+                selected: mutable view[u32] = choice.chosen[row * choice.kept:(row + 1) * choice.kept]
+                shares: mutable view[f32] = choice.shares[row * choice.kept:(row + 1) * choice.kept]
+                candidates = tried[row * experts:(row + 1) * experts]
+                if choice.kept == 1:
+                    winner = best_left(candidates, awake, selected[0:0])
+                    selected[0] <- winner.u32()
+                    shares[0] <- scores[row * experts + winner]
+                else:
+                    _ = |selected, shares|
+                        first, second = best_pair(candidates, awake)
+                        selected[0] <- first.u32()
+                        selected[1] <- second.u32()
+                        shares[0] <- scores[row * experts + first]
+                        shares[1] <- scores[row * experts + second]
+                    for slot in 2..<choice.kept:
+                        expert = best_left(candidates, awake, selected[0:slot])
+                        selected[slot] <- expert.u32()
+                        shares[slot] <- scores[row * experts + expert]
+                soften(shares)
+
+        # Strict comparison retains the earlier expert on ties. Promotion
+        # moves the previous winner into second place without a second scan.
+        def best_pair(scores: view[f32], awake: view[u32]) -> (winner: usize, runner_up: usize):
+            requires scores.len == awake.len
+            for index, score in scores.enumerate() |first: usize = scores.len, second: usize = scores.len, high: f32 = 0.0, runner_score: f32 = 0.0| -> (first, second):
+                continue if second != scores.len and score <= runner_score
+                continue if awake[index] == 0
+                if first == scores.len or score > high:
+                    second <- first
+                    runner_score <- high
+                    first <- index
+                    high <- score
+                elif second == scores.len or score > runner_score:
+                    second <- index
+                    runner_score <- score
 
         # The expert that is scored best among those awake and not chosen yet.
         def best_left(scores: view[f32], awake: view[u32], chosen: view[u32]) -> usize:

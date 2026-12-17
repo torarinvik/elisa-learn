@@ -365,6 +365,17 @@ class RunningTests(unittest.TestCase):
             for key, values in observed.items():
                 self.assertEqual(list(reference[key]), values)
 
+    def test_ranking_keeps_earlier_ties_and_skips_sleeping_experts(self):
+        awake = array("I", [1, 0, 2, 1, 1])
+        scores = array("f", [1, 99, 1, 1, 1, -5, 99, -2, -2, -1, 2, 99, 3, 4, 3])
+        rankings = ((0, 2, 3, 4), (4, 2, 3, 0), (3, 2, 4, 0))
+        for keep in range(1, 5):
+            count = len(rankings) * keep
+            choice = {"kept": keep, "chosen": array("I", [0]) * count, "shares": array("f", [0]) * count,
+                      "places": array("I", [0]) * count, "starts": array("I", [0]) * (len(awake) + 1)}
+            self.assertTrue(_cpu.choose_experts(scores, awake, choice, False, 0, 0))
+            self.assertEqual(list(choice["chosen"]), [i for row in rankings for i in row[:keep]])
+
     def test_awake_mask_counts_each_available_expert_once(self):
         experts = team(keep=2)
         experts.rows(noise(ROWS * INPUTS))
