@@ -189,7 +189,12 @@ largest route. The expert pending mask unions selections until the next
 update. The trainer advances Adam counters only for participating experts.
 The caller advances the router's initial Adam step by the number of updates
 when using Adam with multiple choices, and the exploration step by the
-number of routes. A false return does not roll back previous writes.
+number of routes.
+
+Before the first update, the trainer checks that all routes have the same
+input and answer lengths, signals match answers, and nonempty input
+gradients match inputs and fit the shared workspace. A failure during
+execution does not roll back previous writes.
 
 Split and fused passes reject partial rows and mismatched output widths
 before running any member. Backward passes also reject a zero or nonfinite share or

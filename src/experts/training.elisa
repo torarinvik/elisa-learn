@@ -41,6 +41,12 @@ extend Routing:
             return false if router.credit.len != router.timing.batch * experts.awake.len or router.rates.len < router.credit.len
             return false if experts.usage.len != experts.awake.len or experts.steps.len != experts.awake.len or experts.depths.len != experts.awake.len
             return false if experts.pending.len != experts.awake.len or experts.active.len < experts.awake.len or experts.nested.len < experts.awake.len
+            # Reject malformed later batches before an earlier update can change the weights.
+            _ =
+                inputs = routes[0].inputs.len
+                below = inputs if grouped.below.len == inputs * choice.kept and (choice.kept == 1 or router.below.len >= inputs) else 0
+                answers = routes[0].answers.len
+                return false if any route in routes where route.inputs.len != inputs or route.answers.len != answers or route.signals.len != answers or (route.below.len != 0 and route.below.len != below)
             _ =
                 team = DenseLayer::Team{depths: experts.depths, starts: choice.starts, threads: router.timing.threads}
                 block: mutable DenseLayer::Fused = DenseLayer::Fused{layers: layers, models: models, team: team, rates: experts.rates, gradients: experts.gradients}
@@ -57,7 +63,6 @@ extend Routing:
                             TrainingFailure.InvalidBackward: false
                         return false if not success
                     if choice.kept > 1:
-                        return false if route.below.len > router.below.len
                         asked = router.below[0:route.below.len]
                         _ =
                             factor = router.normalization.f32() / router.timing.batch.f32()

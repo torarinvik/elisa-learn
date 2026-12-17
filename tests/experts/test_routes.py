@@ -46,6 +46,27 @@ class NativeRouteTests(unittest.TestCase):
         arguments = layers, models, router_layers, router_models
         buffers = choice, grouped, experts, work, update, native._seed, 0
         self.assertFalse(_cpu.train_routes(*arguments, [{**routes[0], "update": False}], *buffers))
+        initial = [array("f", values) for values in parameters(native)]
+        for field in ("inputs", "answers", "signals", "below"):
+            with self.subTest(short_buffer=field):
+                malformed = [*routes[:-1], {**routes[-1], field: zeros(1)}]
+                self.assertFalse(_cpu.train_routes(*arguments, malformed, *buffers))
+                self.assertEqual(parameters(native), initial)
+                self.assertFalse(any(experts["usage"]))
+                self.assertFalse(any(experts["steps"]))
+                self.assertFalse(any(routes[0]["answers"]))
+        late_gradient = [{**route, "below": zeros(0)} for route in routes]
+        late_gradient[-1]["below"] = zeros(ROWS * INPUTS)
+        for workspace in ([grouped, work] if keep > 1 else [grouped]):
+            with self.subTest(short_workspace="grouped" if workspace is grouped else "router"):
+                saved = workspace["below"]
+                workspace["below"] = zeros(len(saved) - 1)
+                try:
+                    self.assertFalse(_cpu.train_routes(*arguments, late_gradient, *buffers))
+                    self.assertEqual(parameters(native), initial)
+                    self.assertFalse(any(experts["usage"]))
+                finally:
+                    workspace["below"] = saved
         self.assertTrue(_cpu.train_routes(*arguments, routes, *buffers))
         for route in routes:
             answers = reference.rows(route["inputs"], explore=route["explore"])
