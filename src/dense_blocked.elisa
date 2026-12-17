@@ -123,7 +123,7 @@ extend DenseLayer:
             for member in sample..<sample + MatrixProducts::RUNS:
                 settle_potentials(work, member)
                 if work.supervised:
-                    store(work.squared_errors, member, target_squared_error(work, member))
+                    work.squared_errors[member] <- target_squared_error(work, member)
             feed_back_general_samples(work, sample)
 
         # The general path's feedback for four samples: through the forward weights four at a time where it can.

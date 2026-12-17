@@ -219,7 +219,7 @@ extend DenseLayer:
                         trust(chunk.rule, neuron) * residual(targets[neuron], layer.rates[neuron])
                     else:
                         0.0
-                advance_trace(layer.error_state, layer.errors, neuron, Activation::slope(model.activation, layer.rates[neuron]) * shown, chunk.rule.dt, time_of(model.tau_r, output, chunk.rule.tau_r), time_of(model.tau_m, output, chunk.rule.tau_m))
+                layer.error_state[neuron], layer.errors[neuron] <- advance_trace(layer.error_state[neuron], Activation::slope(model.activation, layer.rates[neuron]) * shown, chunk.rule.dt, time_of(model.tau_r, output, chunk.rule.tau_r), time_of(model.tau_m, output, chunk.rule.tau_m))
 
         # Compose one prediction per feature, and save only that residual. The reverse applies the same coefficients.
         def measure_projection(rates: view[f32], targets: view[f32], mix: view[f32], residuals: mutable view[f32], batch: Dimension) -> f64:

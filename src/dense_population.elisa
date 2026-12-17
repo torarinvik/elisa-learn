@@ -118,7 +118,7 @@ extend DenseLayer:
         # Steps the claimed network through its next piece and returns how many of its pieces are then done.
         def stepped_piece(work: PieceWork&, network: usize) -> usize can[Unsafe.PointerCast]:
             done: usize = load_count(done_slot(work, network))
-            store(work.totals, network, piece_total(work, network, done * work.piece_steps, work.totals[network]))
+            work.totals[network] <- piece_total(work, network, done * work.piece_steps, work.totals[network])
             done + 1
 
         def train_pieces(address: uintptr) -> i64 can[Unsafe.PointerCast]:
@@ -179,4 +179,4 @@ extend DenseLayer:
         # Writes each network's mean squared error from its summed one, or -1 where its buffers do not fit its layers.
         def write_piece_losses(run: PopulationRun&, totals: darray[f64]) -> void can[Unsafe.PointerCast]:
             for network in 0..<run.network_count:
-                store(run.losses, network, totals[network] / (run.targets.len / run.network_count).f64() if network_fits(run, network) else -1.0)
+                run.losses[network] <- totals[network] / (run.targets.len / run.network_count).f64() if network_fits(run, network) else -1.0

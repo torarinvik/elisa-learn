@@ -62,7 +62,7 @@ extend DenseLayer:
         def advance_error(work: LayerStep&, position: usize, output: usize, instantaneous: f32) -> void:
             if learns_backward(work):
                 note_curvature(work.layer.error_state, work.model.error_slope, work.scratch.corrected_m, work.scratch.corrected_r, position, instantaneous, work.rule.dt, time_of(work.model.tau_m, output, work.rule.tau_m), time_of(work.model.tau_r, output, work.rule.tau_r))
-            advance_trace(work.layer.error_state, work.layer.errors, position, instantaneous, work.rule.dt, time_of(work.model.tau_r, output, work.rule.tau_r), time_of(work.model.tau_m, output, work.rule.tau_m))
+            work.layer.error_state[position], work.layer.errors[position] <- advance_trace(work.layer.error_state[position], instantaneous, work.rule.dt, time_of(work.model.tau_r, output, work.rule.tau_r), time_of(work.model.tau_m, output, work.rule.tau_m))
 
         # Writes one sample's drives into `drives`, each summed over its own row of the weights, four rows together where they round each product.
         def project_each(weights: view[f32], bias: view[f32], inputs: view[f32], drives: mutable view[f32], sample: usize, input_count: usize, output_count: usize, vectorized: bool) -> void:
@@ -142,7 +142,7 @@ extend DenseLayer:
         def settle_through(kind: Activation::Kind, layer: LayerBuffers, model: LayerModel, sample: usize, outputs: usize, rule: Rule) -> void:
             for output in 0..<outputs:
                 position: usize = sample * outputs + output
-                advance_trace(layer.soma, layer.rates, position, layer.rates[position], rule.dt, time_of(model.tau_m, output, rule.tau_m), time_of(model.tau_r, output, rule.tau_r))
+                layer.soma[position], layer.rates[position] <- advance_trace(layer.soma[position], layer.rates[position], rule.dt, time_of(model.tau_m, output, rule.tau_m), time_of(model.tau_r, output, rule.tau_r))
                 activate(layer.rates, position, kind)
 
         """
@@ -185,7 +185,7 @@ extend DenseLayer:
         def move_errors_through(kind: Activation::Kind, layer: LayerBuffers, model: LayerModel, signals: view[f32], sample: usize, outputs: usize, rule: Rule) -> void:
             for output in 0..<outputs:
                 position: usize = sample * outputs + output
-                advance_trace(layer.error_state, layer.errors, position, Activation::slope(kind, layer.rates[position]) * signals[position], rule.dt, time_of(model.tau_r, output, rule.tau_r), time_of(model.tau_m, output, rule.tau_m))
+                layer.error_state[position], layer.errors[position] <- advance_trace(layer.error_state[position], Activation::slope(kind, layer.rates[position]) * signals[position], rule.dt, time_of(model.tau_r, output, rule.tau_r), time_of(model.tau_m, output, rule.tau_m))
 
         # Moves one output neuron's error toward its target and returns how far its rate was from it.
         def target_error(work: LayerStep&, position: usize, output: usize) -> f64:

@@ -79,10 +79,10 @@ extend DenseLayer:
                 _ =
                     first: usize = sample * (width + 1)
                     follow_frame(memory.membrane[first:first + width + 1], memory.prospective[first:first + width + 1], frame_of(frame.inputs, sample, width), chunk.rule.dt, chunk.rule.tau_m, chunk.rule.tau_r, choice != 0)
-                offset: usize = sample * layers[1].bias.len
                 if choice == 0:
-                    for output in 0..<layers[1].bias.len:
-                        advance_trace(layers[1].error_state, layers[1].errors, offset + output, 0.0, chunk.rule.dt, chunk.rule.dt, chunk.rule.dt)
+                    head = layers[1]
+                    for position in sample * head.bias.len..<(sample + 1) * head.bias.len:
+                        head.error_state[position], head.errors[position] <- advance_trace(head.error_state[position], 0.0, chunk.rule.dt, chunk.rule.dt, chunk.rule.dt)
                 else:
                     loss <- loss + supervised_forward_credit(layers, model, chunk.rule, memory, frame_of(frame.signals, sample, features), sample, choice - 1)
 
@@ -146,7 +146,7 @@ extend DenseLayer:
                     else:
                         0.0
                 memory.readout[output] <- shown
-                advance_trace(head.error_state, head.errors, offset + output, shown, dt, dt, dt)
+                head.error_state[offset + output], head.errors[offset + output] <- advance_trace(head.error_state[offset + output], shown, dt, dt, dt)
                 if output >= observation.first_output and output < observation.first_output + observation.outputs:
                     add_prediction_gradient(gradients, rates, width, output, observation.sample, head.weights.len, shown)
 

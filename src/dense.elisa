@@ -42,11 +42,10 @@ module DenseLayer:
             # Division avoids overflow when validating dimensions from Python.
             length / columns == rows and length % columns == 0
 
-        def advance_trace(state: mutable view[f32], prospective: mutable view[f32], position: usize, target: f32, time_step: f32, decay_time: f32, prediction_time: f32) -> void:
-            requires position < state.len and position < prospective.len
-            slope: f32 = (target - state[position]) / decay_time
-            prospective[position] <- state[position] + prediction_time * slope
-            state[position] <- state[position] + time_step * slope
+        # Both values use the same pre-step state and slope.
+        def advance_trace(state: f32, target: f32, time_step: f32, decay_time: f32, prediction_time: f32) -> (updated: f32, prospective: f32):
+            slope: f32 = (target - state) / decay_time
+            (state + time_step * slope, state + prediction_time * slope)
 
         # One drive summed over its own row of the weights. Each product goes through a local, so it is rounded before it is added.
         def project(weights: view[f32], inputs: view[f32], bias: f32, weight_offset: usize, input_offset: usize, width: usize) -> f32:
@@ -76,9 +75,9 @@ module DenseLayer:
         def update_neurons(weights: view[f32], by_input: bool, bias: view[f32], inputs: view[f32], signals: view[f32], soma: mutable view[f32], error_state: mutable view[f32], rates: mutable view[f32], errors: mutable view[f32], sample: usize, input_count: usize, output_count: usize, time_step: f32, membrane_time: f32, rate_time: f32, vectorized: bool) -> void:
             for output in 0..<output_count:
                 position: usize = sample * output_count + output
-                advance_trace(error_state, errors, position, signals[position], time_step, rate_time, membrane_time)
+                error_state[position], errors[position] <- advance_trace(error_state[position], signals[position], time_step, rate_time, membrane_time)
                 drive: f32 = rates[position] if by_input else project_rate(weights, inputs, bias[output], output * input_count, sample * input_count, input_count, vectorized)
-                advance_trace(soma, rates, position, drive, time_step, membrane_time, rate_time)
+                soma[position], rates[position] <- advance_trace(soma[position], drive, time_step, membrane_time, rate_time)
 
         # How many neurons advance together from drives already in their rates.
         const NEURON_BLOCK: usize = 8
@@ -96,8 +95,8 @@ module DenseLayer:
             for block in 0..<blocked / NEURON_BLOCK:
                 advance_neuron_block(signals, soma, error_state, rates, errors, first + NEURON_BLOCK * block, time_step, membrane_time, rate_time)
             for position in first + blocked..<first + output_count:
-                advance_trace(error_state, errors, position, signals[position], time_step, rate_time, membrane_time)
-                advance_trace(soma, rates, position, rates[position], time_step, membrane_time, rate_time)
+                error_state[position], errors[position] <- advance_trace(error_state[position], signals[position], time_step, rate_time, membrane_time)
+                soma[position], rates[position] <- advance_trace(soma[position], rates[position], time_step, membrane_time, rate_time)
 
         # `advance_trace` for the error and the soma traces of the eight neurons from `position`, whose drives are in their rates.
         def advance_neuron_block(signals: view[f32], soma: mutable view[f32], error_state: mutable view[f32], rates: mutable view[f32], errors: mutable view[f32], position: usize, time_step: f32, membrane_time: f32, rate_time: f32) -> void:
@@ -188,7 +187,7 @@ module DenseLayer:
             true
 
         def integrate_error(layer: LayerBuffers, position: usize, difference: f32, dt: f32, tau_m: f32, tau_r: f32) -> f64:
-            advance_trace(layer.error_state, layer.errors, position, difference, dt, tau_r, tau_m)
+            layer.error_state[position], layer.errors[position] <- advance_trace(layer.error_state[position], difference, dt, tau_r, tau_m)
             difference.f64()
 
         # One neuron's drive: already in its rate when the layer sums by input, else summed here.
@@ -198,17 +197,13 @@ module DenseLayer:
         # Advances one output neuron toward its target and returns how far its rate was from it.
         def target_neuron(layer: LayerBuffers, by_input: bool, inputs: view[f32], targets: view[f32], sample: usize, output: usize, width: usize, outputs: usize, dt: f32, tau_m: f32, tau_r: f32, vectorized: bool) -> f64:
             position: usize = sample * outputs + output
-            advance_trace(layer.soma, layer.rates, position, drive_of(layer, by_input, inputs, sample, output, width, outputs, vectorized), dt, tau_m, tau_r)
+            layer.soma[position], layer.rates[position] <- advance_trace(layer.soma[position], drive_of(layer, by_input, inputs, sample, output, width, outputs, vectorized), dt, tau_m, tau_r)
             integrate_error(layer, position, targets[position] - layer.rates[position], dt, tau_m, tau_r)
 
         def target_neurons(layer: LayerBuffers, by_input: bool, inputs: view[f32], targets: view[f32], sample: usize, width: usize, outputs: usize, dt: f32, tau_m: f32, tau_r: f32, vectorized: bool) -> f64:
             for output in 0..<outputs |squared_error: f64 = 0.0| -> squared_error:
                 residual: f64 = target_neuron(layer, by_input, inputs, targets, sample, output, width, outputs, dt, tau_m, tau_r, vectorized)
                 squared_error <- squared_error + residual * residual
-
-        def store(values: mutable view[f64], position: usize, value: f64) -> void:
-            requires position < values.len
-            values[position] <- value
 
         # Advances the neurons of samples `first` up to `stop` and sends their errors upstream. Noise needs the general path.
         def forward_samples(work: LayerStep&, first: usize, stop: usize) -> void:
@@ -233,7 +228,7 @@ module DenseLayer:
         # Advances one sample of a plain layer, whose rates hold its drives where `drives_written`.
         def advance_plain_neurons(work: LayerStep&, sample: usize, drives_written: bool) -> void:
             if work.supervised:
-                store(work.squared_errors, sample, target_neurons(work.layer, drives_written, work.inputs, work.signals, sample, work.width, work.outputs, work.rule.dt, work.rule.tau_m, work.rule.tau_r, work.rule.vectorized))
+                work.squared_errors[sample] <- target_neurons(work.layer, drives_written, work.inputs, work.signals, sample, work.width, work.outputs, work.rule.dt, work.rule.tau_m, work.rule.tau_r, work.rule.vectorized)
             elif drives_written:
                 update_neurons_from_drives(work.signals, work.layer.soma, work.layer.error_state, work.layer.rates, work.layer.errors, sample, work.outputs, work.rule.dt, work.rule.tau_m, work.rule.tau_r)
             else:
@@ -246,7 +241,7 @@ module DenseLayer:
                 forward_four_general_samples(work, first + MatrixProducts::RUNS * group)
             for sample in grouped_stop..<stop:
                 if work.supervised:
-                    store(work.squared_errors, sample, target_neurons_general(work, sample))
+                    work.squared_errors[sample] <- target_neurons_general(work, sample)
                 else:
                     update_neurons_general(work, sample)
                 propagate_feedback_general(work, sample)
@@ -442,7 +437,7 @@ module DenseLayer:
                 loss: f64 =
                     layers: darray[LayerBuffers] = share_of[LayerBuffers](run.layers, network, run.layer_count)
                     sequence(layers, share_of[LayerModel](run.models, network, run.layer_count), run.inputs[network * input_stride:(network + 1) * input_stride], run.targets[network * target_stride:(network + 1) * target_stride], layers[0].feedback[0:0], layers.count, run.batch, run.steps, run.rule, 1)
-                store(run.losses, network, loss)
+                run.losses[network] <- loss
 
         def address_of_run(run: PopulationRun&) -> uintptr can[Unsafe.PointerCast]:
             run.cast[uintptr]

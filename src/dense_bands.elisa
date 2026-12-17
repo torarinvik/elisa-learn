@@ -294,7 +294,7 @@ extend DenseLayer:
                 work: ChunkWork& = seat.work.cast[ChunkWork&] can Unsafe.PointerCast
                 walked: Walk = walk_chunk(work, seat.worker)
                 if seat.worker == 0:
-                    store(work.total, 0, walked.total)
+                    work.total[0] <- walked.total
             0
 
         def run_chunk_workers(address: uintptr, thread_count: Dimension) -> void:
