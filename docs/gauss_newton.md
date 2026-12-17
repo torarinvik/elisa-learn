@@ -33,10 +33,10 @@ device skips that pass the same way.
 ## Where the curvature lives
 
 Training entirely on the device and reading the solver's cover do not
-require NumPy. On macOS the Learn CPU extension also handles refused
-device inversions without NumPy. Install NumPy for host training steps,
-factor inspection and recovery on other platforms. Without it these
-operations raise `ModuleNotFoundError`. Host arrays are allocated on demand.
+require NumPy. The Learn CPU extension also handles refused device
+inversions without NumPy. Install NumPy for host training steps and
+factor inspection. Without it these operations raise `ModuleNotFoundError`.
+Host arrays are allocated on demand.
 
 Every GPU backend keeps the matrices on the device, in a curvature buffer
 of its own ([`src/gpu/newton/`](../src/gpu/newton)), wherever the damping
@@ -221,13 +221,20 @@ none was needed. Only where every cover fails does the host read the
 network's factors, invert them damped in double precision, and write the
 inverses back, which takes seconds for factors of thousands of rows.
 
-Only networks that exhausted their retries enter recovery. On macOS
+Only networks that exhausted their retries enter recovery.
 [HostCurvature](../src/matrices/curvature.elisa) reads each network's
-packed FP32 factors, applies bias correction and damping in FP64, and
-solves against the identity with Accelerate's `dgesv`. General pivoted
-solves also handle invertible indefinite factors. The CPU and GPU share
+packed FP32 factors and applies bias correction and damping in FP64.
+[Pivoted inversion](../src/matrices/pivoted.elisa) handles invertible
+indefinite factors by exchanging rows and undoing the permutation on
+the columns. On macOS blocks above 12 rows use Accelerate's `dgesv`.
+The CPU and GPU share
 [diagonal block boundaries](../src/matrices/newton_blocks.elisa).
 The host stages all recovered FP32 inverses before uploading any of
 them. A failed solve raises `ArithmeticError` and leaves the device
-inverses stale. Other platforms use batched NumPy inversion. Factor
-inspection tracks device versions separately for each network.
+inverses stale. Factor inspection tracks device versions separately
+for each network.
+
+Without linked LAPACK, if any diagonal block exceeds 16 rows and NumPy
+is installed, Learn warns and selects batched NumPy inversion for the
+session's recovery operations. The portable Elisa solver handles all
+sizes when NumPy is absent. Wide blocks can be slower in that case.

@@ -1,5 +1,6 @@
 """Double-precision recovery for curvature factors refused by a device."""
 include "./newton_blocks.elisa"
+include "./pivoted.elisa"
 
 static if ELISA_TARGET_OS_MACOS:
     @link_name("dgesv$NEWLAPACK")
@@ -7,27 +8,37 @@ static if ELISA_TARGET_OS_MACOS:
 
 module HostCurvature:
     public:
+        # Choose once per training session. Without a linked LAPACK,
+        # prefer the portable kernel where it beats a batched host solve.
+        def preferred(sizes: view[u32], block: u32) -> bool:
+            static if ELISA_TARGET_OS_MACOS:
+                return true
+            static else:
+                return all rows in sizes where narrow(rows, block)
+
         # Each layer supplies two square sizes, including the bias.
         # Only publish the network's scratch buffer after success.
         def invert(values: mutable view[f32], sizes: view[u32], block: u32, damping: f64, correction: f64) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            static if ELISA_TARGET_OS_MACOS:
-                return false if sizes.len == 0 or sizes.len % 2 != 0 or not (correction > 0.0)
-                return false if not fits(values.len, sizes)
-                for index, size in sizes.enumerate() |values, offset: mutable usize = 0, scale: mutable f64 = 0.0|:
-                    rows: usize = size.usize()
-                    return false if rows == 0 or rows > 2147483647 or rows > (values.len - offset) / rows
-                    if index % 2 == 0:
-                        scale <-
-                            for row in 0..<rows |total: mutable f64 = 0.0| -> total:
-                                total <- total + values[offset + row * (rows + 1)].f64() / correction
-                    assert(values[offset:offset + rows * rows].len == rows * rows)
-                    return false if not factor(values[offset:offset + rows * rows], rows, block, correction, damping * scale / rows.f64(), scale if index % 2 == 0 else 1.0)
-                    offset <- offset + rows * rows
-                return true
-            static else:
-                return false
+            return false if sizes.len == 0 or sizes.len % 2 != 0 or not (correction > 0.0)
+            return false if not fits(values.len, sizes)
+            for index, size in sizes.enumerate() |values, offset: mutable usize = 0, scale: mutable f64 = 0.0|:
+                rows: usize = size.usize()
+                return false if rows == 0 or rows > 2147483647 or rows > (values.len - offset) / rows
+                if index % 2 == 0:
+                    scale <-
+                        for row in 0..<rows |total: mutable f64 = 0.0| -> total:
+                            total <- total + values[offset + row * (rows + 1)].f64() / correction
+                assert(values[offset:offset + rows * rows].len == rows * rows)
+                return false if not factor(values[offset:offset + rows * rows], rows, block, correction, damping * scale / rows.f64(), scale if index % 2 == 0 else 1.0)
+                offset <- offset + rows * rows
+            return true
 
     private:
+        def narrow(rows: u32, block: u32) -> bool:
+            parts: u32 = NewtonLayout::block_count(rows, block)
+            return false if parts == 0
+            NewtonLayout::block_rows(rows, block, parts - 1) <= 16
+
         def fits(length: usize, sizes: view[u32]) -> bool:
             rest: usize =
                 for size in sizes |remaining: mutable usize = length| -> remaining:
@@ -43,8 +54,7 @@ module HostCurvature:
                     span = NewtonLayout::diagonal_block(rows.u32(), block, part)
                     (span.first.usize(), span.rows.usize())
                 return false if width == 0 or first + width > rows
-                inverse: mutable darray[f64] = [0.0 for _ in 0..<width * width]
-                _ = |inverse|
+                inverse: darray[f64] =
                     matrix: mutable darray[f64] =
                         if width == rows:
                             [value.f64() / correction for value in values]
@@ -52,10 +62,17 @@ module HostCurvature:
                             for row in 0..<width |copy: mutable darray[f64] = [0.0 for _ in 0..<width * width]| -> copy:
                                 for column in 0..<width |copy|:
                                     copy[row * width + column] <- values[(first + row) * rows + first + column].f64() / correction
-                    for row in 0..<width |matrix, inverse|:
+                    for row in 0..<width |matrix|:
                         matrix[row * (width + 1)] += shift
-                        inverse[row * (width + 1)] <- 1.0
-                    return false if not solve(matrix[:], inverse[:], width)
+                    if use_local(width):
+                        return false if not Pivoted::invert(matrix[:], width)
+                        matrix
+                    else:
+                        identity: mutable darray[f64] = [0.0 for _ in 0..<width * width]
+                        for row in 0..<width |identity|:
+                            identity[row * (width + 1)] <- 1.0
+                        return false if not solve(matrix[:], identity[:], width)
+                        identity
                 if width == rows:
                     for index, value in inverse.enumerate() |values|:
                         values[index] <- (scale * value).f32()
@@ -64,6 +81,12 @@ module HostCurvature:
                     for column in 0..<rows |values|:
                         values[row * rows + column] <- (scale * inverse[(row - first) * width + column - first]).f32() if column >= first and column < first + width else 0.0
             true
+
+        def use_local(width: usize) -> bool:
+            static if ELISA_TARGET_OS_MACOS:
+                return width <= 12
+            static else:
+                return true
 
         # LAPACK sees the transpose in column-major order. Reading its
         # solution row-major transposes the inverse back.

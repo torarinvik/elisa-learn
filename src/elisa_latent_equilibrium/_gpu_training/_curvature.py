@@ -15,7 +15,6 @@ the device's solver inverts them too.
 """
 from array import array
 from functools import cached_property
-import sys
 from warnings import warn
 
 # The damping's range under the trust region.
@@ -342,15 +341,23 @@ class DevicePreconditioner(Preconditioner):
 
     @cached_property
     def _native_solver(self):
-        if sys.platform == "darwin":
+        try:
+            from .._cpu import invert_curvature, prefer_native_curvature
+        except ImportError:
+            warn("Rebuild the Learn CPU extension for native curvature recovery. Using NumPy.",
+                 RuntimeWarning, stacklevel=3)
+            return None
+        if not prefer_native_curvature(self._factor_sizes, self.curvatures[0].block):
             try:
-                from .._cpu import invert_curvature
-            except ImportError:
-                warn("Rebuild the Learn CPU extension for native curvature recovery. Using NumPy.",
-                     RuntimeWarning, stacklevel=3)
+                _ = self.curvatures[0]._numpy
+            except ModuleNotFoundError as error:
+                if error.name != "numpy":
+                    raise
             else:
-                return invert_curvature
-        return None
+                warn("Using NumPy for wide curvature recovery without a linked native LAPACK.",
+                     RuntimeWarning, stacklevel=3)
+                return None
+        return invert_curvature
 
     @cached_property
     def _factor_sizes(self):

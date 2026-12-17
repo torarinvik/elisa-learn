@@ -2,7 +2,6 @@
 cover that grows eightfold with each refusal, a few times at most, before the host inverts them. A network's next
 inversion starts at the cover its last one needed, and one cover lower where the first attempt sufficed."""
 import importlib.util
-import sys
 from math import sin
 import unittest
 from unittest import mock
@@ -85,7 +84,6 @@ def expected_inverses(matrices, cover):
 
 @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
 class DeviceOnlyCurvature(unittest.TestCase):
-    @unittest.skipUnless(sys.platform == "darwin", "native recovery uses Accelerate")
     def test_refused_device_inversion_without_numpy(self):
         with mock.patch.dict("sys.modules", {"numpy": None}):
             population, _ = refused_population()

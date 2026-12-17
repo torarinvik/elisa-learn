@@ -1,6 +1,5 @@
 """The Gauss-Newton step of block learning: the damped Kronecker-factored step, its floor and its bound."""
 from array import array
-import sys
 import unittest
 from unittest import mock
 
@@ -75,8 +74,28 @@ class CurvatureSelectionTests(unittest.TestCase):
             self.assertIsNotNone(learner.preconditioner(settings))
 
 
-@unittest.skipUnless(sys.platform == "darwin", "native double precision recovery uses Accelerate")
 class NativeCurvatureTests(unittest.TestCase):
+    def test_pivoting_undoes_multiple_row_exchanges(self):
+        from elisa_latent_equilibrium._cpu import invert_curvature
+        values = array("f", [1, 0, 1, 0, 0, 0, 1, 1, 0, 0])
+        self.assertTrue(invert_curvature(values, array("I", [1, 3]), 0, 0., 1.))
+        self.assertEqual(list(values), [1, 0, 0, 1, 1, 0, 0, 0, 1, 0])
+
+    def test_wide_recovery_without_a_linked_library_or_numpy(self):
+        from elisa_latent_equilibrium import _cpu
+        solver = DevicePreconditioner([Curvature([(35, 1)], .1, .5)])
+        with mock.patch.object(_cpu, "prefer_native_curvature", return_value=False), \
+                mock.patch.dict("sys.modules", {"numpy": None}):
+            self.assertIs(solver._native_solver, _cpu.invert_curvature)
+
+    @unittest.skipUnless(numpy is not None, "requires the optional batched solver")
+    def test_wide_numpy_recovery_is_visible(self):
+        from elisa_latent_equilibrium import _cpu
+        solver = DevicePreconditioner([Curvature([(35, 1)], .1, .5)])
+        with mock.patch.object(_cpu, "prefer_native_curvature", return_value=False):
+            with self.assertWarnsRegex(RuntimeWarning, "NumPy"):
+                self.assertIsNone(solver._native_solver)
+
     def test_invalid_layout_or_singular_factor_never_publishes_an_inverse(self):
         from elisa_latent_equilibrium._cpu import invert_curvature
         for sizes in ([], [2], [0, 2], [2, 3], [2, 1], [2**31, 1]):

@@ -37,6 +37,7 @@ include "./plasticity/capacity.elisa"
 include "./hierarchy/predictive_coding.elisa"
 
 export pymodule _cpu:
+    fn prefer_native_curvature = HostCurvature::preferred
     fn invert_curvature = HostCurvature::invert
     fn advance = DenseLayer::advance
     fn advance_pair = DenseLayer::advance_pair

@@ -1,0 +1,55 @@
+"""Pivoted inversion of a dense square matrix in row-major order."""
+module Pivoted:
+    public:
+        # Each finished column stores the corresponding column of the
+        # transformed identity. Undo the row permutation on the right.
+        def invert(matrix: mutable view[f64], width: usize) -> bool can[Memory.Allocate, Abort.Panic]:
+            return false if width == 0 or matrix.len / width != width or matrix.len % width != 0
+            assert(matrix.len == width * width)
+            swaps: darray[usize] = |matrix|
+                for column in 0..<width |matrix, pivots: mutable darray[usize] = [0.usize() for _ in 0..<width]| -> pivots:
+                    pivot: usize = strongest(matrix, width, column)
+                    return false if matrix[pivot * width + column] == 0.0
+                    if pivot != column:
+                        for index in 0..<width |matrix|:
+                            assert(pivot * width + index < matrix.len and column * width + index < matrix.len)
+                            exchange(matrix, pivot * width + index, column * width + index)
+                    eliminate(matrix, width, column)
+                    pivots[column] <- pivot
+            for step in 0..<width |matrix| -> true:
+                column: usize = width - 1 - step
+                if swaps[column] != column:
+                    for row in 0..<width |matrix|:
+                        assert(row * width + column < matrix.len and row * width + swaps[column] < matrix.len)
+                        exchange(matrix, row * width + column, row * width + swaps[column])
+
+    private:
+        def exchange(matrix: mutable view[f64], left: usize, right: usize) -> void can[Abort.Panic]:
+            requires left < matrix.len and right < matrix.len
+            saved: f64 = matrix[left]
+            matrix[left] <- matrix[right]
+            matrix[right] <- saved
+
+        def strongest(matrix: view[f64], width: usize, column: usize) -> usize can[Abort.Panic]:
+            requires width > 0 and column < width and matrix.len == width * width
+            for row in column + 1..<width |best: mutable usize = column| -> best:
+                value: f64 = matrix[row * width + column]
+                previous: f64 = matrix[best * width + column]
+                if (value if value >= 0.0 else -value) > (previous if previous >= 0.0 else -previous):
+                    best <- row
+
+        def eliminate(matrix: mutable view[f64], width: usize, column: usize) -> void can[Abort.Panic]:
+            requires width > 0 and column < width and matrix.len == width * width
+            start: usize = column * width
+            _ = |matrix|
+                diagonal: f64 = matrix[start + column]
+                matrix[start + column] <- 1.0
+                for index in start..<start + width |matrix|:
+                    matrix[index] <- matrix[index] / diagonal
+            for row in 0..<width |matrix|:
+                if row != column:
+                    first: usize = row * width
+                    scale: f64 = matrix[first + column]
+                    matrix[first + column] <- 0.0
+                    for index in 0..<width |matrix|:
+                        matrix[first + index] <- matrix[first + index] - scale * matrix[start + index]
