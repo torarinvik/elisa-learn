@@ -38,7 +38,8 @@ module Experts:
                 raise TrainingFailure.InvalidBackward if below.len != 0 and below.len != inputs.len
                 GroupLayout{starts: starts, inputs: inputs.len / rows, outputs: answers.len / rows, below: below.len / rows}
             raise TrainingFailure.InvalidSignals if not GroupControl.proceed(0)
-            try visit(blocks, layout, 0, inputs, answers, signals, share, below) can[Memory.Allocate, Abort.Panic]
+            group: TrainingGroup = TrainingGroup{layout: layout, inputs: inputs, answers: answers, signals: signals, share: share, below: below}
+            try visit(&group, blocks, 0) can[Memory.Allocate, Abort.Panic]
 
     private:
         handler static Uninterrupted() for GroupControl:
@@ -51,21 +52,30 @@ module Experts:
             outputs: usize
             below: usize
 
-        # Each active frame retains its own existential tape through the signal request.
-        def visit(blocks: view[dyn TrainableBlock], layout: GroupLayout, index: usize, inputs: view[f32], answers: mutable view[f32], signals: mutable view[f32], share: f32, below: mutable view[f32]) -> void error[TrainingFailure] can[SupplySignals, GroupControl, Memory.Allocate, Abort.Panic]:
+        # Borrow the batch once. Each active frame holds only its member's
+        # tape and the local state needed to resume in reverse order.
+        struct TrainingGroup:
+            layout: GroupLayout
+            inputs: view[f32]
+            answers: (mutable view[f32])
+            signals: (mutable view[f32])
+            share: f32
+            below: (mutable view[f32])
+
+        def visit(group: TrainingGroup&, blocks: view[dyn TrainableBlock], index: usize) -> void error[TrainingFailure] can[SupplySignals, GroupControl, Memory.Allocate, Abort.Panic]:
             for place in index..<blocks.len:
-                first = layout.starts[place].usize()
-                last = layout.starts[place + 1].usize()
+                first = group.layout.starts[place].usize()
+                last = group.layout.starts[place + 1].usize()
                 continue if first == last
-                source = inputs[first * layout.inputs:last * layout.inputs]
-                start = first * layout.outputs
-                end = last * layout.outputs
+                source = group.inputs[first * group.layout.inputs:last * group.layout.inputs]
+                start = first * group.layout.outputs
+                end = last * group.layout.outputs
                 block = blocks[place]
-                tape = try block.forward(source, answers[start:end])
+                tape = try block.forward(source, group.answers[start:end])
                 raise TrainingFailure.InvalidSignals if not GroupControl.proceed(last)
-                try visit(blocks, layout, place + 1, inputs, answers, signals, share, below) can[Memory.Allocate, Abort.Panic]
-                if block.backward(tape, source, signals[start:end], share, below[first * layout.below:last * layout.below]):
+                try visit(group, blocks, place + 1) can[Memory.Allocate, Abort.Panic]
+                if block.backward(tape, source, group.signals[start:end], group.share, group.below[first * group.layout.below:last * group.layout.below]):
                     return
                 else:
                     raise TrainingFailure.InvalidBackward
-            raise TrainingFailure.InvalidSignals if not (SupplySignals.request(answers, signals) can[Memory.Allocate, Abort.Panic])
+            raise TrainingFailure.InvalidSignals if not (SupplySignals.request(group.answers, group.signals) can[Memory.Allocate, Abort.Panic])

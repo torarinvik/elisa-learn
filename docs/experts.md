@@ -122,7 +122,11 @@ Active members run forward in order. Each stack frame keeps its member
 and tape together until the handler has seen all answers once. Rejecting
 the request skips every backward call. On acceptance, backward runs in
 reverse order and stops at the first failure without undoing earlier
-writes. Stack use grows with the number of active members.
+writes. The trainer borrows one batch descriptor across forward and
+reverse traversal. Empty members consume no recursive frames. Plan stack
+space for one frame per active member plus its implementation-specific
+tape, including alignment. The signal handler runs at maximum depth.
+For large homogeneous groups, the fused path below avoids this recursion.
 
 For cooperative cancellation, install a static `Experts::GroupControl`
 handler and call `Experts::train_group_controlled` with the same arguments.
