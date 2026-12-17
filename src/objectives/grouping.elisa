@@ -36,15 +36,15 @@ module Grouping:
         def shuffle[T](state: mutable view[u32], order: mutable view[T]) -> bool:
             return false if not valid_shuffle(state)
             return true if order.len < 2
-            narrow: usize =
-                while remaining > 0xFFFFFFFF.usize() |remaining: mutable usize = order.len, order, state| -> remaining:
-                    chosen: usize = wide_choice(state, remaining)
-                    remaining <- remaining - 1
-                    order[chosen] <-
-                        saved = order[remaining]
-                        order[remaining] <- order[chosen]
-                        saved
-            state[MT_N] <-
+            state[MT_N] <- |order, state|
+                narrow: usize =
+                    while remaining > 0xFFFFFFFF.usize() |remaining: mutable usize = order.len, order, state| -> remaining:
+                        chosen: usize = wide_choice(state, remaining)
+                        remaining <- remaining - 1
+                        order[chosen] <-
+                            saved = order[remaining]
+                            order[remaining] <- order[chosen]
+                            saved
                 for turn in 0..<narrow - 1 |cursor: mutable usize = state[MT_N].usize(), shift: mutable u32 = 0, order, state| -> cursor.u32():
                     last = narrow - 1 - turn
                     chosen: usize =
