@@ -197,8 +197,9 @@ state stays with each expert. The router still uses its full layer records.
 Each route supplies input rows, output signals, answer storage, optional
 input-gradient storage and an exploration flag. Mark the final route of
 each accumulation group with `update`. The sequence must end on an update.
-Before processing any rows, training checks optimizer buffers for every
-expert, including idle ones, and for the router when it learns. Each
+Before processing any rows, training checks each expert's matrix dimensions,
+model settings and optimizer buffers, including those of idle experts.
+It also checks the router's optimizer buffers when the router learns. Each
 nonempty velocity, second moment or plasticity buffer must have one entry
 per weight and bias. Adam requires both moment buffers.
 Use separate outputs when retaining intermediate results. The shared

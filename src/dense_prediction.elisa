@@ -8,10 +8,7 @@ Apply the accumulated parameter gradient after reversing the whole block.
 extend DenseLayer:
     public:
         def optimizer_buffers_valid(layers: darray[LayerBuffers], adam: AdamRule) -> bool:
-            for layer in layers:
-                return false if not optimizer_shape_valid(layer)
-                return false if adam.stepping and (layer.velocity.len == 0 or layer.second_moment.len == 0)
-            true
+            not any layer in layers where not optimizer_layer_valid(layer, adam)
 
         def train_prediction_block(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], targets: view[f32], batch: usize, steps: usize, dt: f32, tau_m: f32, tau_r: f32, eta: f32, momentum: f32, adam: AdamRule) -> f64:
             prediction_block(layers, models, inputs, targets, inputs[0:0], block_rule(dt, tau_m, tau_r, eta, momentum, adam, inputs[0:0]), batch, steps, steps)
@@ -24,6 +21,10 @@ extend DenseLayer:
             prediction_block(layers, models, inputs, targets, action_coefficients, block_rule(dt, tau_m, tau_r, eta, momentum, adam, inputs[0:0]), batch, steps, checkpoint_steps)
 
     private:
+        def optimizer_layer_valid(layer: LayerBuffers, adam: AdamRule) -> bool:
+            return false if not optimizer_shape_valid(layer)
+            not adam.stepping or (layer.velocity.len != 0 and layer.second_moment.len != 0)
+
         # How a block learns, trusting every feature alike: `none` is any empty view.
         def block_rule(dt: f32, tau_m: f32, tau_r: f32, eta: f32, momentum: f32, adam: AdamRule, none: view[f32]) -> Rule:
             Rule{dt: dt, tau_m: tau_m, tau_r: tau_r, eta: eta, eta_backward: 0.0, weight_keep: 1.0, momentum: momentum, nesterov: false, adam: adam, vectorized: false, supervised: true, precision: none, alignment: quiet_alignment()}

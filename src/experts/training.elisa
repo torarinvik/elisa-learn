@@ -1,5 +1,21 @@
 extend DenseLayer:
     public:
+        # Validate every member before any route can update a different one.
+        def training_members_valid(layers: darray[LayerBuffers], models: darray[LayerModel], depths: view[u32], inputs: usize, outputs: usize, adam: AdamRule) -> bool:
+            return false if inputs == 0 or outputs == 0 or (models.count != 0 and models.count != layers.count)
+            for depth in depths |first: usize = 0| -> first == layers.count:
+                return false if depth == 0 or depth.usize() > layers.count - first
+                _ =
+                    stop = first + depth.usize()
+                    for index in first..<stop |width: usize = inputs|:
+                        layer = layers[index]
+                        return false if layer.bias.len == 0 or not matches_matrix(layer.weights.len, layer.bias.len, width)
+                        return false if not optimizer_layer_valid(layer, adam)
+                        return false if models.count != 0 and not model_valid(models[index], layer, index + 1 == stop)
+                        width <- layer.bias.len
+                    return false if layers[stop - 1].bias.len != outputs
+                first <- first + depth.usize()
+
         # Independent rows with shared timing and transposed forward weights.
         def activation_models(layers: darray[LayerBuffers], activations: darray[Activation::Kind]) -> darray[LayerModel] can[Memory.Allocate, Abort.Panic]:
             requires layers.count == activations.count
@@ -68,8 +84,6 @@ extend Routing:
             return false if router.credit.len != router.timing.batch * experts.awake.len or router.rates.len < router.credit.len
             return false if experts.usage.len != experts.awake.len or experts.steps.len != experts.awake.len or experts.depths.len != experts.awake.len
             return false if experts.pending.len != experts.awake.len or experts.active.len < experts.awake.len or experts.nested.len < experts.awake.len
-            # A later expert must not reject its optimizer after the router has stepped.
-            return false if not DenseLayer::optimizer_buffers_valid(layers, update.adam)
             return false if choice.kept > 1 and not DenseLayer::optimizer_buffers_valid(router_layers, update.adam)
             # Reserve enough counter space even if one expert participates in every update.
             if update.adam.stepping:
@@ -82,6 +96,10 @@ extend Routing:
                 inputs = routes[0].inputs.len
                 below = inputs if grouped.below.len == inputs * choice.kept and (choice.kept == 1 or router.below.len >= inputs) else 0
                 answers = routes[0].answers.len
+                _ =
+                    batch = router.timing.batch
+                    return false if inputs % batch != 0 or answers % batch != 0
+                    return false if not DenseLayer::training_members_valid(layers, models, experts.depths, inputs / batch, answers / batch, update.adam)
                 return false if any route in routes where route.inputs.len != inputs or route.answers.len != answers or route.signals.len != answers or (route.below.len != 0 and route.below.len != below)
             _ =
                 team = DenseLayer::Team{depths: experts.depths, starts: choice.starts, threads: router.timing.threads}

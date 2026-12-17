@@ -229,6 +229,25 @@ class NativeRouteTests(unittest.TestCase):
         self.assertEqual(list(model._offsets), offsets[:2] + [size + extra for size in offsets[2:]])
         self.assertEqual(len(model._gradients), offsets[-1] + extra)
 
+    def test_late_expert_shape_rejected_before_first_update(self):
+        model = team(keep=1)
+        routes = [TrainingRoute(noise(INPUTS, seed), noise(OUTPUTS)) for seed in (0, 1)]
+        reference = team(keep=1)
+        reference.train_routes(routes[:1], eta=0.001)
+        early = reference.chosen[0][0]
+        reference.train_routes(routes[1:], eta=0.001)
+        late = reference.chosen[0][0]
+        self.assertNotEqual(early, late)
+        model._bound()
+        # Keep the total parameter count unchanged while breaking both matrices.
+        first, last = model.experts[late].network.layers
+        last.weights.append(first.weights.pop())
+        initial = [values[:] for values in parameters(model)]
+        with self.assertRaises(ValueError):
+            model.train_routes(routes, eta=0.001)
+        self.assertEqual(parameters(model), initial)
+        self.assertFalse(any(model.usage))
+
     def test_resized_adam_buffer_rejects_before_router_step(self):
         model = team(optimizer="adam")
         route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
