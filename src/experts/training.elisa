@@ -9,7 +9,10 @@ extend DenseLayer:
                     stop = first + depth.usize()
                     for index in first..<stop |width: usize = inputs|:
                         layer = layers[index]
-                        return false if layer.bias.len == 0 or not matches_matrix(layer.weights.len, layer.bias.len, width)
+                        _ =
+                            layer_outputs = layer.bias.len
+                            return false if layer_outputs == 0 or width == 0
+                            return false if not matches_matrix(layer.weights.len, layer_outputs, width)
                         return false if not optimizer_layer_valid(layer, adam)
                         return false if models.count != 0 and not model_valid(models[index], layer, index + 1 == stop)
                         width <- layer.bias.len
@@ -139,8 +142,10 @@ extend Routing:
                         _ =
                             factor = router.normalization.f32() / router.timing.batch.f32()
                             Amounts::scale(router.credit, factor)
-                            return false if not DenseLayer::reverse_block(router_layers, router_models, route.inputs, router.rates, router.credit, router.gradients, asked, asked[0:0], router.timing)
+                            no_gates: mutable darray[f32] = []
+                            return false if not DenseLayer::reverse_block(router_layers, router_models, route.inputs, router.rates, router.credit, router.gradients, asked, no_gates[:], router.timing)
                             Amounts::scale(asked, 1.0 / factor)
+                        assert(asked.len == route.below.len)
                         Matrices::add_scaled(route.below, asked, 1.0)
                     active = DenseLayer::remember_team(experts.depths, choice.starts, reset, experts.pending, experts.active, experts.nested).active
                     return false if active == 0
