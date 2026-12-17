@@ -22,6 +22,19 @@ fails if any sample exceeds the selected ceiling. Keep the default
 workload sizes for comparisons. Stateful dispatch starts with packed
 arrays and measures only that interface.
 
+## Sparse expert CPU budgets
+
+Run `python3 -m benchmarks.teams --cpu-budget 5` with and without
+`--accumulate`. The build requirements and strict option are the same
+as for objectives. Each size first runs the ordinary latency control.
+A second run checks its digest and measures process CPU across the
+entire training step, including routing and optimizer updates. The
+current implementation makes 19 timed calls per step or 35 with two
+routes. A changed count fails the check and requires reviewing the
+instrumented entries. Each of 24 steps after four warmups must pass.
+Use the ordinary timings for throughput because clock reads can be
+significant for these short calls.
+
 ## Available benchmarks
 
 | Command | What it measures |

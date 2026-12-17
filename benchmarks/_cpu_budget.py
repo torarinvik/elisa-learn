@@ -27,11 +27,15 @@ uint64_t learn_calls(void) { return calls; }
 
 
 def instrument(source, module, entries):
-    """Require one complete generated value call for every selected entry."""
+    """Require one complete generated call for every selected entry."""
     lines = source.splitlines(keepends=True)
     for entry in entries:
-        marker = f" native_result = elisa_pymodule_{module}_{entry}("
-        matches = [i for i, line in enumerate(lines) if marker in line and line.rstrip().endswith(");")]
+        marker = f"elisa_pymodule_{module}_{entry}("
+        matches = [
+            i for i, line in enumerate(lines)
+            if (f" native_result = {marker}" in line or line.lstrip().startswith(marker))
+            and line.rstrip().endswith(");")
+        ]
         if len(matches) != 1:
             raise ValueError(f"cannot identify a unique native call for {entry}")
         i = matches[0]
@@ -69,8 +73,8 @@ def build(compiler, directory, source, module, entries, *, strict=False):
     return extension, ctypes.CDLL(str(binary))
 
 
-def outside_percent(total, native, calls):
-    if calls != 1 or not 0 < native <= total:
+def outside_percent(total, native, calls, *, expected=1):
+    if expected < 1 or calls != expected or not 0 < native <= total:
         raise RuntimeError(f"invalid CPU sample ({calls} calls, {native} native ns, {total} process ns)")
     return 100 * (total - native) / total
 

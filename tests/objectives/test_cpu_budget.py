@@ -20,6 +20,23 @@ class ObjectiveBudget(unittest.TestCase):
             with self.assertRaises(ValueError):
                 instrument(invalid, "example", ["apply"])
 
+    def test_void_kernel_excludes_its_declaration(self):
+        declaration = "extern void elisa_pymodule_example_fill(float);\n"
+        call = "    elisa_pymodule_example_fill(value);\n"
+        timed = instrument(declaration + call, "example", ["fill"])
+        self.assertLess(timed.index(declaration), timed.index("started = thread_ns()"))
+        self.assertLess(timed.index("started = thread_ns()"), timed.index(call))
+        with self.assertRaises(ValueError):
+            instrument(declaration, "example", ["fill"])
+
+    def test_multiple_crossings_require_the_complete_step(self):
+        self.assertEqual(outside_percent(100, 95, 19, expected=19), 5)
+        for calls in (0, 1, 18, 20):
+            with self.assertRaises(RuntimeError):
+                outside_percent(100, 95, calls, expected=19)
+        with self.assertRaises(RuntimeError):
+            outside_percent(100, 95, 0, expected=0)
+
     def test_cannot_credit_missing_or_inconsistent_native_time(self):
         for native, calls in ((0, 1), (101, 1), (80, 0), (80, 2)):
             with self.assertRaises(RuntimeError):

@@ -1,11 +1,15 @@
 """Measure a fixed sparse training workload as the number of available experts grows."""
 
+import os
 from argparse import ArgumentParser
 from array import array
 from hashlib import sha256
+from pathlib import Path
 from random import Random
 from statistics import median
+from tempfile import TemporaryDirectory
 from time import perf_counter_ns, process_time_ns
+from unittest.mock import patch
 
 from elisa_latent_equilibrium import MultilayerGLE, _cpu
 from elisa_latent_equilibrium.experts import ExpertNetwork
@@ -16,7 +20,16 @@ def noise(length, seed):
     return array("f", (random.gauss(0, 1) for _ in range(length)))
 
 
-def measure(count, accumulate=False):
+ENTRIES = (
+    "fill_values", "put_back_rows", "run_block", "choose_team", "gather_rows", "run_team",
+    "credit_expert", "reverse_sparse_team", "reverse_team", "credit_shares", "copy_scaled",
+    "reverse_block", "scale_values", "add_scaled", "step_block", "step_sparse_team", "step_team",
+    "explore_team", "schedule_team",
+)
+
+
+def measure(count, accumulate=False, budget=None):
+    samples = []
     experts = [MultilayerGLE.from_widths(4, (3, 4, 2), seed=5 + i) for i in range(count)]
     router = MultilayerGLE.from_widths(4, (3, 5, count), seed=55)
     team = ExpertNetwork(experts, router, keep=2)
@@ -24,6 +37,8 @@ def measure(count, accumulate=False):
     digest = sha256()
     cpu, wall = [], []
     for step in range(28):
+        if budget:
+            previous, calls = budget.elapsed(), budget.calls()
         start = perf_counter_ns()
         before = process_time_ns()
         answers = team.rows(inputs)
@@ -37,6 +52,8 @@ def measure(count, accumulate=False):
         if step >= 4:
             cpu.append(elapsed)
             wall.append(duration)
+            if budget:
+                samples.append((elapsed, budget.elapsed() - previous, budget.calls() - calls))
         for buffer in (answers, backward, team._choice["chosen"], team._choice["shares"]):
             digest.update(buffer)
     if accumulate:
@@ -44,16 +61,46 @@ def measure(count, accumulate=False):
             for layer in expert.layers:
                 digest.update(layer.weights)
                 digest.update(layer.bias)
+    if budget:
+        from benchmarks._cpu_budget import outside_percent
+
+        shares = [outside_percent(*sample, expected=35 if accumulate else 19) for sample in samples]
+        peak = max(shares)
+        budget.passed &= peak <= budget.limit
+        print(f"{count} experts (process ns, native ns, crossings) {samples}")
+        print(f"{count} outside Elisa {min(shares):.3f}–{peak:.3f}%, "
+              f"5% {peak <= 5}, 1% {peak <= 1}, selected {budget.limit}% {peak <= budget.limit}")
+        return digest.hexdigest()
     rows = 64 if accumulate else 32
     print(f"{count:4} {median(cpu) / 1000:10.1f} {median(wall) / 1000:10.1f} "
           f"{rows * 1e9 * len(wall) / sum(wall):10.1f} {digest.hexdigest()}")
+    return digest.hexdigest()
 
 
-if __name__ == "__main__":
+def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--accumulate", action="store_true", help="train on two routes per optimizer step")
+    parser.add_argument("--compiler", default=os.environ.get("ELISAC", "elisac-stage1"))
+    parser.add_argument("--cpu-budget", type=int, choices=(1, 5))
     options = parser.parse_args()
     print(_cpu.__file__)
     print("size     cpu_us    wall_us     rows/s sha256")
-    for size in (3, 32, 128, 512):
-        measure(size, options.accumulate)
+    controls = {size: measure(size, options.accumulate) for size in (3, 32, 128, 512)}
+    if not options.cpu_budget:
+        return
+    from benchmarks import _cpu_budget
+
+    source = Path(__file__).resolve().parents[1] / "src/cpu.elisa"
+    with TemporaryDirectory() as directory:
+        extension, clock = _cpu_budget.build(options.compiler, directory, source, "_cpu", ENTRIES)
+        budget = _cpu_budget.Budget(clock, options.cpu_budget)
+        with patch.multiple(_cpu, **{name: getattr(extension, name) for name in ENTRIES}):
+            for size, expected in controls.items():
+                if measure(size, options.accumulate, budget) != expected:
+                    raise RuntimeError(f"instrumentation changed the digest for {size} experts")
+        if not budget.passed:
+            raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()
