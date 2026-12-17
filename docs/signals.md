@@ -157,6 +157,13 @@ the sequence of Python's `Random.shuffle`. Reusing one objective under two names
 twice from its stream in declaration order. A zero weight or a group
 covering the whole width consumes no draws.
 
+Native callers can include `objectives/grouping.elisa`. Use
+`Grouping::permute` to fill a u32 index buffer or `Grouping::shuffle`
+to reorder existing elements in place. Both take the same mutable MT19937
+state (624 words and the next word index) and return false before writing
+if the state shape or cursor is invalid. An empty or singleton shuffle
+leaves the stream unchanged.
+
 For independent blocks, call `Decorrelation.add_blocks(rates, signals, losses)`
 with contiguous FP32 rates shaped `(blocks, rows, width)`, matching FP32
 signals and a separate FP64 vector with one entry per block. Each block

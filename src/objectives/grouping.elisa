@@ -1,17 +1,52 @@
 include "std:elisacore_rng.elisa"
 
 module Grouping:
+    private:
+        # Above one word Python consumes a full low word, then the needed
+        # high bits of the next word. Keep this out of the small-bound loop.
+        def wide_choice(state: mutable view[u32], bound: usize) -> usize:
+            requires bound > 0xFFFFFFFF.usize()
+            shift: u32 =
+                while ((bound.u64() >> 32).u32() << bits) < 0x80000000 |bits: mutable u32 = 0| -> bits:
+                    bits += 1
+            while true |state, choice: mutable usize = bound| -> choice:
+                choice <- |state|
+                    low, high =
+                        for part in 0..<2 |state, words: mutable u32[2] = []| -> (words[0], words[1]):
+                            if state[MT_N].usize() == MT_N:
+                                _ = mt_twist(state[0:MT_N])
+                                state[MT_N] <- 0
+                            words[part] <- mt_temper(state[state[MT_N].usize()])
+                            state[MT_N] <- state[MT_N] + 1
+                    ((high >> shift).u64() << 32 | low.u64()).usize()
+                break if choice < bound
+
     public:
-        # Fisher-Yates with the same high-bit rejection draws as Random.shuffle.
-        # The borrowed state holds the MT words followed by the next word index.
+        # The borrowed MT state ends with the next word index.
+        def valid_shuffle(state: view[u32]) -> bool:
+            state.len == MT_N + 1 and state[MT_N].usize() <= MT_N
+
         def permute(state: mutable view[u32], order: mutable view[u32]) -> bool:
-            return false if state.len != MT_N + 1 or state[MT_N].usize() > MT_N or order.len > 0xFFFFFFFF.usize()
+            return false if order.len > 0xFFFFFFFF.usize() or not valid_shuffle(state)
             for index in 0..<order.len:
                 order[index] <- index.u32()
+            shuffle(state, order)
+
+        # Fisher-Yates with the same high-bit rejection draws as Random.shuffle.
+        def shuffle[T](state: mutable view[u32], order: mutable view[T]) -> bool:
+            return false if not valid_shuffle(state)
             return true if order.len < 2
+            narrow: usize =
+                while remaining > 0xFFFFFFFF.usize() |remaining: mutable usize = order.len, order, state| -> remaining:
+                    chosen: usize = wide_choice(state, remaining)
+                    remaining <- remaining - 1
+                    order[chosen] <-
+                        saved = order[remaining]
+                        order[remaining] <- order[chosen]
+                        saved
             state[MT_N] <-
-                for turn in 0..<order.len - 1 |cursor: mutable usize = state[MT_N].usize(), shift: mutable u32 = 0, order, state| -> cursor.u32():
-                    last = order.len - 1 - turn
+                for turn in 0..<narrow - 1 |cursor: mutable usize = state[MT_N].usize(), shift: mutable u32 = 0, order, state| -> cursor.u32():
+                    last = narrow - 1 - turn
                     chosen: usize =
                         bound = (last + 1).u32()
                         while (bound << shift) < 0x80000000 |shift|:
