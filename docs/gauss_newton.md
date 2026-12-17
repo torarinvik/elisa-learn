@@ -219,3 +219,6 @@ network's last inversion took stays in the curvature buffer, zero where
 none was needed. Only where every cover fails does the host read the
 network's factors, invert them damped in double precision, and write the
 inverses back, which takes seconds for factors of thousands of rows.
+For a population, the host batches only the networks that exhausted
+their retries. It tracks factor versions separately, so inspecting the
+population later reads only the missing or changed factors.

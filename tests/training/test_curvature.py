@@ -8,7 +8,7 @@ except ImportError:
     numpy = None
 
 from elisa_latent_equilibrium._gpu_training._blocks import BlockLearner
-from elisa_latent_equilibrium._gpu_training._curvature import Curvature, Preconditioner, diagonal_blocks
+from elisa_latent_equilibrium._gpu_training._curvature import Curvature, DevicePreconditioner, Preconditioner, diagonal_blocks
 
 # Two layers, as (outputs, inputs): each gradient holds a layer's weights, then its biases.
 SHAPES = [(3, 2), (2, 3)]
@@ -75,6 +75,41 @@ class CurvatureSelectionTests(unittest.TestCase):
 
 @unittest.skipUnless(numpy is not None, "the Gauss-Newton step needs NumPy")
 class CurvatureTests(unittest.TestCase):
+    def test_host_fallback_preserves_device_indices_and_refreshes_only_stale_factors(self):
+        curvatures = [Curvature([(2, 1)], .1 * (index + 1), .5) for index in range(4)]
+        solver = DevicePreconditioner(curvatures)
+        solver.drawn(1, False)
+        gpu = mock.Mock()
+        gpu.invert_curvature.side_effect = [True, False, True, False]
+        reads, writes = [], {}
+
+        def read(values, offset):
+            network, within = divmod(offset, solver._stride)
+            self.assertEqual(within, 0)
+            reads.append(network)
+            values.reshape(2, 2, 2)[:] = numpy.eye(2) * (network + 1)
+
+        def write(values, offset):
+            network, within = divmod(offset, solver._stride)
+            self.assertEqual(within, solver._factors)
+            writes[network] = values.reshape(2, 2, 2).copy()
+
+        gpu.read_curvature.side_effect = read
+        gpu.write_curvature.side_effect = write
+        solver.invert(gpu)
+        self.assertEqual(reads, [1, 3])
+        self.assertEqual(set(writes), {1, 3})
+        for network, (left, right) in writes.items():
+            inverse = numpy.eye(2) / (1 + curvatures[network].damping)
+            numpy.testing.assert_allclose(left, 2 * inverse)
+            numpy.testing.assert_allclose(right, inverse / (2 * (network + 1)))
+        solver.refresh(gpu)
+        solver.refresh(gpu)
+        self.assertEqual(reads, [1, 3, 0, 2])
+        curvatures[1].probes += 1
+        solver.refresh(gpu)
+        self.assertEqual(reads, [1, 3, 0, 2, 1])
+
     def test_the_step_is_the_damped_kronecker_step(self):
         curvature = probed()
         step = curvature.precondition(gradient(7))

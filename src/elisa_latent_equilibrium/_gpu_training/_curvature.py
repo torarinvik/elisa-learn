@@ -204,7 +204,7 @@ class Preconditioner:
         """Each network's step for every parameter, in the order its gradient lists them."""
         numpy, curvature = self.curvatures[0]._numpy, self.curvatures[0]
         if self.stale:
-            self._inverted_at, self._inverses = self._inversions(), self._inverted()
+            self._inverted_at, self._inverses = self._inversions(), self._inverted(self.curvatures)
         values = numpy.stack([numpy.asarray(gradient, dtype=numpy.float64) for gradient in gradients])
         pieces = []
         for (scale, left, right), matrices in zip(self._inverses, _layer_matrices(curvature.shapes, values)):
@@ -222,16 +222,17 @@ class Preconditioner:
         """Every curvature's count of inversions."""
         return [each.inversions for each in self.curvatures]
 
-    def _inverted(self):
+    @staticmethod
+    def _inverted(curvatures):
         """Each layer's scales, the factors' common traces, and its damped factors inverted, network by network, block
         by block where the curvatures keep the factors block-diagonal."""
-        numpy, inverses = self.curvatures[0]._numpy, []
-        corrections = numpy.array([1 - each.decay ** each.probes for each in self.curvatures])[:, None, None]
-        dampings = numpy.array([each.damping for each in self.curvatures])[:, None, None]
-        block = self.curvatures[0].block
-        for layer in range(len(self.curvatures[0].shapes)):
-            left = numpy.stack([each.left[layer] for each in self.curvatures]) / corrections
-            right = numpy.stack([each.right[layer] for each in self.curvatures]) / corrections
+        numpy, inverses = curvatures[0]._numpy, []
+        corrections = numpy.array([1 - each.decay ** each.probes for each in curvatures])[:, None, None]
+        dampings = numpy.array([each.damping for each in curvatures])[:, None, None]
+        block = curvatures[0].block
+        for layer in range(len(curvatures[0].shapes)):
+            left = numpy.stack([each.left[layer] for each in curvatures]) / corrections
+            right = numpy.stack([each.right[layer] for each in curvatures]) / corrections
             scale = numpy.trace(left, axis1=1, axis2=2)[:, None, None]
             damped = [factor + dampings * scale / factor.shape[1] * numpy.eye(factor.shape[1])
                       for factor in (left, right)]
@@ -280,7 +281,7 @@ class DevicePreconditioner(Preconditioner):
         self._stride = 2 * self._factors + 1 + sum(2 * (inputs + 1) * outputs + 2 + _REPORTS_A_LAYER
                                                    for outputs, inputs in shapes)
         # The curvatures' versions when their factors were last read from the device.
-        self._read = None
+        self._read = [None] * len(curvatures)
 
     def hold(self, gpu):
         gpu.newton(_HOLD)
@@ -310,10 +311,7 @@ class DevicePreconditioner(Preconditioner):
 
     def refresh(self, gpu):
         """Take each network's factors from the device where they changed since they were last taken."""
-        versions = [each.version for each in self.curvatures]
-        if versions != self._read:
-            self._read_factors(gpu)
-            self._read = versions
+        self._read_factors(gpu, range(len(self.curvatures)))
 
     def covers(self, gpu):
         """The share of itself by which every diagonal value of a damped factor of n rows was raised, times n, when
@@ -332,27 +330,33 @@ class DevicePreconditioner(Preconditioner):
         for_host = [network for network, each in enumerate(self.curvatures)
                     if not gpu.invert_curvature(network, each.damping, 1 - each.decay ** each.probes, each.block)]
         if for_host:
-            self.refresh(gpu)
-            self._write_inverses(gpu, self._inverted(), for_host)
+            self._read_factors(gpu, for_host)
+            selected = [self.curvatures[network] for network in for_host]
+            self._write_inverses(gpu, self._inverted(selected), for_host)
 
-    def _read_factors(self, gpu):
-        """Take each network's factors from the device."""
-        numpy = self.curvatures[0]._numpy
-        for network, curvature in enumerate(self.curvatures):
+    def _read_factors(self, gpu, networks):
+        """Read only stale factors, keeping their original device indices."""
+        for network in networks:
+            curvature = self.curvatures[network]
+            version = curvature.version
+            if self._read[network] == version:
+                continue
+            numpy = curvature._numpy
             values, first = numpy.empty(self._factors, dtype=numpy.float32), 0
             gpu.read_curvature(values, network * self._stride)
             for layer, (outputs, inputs) in enumerate(curvature.shapes):
                 for factors, size in ((curvature.left, outputs), (curvature.right, inputs + 1)):
                     factors[layer] = values[first:first + size * size].reshape(size, size).astype(numpy.float64)
                     first += size * size
+            self._read[network] = version
 
     def _write_inverses(self, gpu, inverses, networks):
         """Give the device the inverted factors of each of `networks`, the scale within the one over a layer's
         neurons."""
         numpy = self.curvatures[0]._numpy
-        for network in networks:
+        for row, network in enumerate(networks):
             pieces = [piece.ravel() for scale, left, right in inverses
-                      for piece in (scale[network] * left[network], right[network])]
+                      for piece in (scale[row] * left[row], right[row])]
             gpu.write_curvature(numpy.concatenate(pieces).astype(numpy.float32), network * self._stride + self._factors)
 
 
