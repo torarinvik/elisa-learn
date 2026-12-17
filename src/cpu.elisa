@@ -2,6 +2,7 @@
 The CPU backend: everything Python calls natively, gathered into one module.
 """
 
+include "./matrices/curvature.elisa"
 include "./credit/rows.elisa"
 include "./reward/actor_credit.elisa"
 include "./reward/actor_batch.elisa"
@@ -36,6 +37,7 @@ include "./plasticity/capacity.elisa"
 include "./hierarchy/predictive_coding.elisa"
 
 export pymodule _cpu:
+    fn invert_curvature = HostCurvature::invert
     fn advance = DenseLayer::advance
     fn advance_pair = DenseLayer::advance_pair
     fn advance_sequence = DenseLayer::advance_sequence

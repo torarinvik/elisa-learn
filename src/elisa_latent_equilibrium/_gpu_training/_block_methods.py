@@ -47,8 +47,8 @@ class BlockMethods:
         it starts. Where the root mean square of a layer's step, before
         eta, exceeds step_bound, the step is scaled down to it, so that eta
         times step_bound is the most a layer moves per block; None leaves
-        the step unbounded. Host steps, solver fallback and factor
-        inspection require NumPy. The layers must have no
+        the step unbounded. Host steps and factor inspection need NumPy,
+        as does solver fallback outside macOS. The layers must have no
         backward weights. curvature_block keeps each Kronecker factor as
         its diagonal blocks of about that many rows, at most sixteen blocks
         a factor, inverted one by one; a wide layer's inversion then takes

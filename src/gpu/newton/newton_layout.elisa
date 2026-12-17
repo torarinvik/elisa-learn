@@ -16,16 +16,7 @@ layers' inversions.
 """
 include "../blocks/block_layout.elisa"
 
-"""
-Block-diagonal curvature: a factor may be kept as its diagonal blocks
-alone, each of about a chosen number of rows, inverted one by one, so that
-an inversion takes time in proportion to the rows times the block's rows
-squared rather than the rows cubed. A factor splits into at most MOST
-blocks; every block has the rows divided by the count of blocks, the last
-also the rows left over.
-"""
-const module NewtonBlocks:
-    MOST: u32 = 16
+include "../../matrices/newton_blocks.elisa"
 
 """
 What the solver reports of one network's inversions, a 32-bit integer each
@@ -73,7 +64,7 @@ const module NewtonCover:
     GROWTH: f32 = 8.0
     RETRIES: u32 = 4
 
-module NewtonLayout:
+extend NewtonLayout:
     public:
         # How a caller numbers the moves of the Gauss-Newton step: a half fold or a half step reads its wide layers' products' operands rounded to half precision where the backend has those moves.
         const enum Action of u32:
@@ -172,31 +163,6 @@ module NewtonLayout:
             correction: f32
             cover: f32
             block: u32
-
-        # How many diagonal blocks a factor of `rows` rows splits into where each is to have about `block` rows: one for a factor kept whole, where `block` is zero, and at most NewtonBlocks::MOST.
-        def block_count(rows: u32, block: u32) -> u32:
-            parts: u32 = rows / block if block > 0 else 1
-            1 if parts == 0 else (parts if parts < NewtonBlocks::MOST else NewtonBlocks::MOST)
-
-        # The first row of diagonal block `part` of a factor of `rows` rows split as `block_count` says.
-        def block_start(rows: u32, block: u32, part: u32) -> u32:
-            requires part < block_count(rows, block)
-            part * (rows / block_count(rows, block))
-
-        # How many rows diagonal block `part` of a factor of `rows` rows has: the rows divided by the count of blocks, the last block also those left over.
-        def block_rows(rows: u32, block: u32, part: u32) -> u32:
-            requires part < block_count(rows, block)
-            rows / block_count(rows, block) if part + 1 < block_count(rows, block) else rows - part * (rows / block_count(rows, block))
-
-        # One diagonal block of a factor: its first row, and how many rows it has.
-        struct DiagonalBlock:
-            first: u32
-            rows: u32
-
-        # Diagonal block `part` of a factor of `rows` rows split as `block_count` says.
-        def diagonal_block(rows: u32, block: u32, part: u32) -> DiagonalBlock:
-            requires part < block_count(rows, block)
-            DiagonalBlock{first: block_start(rows, block, part), rows: block_rows(rows, block, part)}
 
         # Whether rows `row` and `column` of a factor of `rows` rows lie in the same diagonal block, where it splits as `block_count` says.
         def same_block(row: u32, column: u32, rows: u32, block: u32) -> bool:

@@ -33,9 +33,10 @@ device skips that pass the same way.
 ## Where the curvature lives
 
 Training entirely on the device and reading the solver's cover do not
-require NumPy. Install NumPy for host steps, factor inspection or a
-device inversion that falls back to the host. Without it those operations
-raise `ModuleNotFoundError`. Host factor arrays are allocated on demand.
+require NumPy. On macOS the Learn CPU extension also handles refused
+device inversions without NumPy. Install NumPy for host training steps,
+factor inspection and recovery on other platforms. Without it these
+operations raise `ModuleNotFoundError`. Host arrays are allocated on demand.
 
 Every GPU backend keeps the matrices on the device, in a curvature buffer
 of its own ([`src/gpu/newton/`](../src/gpu/newton)), wherever the damping
@@ -219,6 +220,14 @@ network's last inversion took stays in the curvature buffer, zero where
 none was needed. Only where every cover fails does the host read the
 network's factors, invert them damped in double precision, and write the
 inverses back, which takes seconds for factors of thousands of rows.
-For a population, the host batches only the networks that exhausted
-their retries. It tracks factor versions separately, so inspecting the
-population later reads only the missing or changed factors.
+
+Only networks that exhausted their retries enter recovery. On macOS
+[HostCurvature](../src/matrices/curvature.elisa) reads each network's
+packed FP32 factors, applies bias correction and damping in FP64, and
+solves against the identity with Accelerate's `dgesv`. General pivoted
+solves also handle invertible indefinite factors. The CPU and GPU share
+[diagonal block boundaries](../src/matrices/newton_blocks.elisa).
+The host stages all recovered FP32 inverses before uploading any of
+them. A failed solve raises `ArithmeticError` and leaves the device
+inverses stale. Other platforms use batched NumPy inversion. Factor
+inspection tracks device versions separately for each network.

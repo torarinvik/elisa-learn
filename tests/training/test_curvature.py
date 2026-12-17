@@ -1,4 +1,6 @@
 """The Gauss-Newton step of block learning: the damped Kronecker-factored step, its floor and its bound."""
+from array import array
+import sys
 import unittest
 from unittest import mock
 
@@ -73,11 +75,57 @@ class CurvatureSelectionTests(unittest.TestCase):
             self.assertIsNotNone(learner.preconditioner(settings))
 
 
+@unittest.skipUnless(sys.platform == "darwin", "native double precision recovery uses Accelerate")
+class NativeCurvatureTests(unittest.TestCase):
+    def test_invalid_layout_or_singular_factor_never_publishes_an_inverse(self):
+        from elisa_latent_equilibrium._cpu import invert_curvature
+        for sizes in ([], [2], [0, 2], [2, 3], [2, 1], [2**31, 1]):
+            values = array("f", [1, 0, 0, 1] * 2)
+            self.assertFalse(invert_curvature(values, array("I", sizes), 0, .1, .5))
+            self.assertEqual(list(values), [1, 0, 0, 1] * 2)
+        gpu = mock.Mock()
+        gpu.invert_curvature.return_value = False
+
+        def read(values, offset):
+            if offset == 0:
+                values[:] = array("f", [1, 0, 0, 1] * 2)
+
+        gpu.read_curvature.side_effect = read
+        solver = DevicePreconditioner([Curvature([(2, 1)], .1, .5) for _ in range(2)])
+        solver.drawn(1, False)
+        with self.assertRaisesRegex(ArithmeticError, "network 1"):
+            solver.invert(gpu)
+        gpu.write_curvature.assert_not_called()
+        self.assertTrue(solver.stale)
+
+    @unittest.skipUnless(numpy is not None, "NumPy supplies the comparison")
+    def test_native_recovery_matches_independent_layer_inverses(self):
+        from elisa_latent_equilibrium._cpu import invert_curvature
+        sizes = array("I", [3, 4, 7, 9, 34, 1])
+        rng = numpy.random.default_rng(882)
+        factors = []
+        for rows in sizes:
+            part = rng.normal(size=(rows, rows))
+            factors.append((part @ part.T + numpy.eye(rows)).astype("f"))
+        for block in (0, 1, 3, 64):
+            expected = []
+            for index, factor in enumerate(factors):
+                matrix = factor.astype("d") / .75
+                if index % 2 == 0:
+                    scale = numpy.trace(matrix)
+                damped = kept_blocks(matrix, block) + numpy.eye(len(matrix)) * (.2 * scale / len(matrix))
+                expected.append((numpy.linalg.inv(damped) * (1 if index % 2 else scale)).ravel())
+            values = numpy.concatenate([factor.ravel() for factor in factors])
+            self.assertTrue(invert_curvature(values, sizes, block, .2, .75))
+            numpy.testing.assert_allclose(values, numpy.concatenate(expected), rtol=1e-6, atol=1e-8)
+
+
 @unittest.skipUnless(numpy is not None, "the Gauss-Newton step needs NumPy")
 class CurvatureTests(unittest.TestCase):
     def test_host_fallback_preserves_device_indices_and_refreshes_only_stale_factors(self):
         curvatures = [Curvature([(2, 1)], .1 * (index + 1), .5) for index in range(4)]
         solver = DevicePreconditioner(curvatures)
+        solver._native_solver = None  # Exercise the portable host solver.
         solver.drawn(1, False)
         gpu = mock.Mock()
         gpu.invert_curvature.side_effect = [True, False, True, False]

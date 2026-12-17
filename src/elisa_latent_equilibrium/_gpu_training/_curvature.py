@@ -15,6 +15,8 @@ the device's solver inverts them too.
 """
 from array import array
 from functools import cached_property
+import sys
+from warnings import warn
 
 # The damping's range under the trust region.
 _LEAST_DAMPING, _MOST_DAMPING = 1e-8, 1e4
@@ -329,10 +331,44 @@ class DevicePreconditioner(Preconditioner):
         network whose damped factors the device finds not positive definite in single precision."""
         for_host = [network for network, each in enumerate(self.curvatures)
                     if not gpu.invert_curvature(network, each.damping, 1 - each.decay ** each.probes, each.block)]
-        if for_host:
+        if not for_host:
+            return
+        if self._native_solver is not None:
+            self._recover(gpu, for_host)
+        else:
             self._read_factors(gpu, for_host)
             selected = [self.curvatures[network] for network in for_host]
             self._write_inverses(gpu, self._inverted(selected), for_host)
+
+    @cached_property
+    def _native_solver(self):
+        if sys.platform == "darwin":
+            try:
+                from .._cpu import invert_curvature
+            except ImportError:
+                warn("Rebuild the Learn CPU extension for native curvature recovery. Using NumPy.",
+                     RuntimeWarning, stacklevel=3)
+            else:
+                return invert_curvature
+        return None
+
+    @cached_property
+    def _factor_sizes(self):
+        return array("I", (size for outputs, inputs in self.curvatures[0].shapes for size in (outputs, inputs + 1)))
+
+    def _recover(self, gpu, networks):
+        """Stage the refused inverses before writing any of them back."""
+        solved = []
+        for network in networks:
+            curvature = self.curvatures[network]
+            values = array("f", [0.0]) * self._factors
+            gpu.read_curvature(values, network * self._stride)
+            correction = 1 - curvature.decay ** curvature.probes
+            if not self._native_solver(values, self._factor_sizes, curvature.block, curvature.damping, correction):
+                raise ArithmeticError("Cannot invert the damped curvature of network %d" % network)
+            solved.append((network, values))
+        for network, values in solved:
+            gpu.write_curvature(values, network * self._stride + self._factors)
 
     def _read_factors(self, gpu, networks):
         """Read only stale factors, keeping their original device indices."""
