@@ -65,16 +65,15 @@ module Rollouts:
 
         # Draws each row's choice from its scores, and records the log probability it had.
         def choose(rates: view[f32], rows: usize, seed: usize, step: usize, actions: mutable view[u32], chances: mutable view[f32]) -> bool:
-            return false if rows == 0 or rates.len % rows != 0 or rates.len < 2 * rows or actions.len != rows or chances.len != rows
-            _ =
+            return false if rows == 0 or rates.len % rows != 0 or rates.len / rows < 2 or actions.len != rows or chances.len != rows
+            _ = |actions, chances|
                 likely: mutable darray[f32] = []
                 likely <- likely.resize(rates.len / rows - 1)
-                for row in 0..<rows |width: usize = rates.len / rows|:
-                    Matrices::copy_row(rates[row * width:(row + 1) * width - 1], likely[0:width - 1])
-                    whole: f32 = Outcomes::probabilities_in_place(likely[0:width - 1])
-                    choice: usize = drawn(likely[0:width - 1], DenseLayer::actor_draw(seed, step, row).f32())
+                for row in 0..<rows |actions, chances, width: usize = rates.len / rows|:
+                    choices = row_choices(rates[row * width:(row + 1) * width - 1], likely[0:width - 1])
+                    choice = drawn(choices.likely, DenseLayer::actor_draw(seed, step, row).f32())
                     actions[row] <- choice.u32()
-                    chances[row] <- logarithm(Choices{likely: likely[0:width - 1], scores: rates[row * width:(row + 1) * width - 1], whole: whole}, choice)
+                    chances[row] <- logarithm(choices, choice)
             true
 
     private:
@@ -146,6 +145,14 @@ module Rollouts:
             scores: view[f32]
             whole: f32
 
+        @inline(always)
+        def row_choices(scores: view[f32], likely: mutable view[f32]) -> Choices:
+            assert(scores.len == likely.len)
+            assert(likely.len > 0)
+            Matrices::copy_row(scores, likely)
+            whole = Outcomes::probabilities_in_place(likely)
+            Choices{likely: likely, scores: scores, whole: whole}
+
         def teach_rows(rollout: Rollout, aims: Aims, judgement: Judgement, likely: mutable view[f32], found: mutable view[f64], signals: mutable view[f32]) -> void:
             for place in 0..<found.len:
                 found[place] <- 0.0
@@ -158,10 +165,7 @@ module Rollouts:
         # Teaches one row's choice and returns its entropy.
         def teach_choice(rollout: Rollout, aims: Aims, judgement: Judgement, row: usize, scale: f32, likely: mutable view[f32], found: mutable view[f64], signals: mutable view[f32]) -> f32:
             first: usize = row * (likely.len + 1)
-            choices: Choices =
-                scores: view[f32] = rollout.rates[first:first + likely.len]
-                Matrices::copy_row(scores, likely)
-                Choices{likely: likely, scores: scores, whole: Outcomes::probabilities_in_place(likely)}
+            choices = row_choices(rollout.rates[first:first + likely.len], likely)
             push: f32 = choice_push(rollout, aims, judgement, choices, row)
             found[3] <- found[3] + (judgement.share if push == 0.0 else 0.0).f64()
             teach_row(choices, rollout.actions[row].usize(), push, aims.entropy, scale, signals[first:first + likely.len])

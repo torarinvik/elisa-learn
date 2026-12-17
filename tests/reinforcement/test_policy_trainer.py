@@ -109,6 +109,19 @@ class KernelTests(unittest.TestCase):
         self.assertAlmostEqual(sum(actions) / 4000, 0.75, delta=0.03)
         self.assertAlmostEqual(chances[actions.index(1)], log(0.75), places=5)
 
+    def test_choice_rows_require_a_score_and_ignore_the_final_guess(self):
+        actions = array("I", [9, 9])
+        chances = array("f", [7, 7])
+        for rates in ([1, 2], [1, 2, 3]):
+            self.assertFalse(_cpu_backend().choose_actions(array("f", rates), 2, 7, 1, actions, chances))
+            self.assertEqual(list(actions), [9, 9])
+            self.assertEqual(list(chances), [7, 7])
+
+        rates = array("f", [0, 100, 0, -100])
+        self.assertTrue(_cpu_backend().choose_actions(rates, 2, 7, 1, actions, chances))
+        self.assertEqual(list(actions), [0, 0])
+        self.assertEqual(list(chances), [0, 0])
+
     def test_shapes_that_do_not_fit_are_refused(self):
         for changes in (dict(actions=array("I", [3] * 8)), dict(ended=array("I", [0] * 7)), dict(batch=3)):
             count, _ = self.judge(dict(self.rollout(), **changes))
