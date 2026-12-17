@@ -163,14 +163,22 @@ class DenseGLE(InitializedLayer):
             else:
                 backend.fill_values(field, 0.0)
 
+    def _state_sizes(self):
+        rows = self.batch * self.outputs
+        return self.inputs * self.outputs, self.outputs, rows, rows, rows, rows, self.batch * self.inputs
+
+    def _checked_sizes(self, position):
+        state = _STATE(self)
+        if tuple(map(len, state)) != self._state_sizes():
+            return self._state_buffers(position=position)
+        return state
+
     def _state_buffers(self, seen=None, position=None):
         """Use one identity set for the entire chain when validating a network."""
         state = _STATE(self)
         if seen is None:
             seen = set()
-        outputs = self.outputs
-        rows = self.batch * outputs
-        sizes = (self.inputs * outputs, outputs, rows, rows, rows, rows, self.batch * self.inputs)
+        sizes = self._state_sizes()
         for name, buffer, size in zip(_STATE_FIELDS, state, sizes):
             if type(buffer) is not array or buffer.typecode != "f":
                 raise ValueError("state buffers must be independent FP32 arrays")

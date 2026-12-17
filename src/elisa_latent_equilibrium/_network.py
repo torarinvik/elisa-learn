@@ -34,7 +34,9 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         states = self._validated_state()
         if any(layer.activation == "softmax" for layer in self._layers[:-1]):
             raise ValueError("softmax is an activation for the last layer")
-        if device != "cpu":
+        if device == "cpu":
+            self._initial_layout = self._layers, _latest_change[0]
+        else:
             from ._gpu_training._gpu import GPUTraining, device_state
             self._gpu = GPUTraining(device, self._layers,
                                     [device_state(layer, state) for layer, state in zip(self._layers, states)],
@@ -74,7 +76,12 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
             for layer in self._layers:
                 layer.reset_state()
 
-    def _validated_state(self):
+    def _validated_state(self, *, first_binding=False):
+        # Reuse the constructor's independence check only for an unchanged
+        # chain. In-place resizing does not change a revision, so recheck sizes.
+        initial = self.__dict__.pop("_initial_layout", None) if first_binding else None
+        unchanged = (initial is not None and initial[0] is self._layers
+                     and all(type(layer) is DenseGLE and layer._revision <= initial[1] for layer in self._layers))
         states = []
         seen = set()
         batch = self._layers[0].batch
@@ -82,7 +89,7 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         for position, layer in enumerate(self._layers):
             if layer.batch != batch or layer.inputs != width or min(batch, width, layer.outputs) < 1:
                 raise ValueError(f"layers[{position}] dimensions must match the preceding connection")
-            state = layer._state_buffers(seen, position)
+            state = layer._checked_sizes(position) if unchanged else layer._state_buffers(seen, position)
             _check_moments(layer, position)
             states.append(state)
             width = layer.outputs
@@ -181,7 +188,7 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
             if previous == change or all(layer._revision <= previous for layer in layers):
                 cached["change"] = change
                 return cached["bound"]
-        records = [_record(layer, state) for layer, state in zip(layers, self._validated_state())]
+        records = [_record(layer, state) for layer, state in zip(layers, self._validated_state(first_binding=True))]
         bound = records, self._models(dt)
         self._bound = dict(change=change, dt=dt, layers=layers, bound=bound)
         return bound

@@ -4,6 +4,22 @@ from elisa_latent_equilibrium import DenseGLE, MultilayerGLE, TwoLayerGLE
 
 
 class DenseTrajectory(unittest.TestCase):
+    def test_first_binding_rechecks_edits_since_construction(self):
+        for field in ("weights", "bias", "rates", "soma", "errors", "error_state", "feedback"):
+            with self.subTest(field=field):
+                network = MultilayerGLE.from_widths(2, (3, 3, 3))
+                values = getattr(network.layers[1], field)
+                last = values.pop()
+                with self.assertRaisesRegex(ValueError, rf"layers\[1\]\.{field} expects"):
+                    network._cpu_bindings(1.0)
+                values.append(last)
+                self.assertIs(network._cpu_bindings(1.0)[0][1][field], values)
+
+        network = MultilayerGLE.from_widths(2, (3, 3, 3))
+        network.layers[1].rates = network.layers[0].soma
+        with self.assertRaisesRegex(ValueError, "independent storage"):
+            network._cpu_bindings(1.0)
+
     def test_binding_rechecks_shared_state_within_and_across_layers(self):
         for source in (0, 1):
             with self.subTest(source=source):
