@@ -194,6 +194,10 @@ For independent rows the Python binding calls `Routing::train_independent_routes
 It borrows only weights, biases, learning-rate scales, optimizer buffers
 and plasticity gates. The team workspace supplies the rates, so recurrent
 state stays with each expert. The router still uses its full layer records.
+For plain SGD with empty optimizer and plasticity buffers, the binding
+uses `Routing::train_sgd_routes`, which takes only weights, biases and
+learning-rate scales per expert layer. It checks emptiness again on
+each call so in-place changes to plasticity gates take effect.
 Each route supplies input rows, output signals, answer storage, optional
 input-gradient storage and an exploration flag. Mark the final route of
 each accumulation group with `update`. The sequence must end on an update.

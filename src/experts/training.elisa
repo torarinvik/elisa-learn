@@ -66,6 +66,16 @@ extend Routing:
             second_moment: mutable view[f32]
             plasticity: view[f32]
 
+        struct SGDLayer:
+            weights: mutable view[f32]
+            bias: mutable view[f32]
+            eta_scale: f32
+
+        def train_sgd_routes(layers: darray[SGDLayer], activations: darray[Activation::Kind], router_layers: darray[DenseLayer::LayerBuffers], router_models: darray[DenseLayer::LayerModel], routes: darray[TrainingRoute], choice: Choice, grouped: GroupedRows, experts: ExpertWork, router: RouterWork, update: TeamUpdate, seed: usize, step: usize) -> bool can[Memory.Allocate, Abort.Panic]:
+            return false if update.adam.stepping or update.momentum != 0.0 or layers.count != activations.count
+            buffers = [independent_buffers(sgd_layer(layer)) for layer in layers]
+            train_activation_routes(buffers, activations, router_layers, router_models, routes, choice, grouped, experts, router, update, seed, step)
+
         def train_independent_routes(layers: darray[IndependentLayer], activations: darray[Activation::Kind], router_layers: darray[DenseLayer::LayerBuffers], router_models: darray[DenseLayer::LayerModel], routes: darray[TrainingRoute], choice: Choice, grouped: GroupedRows, experts: ExpertWork, router: RouterWork, update: TeamUpdate, seed: usize, step: usize) -> bool can[Memory.Allocate, Abort.Panic]:
             return false if layers.count != activations.count
             buffers = [independent_buffers(layer) for layer in layers]
@@ -145,6 +155,10 @@ extend Routing:
             true
 
     private:
+        def sgd_layer(layer: SGDLayer) -> IndependentLayer:
+            empty: mutable view[f32] = layer.bias[0:0]
+            IndependentLayer{weights: layer.weights, bias: layer.bias, eta_scale: layer.eta_scale, velocity: empty, second_moment: empty, plasticity: empty}
+
         def independent_buffers(layer: IndependentLayer) -> DenseLayer::LayerBuffers:
             empty: mutable view[f32] = layer.bias[0:0]
             DenseLayer::LayerBuffers{weights: layer.weights, bias: layer.bias, soma: empty, error_state: empty, rates: empty, errors: empty, feedback: empty, eta_scale: layer.eta_scale, velocity: layer.velocity, second_moment: layer.second_moment, plasticity: layer.plasticity}

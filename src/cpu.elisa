@@ -159,6 +159,7 @@ export pymodule _cpu:
     fn mix_actions = Progress::mix_actions
     fn progress_made = Progress::made
     fn intrinsic_rewards = Progress::rewards
+    fn train_sgd_routes = Routing::train_sgd_routes
     fn train_activation_routes = Routing::train_independent_routes
     fn train_routes = Routing::train_routes
     fn run_team = DenseLayer::run_team

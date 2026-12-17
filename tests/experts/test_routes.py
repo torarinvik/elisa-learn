@@ -1,6 +1,7 @@
 """Compare one native sequence with individually scheduled training routes."""
 
 import unittest
+from unittest.mock import patch
 from array import array
 
 from elisa_latent_equilibrium import _cpu
@@ -46,6 +47,9 @@ class NativeRouteTests(unittest.TestCase):
         arguments = layers, models, router_layers, router_models
         buffers = choice, grouped, experts, work, update, native._seed, 0
         activations = [model["activation"] for model in models]
+        if adam["stepping"] or momentum:
+            self.assertFalse(_cpu.train_sgd_routes(
+                layers, activations, router_layers, router_models, routes, *buffers))
         for wrong in (activations[:-1], activations + [0]):
             self.assertFalse(_cpu.train_activation_routes(
                 layers, wrong, router_layers, router_models, routes, *buffers))
@@ -228,6 +232,25 @@ class NativeRouteTests(unittest.TestCase):
         extra = 2 * (INPUTS + 1 + OUTPUTS)
         self.assertEqual(list(model._offsets), offsets[:2] + [size + extra for size in offsets[2:]])
         self.assertEqual(len(model._gradients), offsets[-1] + extra)
+
+    def test_sgd_binding_observes_in_place_plasticity_changes(self):
+        model = team(keep=1)
+        model.sleep(1)
+        model.sleep(2)
+        route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
+        layer = model.experts[0].network.layers[0]
+        with patch.object(_cpu, "train_sgd_routes", wraps=_cpu.train_sgd_routes) as plain:
+            model.train_routes([route], eta=0.001)
+            self.assertEqual(plain.call_count, 1)
+            before = layer.weights[:]
+            layer.plasticity.extend(zeros(len(layer.weights) + len(layer.bias)))
+            model.train_routes([route], eta=0.001)
+            self.assertEqual(plain.call_count, 1)
+            self.assertEqual(layer.weights, before)
+            del layer.plasticity[:]
+            model.train_routes([route], eta=0.001)
+            self.assertEqual(plain.call_count, 2)
+            self.assertNotEqual(layer.weights, before)
 
     def test_reused_route_storage_resets_pending_experts(self):
         model = team(keep=1, optimizer="adam")

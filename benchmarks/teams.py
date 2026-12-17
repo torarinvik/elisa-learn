@@ -132,8 +132,8 @@ def measure_sequences(count, accumulate, budget=None):
         durations.append(perf_counter_ns() - start)
         if budget:
             samples.append((elapsed, budget.elapsed() - previous, budget.calls() - calls))
-            if budget.entry() != b"train_activation_routes":
-                raise RuntimeError("expected native train_activation_routes")
+            if budget.entry() != b"train_sgd_routes":
+                raise RuntimeError("expected native train_sgd_routes")
         actual = sequence_digest(team, results)
         expected = split_sequence(reference, inputs, signals, accumulate)
         if actual != expected:
@@ -157,7 +157,7 @@ def main():
     if not options.sequences:
         print("size     cpu_us    wall_us     rows/s sha256")
     benchmark = measure_sequences if options.sequences else measure
-    entries = ("train_activation_routes",) if options.sequences else ENTRIES
+    entries = ("train_sgd_routes",) if options.sequences else ENTRIES
     controls = {size: benchmark(size, options.accumulate) for size in (3, 32, 128, 512)}
     if not options.cpu_budget:
         return
