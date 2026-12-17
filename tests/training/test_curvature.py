@@ -1,11 +1,13 @@
 """The Gauss-Newton step of block learning: the damped Kronecker-factored step, its floor and its bound."""
 import unittest
+from unittest import mock
 
 try:
     import numpy
 except ImportError:
     numpy = None
 
+from elisa_latent_equilibrium._gpu_training._blocks import BlockLearner
 from elisa_latent_equilibrium._gpu_training._curvature import Curvature, Preconditioner, diagonal_blocks
 
 # Two layers, as (outputs, inputs): each gradient holds a layer's weights, then its biases.
@@ -53,6 +55,22 @@ def kronecker_steps(curvature, matrices, block=0):
         left, right = (factor + curvature.damping * scale / len(factor) * numpy.eye(len(factor))
                        for factor in (left, right))
         yield scale * numpy.linalg.inv(kept_blocks(left, block)) @ matrix @ numpy.linalg.inv(kept_blocks(right, block))
+
+
+class CurvatureSelectionTests(unittest.TestCase):
+    def test_unavailable_host_solver_leaves_selection_retryable(self):
+        model = mock.Mock()
+        model._gpu.networks = 1
+        model._gpu.keeps_curvature = True
+        learner = BlockLearner(model)
+        settings = dict(shapes=SHAPES, damping=.5, curvature_decay=.9, damping_floor=0.,
+                        step_bound=None, curvature_block=0, invert_every=1)
+        with mock.patch.dict("sys.modules", {"numpy": None}):
+            with self.assertRaisesRegex(ModuleNotFoundError, "NumPy"):
+                learner.preconditioner(settings)
+            self.assertIsNone(learner.curvatures)
+            settings["damping_floor"] = .01
+            self.assertIsNotNone(learner.preconditioner(settings))
 
 
 @unittest.skipUnless(numpy is not None, "the Gauss-Newton step needs NumPy")

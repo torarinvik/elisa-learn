@@ -225,11 +225,12 @@ class BlockLearner:
         """The networks' Gauss-Newton steps, with each network's curvature made at the first Gauss-Newton step."""
         if self.curvatures is None:
             gpu = self._model._gpu
-            self.curvatures = [Curvature(newton["shapes"], newton["damping"], newton["curvature_decay"],
-                                         newton["damping_floor"], newton["step_bound"], newton["curvature_block"],
-                                         newton["invert_every"])
-                               for _ in range(gpu.networks)]
-            self._preconditioner = preconditioner_for(self.curvatures, gpu, _DEVICE_STEP)
+            curvatures = [Curvature(newton["shapes"], newton["damping"], newton["curvature_decay"],
+                                    newton["damping_floor"], newton["step_bound"], newton["curvature_block"],
+                                    newton["invert_every"])
+                          for _ in range(gpu.networks)]
+            self._preconditioner = preconditioner_for(curvatures, gpu, _DEVICE_STEP)
+            self.curvatures = curvatures
         return self._preconditioner
 
     @property

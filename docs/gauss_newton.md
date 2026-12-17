@@ -32,6 +32,11 @@ device skips that pass the same way.
 
 ## Where the curvature lives
 
+Training entirely on the device and reading the solver's cover do not
+require NumPy. Install NumPy for host steps, factor inspection or a
+device inversion that falls back to the host. Without it those operations
+raise `ModuleNotFoundError`. Host factor arrays are allocated on demand.
+
 Every GPU backend keeps the matrices on the device, in a curvature buffer
 of its own ([`src/gpu/newton/`](../src/gpu/newton)), wherever the damping
 floor is at least 0.001. Under a smaller floor the single-precision factors

@@ -83,6 +83,17 @@ def expected_inverses(matrices, cover):
 
 
 @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
+class DeviceOnlyCurvature(unittest.TestCase):
+    def test_training_and_cover_readback_without_host_matrices(self):
+        with mock.patch.dict("sys.modules", {"numpy": None}):
+            model = trained(SEQUENCE_WIDTHS)
+            solver = model._block_learner._preconditioner
+            self.assertEqual(solver.covers(model._gpu), [0.0])
+            with self.assertRaisesRegex(ModuleNotFoundError, "NumPy"):
+                solver.refresh(model._gpu)
+
+
+@unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
 @unittest.skipUnless(ON_DEVICE, "the device's Gauss-Newton inversion needs a GPU host, and NumPy")
 class DeviceCover(unittest.TestCase):
     def test_a_factor_near_rank_one_that_the_first_cover_leaves_refused_takes_the_next(self):

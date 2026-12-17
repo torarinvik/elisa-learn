@@ -14,6 +14,7 @@ the host only inverts the damped factors when they change. For wide layers
 the device's solver inverts them too.
 """
 from array import array
+from functools import cached_property
 
 # The damping's range under the trust region.
 _LEAST_DAMPING, _MOST_DAMPING = 1e-8, 1e4
@@ -86,15 +87,32 @@ class Curvature:
     """
 
     def __init__(self, shapes, damping, decay, damping_floor=0.0, step_bound=None, block=0, invert_every=1):
-        import numpy
-        self._numpy = numpy
         self.shapes, self.block, self.invert_every = shapes, block, invert_every
         self.damping_floor, self.step_bound = damping_floor, step_bound
         self.damping, self.decay, self.probes, self._damping_changes = max(damping, damping_floor), decay, 0, 0
-        self.left = [numpy.zeros((outputs, outputs)) for outputs, _ in shapes]
-        self.right = [numpy.zeros((inputs + 1, inputs + 1)) for _, inputs in shapes]
         # The step of this network alone, for precondition().
         self._alone = None
+
+    # Device training needs only the shape and damping metadata. Materialize
+    # host matrices on the first host probe, inspection or solver fallback.
+    @cached_property
+    def _numpy(self):
+        try:
+            import numpy
+        except ModuleNotFoundError as error:
+            if error.name != "numpy":
+                raise
+            raise ModuleNotFoundError("Host curvature computation and factor inspection require NumPy",
+                                      name="numpy") from error
+        return numpy
+
+    @cached_property
+    def left(self):
+        return [self._numpy.zeros((outputs, outputs)) for outputs, _ in self.shapes]
+
+    @cached_property
+    def right(self):
+        return [self._numpy.zeros((inputs + 1, inputs + 1)) for _, inputs in self.shapes]
 
     @property
     def version(self):
@@ -301,8 +319,7 @@ class DevicePreconditioner(Preconditioner):
         """The share of itself by which every diagonal value of a damped factor of n rows was raised, times n, when
         the device last inverted each network's factors: zero where the solver took them as they were, and the last
         share tried where the host inverted them."""
-        numpy = self.curvatures[0]._numpy
-        cover = numpy.empty(1, dtype=numpy.float32)
+        cover = array("f", [0.0])
         found = []
         for network in range(len(self.curvatures)):
             gpu.read_curvature(cover, (network + 1) * self._stride - self._reports - 1)
@@ -345,5 +362,6 @@ def preconditioner_for(curvatures, gpu, on_device=True):
     the host."""
     curvature = curvatures[0]
     if not (on_device and gpu.keeps_curvature and curvature.damping_floor >= DEVICE_DAMPING_FLOOR):
+        _ = curvature._numpy  # Check the host dependency before training changes any state.
         return Preconditioner(curvatures)
     return DevicePreconditioner(curvatures)
