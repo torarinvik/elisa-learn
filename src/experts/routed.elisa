@@ -1,0 +1,50 @@
+extend Routing:
+    public:
+        struct RoutedRows:
+            inputs: view[f32]
+            answers: (mutable view[f32])
+            signals: view[f32]
+            below: (mutable view[f32])
+            scores: view[f32]
+            credit: (mutable view[f32])
+
+        struct GroupedRows:
+            inputs: (mutable view[f32])
+            answers: (mutable view[f32])
+            signals: (mutable view[f32])
+            below: (mutable view[f32])
+            worth: (mutable view[f32])
+
+        # The caller lends the grouped workspace and retains the accumulated gradients.
+        def train_routed(block: mutable DenseLayer::Fused&, choice: Choice, awake: view[u32], rows: RoutedRows, grouped: GroupedRows, share: f32, exploring: bool, seed: usize, step: usize) -> void error[TrainingFailure] can[Memory.Allocate, Abort.Panic]:
+            raise TrainingFailure.InvalidForward if not ready(rows.scores, awake, choice)
+            raise TrainingFailure.InvalidForward if block.team.depths.len != awake.len or block.team.starts.len != choice.starts.len
+            _ =
+                count = rows.scores.len / awake.len
+                raise TrainingFailure.InvalidForward if rows.inputs.len % count != 0 or rows.answers.len % count != 0
+            raise TrainingFailure.InvalidForward if grouped.inputs.len != rows.inputs.len * choice.kept or grouped.answers.len != rows.answers.len * choice.kept
+            raise TrainingFailure.InvalidSignals if rows.signals.len != rows.answers.len or rows.credit.len != rows.scores.len or grouped.worth.len != choice.chosen.len
+            raise TrainingFailure.InvalidBackward if rows.below.len != 0 and rows.below.len != rows.inputs.len
+            raise TrainingFailure.InvalidBackward if grouped.below.len != rows.below.len * choice.kept
+            # Router credit is dead until the mixed answers are available.
+            if exploring:
+                explore_rows(rows.scores, awake, choice, seed, step, rows.credit)
+            else:
+                choose_best(rows.scores, rows.scores, awake, choice)
+                list_places(choice.chosen, choice.starts, choice.places)
+            raise TrainingFailure.InvalidForward if any i in 0..<choice.starts.len where block.team.starts[i] != choice.starts[i]
+            raise TrainingFailure.InvalidForward if not gather(rows.inputs, choice.places, choice.kept, grouped.inputs)
+            can Experts::SupplySignals with Mix(choice, rows, grouped.worth):
+                try DenseLayer::train_fused(block, grouped.inputs, grouped.answers, grouped.signals, share, grouped.below) can[Memory.Allocate, Abort.Panic]
+            if rows.below.len != 0:
+                Matrices::fill(rows.below, 0.0)
+                raise TrainingFailure.InvalidBackward if not put_back(grouped.below, choice.places, choice.kept, grouped.worth[0:0], rows.below)
+
+    private:
+        handler static Mix(choice: Choice, rows: RoutedRows, worth: mutable view[f32]) for Experts::SupplySignals:
+            def request(answers: view[f32], signals: mutable view[f32]) -> bool:
+                Matrices::fill(rows.answers, 0.0)
+                return false if not put_back(answers, choice.places, choice.kept, choice.shares, rows.answers)
+                return false if not credit_expert(rows.signals, answers, choice.places, choice.shares, choice.kept, signals, worth)
+                Matrices::fill(rows.credit, 0.0)
+                choice.kept == 1 or credit_shares(choice, worth, rows.credit, choice.starts.len - 1)

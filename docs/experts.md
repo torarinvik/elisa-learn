@@ -160,6 +160,20 @@ finite nonzero gradient share. The call accumulates gradients without
 updating weights. Use `DenseLayer::step_team` to apply a single batch.
 See `tests/experts/fused.elisa` for a sparse example.
 
+For scored rows with supplied output signals, include `src/experts/routing.elisa`
+and `src/experts/routed.elisa` alongside the fused trainer. Call
+`Routing::train_routed` with the same start buffer in the choice and the
+team. Supply one score and credit slot per row and expert. Credit doubles
+as exploration scratch, so keep it separate from scores. The call replaces
+answers and router credit, and accumulates expert parameter gradients.
+The caller still runs the router and applies optimizer updates.
+
+Keep the layer and model records across calls. Lend grouped input, answer
+and signal buffers with one row per place, plus one worth slot per place.
+To request input signals supply both original and grouped input-gradient
+buffers, otherwise leave both empty. Size the fused rates buffer for the
+selected layers. Choice and scratch contents may change on failure.
+
 Split and fused passes reject partial rows and mismatched output widths
 before running any member. Backward passes also reject a zero or nonfinite share or
 a nonempty input-signal buffer of the wrong length before scaling signals
