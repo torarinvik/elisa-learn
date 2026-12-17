@@ -384,6 +384,18 @@ class CollectionTests(unittest.TestCase):
                 self.assertEqual(actual, expected)
                 self.assertEqual(tuple(member._state), random.getstate()[1])
 
+    def test_shuffle_seed_matches_python_before_the_first_draw(self):
+        from elisa_latent_equilibrium import _cpu
+
+        for seed in (0, 1, -19, 2**32 - 1, 2**32, 2**64 - 1, -2**64, 2**97, "stream"):
+            expected = array("I", Random(seed).getstate()[1])
+            self.assertEqual(Decorrelation(group=2, seed=seed)._state, expected)
+        for length in (0, 624, 626):
+            state = array("I", [7]) * length
+            before = state[:]
+            self.assertFalse(_cpu.seed_shuffle(7, state))
+            self.assertEqual(state, before)
+
     def test_bad_shuffle_storage_is_rejected_before_draws(self):
         from elisa_latent_equilibrium import _cpu
 

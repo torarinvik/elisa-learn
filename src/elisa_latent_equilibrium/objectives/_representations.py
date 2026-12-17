@@ -40,8 +40,13 @@ class Decorrelation(Objective):
         self.group = 0 if group is None else int(group)
         if group is not None and self.group < 2:
             raise ValueError("a group has at least two neurons")
-        # Seed once through Random so all supported seed types retain their streams.
-        self._state = array("I", Random(seed).getstate()[1])
+        if type(seed) is int and abs(seed).bit_length() <= 64:
+            self._state = array("I", [0]) * 625
+            if not _cpu_backend().seed_shuffle(abs(seed), self._state):
+                raise RuntimeError("invalid shuffle state layout")
+        else:
+            # Preserve Python's other seed formats, including arbitrarily wide integers.
+            self._state = array("I", Random(seed).getstate()[1])
         self._permutation = array("I")
 
     def _order(self, width):

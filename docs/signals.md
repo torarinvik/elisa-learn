@@ -157,7 +157,11 @@ the sequence of Python's `Random.shuffle`. Reusing one objective under two names
 twice from its stream in declaration order. A zero weight or a group
 covering the whole width consumes no draws.
 
-Native callers can include `objectives/grouping.elisa`. Use
+Native callers can include `objectives/grouping.elisa`. Initialize a
+625-word buffer with `Grouping::seed_shuffle(seed, state)` for an unsigned
+64-bit seed. A wrong buffer length returns false without writes. The Python
+API uses the magnitude of integer seeds and retains Python initialization
+for larger magnitudes and other supported seed formats. Use
 `Grouping::permute` to fill a u32 index buffer or `Grouping::shuffle`
 to reorder existing elements in place. Both take the same mutable MT19937
 state (624 words and the next word index) and return false before writing
