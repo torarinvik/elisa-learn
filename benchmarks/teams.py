@@ -12,7 +12,7 @@ from time import perf_counter_ns, process_time_ns
 from unittest.mock import patch
 
 from elisa_latent_equilibrium import MultilayerGLE, _cpu
-from elisa_latent_equilibrium.experts import ExpertNetwork
+from elisa_latent_equilibrium.experts import ExpertNetwork, TrainingRoute
 
 
 def noise(length, seed):
@@ -28,11 +28,26 @@ ENTRIES = (
 )
 
 
-def measure(count, accumulate=False, budget=None):
-    samples = []
+def check_samples(count, samples, budget, crossings):
+    from benchmarks._cpu_budget import outside_percent
+
+    shares = [outside_percent(*sample, expected=crossings) for sample in samples]
+    peak = max(shares)
+    budget.passed &= peak <= budget.limit
+    print(f"{count} experts (process ns, native ns, crossings) {samples}")
+    print(f"{count} outside Elisa {min(shares):.3f}–{peak:.3f}%, "
+          f"5% {peak <= 5}, 1% {peak <= 1}, selected {budget.limit}% {peak <= budget.limit}")
+
+
+def make_team(count):
     experts = [MultilayerGLE.from_widths(4, (3, 4, 2), seed=5 + i) for i in range(count)]
     router = MultilayerGLE.from_widths(4, (3, 5, count), seed=55)
-    team = ExpertNetwork(experts, router, keep=2)
+    return ExpertNetwork(experts, router, keep=2)
+
+
+def measure(count, accumulate=False, budget=None):
+    samples = []
+    team = make_team(count)
     inputs, signals = noise(32 * 3, 1), noise(32 * 2, 5)
     digest = sha256()
     cpu, wall = [], []
@@ -57,19 +72,12 @@ def measure(count, accumulate=False, budget=None):
         for buffer in (answers, backward, team._choice["chosen"], team._choice["shares"]):
             digest.update(buffer)
     if accumulate:
-        for expert in experts:
-            for layer in expert.layers:
+        for expert in team.experts:
+            for layer in expert.network.layers:
                 digest.update(layer.weights)
                 digest.update(layer.bias)
     if budget:
-        from benchmarks._cpu_budget import outside_percent
-
-        shares = [outside_percent(*sample, expected=35 if accumulate else 19) for sample in samples]
-        peak = max(shares)
-        budget.passed &= peak <= budget.limit
-        print(f"{count} experts (process ns, native ns, crossings) {samples}")
-        print(f"{count} outside Elisa {min(shares):.3f}–{peak:.3f}%, "
-              f"5% {peak <= 5}, 1% {peak <= 1}, selected {budget.limit}% {peak <= budget.limit}")
+        check_samples(count, samples, budget, 35 if accumulate else 19)
         return digest.hexdigest()
     rows = 64 if accumulate else 32
     print(f"{count:4} {median(cpu) / 1000:10.1f} {median(wall) / 1000:10.1f} "
@@ -77,26 +85,91 @@ def measure(count, accumulate=False, budget=None):
     return digest.hexdigest()
 
 
+def sequence_digest(team, results):
+    digest = sha256()
+    for answers, below in results:
+        digest.update(answers)
+        if below is not None:
+            digest.update(below)
+    for field in ("chosen", "shares", "places", "starts"):
+        digest.update(team._choice[field])
+    digest.update(array("Q", team.usage))
+    for trainer in (*team.experts, team.router):
+        for layer in trainer.network.layers:
+            digest.update(layer.weights)
+            digest.update(layer.bias)
+    return digest.hexdigest()
+
+
+def split_sequence(team, inputs, signals, accumulate):
+    results = []
+    for _ in range(28):
+        # Interactive answers are live and may be overwritten by the next route.
+        answers = array("f", team.rows(inputs))
+        below = array("f", team.backward(signals, input_signals=True))
+        results.append((answers, below))
+        if accumulate:
+            results.append((array("f", team.rows(inputs, explore=True)), None))
+            team.backward(signals)
+        team.step(0.001)
+    return sequence_digest(team, results)
+
+
+def measure_sequences(count, accumulate, budget=None):
+    inputs, signals = noise(32 * 3, 1), noise(32 * 2, 5)
+    reference, team = make_team(count), make_team(count)
+    samples, durations = [], []
+    for index in range(3):
+        if budget:
+            previous, calls = budget.elapsed(), budget.calls()
+        start = perf_counter_ns()
+        before = process_time_ns()
+        routes = [TrainingRoute(inputs, signals, input_signals=True, update=not accumulate)]
+        if accumulate:
+            routes.append(TrainingRoute(inputs, signals, explore=True))
+        results = team.train_routes(routes * 28, eta=0.001)
+        elapsed = process_time_ns() - before
+        durations.append(perf_counter_ns() - start)
+        if budget:
+            samples.append((elapsed, budget.elapsed() - previous, budget.calls() - calls))
+            if budget.entry() != b"train_routes":
+                raise RuntimeError("expected native train_routes")
+        actual = sequence_digest(team, results)
+        expected = split_sequence(reference, inputs, signals, accumulate)
+        if actual != expected:
+            raise RuntimeError(f"{count} experts sequence {index + 1} differs from split training")
+    if budget:
+        check_samples(count, samples, budget, 1)
+    else:
+        rows = 28 * (64 if accumulate else 32)
+        print(f"{count} experts wall ns {durations}, {rows * 1e9 / median(durations):.1f} rows/s, sha256 {actual}")
+    return actual
+
+
 def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--accumulate", action="store_true", help="train on two routes per optimizer step")
+    parser.add_argument("--sequences", action="store_true", help="check three public calls of 28 updates each")
     parser.add_argument("--compiler", default=os.environ.get("ELISAC", "elisac-stage1"))
     parser.add_argument("--cpu-budget", type=int, choices=(1, 5))
     options = parser.parse_args()
     print(_cpu.__file__)
-    print("size     cpu_us    wall_us     rows/s sha256")
-    controls = {size: measure(size, options.accumulate) for size in (3, 32, 128, 512)}
+    if not options.sequences:
+        print("size     cpu_us    wall_us     rows/s sha256")
+    benchmark = measure_sequences if options.sequences else measure
+    entries = ("train_routes",) if options.sequences else ENTRIES
+    controls = {size: benchmark(size, options.accumulate) for size in (3, 32, 128, 512)}
     if not options.cpu_budget:
         return
     from benchmarks import _cpu_budget
 
     source = Path(__file__).resolve().parents[1] / "src/cpu.elisa"
     with TemporaryDirectory() as directory:
-        extension, clock = _cpu_budget.build(options.compiler, directory, source, "_cpu", ENTRIES)
+        extension, clock = _cpu_budget.build(options.compiler, directory, source, "_cpu", entries)
         budget = _cpu_budget.Budget(clock, options.cpu_budget)
-        with patch.multiple(_cpu, **{name: getattr(extension, name) for name in ENTRIES}):
+        with patch.multiple(_cpu, **{name: getattr(extension, name) for name in entries}):
             for size, expected in controls.items():
-                if measure(size, options.accumulate, budget) != expected:
+                if benchmark(size, options.accumulate, budget) != expected:
                     raise RuntimeError(f"instrumentation changed the digest for {size} experts")
         if not budget.passed:
             raise SystemExit(1)

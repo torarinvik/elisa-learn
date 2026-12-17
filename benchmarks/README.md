@@ -35,6 +35,16 @@ instrumented entries. Each of 24 steps after four warmups must pass.
 Use the ordinary timings for throughput because clock reads can be
 significant for these short calls.
 
+Add `--sequences` to measure `ExpertNetwork.train_routes` over three
+consecutive calls on the same network. Each call performs 28 updates and
+must cross into the native trainer exactly once. All three samples count,
+including initial layer binding. Each timed call includes route construction,
+packing, usage accounting and Python result creation. Outside the timer,
+compare every returned answer and requested input gradient, final routing,
+usage and all router and expert parameters with the split implementation.
+Run both with and without `--accumulate`. Compare sequence results separately
+from the per-step benchmark, which excludes four warmup steps.
+
 ## Available benchmarks
 
 | Command | What it measures |
