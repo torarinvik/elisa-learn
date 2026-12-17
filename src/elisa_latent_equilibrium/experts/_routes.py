@@ -48,13 +48,10 @@ def train_routes(team, routes, eta):
     rate, decay, momentum, nesterov, adam = router._pace(eta)
     update = {"eta": rate, "weight_keep": decay, "momentum": momentum, "nesterov": nesterov, "adam": adam}
     moments = _wanted_moments(momentum, adam)
-    if moments:
-        for expert in team.experts:
-            expert.network._start_moments(moments)
     if adam["stepping"]:
         for index, expert in enumerate(team.experts):
             team._taken[index] = min(expert.network._adam_steps, _ADAM_STEP_LIMIT)
-    layers, models, layout = team._bound()
+    layers, models, layout = team._bound(moments)
     router_layers, router_models = router.network._cpu_bindings(1.0)
     take = team._kept.take
     below = batch * team._inputs if any(route["below"] for route in packed) else 0

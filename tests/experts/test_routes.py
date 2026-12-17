@@ -89,6 +89,23 @@ class NativeRouteTests(unittest.TestCase):
                 model.step(0.001)
             self.assertEqual(parameters(native), parameters(reference))
 
+    def test_repeated_adam_routes_refresh_replaced_and_cleared_moments(self):
+        model = team(optimizer="adam")
+        route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
+        model.train_routes([route], eta=0.001)
+        layer = model.experts[0].network.layers[0]
+        buffers = model._moment_buffers
+        model.train_routes([route], eta=0.001)
+        self.assertIs(model._moment_buffers, buffers)
+        del layer.velocity[:]
+        model.train_routes([route], eta=0.001)
+        self.assertEqual(len(layer.velocity), len(layer.weights) + len(layer.bias))
+        layer.second_moment = array("f")
+        model._bound()
+        model.train_routes([route], eta=0.001)
+        self.assertEqual(len(layer.second_moment), len(layer.velocity))
+        self.assertIs(model._records[0]["second_moment"], layer.second_moment)
+
     def test_public_validation_preserves_pending_gradients(self):
         model = team()
         route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))

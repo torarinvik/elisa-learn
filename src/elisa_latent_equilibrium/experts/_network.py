@@ -109,6 +109,7 @@ class ExpertNetwork:
         self._children = {place: _NestedRoute(expert) for place, expert in enumerate(self.experts)
                           if isinstance(expert, ExpertNetwork)}
         self._bound_at = self._gradients = None
+        self._moment_names, self._moment_buffers = (), ()
 
     @property
     def work(self):
@@ -253,8 +254,15 @@ class ExpertNetwork:
                 raise RuntimeError("nested expert changed since forward pass")
             child._check_forward()
 
-    def _bound(self):
-        """The layer records and models of the experts that run in one native call, and which layers are whose."""
+    def _bound(self, moments=()):
+        """Prepare optimizer buffers before collecting the native layer records."""
+        # Replacing a buffer changes the layer revision. Clearing one in place
+        # leaves the revision unchanged, so check the bound arrays as well.
+        prepare = moments and (self._bound_at != _latest_change[0] or self._moment_names != moments
+                               or not all(self._moment_buffers))
+        if prepare:
+            for network in self._networks.values():
+                network._start_moments(moments)
         if self._bound_at != _latest_change[0]:
             change, records, models = _latest_change[0], [], []
             widths = array("I", [0]) * len(self.experts)
@@ -283,7 +291,11 @@ class ExpertNetwork:
             self._widths = widths
             self._team = dict(depths=depths, starts=self._starts, threads=self.router._threads)
             self._compact = [], [], dict(self._team, depths=array("I", [0]) * len(depths))
+            self._moment_names, self._moment_buffers = (), ()
             self._bound_at = change
+        if prepare:
+            self._moment_buffers = tuple(record[name] for record in self._records for name in moments)
+            self._moment_names = moments
         return self._records, self._models, self._team
 
     def _selected_bindings(self):
