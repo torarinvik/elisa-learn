@@ -26,17 +26,23 @@ module SystemLibrary:
         # Whether the library takes a product of this size, rather than the kernels in products.elisa, which are quicker at small ones.
         def takes(size: ProductSize) -> bool:
             static if ELISA_TARGET_OS_MACOS:
-                return size.rows * size.columns * size.terms >= FEWEST_PRODUCTS
+                return false if not representable(size)
+                cells = size.rows.u64() * size.columns.u64()
+                return cells >= FEWEST_PRODUCTS.u64() or cells * size.terms.u64() >= FEWEST_PRODUCTS.u64()
             static else:
                 return false
 
+        # Check storage and the signed dimensions of the C BLAS interface
+        # before narrowing a stride or taking the address of a first element.
+        def fits(capacity: usize, total_stride: usize, left: Factor, right: Factor, size: ProductSize) -> bool:
+            representable(size) and spans(capacity, total_stride, size.rows, size.columns) and holds(left, size.rows, size.terms) and holds(right, size.terms, size.columns)
+
         # Adds the product of `left` and `right` to `totals`, whose rows start `total_stride` apart.
         def add_product(totals: mutable view[f32], total_stride: usize, left: Factor, right: Factor, size: ProductSize) -> void can[Unsafe.PointerCast]:
-            requires size.rows > 0 and size.columns > 0 and size.terms > 0
-            requires size.columns <= total_stride and (size.rows - 1) * total_stride + size.columns <= totals.len
-            requires holds(left, size.rows, size.terms) and holds(right, size.terms, size.columns)
+            requires fits(totals.len, total_stride, left, right, size)
             static if ELISA_TARGET_OS_MACOS:
-                system_product(ROW_AFTER_ROW, order_of(left), order_of(right), size.rows.i32(), size.columns.i32(), size.terms.i32(), 1.0, (&left.values[0]).cast[uintptr], left.stride.i32(), (&right.values[0]).cast[uintptr], right.stride.i32(), 1.0, (&totals[0]).cast[uintptr], total_stride.i32())
+                can Unsafe.PointerCast:
+                    system_product(ROW_AFTER_ROW, order_of(left), order_of(right), size.rows.i32(), size.columns.i32(), size.terms.i32(), 1.0, (&left.values[0]).cast[uintptr], left.stride.i32(), (&right.values[0]).cast[uintptr], right.stride.i32(), 1.0, (&totals[0]).cast[uintptr], total_stride.i32())
 
     private:
         # How many terms a product must have in all before calling the library pays.
@@ -47,6 +53,15 @@ module SystemLibrary:
         const AS_STORED: i32 = 111
         const TURNED: i32 = 112
 
+        const BLAS_LIMIT: usize = 2147483647
+
+        def representable(size: ProductSize) -> bool:
+            size.rows > 0 and size.rows <= BLAS_LIMIT and size.columns > 0 and size.columns <= BLAS_LIMIT and size.terms > 0 and size.terms <= BLAS_LIMIT
+
+        # Each operand of the offset product is bounded by BLAS_LIMIT.
+        def spans(capacity: usize, stride: usize, lines: usize, length: usize) -> bool:
+            length <= stride and stride <= BLAS_LIMIT and (lines.u64() - 1) * stride.u64() + length.u64() <= capacity.u64()
+
         def order_of(factor: Factor) -> i32:
             TURNED if factor.turned else AS_STORED
 
@@ -54,4 +69,4 @@ module SystemLibrary:
         def holds(factor: Factor, rows: usize, columns: usize) -> bool:
             lines: usize = columns if factor.turned else rows
             length: usize = rows if factor.turned else columns
-            length <= factor.stride and (lines - 1) * factor.stride + length <= factor.values.len
+            spans(factor.values.len, factor.stride, lines, length)

@@ -28,6 +28,12 @@ test-native-estimation:
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_bandits tests/exploration/bandits.elisa
 	./build/test_bandits
 
+.PHONY: test-native-matrices
+test-native-matrices:
+	mkdir -p build
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_matrices tests/matrices/system_library.elisa
+	./build/test_matrices
+
 .PHONY: test-native-experts
 test-native-experts:
 	mkdir -p build

@@ -6,6 +6,13 @@ GPU dispatches, and how it keeps the bits of taking the work in order.
 
 ## CPU
 
+On macOS the system matrix library handles large products when every
+dimension and leading stride fits its signed 32-bit interface. Before
+calling Accelerate, Elisa checks the last accessible element of each
+matrix, accounting for padding and transposition. Other layouts use
+the native row kernels. Run `make test-native-matrices` to check these
+bounds and the padded multiplication example.
+
 The CPU backend runs a chunk in Elisa. A layer with enough work spreads
 over threads: samples are independent while the neurons advance, and
 outputs are independent while the drives are summed and while the weights

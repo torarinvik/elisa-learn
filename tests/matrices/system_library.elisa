@@ -1,0 +1,38 @@
+include "../../src/matrices/system_library.elisa"
+
+def exercise(values: view[f32], totals: mutable view[f32]) -> i32 can[Unsafe.PointerCast, Abort.Panic]:
+    left = SystemLibrary::Factor{values: values[:], stride: 4, turned: false}
+    right = SystemLibrary::Factor{..left, turned: true}
+    size = SystemLibrary::ProductSize{rows: 2, columns: 2, terms: 3}
+    return 1 if SystemLibrary::fits(4, 3, left, right, size)
+    return 2 if SystemLibrary::fits(5, 1, left, right, size)
+    return 3 if SystemLibrary::fits(5, 3, left, left, size)
+    return 4 if SystemLibrary::fits(5, 3, SystemLibrary::Factor{..left, values: values[0:6]}, right, size)
+    return 5 if SystemLibrary::fits(5, 3, left, SystemLibrary::Factor{..right, stride: 2}, size)
+    return 6 if SystemLibrary::fits(5, 3, left, right, SystemLibrary::ProductSize{..size, terms: 0})
+    static if ELISA_TARGET_OS_MACOS:
+        return 11 if SystemLibrary::takes(SystemLibrary::ProductSize{rows: 2147483648, columns: 1, terms: 1})
+        return 12 if not SystemLibrary::takes(SystemLibrary::ProductSize{rows: 4194304, columns: 4194304, terms: 1048576})
+        return 13 if SystemLibrary::takes(SystemLibrary::ProductSize{rows: 1, columns: 1, terms: 32767})
+        return 14 if not SystemLibrary::takes(SystemLibrary::ProductSize{rows: 1, columns: 1, terms: 32768})
+    limits: bool =
+        single = SystemLibrary::ProductSize{rows: 1, columns: 1, terms: 1}
+        wide = SystemLibrary::Factor{..left, stride: 2147483648}
+        return 7 if SystemLibrary::fits(1, 2147483648, left, right, single)
+        return 8 if SystemLibrary::fits(1, 1, wide, right, single)
+        not SystemLibrary::fits(1, 1, left, wide, single) and SystemLibrary::fits(1, 2147483647, left, right, single)
+    if not limits:
+        return 9
+    elif SystemLibrary::fits(totals.len, 3, left, right, size):
+        static if ELISA_TARGET_OS_MACOS:
+            SystemLibrary::add_product(totals, 3, left, right, size) can Unsafe.PointerCast
+            return 16 if totals[0] != 15.0 or totals[1] != 33.0 or totals[2] != 9.0
+            return 17 if totals[3] != 33.0 or totals[4] != 78.0
+        return 0
+    else:
+        return 15
+
+def main() -> i32 can[Unsafe.PointerCast, Abort.Panic]:
+    values: f32[7] = [1.0, 2.0, 3.0, 0.0, 4.0, 5.0, 6.0]
+    totals: mutable f32[5] = [1.0, 1.0, 9.0, 1.0, 1.0]
+    exercise(values[:], totals[:]) can[Unsafe.PointerCast, Abort.Panic]

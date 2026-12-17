@@ -40,8 +40,10 @@ module MatrixProducts:
         # As `add_rows`, by the system's library if it is quicker at so much work, or else on as many of `threads` threads as the work is worth.
         def add_rows_fast(totals: mutable view[f32], rows: view[f32], scales: view[f32], shape: RunShape, run_count: usize, width: usize, threads: usize) -> void can[Unsafe.PointerCast]:
             size: SystemLibrary::ProductSize = SystemLibrary::ProductSize{rows: run_count, columns: width, terms: shape.row_count}
-            if (shape.scale_step == 1 or shape.scale_stride == 1) and SystemLibrary::takes(size):
-                SystemLibrary::add_product(totals, shape.total_stride, SystemLibrary::Factor{values: scales, stride: shape.scale_stride if shape.scale_step == 1 else shape.scale_step, turned: shape.scale_step != 1}, SystemLibrary::Factor{values: rows, stride: shape.row_stride, turned: false}, size)
+            left = SystemLibrary::Factor{values: scales, stride: shape.scale_stride if shape.scale_step == 1 else shape.scale_step, turned: shape.scale_step != 1}
+            right = SystemLibrary::Factor{values: rows, stride: shape.row_stride, turned: false}
+            if (shape.scale_step == 1 or shape.scale_stride == 1) and SystemLibrary::takes(size) and SystemLibrary::fits(totals.len, shape.total_stride, left, right, size):
+                SystemLibrary::add_product(totals, shape.total_stride, left, right, size)
             else:
                 add_rows_on_threads(totals, rows, scales, shape, run_count, width, threads)
 

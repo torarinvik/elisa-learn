@@ -37,9 +37,11 @@ extend Matrices:
             width: usize = weights.len / outputs
             rows: usize = inputs.len / width
             size: SystemLibrary::ProductSize = SystemLibrary::ProductSize{rows: rows, columns: outputs, terms: width}
-            if SystemLibrary::takes(size):
+            left = SystemLibrary::Factor{values: inputs, stride: width, turned: false}
+            right = SystemLibrary::Factor{values: weights, stride: width, turned: true}
+            if SystemLibrary::takes(size) and SystemLibrary::fits(drives.len, outputs, left, right, size):
                 repeat_row(bias, drives)
-                SystemLibrary::add_product(drives, outputs, SystemLibrary::Factor{values: inputs, stride: width, turned: false}, SystemLibrary::Factor{values: weights, stride: width, turned: true}, size)
+                SystemLibrary::add_product(drives, outputs, left, right, size)
             elif rows < MatrixProducts::RUNS or outputs < MatrixProducts::NARROWEST:
                 for row in 0..<rows:
                     for output in 0..<outputs:
