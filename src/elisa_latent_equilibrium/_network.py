@@ -83,14 +83,7 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         for position, layer in enumerate(self._layers):
             if layer.batch != batch or layer.inputs != width or min(batch, width, layer.outputs) < 1:
                 raise ValueError(f"layers[{position}] dimensions must match the preceding connection")
-            state = layer._state_buffers()
-            sizes = (width * layer.outputs, layer.outputs, *((batch * layer.outputs,) * 4), batch * width)
-            for name, buffer, size in zip(_STATE_FIELDS, state, sizes):
-                if len(buffer) != size:
-                    raise ValueError(f"layers[{position}].{name} expects {size} values, received {len(buffer)}")
-                if id(buffer) in seen:
-                    raise ValueError(f"layers[{position}].{name} must have independent storage")
-                seen.add(id(buffer))
+            state = layer._state_buffers(seen, position)
             _check_moments(layer, position)
             states.append(state)
             width = layer.outputs

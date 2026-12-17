@@ -9,6 +9,7 @@ from ._arguments import (_buffer, _check_time_constants, _eta_scale, _matrix, _p
 from ._initialization import InitializedLayer
 
 _STATE_FIELDS = ("weights", "bias", "soma", "error_state", "rates", "errors", "feedback")
+_STATE = attrgetter(*_STATE_FIELDS)
 # The activations a layer can use, in the order the CPU backend numbers them.
 _ACTIVATIONS = ("linear", "tanh", "logistic", "relu", "softmax", "leaky_relu", "elu", "softplus")
 
@@ -157,12 +158,27 @@ class DenseGLE(InitializedLayer):
             else:
                 backend.fill_values(field, 0.0)
 
-    def _state_buffers(self):
-        state = tuple(getattr(self, name) for name in _STATE_FIELDS)
-        if len({id(x) for x in state}) != len(state) or any(
-            type(x) is not array or x.typecode != "f" for x in state
-        ):
-            raise ValueError("state buffers must be independent FP32 arrays")
+    def _state_buffers(self, seen=None, position=None):
+        """Use one identity set for the entire chain when validating a network."""
+        state = _STATE(self)
+        if seen is None:
+            seen = set()
+        outputs = self.outputs
+        rows = self.batch * outputs
+        sizes = (self.inputs * outputs, outputs, rows, rows, rows, rows, self.batch * self.inputs)
+        for name, buffer, size in zip(_STATE_FIELDS, state, sizes):
+            if type(buffer) is not array or buffer.typecode != "f":
+                raise ValueError("state buffers must be independent FP32 arrays")
+            if len(buffer) != size:
+                if position is None:
+                    raise ValueError("state buffers must match the layer dimensions")
+                raise ValueError(f"layers[{position}].{name} expects {size} values, received {len(buffer)}")
+            identity = id(buffer)
+            if identity in seen:
+                if position is not None and sum(other is buffer for other in state) == 1:
+                    raise ValueError(f"layers[{position}].{name} must have independent storage")
+                raise ValueError("state buffers must be independent FP32 arrays")
+            seen.add(identity)
         return state
 
     def advance(self, inputs, signals, *, steps=1, dt, tau_m, tau_r, eta):

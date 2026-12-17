@@ -1,9 +1,19 @@
 from array import array
 import unittest
-from elisa_latent_equilibrium import DenseGLE, TwoLayerGLE
+from elisa_latent_equilibrium import DenseGLE, MultilayerGLE, TwoLayerGLE
 
 
 class DenseTrajectory(unittest.TestCase):
+    def test_binding_rechecks_shared_state_within_and_across_layers(self):
+        for source in (0, 1):
+            with self.subTest(source=source):
+                network = MultilayerGLE.from_widths(2, (3, 3, 3), seed=5)
+                network._cpu_bindings(1.0)
+                network.layers[1].rates = network.layers[source].soma
+                message = "independent FP32 arrays" if source == 1 else r"layers\[1\]\.rates must have independent storage"
+                with self.assertRaisesRegex(ValueError, message):
+                    network._cpu_bindings(1.0)
+
     def test_two_steps(self):
         for chunks in ((2,), (1, 1)):
             layer = DenseGLE(2, 2, 1, [1, -1])
