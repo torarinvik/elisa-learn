@@ -20,6 +20,22 @@ class DenseTrajectory(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "independent storage"):
             network._cpu_bindings(1.0)
 
+    def test_first_binding_validates_moments_and_changed_dimensions(self):
+        for name in ("velocity", "second_moment"):
+            with self.subTest(name=name):
+                network = MultilayerGLE.from_widths(2, (3, 3, 3))
+                moment = getattr(network.layers[1], name)
+                moment.append(1.0)
+                with self.assertRaisesRegex(ValueError, rf"layers\[1\]\.{name} expects"):
+                    network._cpu_bindings(1.0)
+                moment.extend([0.0] * 11)
+                self.assertIs(network._cpu_bindings(1.0)[0][1][name], moment)
+
+        network = MultilayerGLE.from_widths(2, (3, 3, 3))
+        network.layers[1].inputs = 4
+        with self.assertRaisesRegex(ValueError, "dimensions must match"):
+            network._cpu_bindings(1.0)
+
     def test_binding_rechecks_shared_state_within_and_across_layers(self):
         for source in (0, 1):
             with self.subTest(source=source):

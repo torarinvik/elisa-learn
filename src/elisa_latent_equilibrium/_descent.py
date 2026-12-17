@@ -106,5 +106,5 @@ def _check_moments(layer, position):
     """Refuse a layer whose moments are neither empty nor one FP32 value per forward weight and bias."""
     for name in _MOMENTS:
         part = getattr(layer, name)
-        if type(part) is not array or part.typecode != "f" or len(part) not in (0, _moment_count(layer)):
+        if type(part) is not array or part.typecode != "f" or (part and len(part) != _moment_count(layer)):
             raise ValueError(f"layers[{position}].{name} expects none or {_moment_count(layer)} FP32 values")

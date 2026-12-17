@@ -296,8 +296,10 @@ def _layer_checkpoint(layer, parts, detach=list):
 
 def _record(layer, state):
     """A CPU layer's buffers, learning-rate scale and moments, as the CPU backend takes them."""
-    return {**dict(zip(_STATE_FIELDS, state)), "eta_scale": layer.eta_scale, "velocity": layer.velocity,
-            "second_moment": layer.second_moment, "plasticity": layer.plasticity}
+    weights, bias, soma, error_state, rates, errors, feedback = state
+    return {"weights": weights, "bias": bias, "soma": soma, "error_state": error_state,
+            "rates": rates, "errors": errors, "feedback": feedback, "eta_scale": layer.eta_scale,
+            "velocity": layer.velocity, "second_moment": layer.second_moment, "plasticity": layer.plasticity}
 
 
 def _model_part(layer, name):

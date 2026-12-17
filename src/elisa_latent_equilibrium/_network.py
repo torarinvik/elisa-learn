@@ -77,7 +77,7 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
                 layer.reset_state()
 
     def _validated_state(self, *, first_binding=False):
-        # Reuse the constructor's independence check only for an unchanged
+        # Reuse the constructor's dimension and independence checks only for an unchanged
         # chain. In-place resizing does not change a revision, so recheck sizes.
         initial = self.__dict__.pop("_initial_layout", None) if first_binding else None
         unchanged = (initial is not None and initial[0] is self._layers
@@ -87,9 +87,12 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         batch = self._layers[0].batch
         width = self._layers[0].inputs
         for position, layer in enumerate(self._layers):
-            if layer.batch != batch or layer.inputs != width or min(batch, width, layer.outputs) < 1:
-                raise ValueError(f"layers[{position}] dimensions must match the preceding connection")
-            state = layer._checked_sizes(position) if unchanged else layer._state_buffers(seen, position)
+            if unchanged:
+                state = layer._checked_sizes(position)
+            else:
+                if layer.batch != batch or layer.inputs != width or min(batch, width, layer.outputs) < 1:
+                    raise ValueError(f"layers[{position}] dimensions must match the preceding connection")
+                state = layer._state_buffers(seen, position)
             _check_moments(layer, position)
             states.append(state)
             width = layer.outputs
