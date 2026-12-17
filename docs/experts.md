@@ -124,6 +124,17 @@ the request skips every backward call. On acceptance, backward runs in
 reverse order and stops at the first failure without undoing earlier
 writes. Stack use grows with the number of active members.
 
+For cooperative cancellation, install a static `Experts::GroupControl`
+handler and call `Experts::train_group_controlled` with the same arguments.
+The trainer calls `proceed(completed_rows)` once at zero after validating
+the layout, then after each successful active forward pass. Empty members
+add no calls. Returning false rejects the batch with
+`TrainingFailure.InvalidSignals`, just like rejecting the signal request.
+The handler can record the reason. Completed forward writes remain visible.
+No signal request or backward pass runs after cancellation. Once the signal
+request succeeds, reverse traversal runs without cancellation checks.
+The ordinary `train_group` installs an always-continue handler.
+
 For dense leaves that already have grouped rows, use
 `DenseLayer::train_fused` from `src/experts/fused.elisa` with the same
 `Experts::SupplySignals` handler. The caller lends a `DenseLayer::Fused`

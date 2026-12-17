@@ -21,6 +21,13 @@ module Experts:
 
         # Intervals in starts describe already grouped rows, including empty members.
         def train_group(blocks: view[dyn TrainableBlock], starts: view[u32], inputs: view[f32], answers: mutable view[f32], signals: mutable view[f32], share: f32, below: mutable view[f32]) -> void error[TrainingFailure] can[SupplySignals, Memory.Allocate, Abort.Panic]:
+            can GroupControl with Uninterrupted():
+                try train_group_controlled(blocks, starts, inputs, answers, signals, share, below) can[Memory.Allocate, Abort.Panic]
+
+        effect GroupControl:
+            def proceed(completed_rows: usize) -> bool
+
+        def train_group_controlled(blocks: view[dyn TrainableBlock], starts: view[u32], inputs: view[f32], answers: mutable view[f32], signals: mutable view[f32], share: f32, below: mutable view[f32]) -> void error[TrainingFailure] can[SupplySignals, GroupControl, Memory.Allocate, Abort.Panic]:
             raise TrainingFailure.InvalidForward if starts.len != blocks.len + 1 or starts[0] != 0
             raise TrainingFailure.InvalidForward if any i in 0..<blocks.len where starts[i] > starts[i + 1]
             layout =
@@ -30,9 +37,14 @@ module Experts:
                 raise TrainingFailure.InvalidSignals if answers.len != signals.len
                 raise TrainingFailure.InvalidBackward if below.len != 0 and below.len != inputs.len
                 GroupLayout{starts: starts, inputs: inputs.len / rows, outputs: answers.len / rows, below: below.len / rows}
+            raise TrainingFailure.InvalidSignals if not GroupControl.proceed(0)
             try visit(blocks, layout, 0, inputs, answers, signals, share, below) can[Memory.Allocate, Abort.Panic]
 
     private:
+        handler static Uninterrupted() for GroupControl:
+            def proceed(completed_rows: usize) -> bool:
+                true
+
         struct GroupLayout:
             starts: view[u32]
             inputs: usize
@@ -40,7 +52,7 @@ module Experts:
             below: usize
 
         # Each active frame retains its own existential tape through the signal request.
-        def visit(blocks: view[dyn TrainableBlock], layout: GroupLayout, index: usize, inputs: view[f32], answers: mutable view[f32], signals: mutable view[f32], share: f32, below: mutable view[f32]) -> void error[TrainingFailure] can[SupplySignals, Memory.Allocate, Abort.Panic]:
+        def visit(blocks: view[dyn TrainableBlock], layout: GroupLayout, index: usize, inputs: view[f32], answers: mutable view[f32], signals: mutable view[f32], share: f32, below: mutable view[f32]) -> void error[TrainingFailure] can[SupplySignals, GroupControl, Memory.Allocate, Abort.Panic]:
             for place in index..<blocks.len:
                 first = layout.starts[place].usize()
                 last = layout.starts[place + 1].usize()
@@ -50,6 +62,7 @@ module Experts:
                 end = last * layout.outputs
                 block = blocks[place]
                 tape = try block.forward(source, answers[start:end])
+                raise TrainingFailure.InvalidSignals if not GroupControl.proceed(last)
                 try visit(blocks, layout, place + 1, inputs, answers, signals, share, below) can[Memory.Allocate, Abort.Panic]
                 if block.backward(tape, source, signals[start:end], share, below[first * layout.below:last * layout.below]):
                     return
