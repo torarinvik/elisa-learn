@@ -198,6 +198,11 @@ For plain SGD with empty optimizer and plasticity buffers, the binding
 uses `Routing::train_sgd_routes`, which takes only weights, biases and
 learning-rate scales per expert layer. It checks emptiness again on
 each call so in-place changes to plasticity gates take effect.
+For non-Adam sequences Elisa accumulates usage in a private counter buffer.
+Reading `usage` materializes a live list once. Subsequent updates preserve
+its identity. Adam uses per-call counts to advance the participating
+experts' checkpoint clocks.
+
 Each route supplies input rows, output signals, answer storage, optional
 input-gradient storage and an exploration flag. Mark the final route of
 each accumulation group with `update`. The sequence must end on an update.

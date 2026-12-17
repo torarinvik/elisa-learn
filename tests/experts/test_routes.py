@@ -252,6 +252,79 @@ class NativeRouteTests(unittest.TestCase):
             self.assertEqual(plain.call_count, 2)
             self.assertNotEqual(layer.weights, before)
 
+    def test_native_usage_accumulates_until_the_live_list_is_requested(self):
+        model = team(keep=1)
+        model.sleep(1)
+        model.sleep(2)
+        route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
+        model.train_routes([route, route], eta=0.001)
+        model.wake(1)
+        model.sleep(0)
+        model.train_routes([route], eta=0.001)
+        self.assertEqual(model._route_usage.tolist(), [2 * ROWS, ROWS, 0])
+        counts = model.usage
+        counts[1] = 0
+        model.train_routes([route], eta=0.001)
+        self.assertIs(model.usage, counts)
+        self.assertEqual(counts, [2 * ROWS, ROWS, 0])
+        model.split(1)
+        self.assertEqual(counts, [2 * ROWS, ROWS, 0, 0])
+
+    def test_unobserved_usage_survives_interactive_training_and_growth(self):
+        model = team(keep=1)
+        model.sleep(1)
+        model.sleep(2)
+        route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
+        model.train_routes([route], eta=0.001)
+        model.rows(route.inputs)
+        model.backward(route.signals)
+        model.step(0.001)
+        added = model.split(0)
+        model.sleep(added)
+        model.remove(1)
+        model.train_routes([route], eta=0.001)
+        self.assertEqual(model._route_usage.tolist(), [3 * ROWS, 0, 0])
+        self.assertEqual(model.usage, [3 * ROWS, 0, 0])
+
+    def test_usage_inspected_during_dispatch_sees_only_committed_counts(self):
+        model = team(keep=1)
+        model.sleep(1)
+        model.sleep(2)
+        route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
+        model.train_routes([route], eta=0.001)
+        train = _cpu.train_sgd_routes
+
+        def inspect(*args):
+            result = train(*args)
+            self.assertEqual(model.usage, [ROWS, 0, 0])
+            return result
+
+        with patch.object(_cpu, "train_sgd_routes", side_effect=inspect):
+            model.train_routes([route], eta=0.001)
+        self.assertEqual(model.usage, [2 * ROWS, 0, 0])
+
+    def test_route_usage_rolls_over_to_unbounded_python_counts(self):
+        model = team(keep=1)
+        model.sleep(1)
+        model.sleep(2)
+        route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
+        model._route_usage[0] = model._usage_bound = (1 << 64) - ROWS
+        model.train_routes([route], eta=0.001)
+        self.assertEqual(model.usage, [1 << 64, 0, 0])
+
+    def test_failed_sequence_does_not_publish_partial_usage(self):
+        model = team(keep=1)
+        route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
+
+        def reject(*args):
+            args[7]["usage"][0] += 1
+            return False
+
+        with patch.object(_cpu, "train_sgd_routes", side_effect=reject):
+            with self.assertRaisesRegex(ValueError, "native route training rejected"):
+                model.train_routes([route], eta=0.001)
+        self.assertEqual(model.usage, [0, 0, 0])
+
     def test_reused_route_storage_resets_pending_experts(self):
         model = team(keep=1, optimizer="adam")
         route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))

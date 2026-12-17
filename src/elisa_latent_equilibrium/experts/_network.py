@@ -80,8 +80,25 @@ class ExpertNetwork:
         self._awake = array("I", [1]) * count
         self._choice = dict(chosen=array("I"), shares=array("f"), kept=keep)
         self._baseline, self._earned, self.signals = 0.0, 0, array("f")
-        self.usage = [0] * count
+        self._route_usage = array("Q", [0]) * count
+        self._usage_bound = 0
         self._set_up()
+
+    @property
+    def usage(self):
+        """Live per-expert row counts, materialized on first inspection."""
+        if self._route_usage is not None:
+            self.usage = self._route_usage.tolist()
+        return self._usage
+
+    @usage.setter
+    def usage(self, counts):
+        self._usage = counts
+        self._route_usage = None
+
+    def _usage_counts(self):
+        """Internal edits should not expose the public list."""
+        return self._route_usage if self._route_usage is not None else self._usage
 
     def _set_up(self):
         """Fit what is kept for every expert to the experts there are."""
@@ -151,7 +168,7 @@ class ExpertNetwork:
         if self._given_costs is not None:
             self._given_costs.append(self._given_costs[expert])
         self._awake.append(1)
-        self.usage.append(0)
+        self._usage_counts().append(0)
         self._set_up()
         return len(self.experts) - 1
 
@@ -161,7 +178,7 @@ class ExpertNetwork:
         if sum(self._awake) - self._awake[expert] < self._choice["kept"]:
             raise ValueError("as many experts as answer a row must be left awake")
         self._score([place for place in range(len(self.experts)) if place != expert])
-        for kept in (self.experts, self._awake, self.usage, self._given_costs):
+        for kept in (self.experts, self._awake, self._usage_counts(), self._given_costs):
             if kept is not None:
                 kept.pop(expert)
         self._set_up()
@@ -210,8 +227,10 @@ class ExpertNetwork:
         self._step, self._scores = self._step + 1, scores
         self._ran = self._active[:selection["active"]]
         self._inner_ran = self._nested[:selection["nested"]]
+        self._usage_bound += rows * kept
+        counts = self._usage_counts() if self._usage_bound < (1 << 64) else self.usage
         for position in self._ran:
-            self.usage[position] += self._starts[position + 1] - self._starts[position]
+            counts[position] += self._starts[position + 1] - self._starts[position]
         self._selected = None
         self._run_experts(inputs, rows * kept, explore, selection["rates"])
         answers = self._kept.take("joined", rows * self._outputs)

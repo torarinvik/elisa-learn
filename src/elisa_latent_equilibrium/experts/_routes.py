@@ -2,6 +2,7 @@
 
 from array import array
 from dataclasses import dataclass
+from operator import sub
 
 from .._credit._buffers import flat, zeros
 from .._descent import _ADAM_STEP_LIMIT, _wanted_moments
@@ -81,7 +82,11 @@ def train_routes(team, routes, eta):
     grouped = {"inputs": take("inputs", places * team._inputs), "answers": take("answers", places * team._outputs),
                "signals": take("signals", places * team._outputs), "below": take("below", kept * below),
                "worth": take("worth", places)}
-    usage = array("Q", [0]) * count
+    # Stage native totals privately. A rejected sequence must not publish a
+    # partial count. Adam also needs per-call usage for its checkpoint clocks.
+    bound = team._usage_bound + places * len(packed)
+    previous = team._route_usage if not adam["stepping"] and bound < (1 << 64) else None
+    usage = previous[:] if previous is not None else array("Q", [0]) * count
     experts = {"depths": layout["depths"], "awake": team._awake, "rates": take("rates", places * team._widest),
                "gradients": team._gradients, "steps": team._taken, "usage": usage,
                "pending": team._route_pending, "active": team._active, "nested": team._nested}
@@ -105,13 +110,21 @@ def train_routes(team, routes, eta):
     router.network._block_learner.continues = False
     if adam["stepping"] and kept > 1:
         router.network._adam_steps += sum(route["update"] for route in packed)
-    for index, used in enumerate(usage):
-        if not used:
-            continue
-        team.usage[index] += used
-        if adam["stepping"]:
-            network = team.experts[index].network
-            # Only the bias-correction input is capped. Retain the full
-            # checkpoint clock and apply the exact native update delta.
-            network._adam_steps += team._taken[index] - min(network._adam_steps, _ADAM_STEP_LIMIT)
+    if previous is not None and team._route_usage is previous:
+        team._route_usage = usage
+        team._usage_bound = bound
+    else:
+        # A caller holding the public list must keep seeing updates in place.
+        counts = team.usage
+        # The list may have been requested while the native call was running.
+        increments = usage if previous is None else map(sub, usage, previous)
+        for index, used in enumerate(increments):
+            if not used:
+                continue
+            counts[index] += used
+            if adam["stepping"]:
+                network = team.experts[index].network
+                # Only the bias-correction input is capped. Retain the full
+                # checkpoint clock and apply the exact native update delta.
+                network._adam_steps += team._taken[index] - min(network._adam_steps, _ADAM_STEP_LIMIT)
     return [(route["answers"], route["below"] or None) for route in packed]
