@@ -21,6 +21,8 @@ def _zeros(code, size):
 
 def _lent(values, code):
     """A flat buffer of native `code` values as it is, or None where the values need converting."""
+    if type(values) is array and values.typecode == code:
+        return values
     try:
         view = memoryview(values)
     except TypeError:
@@ -183,16 +185,20 @@ class BatchActorCritic:
         feedback = self._feedback
         if not feedback["pending"]:
             raise RuntimeError("start() the environments before stepping them")
-        if self._critics.is_single and not streams:
-            feedback["rewards"] = _lent(rewards, "d") or array("d", rewards)
-        else:
-            feedback["rewards"] = self._critics.packed_rewards(rewards, streams, self._rows)
-        feedback["elapsed"] = self._none[0] if elapsed is None else _lent(elapsed, "d") or array("d", elapsed)
-        if terminated is None:
-            feedback["terminated"] = self._none[1]
-        else:
-            feedback["terminated"] = _lent(terminated, "I") or array("I", map(bool, terminated))
-        self._run(observations)
+        try:
+            if self._critics.is_single and not streams:
+                feedback["rewards"] = _lent(rewards, "d") or array("d", rewards)
+            else:
+                feedback["rewards"] = self._critics.packed_rewards(rewards, streams, self._rows)
+            feedback["elapsed"] = self._none[0] if elapsed is None else _lent(elapsed, "d") or array("d", elapsed)
+            if terminated is None:
+                feedback["terminated"] = self._none[1]
+            else:
+                feedback["terminated"] = _lent(terminated, "I") or array("I", map(bool, terminated))
+            self._run(observations)
+        finally:
+            feedback["rewards"], feedback["terminated"] = self._none
+            feedback["elapsed"] = self._none[0]
         return self._errors
 
     def _run(self, observations):
@@ -200,10 +206,10 @@ class BatchActorCritic:
         if observations is self._seen:
             frames, steps = self._frames
         else:
-            frames = _sequence_buffer(observations, self._rows, self._inputs, "observations")
+            frames = _sequence_buffer(observations, self._rows, self._inputs, "observations", borrow=True)
             steps = len(frames) // (self._rows * self._inputs)
             # A view of immutable bytes holds the same frames whenever the same object returns.
-            if type(frames) is memoryview:
+            if type(frames) is memoryview and type(frames.obj) is bytes:
                 self._seen, self._frames = observations, (frames, steps)
         hidden = () if self._hidden is None else (self._hidden,)
         if not self._step(frames, self._observation, self._heads, self._batch, feedback, self._rates, *hidden):

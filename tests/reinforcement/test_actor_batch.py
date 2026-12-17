@@ -32,6 +32,38 @@ class BatchActorCriticChecks(unittest.TestCase):
         self.model = MultilayerGLE.from_widths(1, (WIDTH, 4, 3, 1), seed=3)
         self.batch = BatchActorCritic(self.model, ACTIONS, ROWS, seed=SEED, **OPTIONS)
 
+    def test_step_borrows_contiguous_frames_and_releases_feedback(self):
+        raw = array("f", [0.5, -0.5] * ROWS)
+        rewards = array("d", [0.25] * ROWS)
+        ended = array("I", [0] * ROWS)
+        elapsed = array("d", [0.125] * ROWS)
+        native = self.batch._step
+
+        def observe(frames, *args):
+            self.assertIs(frames.obj, raw)
+            self.assertEqual(frames[0], raw[0])
+            return native(frames, *args)
+
+        self.batch._step = observe
+        with memoryview(raw).cast("B").cast("f", (1, ROWS, WIDTH)) as frames:
+            self.batch.start(frames)
+            raw[0] = 0.75
+            self.batch.step(memoryview(rewards), frames.toreadonly(), memoryview(ended), elapsed=memoryview(elapsed))
+            with self.assertRaises(ValueError):
+                self.batch.step(memoryview(rewards), frames, [True], elapsed=memoryview(elapsed))
+        for values in (raw, rewards, ended, elapsed):
+            values.append(0)
+
+    def test_rejects_observations_overlapping_live_probabilities(self):
+        frames = packed([[(0.5, -0.5)] * ROWS])
+        self.batch.start(frames)
+        before = self.batch.actor_weights
+        overlap = self.batch.probabilities.cast("B")[:4 * ROWS * WIDTH].cast("f", (1, ROWS, WIDTH))
+        with self.assertRaises(ValueError):
+            self.batch.step([1.0] * ROWS, overlap)
+        self.assertEqual(self.batch.actor_weights, before)
+        self.batch.step([1.0] * ROWS, frames)
+
     def test_matches_sequential_environments_through_episode_ends(self):
         single = ActorCritic(self.model, ACTIONS, environments=ROWS, **OPTIONS)
         single._random = _BatchDraws()

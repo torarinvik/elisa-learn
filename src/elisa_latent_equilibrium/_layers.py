@@ -186,8 +186,8 @@ class DenseGLE(InitializedLayer):
             raise ValueError("state buffers must match the layer dimensions")
 
 
-def _sequence_buffer(values, rows, columns, name):
-    """Normalize a sequence of matrices into one native FP32 buffer."""
+def _sequence_buffer(values, rows, columns, name, *, borrow=False):
+    """Normalize matrices to native FP32. Only synchronous readers may borrow mutable storage."""
     try:
         view = memoryview(values)
     except TypeError:
@@ -199,7 +199,7 @@ def _sequence_buffer(values, rows, columns, name):
             raise TypeError(f"{name} expects native FP32, received format {view.format!r}; convert to float32")
         if not view.nbytes:
             return array("f")
-        if view.c_contiguous and type(view.obj) is bytes:
+        if view.c_contiguous and (borrow or type(view.obj) is bytes):
             return view.cast("B").cast("f")
         packed = array("f")
         packed.frombytes(view.cast("B") if view.c_contiguous else view.tobytes())

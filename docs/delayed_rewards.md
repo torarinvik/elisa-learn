@@ -183,8 +183,10 @@ number of environments grows.
 
 Pass packed buffers to keep Python out of the loop: one FP32 buffer for
 the observations, doubles for the rewards and unsigned integers for
-`terminated`. Arrays and NumPy arrays of those types are read without
-copying. Rewards can teach the hidden layers here too, and `critics`,
+`terminated`. Contiguous native buffers of those types can be read directly.
+Keep mutable inputs unchanged during the call and separate from live
+actor outputs. You can reuse them as soon as the call returns. Strided
+observations are packed in logical order. Rewards can teach the hidden layers here too, and `critics`,
 `streams` and `elapsed` work as above. The policy acts on the network's
 rates directly, over all actions. Use `ActorCritic` for action features,
 restricted action menus, time-limit truncation or GPU networks.
