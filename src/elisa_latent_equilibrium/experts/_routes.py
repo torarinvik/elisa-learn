@@ -22,20 +22,27 @@ class TrainingRoute:
 
 def _pack(routes, inputs, outputs):
     packed = []
-    rows = 0
+    rows = below_size = 0
+    empty = zeros(0)
     for route in routes:
         values = flat(route.inputs, "inputs")
         signals = flat(route.signals, "signals")
         if not packed:
             rows = len(values) // inputs
-        if not rows or len(values) != rows * inputs or len(signals) != rows * outputs:
+            input_size, output_size = rows * inputs, rows * outputs
+        if not rows or len(values) != input_size or len(signals) != output_size:
             raise ValueError("all routes must contain the same positive number of complete input and signal rows")
-        packed.append({"inputs": values, "signals": signals, "answers": zeros(len(signals)),
-                       "below": zeros(len(values) if route.input_signals else 0),
-                       "explore": route.explore, "update": route.update})
+        # Only zero-length views can share storage. Native training fills
+        # every requested result independently before returning to Python.
+        below = empty
+        if route.input_signals:
+            below_size = input_size
+            below = zeros(input_size)
+        packed.append({"inputs": values, "signals": signals, "answers": zeros(output_size),
+                       "below": below, "explore": route.explore, "update": route.update})
     if not packed or not packed[-1]["update"]:
         raise ValueError("supply at least one route and end with an update")
-    return rows, packed
+    return rows, packed, below_size
 
 
 def _route_binding(team, layers, moments):
@@ -66,7 +73,7 @@ def _route_binding(team, layers, moments):
 def train_routes(team, routes, eta):
     if team._children or team.router._credit != "reverse":
         raise ValueError("train_routes requires dense experts and reverse credit")
-    batch, packed = _pack(routes, team._inputs, team._outputs)
+    batch, packed, below = _pack(routes, team._inputs, team._outputs)
     team._check_layout_change()
     router = team.router
     count, kept = len(team.experts), team._choice["kept"]
@@ -81,7 +88,6 @@ def train_routes(team, routes, eta):
     compact, configuration, optional = _route_binding(team, layers, moments)
     router_layers, router_models = router.network._cpu_bindings(1.0)
     take = team._kept.take
-    below = batch * team._inputs if any(route["below"] for route in packed) else 0
     grouped = {"inputs": take("inputs", places * team._inputs), "answers": take("answers", places * team._outputs),
                "signals": take("signals", places * team._outputs), "below": take("below", kept * below),
                "worth": take("worth", places)}
@@ -96,9 +102,13 @@ def train_routes(team, routes, eta):
     empty = zeros(0)
     timing = {**router._timing, "batch": batch, "steps": 1, "threads": router._threads,
               "fresh": False, "elapsed": empty, "gates": empty}
-    size = sum(len(layer["weights"]) + len(layer["bias"]) for layer in router_layers)
+    # With one choice the router only runs forward.
+    gradients = router_below = empty
+    if kept > 1:
+        gradients = zeros(sum(len(layer["weights"]) + len(layer["bias"]) for layer in router_layers))
+        router_below = take("router_below", below)
     work = {"timing": timing, "normalization": router._batch, "rates": take("router_rates", batch * router._neurons),
-            "gradients": zeros(size), "credit": take("router_credit", batch * count), "below": take("router_below", below)}
+            "gradients": gradients, "credit": take("router_credit", batch * count), "below": router_below}
     team._forward_valid = False
     team._fit_choice(places)
     backend = _cpu_backend()

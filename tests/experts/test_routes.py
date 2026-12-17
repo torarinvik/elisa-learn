@@ -151,6 +151,18 @@ class NativeRouteTests(unittest.TestCase):
                 model.backward(route.signals)
                 model.step(0.001)
 
+    def test_late_input_signal_requests_own_independent_results(self):
+        model = team()
+        inputs, signals = noise(ROWS * INPUTS), noise(ROWS * OUTPUTS)
+        plain = TrainingRoute(inputs, signals)
+        asked = TrainingRoute(inputs, signals, input_signals=True)
+        results = model.train_routes(iter((plain, plain, asked, asked)), eta=0.001)
+        self.assertEqual([len(answer) for answer, _ in results], [ROWS * OUTPUTS] * 4)
+        self.assertEqual([None if below is None else len(below) for _, below in results],
+                         [None, None, ROWS * INPUTS, ROWS * INPUTS])
+        buffers = [part for result in results for part in result if part is not None]
+        self.assertEqual(len({id(part) for part in buffers}), len(buffers))
+
     def test_public_sequence_across_interactive_updates(self):
         native, reference = (team(count=16, optimizer="adam") for _ in range(2))
         for model in (native, reference):
@@ -481,6 +493,16 @@ class NativeRouteTests(unittest.TestCase):
 
     def test_sparse_accumulation(self):
         self.exercise(32, 2, True, optimizer="adam")
+
+    def test_single_choice_skips_router_backward_storage(self):
+        model = team(keep=1)
+        route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS), input_signals=True)
+        with patch.object(_cpu, "train_sgd_routes", wraps=_cpu.train_sgd_routes) as train:
+            (_, below), = model.train_routes([route], eta=0.001)
+        self.assertEqual(len(below), ROWS * INPUTS)
+        router = train.call_args.args[8]
+        self.assertEqual(len(router["gradients"]), 0)
+        self.assertEqual(len(router["below"]), 0)
 
     def test_single_choice_leaves_router_unchanged(self):
         self.exercise(8, 1, True, momentum=0.8)
