@@ -254,37 +254,79 @@ class ExpertNetwork:
                 raise RuntimeError("nested expert changed since forward pass")
             child._check_forward()
 
+    @staticmethod
+    def _expert_buffers(network):
+        records, models = network._cpu_bindings(1.0)
+        models = models or [layer._model(1.0) for layer in network._layers]
+        width = sum(layer.outputs for layer in network._layers)
+        size = sum(len(record["weights"]) + len(record["bias"]) for record in records)
+        return records, models, width, size
+
+    def _refresh_experts(self, change):
+        """Keep offsets and scratch storage only when edited experts still fit."""
+        previous = self._bound_at
+        depths = self._team["depths"]
+        updates = []
+        start = 0
+        for place, network in self._networks.items():
+            for layer in network._layers:
+                if layer._revision > previous:
+                    records, models, width, size = self._expert_buffers(network)
+                    if (width != self._widths[place] or len(records) != depths[place]
+                            or size != self._offsets[place + 1] - self._offsets[place]):
+                        return
+                    updates.append((place, start, records, models))
+                    break
+            start += depths[place]
+        # Publish only after every changed network has validated.
+        if updates:
+            records, models = self._records.copy(), self._models.copy()
+            for place, start, own, configuration in updates:
+                records[start:start + len(own)] = own
+                models[start:start + len(own)] = configuration
+                self._parts[place] = own, configuration
+            self._records, self._models = records, models
+            self._compact[0].clear()
+            self._compact[1].clear()
+            self._selected = self._route_binding = None
+            self._moment_names, self._moment_buffers = (), ()
+        self._bound_at = change
+
     def _bound(self, moments=()):
         """Prepare optimizer buffers before collecting the native layer records."""
         # Replacing a buffer changes the layer revision. Clearing one in place
         # leaves the revision unchanged, so check the bound arrays as well.
-        prepare = moments and (self._bound_at != _latest_change[0] or self._moment_names != moments
-                               or not all(self._moment_buffers))
-        if prepare:
-            for network in self._networks.values():
-                network._start_moments(moments)
-        if self._bound_at != _latest_change[0]:
-            change, records, models = _latest_change[0], [], []
+        if moments:
+            if self._moment_names != moments or not all(self._moment_buffers):
+                for network in self._networks.values():
+                    network._start_moments(moments)
+            elif self._bound_at != _latest_change[0]:
+                for network in self._networks.values():
+                    if any(layer._revision > self._bound_at for layer in network._layers):
+                        network._start_moments(moments)
+        change = _latest_change[0]
+        if self._bound_at is not None and self._bound_at != change:
+            self._refresh_experts(change)
+        if self._bound_at != change:
+            records, models = [], []
             widths = array("I", [0]) * len(self.experts)
             self._selected = None
             depths = array("I", [0]) * len(self.experts)
-            self._parts = {}
-            self._offsets = array("Q", [0])
+            parts = {}
+            offsets = array("Q", [0])
             for place in range(len(self.experts)):
                 network = self._networks.get(place)
                 if network is None:
-                    self._offsets.append(self._offsets[-1])
+                    offsets.append(offsets[-1])
                     continue
-                widths[place] = sum(layer.outputs for layer in network._layers)
-                own, own_models = network._cpu_bindings(1.0)
-                own_models = own_models or [layer._model(1.0) for layer in network._layers]
+                own, own_models, widths[place], size = self._expert_buffers(network)
                 records += own
                 models += own_models
                 depths[place] = len(own)
-                self._parts[place] = own, own_models
-                size = sum(len(record["weights"]) + len(record["bias"]) for record in own)
-                self._offsets.append(self._offsets[-1] + size)
-            size = self._offsets[-1]
+                parts[place] = own, own_models
+                offsets.append(offsets[-1] + size)
+            size = offsets[-1]
+            self._parts, self._offsets = parts, offsets
             if self._gradients is None or len(self._gradients) != size:
                 self._gradients = zeros(size)
             self._records, self._models = records, models
@@ -294,7 +336,7 @@ class ExpertNetwork:
             self._compact = [], [], dict(self._team, depths=array("I", [0]) * len(depths))
             self._moment_names, self._moment_buffers = (), ()
             self._bound_at = change
-        if prepare:
+        if moments and self._moment_names != moments:
             self._moment_buffers = tuple(record[name] for record in self._records for name in moments)
             self._moment_names = moments
         return self._records, self._models, self._team

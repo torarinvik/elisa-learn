@@ -7,7 +7,7 @@ from elisa_latent_equilibrium import _cpu
 from elisa_latent_equilibrium._credit._buffers import zeros
 from elisa_latent_equilibrium.experts import TrainingRoute
 
-from .test_network import INPUTS, OUTPUTS, ROWS, noise, parameters, team
+from .test_network import INPUTS, OUTPUTS, ROWS, network, noise, parameters, team
 
 
 def indices(count):
@@ -130,6 +130,55 @@ class NativeRouteTests(unittest.TestCase):
         model.train_routes([route], eta=0.001)
         self.assertFalse(model._route_binding[0])
         self.assertIs(model._route_binding[1][0]["backward"], layer.backward_weights)
+
+    def test_unrelated_changes_reuse_records_but_do_not_hide_expert_edits(self):
+        model = team(optimizer="adam")
+        other = team()
+        route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
+        model.train_routes([route], eta=0.001)
+        records, binding, moments = model._records, model._route_binding, model._moment_buffers
+        other.experts[0].network.layers[0].eta_scale = 0.25
+        model.router.network.layers[0].eta_scale = 0.5
+        model.train_routes([route], eta=0.001)
+        self.assertIs(model._records, records)
+        self.assertIs(model._route_binding, binding)
+        self.assertIs(model._moment_buffers, moments)
+        layer = model.experts[-1].network.layers[-1]
+        layer.weights = array("f", layer.weights)
+        other.experts[0].network.layers[0].eta_scale = 0.75
+        model.train_routes([route], eta=0.001)
+        self.assertIsNot(model._records, records)
+        self.assertIs(model._records[-1]["weights"], layer.weights)
+
+    def test_failed_refresh_keeps_records_until_all_experts_validate(self):
+        model = team()
+        records, _, layout = model._bound()
+        first = model.experts[0].network.layers[0]
+        last = model.experts[-1].network.layers[-1]
+        first.weights = array("f", first.weights)
+        saved = last.bias
+        last.bias = zeros(0)
+        with self.assertRaisesRegex(ValueError, "bias expects"):
+            model._bound()
+        self.assertIs(model._records, records)
+        self.assertIs(model._parts[0][0][0], records[0])
+        last.bias = saved
+        refreshed, _, same_layout = model._bound()
+        self.assertIs(same_layout, layout)
+        self.assertIs(refreshed[0]["weights"], first.weights)
+        self.assertIs(refreshed[-1]["bias"], saved)
+
+    def test_new_hidden_width_rebuilds_gradient_offsets(self):
+        model = team()
+        _, _, layout = model._bound()
+        offsets = list(model._offsets)
+        # Exercise the internal layout change with the same input and output widths.
+        model.experts[1].network._layers = network(INPUTS, 6, OUTPUTS).layers
+        _, _, changed = model._bound()
+        self.assertIsNot(changed, layout)
+        extra = 2 * (INPUTS + 1 + OUTPUTS)
+        self.assertEqual(list(model._offsets), offsets[:2] + [size + extra for size in offsets[2:]])
+        self.assertEqual(len(model._gradients), offsets[-1] + extra)
 
     def test_repeated_adam_routes_refresh_replaced_and_cleared_moments(self):
         model = team(optimizer="adam")
