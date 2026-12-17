@@ -354,35 +354,23 @@ extend DenseLayer:
         def learn_panels(work: LayerStep&, first: usize, stop: usize) -> void:
             requires learns_by_panel(work) and work.drives.len == work.batch * panel_count(work.outputs) * MatrixProducts::LANES
             if work.rule.eta != 0.0:
-                for panel in first..<stop:
-                    first_output: usize = panel * MatrixProducts::LANES
-                    learn_panel(OutputGroup{weights: work.layer.weights, transposed: work.transposed, moments: weight_moments(work.layer), errors: work.layer.errors, inputs: work.inputs, batch_size: work.batch, input_count: work.width, output_count: work.outputs, output: first_output, descent: work.descent}, work.drives[panel * work.batch * MatrixProducts::LANES:(panel + 1) * work.batch * MatrixProducts::LANES], descent_mode(work))
-                    learn_bias(work.layer.bias, bias_moments(work.layer), work.layer.errors, work.batch, work.outputs, first_output, (first_output + MatrixProducts::LANES if first_output + MatrixProducts::LANES < work.outputs else work.outputs), work.descent, descent_mode(work))
+                learn_in_mode[32, 1](work, first, stop)
             learn_time_constants(work, first * MatrixProducts::LANES, (stop * MatrixProducts::LANES if stop * MatrixProducts::LANES < work.outputs else work.outputs))
+
+        def learn_panel_range[Carries: usize](work: LayerStep&, first: usize, stop: usize) -> void:
+            for panel in first..<stop:
+                first_output: usize = panel * MatrixProducts::LANES
+                learn_panel_weights[Carries](OutputGroup{weights: work.layer.weights, transposed: work.transposed, moments: weight_moments(work.layer), errors: work.layer.errors, inputs: work.inputs, batch_size: work.batch, input_count: work.width, output_count: work.outputs, output: first_output, descent: work.descent}, work.drives[panel * work.batch * MatrixProducts::LANES:(panel + 1) * work.batch * MatrixProducts::LANES])
+                learn_biases[Carries](work.layer.bias, bias_moments(work.layer), work.layer.errors, work.batch, work.outputs, first_output, (first_output + MatrixProducts::LANES if first_output + MatrixProducts::LANES < work.outputs else work.outputs), work.descent)
 
         """
         Learns the weights of the sixteen outputs from `group.output`, four
         inputs at a time. Their errors are first copied side by side into
         `gathered`, sample after sample, so that every four inputs read them
         from the nearest cache. Each gradient still adds the batch in order,
-        so the bits match learning four outputs at a time. `mode` names the
+        so the bits match learning four outputs at a time. `Carries` names the
         way the layer descends.
         """
-        def learn_panel(group: OutputGroup, gathered: mutable view[f32], mode: usize) -> void:
-            if mode == PLAIN_DESCENT:
-                learn_panel_weights[0](group, gathered)
-            elif mode == MOMENTUM_DESCENT:
-                learn_panel_weights[1](group, gathered)
-            elif mode == ADAM_DESCENT:
-                learn_panel_weights[2](group, gathered)
-            elif mode == SHARED_OUT + PLAIN_DESCENT:
-                learn_panel_weights[3](group, gathered)
-            elif mode == SHARED_OUT + MOMENTUM_DESCENT:
-                learn_panel_weights[4](group, gathered)
-            else:
-                learn_panel_weights[5](group, gathered)
-
-        # Learns the panel's weights as `learn_panel` describes, moved the way `Carries` names.
         def learn_panel_weights[Carries: usize](group: OutputGroup, gathered: mutable view[f32]) -> void:
             requires gathered.len == group.batch_size * MatrixProducts::LANES and MatrixProducts::NARROWEST <= group.input_count
             gather_panel_errors(group.errors, gathered, group.batch_size, group.output, group.output_count)

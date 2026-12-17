@@ -256,10 +256,9 @@ module DenseLayer:
             if work.rule.eta != 0.0:
                 # Wider blocks reuse each batch error across more contiguous features.
                 if work.width >= 64:
-                    learn_weights_in_mode[128](work, first, stop)
+                    learn_in_mode[128, 0](work, first, stop)
                 else:
-                    learn_weights_in_mode[32](work, first, stop)
-                learn_bias(work.layer.bias, bias_moments(work.layer), work.layer.errors, work.batch, work.outputs, first, stop, work.descent, descent_mode(work))
+                    learn_in_mode[32, 0](work, first, stop)
             learn_time_constants(work, first, stop)
 
         # How many of `thread_count` threads are worth using for the layer at `position`.

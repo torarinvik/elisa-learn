@@ -72,6 +72,30 @@ class PanelLearningTests(unittest.TestCase):
                         self.assertTrue(isclose(learned[output][feature], expected, rel_tol=1e-5, abs_tol=1e-6),
                                         (output, feature))
 
+    def test_weights_and_biases_take_their_shares_in_full_and_partial_panels(self):
+        inputs, outputs = 65, 21
+        random = Random(42)
+        weights, bias = matrix(random, outputs, inputs), matrix(random, 1, outputs)
+        data, targets = frames(random, BATCH, inputs), frames(random, BATCH, outputs)
+        shares = [0., .5, 1.] * (outputs // 3)
+
+        def step(plasticity, options):
+            layer = DenseGLE(BATCH, inputs, outputs, weights, bias=bias, plasticity=plasticity)
+            network = MultilayerGLE([layer])
+            network.train(data[:1], targets[:1], eta=.02, **SETTINGS, **options)
+            return network.layers[0]
+
+        for options in ({}, {"momentum": .8}, {"optimizer": "adam"}):
+            with self.subTest(options=options):
+                full = step(None, options)
+                scaled = step(shares, options)
+                for field, initial, width in (("weights", weights, inputs), ("bias", bias, 1)):
+                    complete, partial = getattr(full, field), getattr(scaled, field)
+                    for index, start in enumerate(initial):
+                        expected = start + shares[index // width] * (complete[index] - start)
+                        actual = partial[index]
+                        self.assertAlmostEqual(actual, expected, delta=1e-7, msg=(field, index))
+
     def test_an_output_learns_the_same_bits_in_any_panel_and_lane(self):
         """Moving the last output first moves it from the last lanes of a partial panel to the first of a full one."""
         # Inputs that leave a partial group of four, and enough to need several chunks.
