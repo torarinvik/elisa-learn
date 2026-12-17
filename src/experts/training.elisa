@@ -68,6 +68,9 @@ extend Routing:
             return false if router.credit.len != router.timing.batch * experts.awake.len or router.rates.len < router.credit.len
             return false if experts.usage.len != experts.awake.len or experts.steps.len != experts.awake.len or experts.depths.len != experts.awake.len
             return false if experts.pending.len != experts.awake.len or experts.active.len < experts.awake.len or experts.nested.len < experts.awake.len
+            # A later expert must not reject its optimizer after the router has stepped.
+            return false if not DenseLayer::optimizer_buffers_valid(layers, update.adam)
+            return false if choice.kept > 1 and not DenseLayer::optimizer_buffers_valid(router_layers, update.adam)
             # Reserve enough counter space even if one expert participates in every update.
             if update.adam.stepping:
                 updates =

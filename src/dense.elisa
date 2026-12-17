@@ -172,6 +172,12 @@ module DenseLayer:
                     copy_to_transposed(weights, transposed, output, first_feature, count, input_count, output_count)
                     first_feature <- first_feature + count
 
+        def optimizer_shape_valid(layer: LayerBuffers) -> bool:
+            size = layer.weights.len + layer.bias.len
+            return false if layer.plasticity.len != 0 and layer.plasticity.len != size
+            return false if layer.velocity.len != 0 and layer.velocity.len != size
+            layer.second_moment.len == 0 or layer.second_moment.len == size
+
         def shape_valid(layer: LayerBuffers, inputs: view[f32], signals: view[f32], batch: Dimension, width: usize, outputs: usize) -> bool:
             return false if:
                 width == 0 or outputs == 0
@@ -181,9 +187,7 @@ module DenseLayer:
                 layer.bias.len != outputs or layer.feedback.len != inputs.len
                 layer.soma.len != signals.len or layer.error_state.len != signals.len
                 layer.rates.len != signals.len or layer.errors.len != signals.len
-                layer.plasticity.len != 0 and layer.plasticity.len != layer.weights.len + layer.bias.len
-                layer.velocity.len != 0 and layer.velocity.len != layer.weights.len + layer.bias.len
-                layer.second_moment.len != 0 and layer.second_moment.len != layer.weights.len + layer.bias.len
+                not optimizer_shape_valid(layer)
             true
 
         def integrate_error(layer: LayerBuffers, position: usize, difference: f32, dt: f32, tau_m: f32, tau_r: f32) -> f64:

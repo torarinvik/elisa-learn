@@ -58,6 +58,25 @@ class NativeRouteTests(unittest.TestCase):
             self.assertFalse(any(experts["usage"]))
             self.assertEqual(experts["steps"][0], 2**32 - 1)
             experts["steps"][0] = 0
+        for role, records in (("expert", layers), ("router", router_layers)):
+            if role == "router" and keep == 1:
+                continue
+            for field in ("velocity", "second_moment", "plasticity"):
+                with self.subTest(role=role, malformed=field):
+                    damaged = [*records[:-1], {**records[-1], field: zeros(1)}]
+                    own = damaged if role == "expert" else layers
+                    routing = damaged if role == "router" else router_layers
+                    if independent:
+                        accepted = _cpu.train_activation_routes(
+                            own, activations, routing, router_models, routes, *buffers)
+                    else:
+                        accepted = _cpu.train_routes(own, models, routing, router_models, routes, *buffers)
+                    self.assertFalse(accepted)
+                    self.assertEqual(parameters(native), initial)
+                    self.assertFalse(any(experts["usage"]))
+                    self.assertFalse(any(experts["gradients"]))
+                    self.assertFalse(any(work["gradients"]))
+                    self.assertFalse(any(routes[0]["answers"]))
         for field in ("inputs", "answers", "signals", "below"):
             with self.subTest(short_buffer=field):
                 malformed = [*routes[:-1], {**routes[-1], field: zeros(1)}]
@@ -209,6 +228,18 @@ class NativeRouteTests(unittest.TestCase):
         extra = 2 * (INPUTS + 1 + OUTPUTS)
         self.assertEqual(list(model._offsets), offsets[:2] + [size + extra for size in offsets[2:]])
         self.assertEqual(len(model._gradients), offsets[-1] + extra)
+
+    def test_resized_adam_buffer_rejects_before_router_step(self):
+        model = team(optimizer="adam")
+        route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
+        model.train_routes([route], eta=0.001)
+        for expert in model.experts:
+            expert.network.layers[-1].second_moment.pop()
+        initial = [values[:] for values in parameters(model)]
+        with self.assertRaises(ValueError):
+            model.train_routes([route], eta=0.001)
+        self.assertEqual(parameters(model), initial)
+        self.assertFalse(any(model._gradients))
 
     def test_repeated_adam_routes_refresh_replaced_and_cleared_moments(self):
         model = team(optimizer="adam")
