@@ -98,7 +98,12 @@ def train_routes(team, routes, eta):
     if adam["stepping"] and kept > 1:
         router.network._adam_steps += sum(route["update"] for route in packed)
     for index, used in enumerate(usage):
+        if not used:
+            continue
         team.usage[index] += used
         if adam["stepping"]:
-            team.experts[index].network._adam_steps = team._taken[index]
+            network = team.experts[index].network
+            # Only the bias-correction input is capped. Retain the full
+            # checkpoint clock and apply the exact native update delta.
+            network._adam_steps += team._taken[index] - min(network._adam_steps, _ADAM_STEP_LIMIT)
     return [(route["answers"], route["below"] or None) for route in packed]

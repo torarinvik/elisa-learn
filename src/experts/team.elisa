@@ -8,6 +8,11 @@ gradients.
 
 extend DenseLayer:
     public:
+        # Counts beyond this point have identical FP32 Adam bias corrections.
+        # Keep the optimizer clock itself separate from this numerical limit.
+        def bias_step(taken: u32) -> u32:
+            taken if taken < 2147483648.u32() else 2147483648.u32()
+
         struct Team:
             # How many layers each network has, or none for one that runs elsewhere.
             depths: view[u32]
@@ -201,7 +206,7 @@ extend DenseLayer:
                 rows != 0 if pending.len == 0 else pending[network] != 0
 
             def apply(member: Member, team: Team) -> bool:
-                step_block(member.layers, weights_part(gradients, member), 1, eta, weight_keep, momentum, nesterov, AdamRule{..adam, first_step: steps[member.network]})
+                step_block(member.layers, weights_part(gradients, member), 1, eta, weight_keep, momentum, nesterov, AdamRule{..adam, first_step: bias_step(steps[member.network])})
 
         handler static SparseReverse(inputs: view[f32], rates: view[f32], signals: mutable view[f32], share: f32, gradients: mutable view[f32], input_signals: mutable view[f32], offsets: view[u64]) for VisitMember:
             def selected(network: usize, rows: usize) -> bool:
@@ -215,7 +220,7 @@ extend DenseLayer:
                 rows != 0
 
             def apply(member: Member, team: Team) -> bool:
-                step_block(member.layers, gradients[offsets[member.network].usize():offsets[member.network + 1].usize()], 1, eta, weight_keep, momentum, nesterov, AdamRule{..adam, first_step: steps[member.network]})
+                step_block(member.layers, gradients[offsets[member.network].usize():offsets[member.network + 1].usize()], 1, eta, weight_keep, momentum, nesterov, AdamRule{..adam, first_step: bias_step(steps[member.network])})
 
         enum VisitResult:
             Finished

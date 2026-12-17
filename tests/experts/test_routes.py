@@ -51,6 +51,13 @@ class NativeRouteTests(unittest.TestCase):
                 layers, wrong, router_layers, router_models, routes, *buffers))
         self.assertFalse(_cpu.train_routes(*arguments, [{**routes[0], "update": False}], *buffers))
         initial = [array("f", values) for values in parameters(native)]
+        if adam["stepping"]:
+            experts["steps"][0] = 2**32 - 1
+            self.assertFalse(_cpu.train_routes(*arguments, routes, *buffers))
+            self.assertEqual(parameters(native), initial)
+            self.assertFalse(any(experts["usage"]))
+            self.assertEqual(experts["steps"][0], 2**32 - 1)
+            experts["steps"][0] = 0
         for field in ("inputs", "answers", "signals", "below"):
             with self.subTest(short_buffer=field):
                 malformed = [*routes[:-1], {**routes[-1], field: zeros(1)}]
@@ -86,6 +93,23 @@ class NativeRouteTests(unittest.TestCase):
         self.assertEqual(list(experts["steps"]), [expert.network._adam_steps for expert in reference.experts])
         self.assertFalse(any(experts["gradients"]))
         self.assertFalse(any(work["gradients"]))
+
+    def test_adam_checkpoint_counts_survive_bias_saturation_and_idle_routes(self):
+        model = team(optimizer="adam")
+        model.sleep(2)
+        initial = [2**31 - 1, 2**32 + 17, 2**32 + 51]
+        for expert, count in zip(model.experts, initial, strict=True):
+            expert.network._adam_steps = count
+        route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
+        accumulate = TrainingRoute(route.inputs, route.signals, update=False)
+        model.train_routes([accumulate, route, route], eta=0.001)
+        for updates in (2, 3):
+            counts = [expert.network.state_dict()["adam_steps"] for expert in model.experts]
+            self.assertEqual(counts, [initial[0] + updates, initial[1] + updates, initial[2]])
+            if updates == 2:
+                model.rows(route.inputs)
+                model.backward(route.signals)
+                model.step(0.001)
 
     def test_public_sequence_across_interactive_updates(self):
         native, reference = (team(count=16, optimizer="adam") for _ in range(2))

@@ -8,7 +8,7 @@ from random import Random
 from .._arguments import _finite_fp32, _weight_keep
 from .._credit import RowTrainer
 from .._credit._buffers import Workspace, flat, zeros
-from .._descent import _descent, _wanted_moments
+from .._descent import _ADAM_STEP_LIMIT, _descent, _wanted_moments
 from .._layers import _cpu_backend, _latest_change
 from ..plasticity import resized
 from ._routes import train_routes
@@ -496,7 +496,7 @@ class ExpertNetwork:
                 if network is not None:
                     network._start_moments(moments)
                     if adam["stepping"]:
-                        self._taken[position] = network._adam_steps
+                        self._taken[position] = min(network._adam_steps, _ADAM_STEP_LIMIT)
         if pending is not None and pending.counts is not None:
             records, _, full = self._bound()
             team = pending.layout

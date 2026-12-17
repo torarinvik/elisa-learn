@@ -201,6 +201,10 @@ row count and its normalization to the router network batch size. Lend
 one router credit slot per score and enough grouped workspace for the
 largest route. The expert pending mask unions selections until the next
 update. The trainer advances Adam counters only for participating experts.
+The native `steps` buffer needs room in each u32 counter for every update
+in the sequence. The trainer checks this before writing parameters.
+Python keeps full checkpoint counts and passes at most 2³¹ prior steps
+for FP32 bias correction, then adds the native increments.
 The caller advances the router's initial Adam step by the number of updates
 when using Adam with multiple choices, and the exploration step by the
 number of routes.
