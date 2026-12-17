@@ -1,15 +1,28 @@
 """Compare native signal batches with individual contributions on the same CPU kernels."""
 import argparse
+import os
 from array import array
 from copy import deepcopy
+from pathlib import Path
 from statistics import median
+from tempfile import TemporaryDirectory
 from time import perf_counter_ns, process_time_ns
 from unittest.mock import patch
 
 from elisa_latent_equilibrium import _cpu
-from elisa_latent_equilibrium.objectives import (CosineContrast, Decorrelation, DistanceContrast, NormalLikelihood,
-                                                Objectives, QuantileError, Sparsity,
-                                                Recognition, SquaredError, TripletContrast, VarianceFloor)
+from elisa_latent_equilibrium.objectives import (
+    CosineContrast,
+    Decorrelation,
+    DistanceContrast,
+    NormalLikelihood,
+    Objectives,
+    QuantileError,
+    Recognition,
+    Sparsity,
+    SquaredError,
+    TripletContrast,
+    VarianceFloor,
+)
 
 
 def individual(batch, rates, signals, inputs):
@@ -24,7 +37,7 @@ def individual(batch, rates, signals, inputs):
     return total
 
 
-def measure(name, members, rates, inputs, repeats, entry="add_objectives"):
+def measure(name, members, rates, inputs, repeats, entry="add_objectives", *, budget=None):
     reference = Objectives(**deepcopy(members))
     batch = Objectives(**members)
     if not batch.native_batch:
@@ -49,6 +62,11 @@ def measure(name, members, rates, inputs, repeats, entry="add_objectives"):
         wall[mode].append(perf_counter_ns() - start)
     if actual != expected:
         raise ValueError(f"{name} changed accumulated signals")
+
+    # The instrumented run uses the same public entry, including report construction.
+    if budget:
+        budget.check(name, entry, lambda: batch.add(rates, actual, **inputs), repeats)
+        return
 
     # Keep instrumentation out of the latency comparison.
     kernel = getattr(_cpu, entry)
@@ -76,7 +94,7 @@ def measure(name, members, rates, inputs, repeats, entry="add_objectives"):
               f"{rows * 1e9 / latency:.0f} rows/s")
 
 
-def measure_blocks(rates, repeats):
+def measure_blocks(rates, repeats, budget=None):
     count, rows, width = rates.shape
     span = rows * width
     serial = Decorrelation(group=4, seed=5)
@@ -100,6 +118,9 @@ def measure_blocks(rates, repeats):
             times[mode].append(perf_counter_ns() - start)
         if reference != losses or expected != memoryview(signals):
             raise ValueError("independent blocks changed losses or signals")
+    if budget:
+        budget.check("independent blocks", "decorrelate_blocks", lambda: batched.add_blocks(rates, signals, losses), repeats)
+        return
     print(f"independent blocks ({count} x {rows} x {width}), median wall per block "
           f"serial {median(times[0]) / count / 1000:.2f} us, batched {median(times[1]) / count / 1000:.2f} us")
 
@@ -108,40 +129,134 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rows", type=int, default=65536)
     parser.add_argument("--repeats", type=int, default=10)
+    parser.add_argument("--cpu-budget", type=int, choices=(1, 5))
+    parser.add_argument("--compiler", default=os.environ.get("ELISAC", "elisac-stage1"))
     args = parser.parse_args()
     if min(args.rows, args.repeats) < 1:
         parser.error("rows and repeats must be positive")
-    print(f"CPU extension: {_cpu.__file__}")
+    if not args.cpu_budget:
+        print(f"CPU extension: {_cpu.__file__}")
+        workloads(args)
+        return
+    from benchmarks import _cpu_budget
+    entries = ("add_objectives", "add_sampled_objectives", "add_configured_objectives",
+               "add_marked_objectives", "decorrelate_blocks")
+    with TemporaryDirectory() as directory:
+        source = Path(__file__).resolve().parents[1] / "src/cpu.elisa"
+        extension, clock = _cpu_budget.build(args.compiler, directory, source, "_cpu", entries)
+        budget = _cpu_budget.Budget(clock, args.cpu_budget)
+        with patch.multiple(_cpu, **{entry: getattr(extension, entry) for entry in entries}):
+            workloads(args, budget)
+        if not budget.passed:
+            raise SystemExit(1)
+
+
+def workloads(args, budget=None):
     size = args.rows * 16
-    rates = memoryview(array("f", ((i % 251 - 121) * .01 for i in range(size)))).cast("B").cast("f", (args.rows, 16))
-    targets = array("f", ((i % 19) * .02 for i in range(size)))
-    measure("supervised", dict(error=SquaredError(2), quiet=Sparsity(.5)), rates, dict(targets=targets), args.repeats)
-    measure("precisions", dict(a=SquaredError(precision=array("f", [.2]) * 16), b=SquaredError(.3),
-                               c=SquaredError(.7, precision=targets)), rates, dict(targets=targets), args.repeats,
-            "add_configured_objectives")
-    measure("groups", dict(a=Decorrelation(group=2, seed=1), b=Decorrelation(.3, group=4, seed=5)),
-            rates, {}, args.repeats, "add_sampled_objectives")
+    rates = (
+        memoryview(array("f", ((i % 251 - 121) * 0.01 for i in range(size))))
+        .cast("B")
+        .cast("f", (args.rows, 16))
+    )
+    targets = array("f", ((i % 19) * 0.02 for i in range(size)))
+    measure(
+        "supervised",
+        {"error": SquaredError(2), "quiet": Sparsity(0.5)},
+        rates,
+        {"targets": targets},
+        args.repeats,
+        budget=budget,
+    )
+    measure(
+        "precisions",
+        {
+            "a": SquaredError(precision=array("f", [0.2]) * 16),
+            "b": SquaredError(0.3),
+            "c": SquaredError(0.7, precision=targets),
+        },
+        rates,
+        {"targets": targets},
+        args.repeats,
+        "add_configured_objectives",
+        budget=budget,
+    )
+    measure(
+        "groups",
+        {"a": Decorrelation(group=2, seed=1), "b": Decorrelation(0.3, group=4, seed=5)},
+        rates,
+        {},
+        args.repeats,
+        "add_sampled_objectives",
+        budget=budget,
+    )
     if size >= 2 * 4096:
         blocks = size // (8 * 256)
-        measure_blocks(rates.cast("B")[:blocks * 8 * 256 * 4].cast("f", (blocks, 8, 256)), args.repeats)
-        wide = rates.cast("B")[:size // 4096 * 4096 * 4].cast("f", (size // 4096, 4096))
+        measure_blocks(
+            rates.cast("B")[: blocks * 8 * 256 * 4].cast("f", (blocks, 8, 256)), args.repeats, budget=budget
+        )
+        wide = rates.cast("B")[: size // 4096 * 4096 * 4].cast("f", (size // 4096, 4096))
         shared = Decorrelation(group=4, seed=5)
-        measure("shared groups", {"first": shared, "second": shared}, wide, {}, args.repeats,
-                "add_sampled_objectives")
+        measure(
+            "shared groups",
+            {"first": shared, "second": shared},
+            wide,
+            {},
+            args.repeats,
+            "add_sampled_objectives",
+            budget=budget,
+        )
     if args.rows >= 12:
         steps = args.rows // 12
-        sequence = rates.cast("B")[:steps * 12 * 16 * 4].cast("f", (steps, 12, 16))
-        measure("contrast", dict(near=TripletContrast(.4), match=Recognition(.3),
-                                 closer=TripletContrast(.7, margin=.1)), sequence, {}, args.repeats)
-        measure("marked", dict(distance=DistanceContrast(.4), angle=CosineContrast(.8, margin=.2),
-                               another=DistanceContrast(.3, margin=.5)), sequence,
-                dict(alike=array("f", [1., 0.]) * (steps * 3)), args.repeats, "add_marked_objectives")
-    measure("variance", dict(low=VarianceFloor(floor=.2), high=VarianceFloor(floor=1.5), quiet=Sparsity(.3)),
-            rates, {}, args.repeats)
-    measure("quantiles", dict(first=QuantileError(4, knee=.2), second=QuantileError(4, .7, knee=1.2)),
-            rates, dict(targets=targets[:size // 4]), args.repeats)
-    measure("normal", dict(first=NormalLikelihood(), second=NormalLikelihood(.3, even=.8)),
-            rates, dict(targets=targets[:size // 2]), args.repeats)
+        sequence = rates.cast("B")[: steps * 12 * 16 * 4].cast("f", (steps, 12, 16))
+        measure(
+            "contrast",
+            {
+                "near": TripletContrast(0.4),
+                "match": Recognition(0.3),
+                "closer": TripletContrast(0.7, margin=0.1),
+            },
+            sequence,
+            {},
+            args.repeats,
+            budget=budget,
+        )
+        measure(
+            "marked",
+            {
+                "distance": DistanceContrast(0.4),
+                "angle": CosineContrast(0.8, margin=0.2),
+                "another": DistanceContrast(0.3, margin=0.5),
+            },
+            sequence,
+            {"alike": array("f", [1.0, 0.0]) * (steps * 3)},
+            args.repeats,
+            "add_marked_objectives",
+            budget=budget,
+        )
+    measure(
+        "variance",
+        {"low": VarianceFloor(floor=0.2), "high": VarianceFloor(floor=1.5), "quiet": Sparsity(0.3)},
+        rates,
+        {},
+        args.repeats,
+        budget=budget,
+    )
+    measure(
+        "quantiles",
+        {"first": QuantileError(4, knee=0.2), "second": QuantileError(4, 0.7, knee=1.2)},
+        rates,
+        {"targets": targets[: size // 4]},
+        args.repeats,
+        budget=budget,
+    )
+    measure(
+        "normal",
+        {"first": NormalLikelihood(), "second": NormalLikelihood(0.3, even=0.8)},
+        rates,
+        {"targets": targets[: size // 2]},
+        args.repeats,
+        budget=budget,
+    )
 
 
 if __name__ == "__main__":

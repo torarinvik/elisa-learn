@@ -3,6 +3,27 @@
 Each benchmark runs from the repository root as a module, with the devices
 to compare as its arguments.
 
+## CPU budgets for objective batches
+
+Run `python3 -m benchmarks.objectives --cpu-budget 5` for public objective
+batches and `python3 -m benchmarks.stateful --cpu-budget 5` for direct and
+dynamic stateful dispatch. Use `--cpu-budget 1` for the strict check.
+The instrumented mode requires a POSIX CPU clock, a C compiler, Python
+headers, Stage1 (`ELISAC`) and its matching `ELISA_RUNTIME_OBJ`.
+It builds a temporary optimized extension and checks results against
+the same reference used by the ordinary benchmark.
+
+Each sample records process CPU and calling-thread CPU inside the
+selected Elisa call in nanoseconds. Argument conversion, result handling,
+timer overhead and CPU on other threads count against the allowance.
+The residual is an upper bound on Python CPU. The command checks one
+crossing of the expected entry per sample, reports both ceilings, and
+fails if any sample exceeds the selected ceiling. Keep the default
+workload sizes for comparisons. Stateful dispatch starts with packed
+arrays and measures only that interface.
+
+## Available benchmarks
+
 | Command | What it measures |
 | --- | --- |
 | `python3 -m benchmarks.prediction.kalman` | Compare Kalman smoothing into reusable arrays with constructing belief objects. Measures the backward pass including Python preparation and output. |

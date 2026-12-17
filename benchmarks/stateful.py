@@ -1,12 +1,12 @@
 """Compare statically known and dynamically selected objectives on the same batches."""
 import argparse
-from array import array
-from importlib.util import module_from_spec, spec_from_file_location
 import os
-from pathlib import Path
-from statistics import median
 import subprocess
 import sys
+from array import array
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
+from statistics import median
 from tempfile import TemporaryDirectory
 from time import perf_counter_ns, process_time_ns
 
@@ -22,7 +22,7 @@ def build(compiler, directory):
     return module.evaluate
 
 
-def measure(evaluate, batches, rows, repeats):
+def measure(evaluate, batches, rows, repeats, timed=None):
     rates = array("f", ((i % 251 - 121) * .01 for i in range(batches * rows)))
     signals = array("f", [0]) * len(rates)
     scratch = array("f", [0]) * rows
@@ -42,6 +42,16 @@ def measure(evaluate, batches, rows, repeats):
     run(True)
     if reference != tuple(buffer.tobytes() for buffer in outputs):
         raise ValueError("dispatch changed the signals or reports")
+    if timed:
+        extension, budget = timed
+        for dynamic, name in enumerate(("direct", "dynamic")):
+            def checked(dynamic=dynamic):
+                if not extension.evaluate(bool(dynamic), rates, signals, scratch, totals, losses, sizes):
+                    raise RuntimeError("instrumented native batch rejected")
+            checked()
+            if reference != tuple(buffer.tobytes() for buffer in outputs):
+                raise ValueError("instrumented objective changed signals or reports")
+            budget.check(name, "evaluate", checked, repeats)
     del reference
 
     cpu = [[], []]
@@ -67,11 +77,21 @@ def main():
     parser.add_argument("--rows", type=int, default=256)
     parser.add_argument("--batches", type=int, default=4096)
     parser.add_argument("--repeats", type=int, default=20)
+    parser.add_argument("--cpu-budget", type=int, choices=(1, 5))
     args = parser.parse_args()
     if min(args.rows, args.batches, args.repeats) < 1:
         parser.error("rows, batches and repeats must be positive")
     with TemporaryDirectory() as directory:
-        measure(build(args.compiler, directory), args.batches, args.rows, args.repeats)
+        evaluate = build(args.compiler, directory)
+        timed = None
+        if args.cpu_budget:
+            from benchmarks import _cpu_budget
+            extension, clock = _cpu_budget.build(args.compiler, directory, Path(__file__).with_suffix(".elisa"),
+                                                  "stateful", ("evaluate",), strict=True)
+            timed = extension, _cpu_budget.Budget(clock, args.cpu_budget)
+        measure(evaluate, args.batches, args.rows, args.repeats, timed)
+        if timed and not timed[1].passed:
+            raise SystemExit(1)
 
 
 if __name__ == "__main__":
