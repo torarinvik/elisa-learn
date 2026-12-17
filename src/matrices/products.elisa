@@ -135,7 +135,7 @@ module MatrixProducts:
 
         # Runs to add rows to, shared out `share` at a time.
         struct RunWork:
-            totals: (mutable view[f32])
+            totals: mutable view[f32]
             rows: view[f32]
             scales: view[f32]
             shape: RunShape

@@ -83,9 +83,9 @@ module Quantiles:
 
         # For each quantile, the share of the targets that should fall below it, its loss, and how fast that falls as it rises.
         struct QuantileLesson:
-            shares: (mutable view[f32])
-            losses: (mutable view[f32])
-            pushes: (mutable view[f32])
+            shares: mutable view[f32]
+            losses: mutable view[f32]
+            pushes: mutable view[f32]
 
         def prepare(room: mutable view[f32], count: usize) -> QuantileLesson:
             lesson: QuantileLesson = QuantileLesson{shares: room[0:count], losses: room[count:2 * count], pushes: room[2 * count:3 * count]}

@@ -11,9 +11,9 @@ extend DenseLayer:
     private:
         # Neighbouring outputs whose weights learn together, four or a panel of sixteen, and what they learn from.
         struct OutputGroup:
-            weights: (mutable view[f32])
+            weights: mutable view[f32]
             # Empty where the layer keeps no transposed copy of its weights.
-            transposed: (mutable view[f32])
+            transposed: mutable view[f32]
             # What carries the steps of the layer's weights, empty where it keeps nothing.
             moments: Moments
             errors: view[f32]

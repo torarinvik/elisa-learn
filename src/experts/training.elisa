@@ -3,29 +3,29 @@ extend Routing:
         struct TrainingRoute:
             inputs: view[f32]
             signals: view[f32]
-            answers: (mutable view[f32])
-            below: (mutable view[f32])
+            answers: mutable view[f32]
+            below: mutable view[f32]
             explore: bool
             update: bool
 
         struct RouterWork:
             timing: DenseLayer::BlockTiming
             normalization: usize
-            rates: (mutable view[f32])
-            gradients: (mutable view[f32])
-            credit: (mutable view[f32])
-            below: (mutable view[f32])
+            rates: mutable view[f32]
+            gradients: mutable view[f32]
+            credit: mutable view[f32]
+            below: mutable view[f32]
 
         struct ExpertWork:
             depths: view[u32]
             awake: view[u32]
-            rates: (mutable view[f32])
-            gradients: (mutable view[f32])
-            steps: (mutable view[u32])
-            usage: (mutable view[u64])
-            pending: (mutable view[u32])
-            active: (mutable view[u32])
-            nested: (mutable view[u32])
+            rates: mutable view[f32]
+            gradients: mutable view[f32]
+            steps: mutable view[u32]
+            usage: mutable view[u64]
+            pending: mutable view[u32]
+            active: mutable view[u32]
+            nested: mutable view[u32]
 
         struct TeamUpdate:
             eta: f32

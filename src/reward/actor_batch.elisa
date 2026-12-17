@@ -8,18 +8,18 @@ TD updates in row order, and then draws every row's next action.
 extend DenseLayer:
     public:
         struct ActorBatch:
-            features: (mutable view[f64])
-            next_features: (mutable view[f64])
-            probabilities: (mutable view[f64])
-            actions: (mutable view[u32])
-            errors: (mutable view[f64])
+            features: mutable view[f64]
+            next_features: mutable view[f64]
+            probabilities: mutable view[f64]
+            actions: mutable view[u32]
+            errors: mutable view[f64]
             menu: view[u32]
 
         struct ActorFeedback:
             # One reward per critic for each row in turn, and how many discounted steps each row's transition took, or empty where all took one.
             rewards: view[f64]
             elapsed: view[f64]
-            critic_errors: (mutable view[f64])
+            critic_errors: mutable view[f64]
             terminated: view[u32]
             pending: bool
             seed: usize

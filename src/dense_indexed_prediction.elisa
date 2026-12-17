@@ -71,8 +71,8 @@ extend DenseLayer:
                 observed <- observed + (1 if action != 0 else 0)
 
         struct IndexedScratch:
-            values: (mutable view[f32])
-            coefficients: (mutable view[f32])
+            values: mutable view[f32]
+            coefficients: mutable view[f32]
             width: usize
             basis: usize
 

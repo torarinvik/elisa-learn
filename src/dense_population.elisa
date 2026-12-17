@@ -19,7 +19,7 @@ extend DenseLayer:
             # Two counts per network: whether a worker holds it, and how many of its pieces are done.
             progress: mutable darray[i64]
             # Each network's squared error so far.
-            totals: (mutable view[f64])
+            totals: mutable view[f64]
             piece_steps: Dimension
             # How many pieces each network's chunk has.
             piece_count: usize

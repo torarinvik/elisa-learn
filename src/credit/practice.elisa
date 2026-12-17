@@ -67,7 +67,7 @@ extend DenseLayer:
             inputs: view[f32]
             targets: view[f32]
             # Which example comes when.
-            order: (mutable view[u32])
+            order: mutable view[u32]
 
         # The rows one step learns from, gathered on the desk: the step's number, which
         # examples they are, and their inputs and targets.
@@ -79,12 +79,12 @@ extend DenseLayer:
 
         # Room for what one step needs.
         struct Desk:
-            inputs: (mutable view[f32])
-            targets: (mutable view[f32])
-            rates: (mutable view[f32])
-            signals: (mutable view[f32])
-            gradients: (mutable view[f32])
-            nothing: (mutable view[f32])
+            inputs: mutable view[f32]
+            targets: mutable view[f32]
+            rates: mutable view[f32]
+            signals: mutable view[f32]
+            gradients: mutable view[f32]
+            nothing: mutable view[f32]
 
         def width_read(layer: LayerBuffers) -> usize:
             requires layer.bias.len > 0

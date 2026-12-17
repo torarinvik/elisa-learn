@@ -9,8 +9,8 @@ module Rivalry:
     public:
         # What each expert got of the rows, and what it missed by there: one number for each expert.
         struct Takings:
-            rows: (mutable view[f32])
-            misses: (mutable view[f32])
+            rows: mutable view[f32]
+            misses: mutable view[f32]
 
         """
         Says how one expert's answers miss: `signals` receives how far each target
@@ -65,9 +65,9 @@ module Rivalry:
             true
 
         struct History:
-            shares: (mutable view[f64])
-            errors: (mutable view[f64])
-            progress: (mutable view[f64])
+            shares: mutable view[f64]
+            errors: mutable view[f64]
+            progress: mutable view[f64]
 
         struct Balance:
             spread: f64

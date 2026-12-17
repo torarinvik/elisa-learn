@@ -12,8 +12,8 @@ struct EstimatorBatch:
     steps: usize
 
 struct Estimate:
-    mean: (mutable view[f64])
-    variance: (mutable view[f64])
+    mean: mutable view[f64]
+    variance: mutable view[f64]
 
 protocol SequenceEstimator:
     def accepts(self: Self&, shape: EstimatorShape) -> bool
@@ -22,8 +22,8 @@ protocol SequenceEstimator:
 module Mixtures:
     public:
         struct Workspace:
-            likelihoods: (mutable view[f64])
-            evidence: (mutable view[f64])
+            likelihoods: mutable view[f64]
+            evidence: mutable view[f64]
             estimates: Estimate
 
         def filter(models: mutable view[dyn SequenceEstimator], batch: EstimatorBatch, trust: mutable view[f64], chance: f64, work: Workspace, scores: mutable view[f64], output: Estimate) -> bool can[Memory.Allocate, Abort.Panic, Kalman::Filtering, Beliefs::Filtering]:

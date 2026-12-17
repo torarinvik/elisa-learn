@@ -82,15 +82,15 @@ extend DenseLayer:
         struct BlockTape:
             inputs: view[f32]
             rates: view[f32]
-            gradients: (mutable view[f32])
-            input_signals: (mutable view[f32])
-            gate_signals: (mutable view[f32])
+            gradients: mutable view[f32]
+            input_signals: mutable view[f32]
+            gate_signals: mutable view[f32]
 
         # Two buffers that take turns to hold a layer's signals, and what the steps already reversed ask of every membrane, the first layer's first.
         struct ReverseRoom:
-            upper: (mutable view[f32])
-            lower: (mutable view[f32])
-            owed: (mutable view[f32])
+            upper: mutable view[f32]
+            lower: mutable view[f32]
+            owed: mutable view[f32]
 
         """
         Rows of a block that are reversed through all the layers together, few
@@ -115,7 +115,7 @@ extend DenseLayer:
             model: LayerModel
             inputs: view[f32]
             rates: view[f32]
-            gradient: (mutable view[f32])
+            gradient: mutable view[f32]
 
         # Takes the layers back to rest, with no activity and no errors left.
         def rest(layers: darray[LayerBuffers], models: darray[LayerModel]) -> void:

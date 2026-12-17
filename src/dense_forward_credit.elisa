@@ -40,11 +40,11 @@ extend DenseLayer:
             true
 
         struct ForwardCredit:
-            membrane: (mutable view[f64])
-            prospective: (mutable view[f64])
-            gradients: (mutable view[f32])
-            readout: (mutable view[f32])
-            residuals: (mutable view[f32])
+            membrane: mutable view[f64]
+            prospective: mutable view[f64]
+            gradients: mutable view[f32]
+            readout: mutable view[f32]
+            residuals: mutable view[f32]
             actions: view[u32]
             catalog: view[f32]
 

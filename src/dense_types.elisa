@@ -5,19 +5,19 @@ The records the dense CPU backend passes between its functions and threads.
 extend DenseLayer:
     public:
         struct LayerBuffers:
-            weights: (mutable view[f32])
-            bias: (mutable view[f32])
-            soma: (mutable view[f32])
-            error_state: (mutable view[f32])
-            rates: (mutable view[f32])
-            errors: (mutable view[f32])
-            feedback: (mutable view[f32])
+            weights: mutable view[f32]
+            bias: mutable view[f32]
+            soma: mutable view[f32]
+            error_state: mutable view[f32]
+            rates: mutable view[f32]
+            errors: mutable view[f32]
+            feedback: mutable view[f32]
             # What the layer multiplies the network's learning rate and weight decay by; one leaves them as they are, zero freezes the layer.
             eta_scale: f32
             # Each forward weight's velocity and then each bias's, which momentum carries from step to step; empty where the layer keeps none.
-            velocity: (mutable view[f32])
+            velocity: mutable view[f32]
             # Each forward weight's and then each bias's average squared gradient, which Adam keeps; empty where the layer keeps none.
-            second_moment: (mutable view[f32])
+            second_moment: mutable view[f32]
             # The share of each step that every forward weight and then every bias takes, so zero keeps one where it is; empty where all take whole steps.
             plasticity: view[f32]
 
@@ -30,19 +30,19 @@ extend DenseLayer:
             # The layer's activation. Python gives it as the kind's number, and a number no kind has is refused there.
             activation: Activation::Kind
             # Membrane and prospective time constants, one per neuron, which the layer moves where it learns them.
-            tau_m: (mutable view[f32])
-            tau_r: (mutable view[f32])
+            tau_m: mutable view[f32]
+            tau_r: mutable view[f32]
             # Weights that carry errors to the layer's inputs, stored with inputs as rows.
-            backward: (mutable view[f32])
+            backward: mutable view[f32]
             # Each error potential's slope at the previous step, one per sample and neuron.
-            error_slope: (mutable view[f32])
+            error_slope: mutable view[f32]
             # Weights that Phaseless Alignment Learning aligns to the forward weights, shaped as `backward`.
-            aligned: (mutable view[f32])
+            aligned: mutable view[f32]
             # How far a step moves each time constant's logarithm, zero where the time constants stay as they are.
             time_rate: f32
             # What learning the time constants keeps for each sample and neuron, and for each neuron, as `dense_time_constants.elisa` lays them out.
-            time_state: (mutable view[f32])
-            time_moments: (mutable view[f32])
+            time_state: mutable view[f32]
+            time_moments: mutable view[f32]
 
         """
         How Phaseless Alignment Learning runs. Neurons below a layer with backward
@@ -83,11 +83,11 @@ extend DenseLayer:
         neuron received at this step.
         """
         struct BackwardScratch:
-            corrected_m: (mutable view[f32])
-            corrected_r: (mutable view[f32])
-            pull: (mutable view[f32])
-            rate_change: (mutable view[f32])
-            input_noise: (mutable view[f32])
+            corrected_m: mutable view[f32]
+            corrected_r: mutable view[f32]
+            pull: mutable view[f32]
+            rate_change: mutable view[f32]
+            input_noise: mutable view[f32]
 
         # Adam's settings at one step: the rule's, and the bias corrections of that step.
         struct AdamStep:
@@ -143,7 +143,7 @@ extend DenseLayer:
         struct Chunk:
             inputs: view[f32]
             signals: view[f32]
-            trajectory: (mutable view[f32])
+            trajectory: mutable view[f32]
             record_layer: usize
             batch: Dimension
             steps: Dimension
@@ -158,11 +158,11 @@ extend DenseLayer:
 
         # The memory a network's steps work in besides its layers, made once per chunk.
         struct StepMemory:
-            transposed: (mutable view[f32])
-            drives: (mutable view[f32])
+            transposed: mutable view[f32]
+            drives: mutable view[f32]
             backward: BackwardScratch
             # One entry per sample, filled when the last layer is trained on targets.
-            squared_errors: (mutable view[f64])
+            squared_errors: mutable view[f64]
             # Whether the workers sweep the whole network in each phase, which gives every layer drive memory of its own.
             sweeps: bool
 
@@ -188,13 +188,13 @@ extend DenseLayer:
             layer: LayerBuffers
             model: LayerModel
             scratch: BackwardScratch
-            transposed: (mutable view[f32])
+            transposed: mutable view[f32]
             # Where a layer that keeps transposed weights writes its drives ahead of its neurons, else empty.
-            drives: (mutable view[f32])
+            drives: mutable view[f32]
             inputs: view[f32]
             signals: view[f32]
             # One entry per sample, filled when the layer is trained on targets.
-            squared_errors: (mutable view[f64])
+            squared_errors: mutable view[f64]
             batch: Dimension
             width: usize
             outputs: usize
@@ -234,7 +234,7 @@ extend DenseLayer:
             barrier: Barrier
             even_taken: uintptr
             odd_taken: uintptr
-            total: (mutable view[f64])
+            total: mutable view[f64]
 
         # Worker number `worker` of the ChunkWork at address `work`.
         struct ChunkWorker:
@@ -262,7 +262,7 @@ extend DenseLayer:
             network_count: Dimension
             inputs: view[f32]
             targets: view[f32]
-            losses: (mutable view[f64])
+            losses: mutable view[f64]
             batch: usize
             steps: usize
             rule: Rule

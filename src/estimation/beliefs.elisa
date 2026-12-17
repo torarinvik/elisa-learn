@@ -111,13 +111,13 @@ module Beliefs:
             true
 
         struct Particles:
-            states: (mutable view[f64])
-            weights: (mutable view[f64])
+            states: mutable view[f64]
+            weights: mutable view[f64]
 
         struct ParticleWorkspace:
-            evidence: (mutable view[f64])
-            chosen: (mutable view[u32])
-            snapshot: (mutable view[f64])
+            evidence: mutable view[f64]
+            chosen: mutable view[u32]
+            snapshot: mutable view[f64]
 
         permission Filtering:
             includes ParticleModel

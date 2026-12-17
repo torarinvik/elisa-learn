@@ -2,18 +2,18 @@ extend Routing:
     public:
         struct RoutedRows:
             inputs: view[f32]
-            answers: (mutable view[f32])
+            answers: mutable view[f32]
             signals: view[f32]
-            below: (mutable view[f32])
+            below: mutable view[f32]
             scores: view[f32]
-            credit: (mutable view[f32])
+            credit: mutable view[f32]
 
         struct GroupedRows:
-            inputs: (mutable view[f32])
-            answers: (mutable view[f32])
-            signals: (mutable view[f32])
-            below: (mutable view[f32])
-            worth: (mutable view[f32])
+            inputs: mutable view[f32]
+            answers: mutable view[f32]
+            signals: mutable view[f32]
+            below: mutable view[f32]
+            worth: mutable view[f32]
 
         # The caller lends the grouped workspace and retains the accumulated gradients.
         def train_routed(block: mutable DenseLayer::Fused&, choice: Choice, awake: view[u32], rows: RoutedRows, grouped: GroupedRows, share: f32, exploring: bool, seed: usize, step: usize) -> void error[TrainingFailure] can[Memory.Allocate, Abort.Panic]:

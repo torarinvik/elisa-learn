@@ -24,13 +24,13 @@ extend Representations:
 extend Objectives:
     public:
         struct Sampling:
-            state: (mutable view[u32])
+            state: mutable view[u32]
             group: usize
 
         struct SampledTerms:
             slots: view[u64]
             groups: darray[Sampling]
-            permutation: (mutable view[u32])
+            permutation: mutable view[u32]
 
         def sampled_decorrelation(rates: view[f32], width: usize, state: mutable view[u32], group: usize, permutation: mutable view[u32], weight: f32, signals: mutable view[f32]) -> f64:
             if group > 0 and group < width:

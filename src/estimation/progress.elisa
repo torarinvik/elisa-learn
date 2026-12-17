@@ -91,7 +91,7 @@ module Progress:
             blind: view[f64]
 
         struct Tracker:
-            track: (mutable view[f64])
+            track: mutable view[f64]
             quick: f64
             slow: f64
             confidence: f64

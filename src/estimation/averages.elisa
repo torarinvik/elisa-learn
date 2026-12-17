@@ -7,9 +7,9 @@ module Averages:
     public:
         # Each feature's running mean and variance, and how many numbers it has seen.
         struct Running:
-            mean: (mutable view[f64])
-            variance: (mutable view[f64])
-            count: (mutable view[f64])
+            mean: mutable view[f64]
+            variance: mutable view[f64]
+            count: mutable view[f64]
 
         """
         Takes in rows of numbers, one for each feature. An average over the
@@ -40,7 +40,7 @@ module Averages:
         """
         struct Watch:
             usual: Running
-            drifted: (mutable view[f64])
+            drifted: mutable view[f64]
 
         struct Alarm:
             # How fast what is usual follows the numbers, and how many it needs first.

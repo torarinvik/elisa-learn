@@ -63,9 +63,9 @@ module Representations:
             width: usize
 
         struct GroupWorkspace:
-            centered: (mutable view[f32])
-            covariance: (mutable view[f32])
-            asked: (mutable view[f32])
+            centered: mutable view[f32]
+            covariance: mutable view[f32]
+            asked: mutable view[f32]
 
         # What keeps a spread's slope finite where a neuron never varies.
         const SMALLEST_VARIANCE: f32 = 1.0e-4

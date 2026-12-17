@@ -16,9 +16,9 @@ extend DenseLayer:
         # Where a layer keeps what carries its steps from one to the next. Each is empty where the layer keeps none.
         struct Moments:
             # The velocities, which are the gradients' first moments under Adam.
-            velocity: (mutable view[f32])
+            velocity: mutable view[f32]
             # Adam's average squared gradients.
-            second: (mutable view[f32])
+            second: mutable view[f32]
             # The share of its step that each parameter takes.
             plasticity: view[f32]
 

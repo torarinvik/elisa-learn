@@ -14,9 +14,9 @@ module LocalObjectives:
         for each of them.
         """
         struct LocalState:
-            mean: (mutable view[f32])
-            variance: (mutable view[f32])
-            lateral: (mutable view[f32])
+            mean: mutable view[f32]
+            variance: mutable view[f32]
+            lateral: mutable view[f32]
             group: usize
 
         # How much each wish counts, and what the running values learn by from each step.

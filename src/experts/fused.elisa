@@ -6,8 +6,8 @@ extend DenseLayer:
             layers: darray[LayerBuffers]
             models: darray[LayerModel]
             team: Team
-            rates: (mutable view[f32])
-            gradients: (mutable view[f32])
+            rates: mutable view[f32]
+            gradients: mutable view[f32]
 
         def train_fused(block: mutable Fused&, inputs: view[f32], answers: mutable view[f32], signals: mutable view[f32], share: f32, below: mutable view[f32]) -> void error[TrainingFailure] can[Experts::SupplySignals, Memory.Allocate, Abort.Panic]:
             can Experts::GroupControl with Experts::Uninterrupted():

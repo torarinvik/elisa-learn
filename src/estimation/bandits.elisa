@@ -3,10 +3,10 @@
 module Bandits:
     public:
         struct Statistics:
-            counts: (mutable view[f64])
-            sums: (mutable view[f64])
-            squares: (mutable view[f64])
-            costs: (mutable view[f64])
+            counts: mutable view[f64]
+            sums: mutable view[f64]
+            squares: mutable view[f64]
+            costs: mutable view[f64]
 
         struct Trials:
             rewards: view[f64]
@@ -55,7 +55,7 @@ module Bandits:
             confidence: f64
             drift: f64
             variance: f64
-            workspace: (mutable view[f64])
+            workspace: mutable view[f64]
 
         def linear_batch(counts: mutable view[f64], sums: mutable view[f64], squares: mutable view[f64], accumulated: mutable view[f64], rewards: view[f64], costs: view[f64], available: view[u8], draws: view[f64], discount: f64, limit: f64, ties: mutable view[u32], choices: mutable view[u32], lines: darray[Kalman::Gaussian], contexts: Contexts) -> bool:
             state = Statistics{counts: counts, sums: sums, squares: squares, costs: accumulated}

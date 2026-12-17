@@ -6,8 +6,8 @@ seen nearly linearly with normal noise.
 module Kalman:
     public:
         struct Gaussian:
-            mean: (mutable view[f64])
-            covariance: (mutable view[f64])
+            mean: mutable view[f64]
+            covariance: mutable view[f64]
 
         # How the uncertainty grows as the state moves by `transition` and `noise` joins it. The mean is moved by whoever knows how.
         def spread(belief: Gaussian, transition: view[f64], noise: view[f64]) -> bool:
@@ -248,12 +248,12 @@ module Kalman:
         struct Sight:
             rows: usize
             # Each row's place in the observation.
-            places: (mutable view[u32])
-            miss: (mutable view[f64])
-            seen: (mutable view[f64])
-            shared: (mutable view[f64])
-            gain: (mutable view[f64])
-            variation: (mutable view[f64])
+            places: mutable view[u32]
+            miss: mutable view[f64]
+            seen: mutable view[f64]
+            shared: mutable view[f64]
+            gain: mutable view[f64]
+            variation: mutable view[f64]
 
         def correct_seen(belief: Gaussian, miss: view[f64], seen: view[f64], noise: view[f64], count: usize, size: usize) -> f64:
             requires count > 0 and size > 0
@@ -331,9 +331,9 @@ module Kalman:
         # The Cholesky factor is dead after solving for the gain. Its matrix
         # becomes the intermediate product for the covariance correction.
         struct Back:
-            work: (mutable view[f64])
-            gain: (mutable view[f64])
-            gap: (mutable view[f64])
+            work: mutable view[f64]
+            gain: mutable view[f64]
+            gap: mutable view[f64]
 
         # The covariance of this state with the next, over the next one's.
         def find_gain(now: Gaussian, expected: Gaussian, transition: view[f64], back: Back, size: usize) -> bool:

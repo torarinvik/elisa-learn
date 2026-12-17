@@ -52,10 +52,10 @@ extend Experts:
         struct TrainingGroup:
             layout: GroupLayout
             inputs: view[f32]
-            answers: (mutable view[f32])
-            signals: (mutable view[f32])
+            answers: mutable view[f32]
+            signals: mutable view[f32]
             share: f32
-            below: (mutable view[f32])
+            below: mutable view[f32]
 
         def visit(group: TrainingGroup&, blocks: view[dyn TrainableBlock], index: usize) -> void error[TrainingFailure] can[SupplySignals, GroupControl, Memory.Allocate, Abort.Panic]:
             for place in index..<blocks.len:
