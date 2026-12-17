@@ -76,23 +76,32 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
             for layer in self._layers:
                 layer.reset_state()
 
-    def _validated_state(self, *, first_binding=False):
-        # Reuse the constructor's dimension and independence checks only for an unchanged
-        # chain. In-place resizing does not change a revision, so recheck sizes.
-        initial = self.__dict__.pop("_initial_layout", None) if first_binding else None
-        unchanged = (initial is not None and initial[0] is self._layers
-                     and all(type(layer) is DenseGLE and layer._revision <= initial[1] for layer in self._layers))
+    def _cpu_records(self):
+        # Unchanged layers still have the constructor's dimensions, independent
+        # storage and FP32 moment types. In-place resizing needs a fresh check.
+        initial = self.__dict__.pop("_initial_layout", None)
+        if initial is not None and initial[0] is self._layers:
+            records = []
+            for position, layer in enumerate(self._layers):
+                if type(layer) is not DenseGLE or layer._revision > initial[1]:
+                    break
+                state = layer._checked_sizes(position)
+                if layer.velocity or layer.second_moment:
+                    _check_moments(layer, position)
+                records.append(_record(layer, state))
+            else:
+                return records
+        return [_record(layer, state) for layer, state in zip(self._layers, self._validated_state())]
+
+    def _validated_state(self):
         states = []
         seen = set()
         batch = self._layers[0].batch
         width = self._layers[0].inputs
         for position, layer in enumerate(self._layers):
-            if unchanged:
-                state = layer._checked_sizes(position)
-            else:
-                if layer.batch != batch or layer.inputs != width or min(batch, width, layer.outputs) < 1:
-                    raise ValueError(f"layers[{position}] dimensions must match the preceding connection")
-                state = layer._state_buffers(seen, position)
+            if layer.batch != batch or layer.inputs != width or min(batch, width, layer.outputs) < 1:
+                raise ValueError(f"layers[{position}] dimensions must match the preceding connection")
+            state = layer._state_buffers(seen, position)
             _check_moments(layer, position)
             states.append(state)
             width = layer.outputs
@@ -195,7 +204,7 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
                     cached["bound"] = cached["bound"][0], self._models(dt)
                 cached["change"] = change
                 return cached["bound"]
-        records = [_record(layer, state) for layer, state in zip(layers, self._validated_state(first_binding=True))]
+        records = self._cpu_records()
         bound = records, None if defer_models else self._models(dt)
         self._bound = dict(change=change, dt=dt, layers=layers, bound=bound)
         return bound

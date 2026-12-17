@@ -20,6 +20,19 @@ class DenseTrajectory(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "independent storage"):
             network._cpu_bindings(1.0)
 
+    def test_first_binding_rejects_replaced_empty_moment_after_valid_prefix(self):
+        for name in ("velocity", "second_moment"):
+            with self.subTest(name=name):
+                network = MultilayerGLE.from_widths(2, (3, 3, 3))
+                setattr(network.layers[1], name, array("d"))
+                with self.assertRaisesRegex(ValueError, rf"layers\[1\].{name} expects"):
+                    network._cpu_bindings(1.0, defer_models=True)
+                self.assertNotIn("_bound", vars(network))
+                replacement = array("f")
+                setattr(network.layers[1], name, replacement)
+                records, _ = network._cpu_bindings(1.0)
+                self.assertIs(records[1][name], replacement)
+
     def test_first_binding_validates_moments_and_changed_dimensions(self):
         for name in ("velocity", "second_moment"):
             with self.subTest(name=name):
