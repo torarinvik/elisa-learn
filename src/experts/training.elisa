@@ -95,6 +95,14 @@ extend Routing:
             return false if experts.usage.len != experts.awake.len or experts.steps.len != experts.awake.len or experts.depths.len != experts.awake.len
             return false if experts.pending.len != experts.awake.len or experts.active.len < experts.awake.len or experts.nested.len < experts.awake.len
             return false if choice.kept > 1 and not DenseLayer::optimizer_buffers_valid(router_layers, update.adam)
+            # Choices within a row are distinct. Reserve one increment per row
+            # for every awake member before the first route can change weights.
+            _ =
+                limit: u64 =
+                    maximum: u64 = 18446744073709551615
+                    return false if router.timing.batch.u64() > maximum / routes.count.u64()
+                    maximum - router.timing.batch.u64() * routes.count.u64()
+                return false if any index in 0..<experts.awake.len where experts.awake[index] != 0 and experts.usage[index] > limit
             # Reserve enough counter space even if one expert participates in every update.
             if update.adam.stepping:
                 updates =

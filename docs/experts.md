@@ -221,6 +221,10 @@ row count and its normalization to the router network batch size. Lend
 one router credit slot per score and enough grouped workspace for the
 largest route. The expert pending mask unions selections until the next
 update. The trainer advances Adam counters only for participating experts.
+Native `usage` counters accumulate across calls. Each awake expert's u64
+counter must have room for one increment per row across the sequence.
+An expert can appear only once in a row, even when the router keeps
+several choices. Sleeping experts need no additional capacity.
 The native `steps` buffer needs room in each u32 counter for every update
 in the sequence. The trainer checks this before writing parameters.
 Python keeps full checkpoint counts and passes at most 2³¹ prior steps

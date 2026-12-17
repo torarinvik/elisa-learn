@@ -55,6 +55,15 @@ class NativeRouteTests(unittest.TestCase):
                 layers, wrong, router_layers, router_models, routes, *buffers))
         self.assertFalse(_cpu.train_routes(*arguments, [{**routes[0], "update": False}], *buffers))
         initial = [array("f", values) for values in parameters(native)]
+        # A member can be selected at most once per row, even with multiple choices.
+        headroom = ROWS * len(routes)
+        maximum = (1 << 64) - 1
+        experts["usage"][-1] = maximum - headroom + 1
+        self.assertFalse(_cpu.train_routes(*arguments, routes, *buffers))
+        self.assertEqual(parameters(native), initial)
+        self.assertEqual(experts["usage"][-1], maximum - headroom + 1)
+        self.assertFalse(any(routes[0]["answers"]))
+        experts["usage"][-1] = 0
         if adam["stepping"]:
             experts["steps"][0] = 2**32 - 1
             self.assertFalse(_cpu.train_routes(*arguments, routes, *buffers))
@@ -101,6 +110,7 @@ class NativeRouteTests(unittest.TestCase):
                     self.assertFalse(any(experts["usage"]))
                 finally:
                     workspace["below"] = saved
+        experts["usage"][:] = array("Q", [maximum - headroom]) * count
         if independent:
             fields = ("weights", "bias", "eta_scale", "velocity", "second_moment", "plasticity")
             parameters_only = [{key: layer[key] for key in fields} for layer in layers]
@@ -119,6 +129,7 @@ class NativeRouteTests(unittest.TestCase):
         for name in ("chosen", "shares", "places", "starts"):
             self.assertEqual(choice[name], reference._choice[name])
         self.assertEqual(parameters(native), parameters(reference))
+        self.assertEqual(list(experts["usage"]), [maximum - headroom + n for n in reference.usage])
         self.assertEqual(list(experts["steps"]), [expert.network._adam_steps for expert in reference.experts])
         self.assertFalse(any(experts["gradients"]))
         self.assertFalse(any(work["gradients"]))
@@ -339,6 +350,23 @@ class NativeRouteTests(unittest.TestCase):
         with patch.object(_cpu, "train_sgd_routes", side_effect=inspect):
             model.train_routes([route], eta=0.001)
         self.assertEqual(model.usage, [2 * ROWS, 0, 0])
+
+    def test_native_usage_can_fill_the_last_slot_and_skip_saturated_sleepers(self):
+        model = team(keep=2)
+        model.sleep(2)
+        route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
+        maximum = (1 << 64) - 1
+        train = _cpu.train_sgd_routes
+
+        def near_limit(*args):
+            usage = args[7]["usage"]
+            usage[:] = array("Q", [maximum - ROWS, maximum - ROWS, maximum])
+            self.assertTrue(train(*args))
+            self.assertEqual(list(usage), [maximum] * 3)
+            return True
+
+        with patch.object(_cpu, "train_sgd_routes", side_effect=near_limit):
+            model.train_routes([route], eta=0.001)
 
     def test_route_usage_rolls_over_to_unbounded_python_counts(self):
         model = team(keep=1)
