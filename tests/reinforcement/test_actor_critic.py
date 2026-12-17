@@ -1,10 +1,11 @@
 """Delayed credit, episode boundaries, and frozen forward activity."""
 from array import array
+from math import exp
 import unittest
 from unittest.mock import patch
 
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
-from elisa_latent_equilibrium import ActorCritic, DenseGLE, MultilayerGLE
+from elisa_latent_equilibrium import ActorCritic, DenseGLE, MultilayerGLE, _cpu_backend
 from elisa_latent_equilibrium._reward._native_actor import NativeActor
 
 TIMING = dict(dt=0.125, tau_m=0.125, tau_r=0.125)
@@ -158,6 +159,67 @@ class TestActorCriticBlocks(ActorCriticChecks, unittest.TestCase):
 
 
 class SharedActionEffectPolicy(unittest.TestCase):
+    def test_sparse_menu_uses_action_weights_and_slot_effects(self):
+        policy = _cpu_backend().actor_policy
+        menu = array("I", [3, 0])
+        empty = array("d")
+        features = array("d", [1.0])
+        scores = array("d", [7.0]) * 4
+        gradient = array("d", [7.0])
+        local = array("d", [0.0, 90.0, -90.0, 1.0])
+        shared = array("d", [1.0])
+        effects = array("d", [1.0, 0.0])
+        first = 1.0 / (1.0 + exp(-1.0))
+        for draw, chosen in ((0.5, 3), (0.9, 0)):
+            self.assertEqual(policy(local, features, empty, menu, scores, empty, draw), chosen)
+            self.assertEqual(list(scores[1:3]), [0.0, 0.0])
+            self.assertAlmostEqual(scores[3], first)
+            self.assertAlmostEqual(scores[0], 1.0 - first)
+            expected = scores[:]
+            self.assertEqual(policy(shared, features, effects, menu, scores, gradient, draw), chosen)
+            self.assertEqual(scores, expected)
+            self.assertAlmostEqual(gradient[0], float(chosen == 3) - first)
+
+    def test_shared_gradient_accumulates_each_menu_row_once(self):
+        weights = array("d", [2.0, 1.0])
+        effects = array("d", [1.0, -1.0, 2.0, 1.0, -1.0, 2.0])
+        menu = array("I", [4, 0, 2])
+        scores = array("d", [0.0]) * 5
+        gradient = array("d", [9.0, 9.0])
+        for draw, slot in ((0.5, 1), (0.999, 2)):
+            action = _cpu_backend().actor_policy(weights, array("d"), effects, menu, scores, gradient, draw)
+            self.assertEqual(action, menu[slot])
+            for feature in range(2):
+                mean = 0.0
+                for i, choice in enumerate(menu):
+                    mean += scores[choice] * effects[2 * i + feature]
+                self.assertEqual(gradient[feature], effects[2 * slot + feature] - mean)
+
+    def test_shared_gradient_rounds_products_before_adding(self):
+        effects = array("d", [0.2, -0.3])
+        scores = array("d", [0.0, 0.0])
+        gradient = array("d", [0.0])
+        chosen = _cpu_backend().actor_policy(array("d", [1.0]), array("d"), effects,
+                                             array("I", [1, 0]), scores, gradient, 0.0)
+        self.assertEqual(chosen, 1)
+        mean = scores[1] * effects[0] + scores[0] * effects[1]
+        self.assertEqual(gradient[0], effects[0] - mean)
+
+    def test_invalid_policy_buffers_and_forced_choice(self):
+        policy = _cpu_backend().actor_policy
+        menu = array("I", [2, 0])
+        empty = array("d")
+        scores = array("d", [1.0, 1.0, 1.0])
+        gradient = array("d", [1.0, 1.0])
+        features = array("d", [1.0])
+        weights = array("d", [0.0, 1.0])
+        self.assertEqual(policy(weights, features, empty, menu, scores, empty, 0.0), -1)
+        self.assertEqual(policy(weights, features, features, menu, scores, gradient, 0.0), -1)
+        self.assertEqual(policy(features, features, weights, menu, scores, gradient, 0.0), -1)
+        self.assertEqual(policy(empty, empty, empty, menu[:1], scores, gradient, 0.0), 2)
+        self.assertEqual(list(scores), [0.0, 0.0, 1.0])
+        self.assertEqual(list(gradient), [0.0, 0.0])
+
     def test_reward_uses_the_effects_recorded_before_the_forced_action(self):
         effects = [-1.0, 1.0]
 

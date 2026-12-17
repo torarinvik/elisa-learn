@@ -42,8 +42,7 @@ extend DenseLayer:
         # the caller's random draw. Unavailable actions keep zero mass.
         def actor_policy(weights: view[f64], features: view[f64], effects: view[f64], menu: view[u32], probabilities: mutable view[f64], gradient: mutable view[f64], draw: f64) -> i64:
             return -1 if menu.len == 0 or probabilities.len == 0
-            for slot in 0..<menu.len:
-                return -1 if menu[slot].usize() >= probabilities.len
+            return -1 if any action in menu where action.usize() >= probabilities.len
             for action in 0..<probabilities.len:
                 probabilities[action] <- 0.0
             for feature in 0..<gradient.len:
@@ -51,16 +50,19 @@ extend DenseLayer:
             if menu.len == 1:
                 probabilities[menu[0].usize()] <- 1.0
                 return menu[0].i64()
-            return -1 if not policy_shape(weights, features, effects, menu.len, probabilities.len, gradient.len)
-            chosen: usize = |probabilities|
-                total: f64 = |probabilities|
-                    highest: f64 = fill_logits(weights, features, effects, menu, probabilities)
-                    fill_masses(menu, probabilities, highest)
-                return -1 if not total > 0.0
-                normalize_choice(menu, probabilities, total, draw)
-            if gradient.len != 0:
-                fill_effect_gradient(menu, probabilities, effects, gradient, chosen)
-            menu[chosen].i64()
+            if effects.len == 0:
+                return -1 if gradient.len != 0 or features.len == 0 or weights.len % features.len != 0 or weights.len / features.len != probabilities.len
+                can ActionScore with ActionWeights(weights):
+                    return sample_action(features, menu, probabilities, draw)
+            else:
+                return -1 if weights.len == 0 or effects.len % weights.len != 0 or effects.len / weights.len != menu.len
+                return -1 if gradient.len != 0 and gradient.len != weights.len
+                can ActionScore with SharedWeights(weights, effects):
+                    chosen: i64 = sample_slot(features, menu, probabilities, draw)
+                    return -1 if chosen < 0
+                    if gradient.len != 0:
+                        fill_effect_gradient(menu, probabilities, effects, gradient, chosen.usize())
+                    return menu[chosen.usize()].i64()
 
         def actor_compatible(heads: ActorHeads, transition: ActorTransition, rates: ActorRates) -> bool:
             return false if not critics_compatible(heads, rates, transition.features.len)
@@ -134,21 +136,35 @@ extend DenseLayer:
                 product: f64 = weights[feature] * values[feature]
                 total <- total + product
 
-        def policy_shape(weights: view[f64], features: view[f64], effects: view[f64], offered: usize, actions: usize, gradient: usize) -> bool:
-            if effects.len == 0:
-                gradient == 0 and features.len > 0 and weights.len % features.len == 0 and weights.len / features.len == actions
-            else:
-                weights.len > 0 and effects.len % weights.len == 0 and effects.len / weights.len == offered and (gradient == 0 or gradient == weights.len)
+        # A separate readout follows the action ID. A shared readout
+        # follows the menu slot, even when the menu is reordered.
+        effect ActionScore:
+            def logit(features: view[f64], slot: usize, action: usize) -> f64
 
-        def fill_logits(weights: view[f64], features: view[f64], effects: view[f64], menu: view[u32], scores: mutable view[f64]) -> f64:
-            for slot in 0..<menu.len |highest: f64 = 0.0, scores| -> highest:
-                score: f64 = |scores|
-                    value: f64 =
-                        action: usize = menu[slot].usize()
-                        dot(weights[action * features.len:(action + 1) * features.len], features) if effects.len == 0 else dot(weights, effects[slot * weights.len:(slot + 1) * weights.len])
-                    scores[menu[slot].usize()] <- value
-                    value
-                highest <- score if slot == 0 or score > highest else highest
+        handler static ActionWeights(weights: view[f64]) for ActionScore:
+            def logit(features: view[f64], slot: usize, action: usize) -> f64:
+                dot(weights[action * features.len:(action + 1) * features.len], features)
+
+        handler static SharedWeights(weights: view[f64], effects: view[f64]) for ActionScore:
+            def logit(features: view[f64], slot: usize, action: usize) -> f64:
+                dot(weights, effects[slot * weights.len:(slot + 1) * weights.len])
+
+        def sample_action(features: view[f64], menu: view[u32], probabilities: mutable view[f64], draw: f64) -> i64 can[ActionScore]:
+            if menu.len == 1:
+                probabilities[menu[0].usize()] <- 1.0
+                return menu[0].i64()
+            chosen = sample_slot(features, menu, probabilities, draw)
+            -1 if chosen < 0 else menu[chosen.usize()].i64()
+
+        def sample_slot(features: view[f64], menu: view[u32], probabilities: mutable view[f64], draw: f64) -> i64 can[ActionScore]:
+            total: f64 = |probabilities|
+                highest: f64 = for slot, action in menu.enumerate() |highest: f64 = 0.0, probabilities| -> highest:
+                    score: f64 = ActionScore.logit(features, slot, action.usize())
+                    probabilities[action.usize()] <- score
+                    highest <- score if slot == 0 or score > highest else highest
+                fill_masses(menu, probabilities, highest)
+            return -1 if not total > 0.0
+            normalize_choice(menu, probabilities, total, draw).i64()
 
         def fill_masses(menu: view[u32], scores: mutable view[f64], highest: f64) -> f64:
             for slot in 0..<menu.len |total: f64 = 0.0, scores| -> total:
@@ -170,11 +186,16 @@ extend DenseLayer:
             menu.len - 1
 
         def fill_effect_gradient(menu: view[u32], probabilities: view[f64], effects: view[f64], gradient: mutable view[f64], chosen: usize) -> void:
-            for feature in 0..<gradient.len:
-                average: f64 = for slot in 0..<menu.len |total: f64 = 0.0| -> total:
-                    product: f64 = probabilities[menu[slot].usize()] * effects[slot * gradient.len + feature]
-                    total <- total + product
-                gradient[feature] <- effects[chosen * gradient.len + feature] - average
+            # The caller cleared the gradient. Accumulate each feature
+            # in menu order while reading consecutive action features.
+            for slot, action in menu.enumerate() |gradient|:
+                mass = probabilities[action.usize()]
+                for feature, value in effects[slot * gradient.len:(slot + 1) * gradient.len].enumerate() |gradient|:
+                    # Round the product separately, as in the scalar policy.
+                    product: f64 = mass * value
+                    gradient[feature] <- gradient[feature] + product
+            for feature, value in effects[chosen * gradient.len:(chosen + 1) * gradient.len].enumerate() |gradient|:
+                gradient[feature] <- value - gradient[feature]
 
         def teach(weights: mutable view[f64], trace: mutable view[f64], position: usize, gradient: f64, decay: f64, gain: f64, clear: bool) -> void:
             eligibility: f64 = decay * trace[position] + gradient

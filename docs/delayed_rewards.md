@@ -189,6 +189,19 @@ copying. Rewards can teach the hidden layers here too, and `critics`,
 rates directly, over all actions. Use `ActorCritic` for action features,
 restricted action menus, time-limit truncation or GPU networks.
 
+The CPU policy uses static handlers for two scoring rules. Separate
+weights follow the action ID. With shared weights, the action features
+follow the order of the offered menu. Both rules write probabilities in
+action-ID order and use the same sampler. The batched actor validates
+its full menu once and selects the separate-weight rule for every row.
+
+Packed inputs alone do not guarantee the 1% host CPU target. For a
+small CPU network with widths 2, 8, 4 and 1, a single worker and 4,096
+environments, the measured host share exceeded 1% for one and three
+actions. With 16 actions the median fell below 1%, but individual samples
+still crossed the limit. Include buffer conversion and validation when
+profiling a new training workload.
+
 ## How the heads and the hidden layers update
 
 ```text
