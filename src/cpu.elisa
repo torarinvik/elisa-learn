@@ -29,6 +29,10 @@ include "./objectives/sampled.elisa"
 include "./experts/routing.elisa"
 include "./experts/rivalry.elisa"
 include "./experts/team.elisa"
+include "./experts/blocks.elisa"
+include "./experts/fused.elisa"
+include "./experts/routed.elisa"
+include "./experts/training.elisa"
 include "./plasticity/parameters.elisa"
 include "./plasticity/importance.elisa"
 include "./plasticity/rehearsal.elisa"
@@ -155,6 +159,7 @@ export pymodule _cpu:
     fn mix_actions = Progress::mix_actions
     fn progress_made = Progress::made
     fn intrinsic_rewards = Progress::rewards
+    fn train_routes = Routing::train_routes
     fn run_team = DenseLayer::run_team
     fn reverse_sparse_team = DenseLayer::reverse_sparse_team
     fn step_sparse_team = DenseLayer::step_sparse_team

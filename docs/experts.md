@@ -174,6 +174,23 @@ To request input signals supply both original and grouped input-gradient
 buffers, otherwise leave both empty. Size the fused rates buffer for the
 selected layers. Choice and scratch contents may change on failure.
 
+For a sequence of equally sized batches, include `src/experts/training.elisa`
+and call `Routing::train_routes` (also exposed as `_cpu.train_routes`).
+Each route supplies input rows, output signals, answer storage, optional
+input-gradient storage and an exploration flag. Mark the final route of
+each accumulation group with `update`. The sequence must end on an update.
+Use separate outputs when retaining intermediate results. The shared
+choice buffer describes only the last route.
+
+The router runs one ungated step per route. Set its timing batch to the
+row count and its normalization to the router network batch size. Lend
+one router credit slot per score and enough grouped workspace for the
+largest route. The expert pending mask unions selections until the next
+update. The trainer advances Adam counters only for participating experts.
+The caller advances the router's initial Adam step by the number of updates
+when using Adam with multiple choices, and the exploration step by the
+number of routes. A false return does not roll back previous writes.
+
 Split and fused passes reject partial rows and mismatched output widths
 before running any member. Backward passes also reject a zero or nonfinite share or
 a nonempty input-signal buffer of the wrong length before scaling signals
