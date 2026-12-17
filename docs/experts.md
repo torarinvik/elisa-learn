@@ -190,6 +190,10 @@ When expert layers only specify activations, `Routing::train_activation_routes`
 accepts one `Activation::Kind` per layer in place of the model records.
 It checks the count before training. Python selects this form automatically
 and retains full records for layers with feedback or time buffers.
+For independent rows the Python binding calls `Routing::train_independent_routes`.
+It borrows only weights, biases, learning-rate scales, optimizer buffers
+and plasticity gates. The team workspace supplies the rates, so recurrent
+state stays with each expert. The router still uses its full layer records.
 Each route supplies input rows, output signals, answer storage, optional
 input-gradient storage and an exploration flag. Mark the final route of
 each accumulation group with `update`. The sequence must end on an update.

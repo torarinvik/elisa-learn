@@ -15,7 +15,7 @@ def indices(count):
 
 
 class NativeRouteTests(unittest.TestCase):
-    def exercise(self, count, keep, accumulate, **options):
+    def exercise(self, count, keep, accumulate, *, independent=False, **options):
         native = team(keep, count, **options)
         reference = team(keep, count, **options)
         router = native.router
@@ -78,7 +78,13 @@ class NativeRouteTests(unittest.TestCase):
                     self.assertFalse(any(experts["usage"]))
                 finally:
                     workspace["below"] = saved
-        self.assertTrue(_cpu.train_routes(*arguments, routes, *buffers))
+        if independent:
+            fields = ("weights", "bias", "eta_scale", "velocity", "second_moment", "plasticity")
+            parameters_only = [{key: layer[key] for key in fields} for layer in layers]
+            self.assertTrue(_cpu.train_activation_routes(
+                parameters_only, activations, router_layers, router_models, routes, *buffers))
+        else:
+            self.assertTrue(_cpu.train_routes(*arguments, routes, *buffers))
         for route in routes:
             answers = reference.rows(route["inputs"], explore=route["explore"])
             self.assertEqual(route["answers"], array("f", answers))
@@ -233,6 +239,11 @@ class NativeRouteTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             model.train_routes([route], eta=0.001)
         model.step(0.001)
+
+    def test_independent_layers_need_no_recurrent_buffers(self):
+        for options in ({}, {"optimizer": "adam"}, {"momentum": 0.8}):
+            with self.subTest(**options):
+                self.exercise(8, 2, True, independent=True, **options)
 
     def test_multiple_updates(self):
         self.exercise(3, 2, False)

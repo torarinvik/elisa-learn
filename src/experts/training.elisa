@@ -41,6 +41,20 @@ extend Routing:
             nesterov: bool
             adam: DenseLayer::AdamRule
 
+        # Independent rows use the team's rate workspace, never recurrent state.
+        struct IndependentLayer:
+            weights: mutable view[f32]
+            bias: mutable view[f32]
+            eta_scale: f32
+            velocity: mutable view[f32]
+            second_moment: mutable view[f32]
+            plasticity: view[f32]
+
+        def train_independent_routes(layers: darray[IndependentLayer], activations: darray[Activation::Kind], router_layers: darray[DenseLayer::LayerBuffers], router_models: darray[DenseLayer::LayerModel], routes: darray[TrainingRoute], choice: Choice, grouped: GroupedRows, experts: ExpertWork, router: RouterWork, update: TeamUpdate, seed: usize, step: usize) -> bool can[Memory.Allocate, Abort.Panic]:
+            return false if layers.count != activations.count
+            buffers = [independent_buffers(layer) for layer in layers]
+            train_activation_routes(buffers, activations, router_layers, router_models, routes, choice, grouped, experts, router, update, seed, step)
+
         # Bind only the activation column when all other model fields are empty.
         def train_activation_routes(layers: darray[DenseLayer::LayerBuffers], activations: darray[Activation::Kind], router_layers: darray[DenseLayer::LayerBuffers], router_models: darray[DenseLayer::LayerModel], routes: darray[TrainingRoute], choice: Choice, grouped: GroupedRows, experts: ExpertWork, router: RouterWork, update: TeamUpdate, seed: usize, step: usize) -> bool can[Memory.Allocate, Abort.Panic]:
             return false if layers.count != activations.count
@@ -108,3 +122,8 @@ extend Routing:
                         for member in experts.active[0:active]:
                             steps[member.usize()] <- steps[member.usize()] + 1
             true
+
+    private:
+        def independent_buffers(layer: IndependentLayer) -> DenseLayer::LayerBuffers:
+            empty: mutable view[f32] = layer.bias[0:0]
+            DenseLayer::LayerBuffers{weights: layer.weights, bias: layer.bias, soma: empty, error_state: empty, rates: empty, errors: empty, feedback: empty, eta_scale: layer.eta_scale, velocity: layer.velocity, second_moment: layer.second_moment, plasticity: layer.plasticity}
