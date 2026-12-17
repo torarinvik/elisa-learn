@@ -65,46 +65,51 @@ class DenseGLE(InitializedLayer):
     all of them take whole steps.
     """
 
+    __slots__ = ("_revision",)
+
     def __init__(self, batch, inputs, outputs, weights, *, bias=None, activation="linear",
                  tau_m=None, tau_r=None, backward_weights=None, aligned_weights=None, eta_scale=1.0,
                  learns_time_constants=False, plasticity=None):
-        self.batch, self.inputs, self.outputs = map(index, (batch, inputs, outputs))
-        if min(self.batch, self.inputs, self.outputs) < 1:
+        batch, inputs, outputs = map(index, (batch, inputs, outputs))
+        if min(batch, inputs, outputs) < 1:
             raise ValueError("layer dimensions must be positive")
         if activation not in _ACTIVATIONS:
             raise ValueError(f"unknown activation {activation!r}; choose one of {', '.join(_ACTIVATIONS)}")
-        batch, inputs, outputs = self.batch, self.inputs, self.outputs
-        self.weights = _matrix(weights, outputs, inputs, "weights")
-        self.activation = activation
-        self.eta_scale = _eta_scale(eta_scale)
-        self.tau_m = None if tau_m is None else _time_constants(tau_m, outputs, "tau_m")
-        self.tau_r = None if tau_r is None else _time_constants(tau_r, outputs, "tau_r")
-        self.backward_weights = (None if backward_weights is None
-                                 else array("f", _matrix(backward_weights, inputs, outputs, "backward_weights")))
-        if aligned_weights is not None and backward_weights is None:
+        weights = _matrix(weights, outputs, inputs, "weights")
+        eta_scale = _eta_scale(eta_scale)
+        tau_m = None if tau_m is None else _time_constants(tau_m, outputs, "tau_m")
+        tau_r = None if tau_r is None else _time_constants(tau_r, outputs, "tau_r")
+        if backward_weights is not None:
+            backward_weights = array("f", _matrix(backward_weights, inputs, outputs, "backward_weights"))
+            aligned_weights = (array("f", backward_weights) if aligned_weights is None
+                               else array("f", _matrix(aligned_weights, inputs, outputs, "aligned_weights")))
+        elif aligned_weights is not None:
             raise ValueError("aligned_weights belong to a layer with backward_weights")
-        self.aligned_weights = (None if backward_weights is None
-                                else array("f", self.backward_weights) if aligned_weights is None
-                                else array("f", _matrix(aligned_weights, inputs, outputs, "aligned_weights")))
-        self.error_slope = None if backward_weights is None else array("f", [0]) * (batch * outputs)
-        zeros = array("f", [0])
-        if learns_time_constants and (self.tau_m is None or self.tau_r is None):
+        if learns_time_constants and (tau_m is None or tau_r is None):
             raise ValueError("a layer that learns its time constants needs its own tau_m and tau_r")
-        self.time_state = zeros * (_TIME_STATE_PARTS * batch * outputs) if learns_time_constants else None
-        self.time_moments = zeros * (_TIME_MOMENT_PARTS * outputs) if learns_time_constants else None
-        self.bias = zeros * outputs if bias is None else _buffer(bias, outputs, "bias")
-        self.soma = zeros * (batch * outputs)
-        self.error_state = zeros * (batch * outputs)
-        self.rates = zeros * (batch * outputs)
-        self.errors = zeros * (batch * outputs)
-        self.feedback = zeros * (batch * inputs)
-        self.velocity = array("f")
-        self.second_moment = array("f")
-        self.plasticity = _plasticity(plasticity, outputs, inputs)
+        zeros = array("f", [0])
+        size = batch * outputs
+        # Publish the validated initial state as one binding revision.
+        self.__dict__.update(
+            batch=batch, inputs=inputs, outputs=outputs, weights=weights, activation=activation,
+            eta_scale=eta_scale, tau_m=tau_m, tau_r=tau_r, backward_weights=backward_weights,
+            aligned_weights=aligned_weights, error_slope=None if backward_weights is None else zeros * size,
+            time_state=zeros * (_TIME_STATE_PARTS * size) if learns_time_constants else None,
+            time_moments=zeros * (_TIME_MOMENT_PARTS * outputs) if learns_time_constants else None,
+            bias=zeros * outputs if bias is None else _buffer(bias, outputs, "bias"),
+            soma=zeros * size, error_state=zeros * size, rates=zeros * size, errors=zeros * size,
+            feedback=zeros * (batch * inputs), velocity=array("f"), second_moment=array("f"),
+            plasticity=_plasticity(plasticity, outputs, inputs))
+        self._changed()
 
     def __setattr__(self, name, value):
         object.__setattr__(self, name, value)
-        _latest_change[0] = next(_CHANGES)
+        self._changed()
+
+    def _changed(self):
+        change = next(_CHANGES)
+        object.__setattr__(self, "_revision", change)
+        _latest_change[0] = change
 
     def __repr__(self):
         return (f"DenseGLE(batch={self.batch}, inputs={self.inputs}, outputs={self.outputs}, "
@@ -253,9 +258,6 @@ _TIME_STATE_PARTS, _TIME_MOMENT_PARTS = 5, 6
 # The parts of a layer's state that only some layers have, in the order checkpoints list them.
 _MODEL_PARTS = ("tau_m", "tau_r", "backward_weights", "error_slope", "aligned_weights", "velocity", "second_moment",
                 "time_state", "time_moments", "plasticity")
-# What a CPU layer lends a native call. Any change to these names a different binding.
-_LAYOUT = attrgetter("batch", "inputs", "outputs", "activation", "eta_scale")
-_BOUND = attrgetter(*_STATE_FIELDS, *_MODEL_PARTS)
 
 
 def _borrowed(buffer):

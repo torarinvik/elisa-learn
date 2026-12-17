@@ -1,7 +1,6 @@
 """Chains of dense latent-equilibrium layers."""
 
 from array import array
-from itertools import chain
 from operator import index
 from types import SimpleNamespace
 
@@ -12,7 +11,7 @@ from ._descent import (_check_moments, _descent, _restore_moments, _start_entry_
 from ._devices import _check_device
 from ._gpu_training._block_methods import BlockMethods
 from ._gpu_training._blocks import BlockLearner
-from ._layers import (DenseGLE, _ACTIVATIONS, _BOUND, _LAYOUT, _MODEL_FIELDS, _STATE_FIELDS, _borrowed, _cpu_backend,
+from ._layers import (DenseGLE, _ACTIVATIONS, _MODEL_FIELDS, _STATE_FIELDS, _borrowed, _cpu_backend,
                       _host_parts, _latest_change, _layer_checkpoint, _record, _sequence_buffer)
 from ._workflow import NetworkWorkflow
 
@@ -172,20 +171,20 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
     def _cpu_bindings(self, dt):
         """The layer records and models a native call borrows, checked again only when a buffer or setting changes.
 
-        The cache holds the buffers themselves, so their identities stay unique while it lives. The native call
-        still checks every shape, including buffers resized in place.
+        A change elsewhere only requires checking each layer's revision.
+        Native calls still validate shapes for buffers resized in place.
         """
         layers, change = self._layers, _latest_change[0]
         cached = self.__dict__.get("_bound")
-        # Most calls come after no change to any layer anywhere, so there is no need to look for one here.
-        if cached is not None and cached["change"] == change and cached["dt"] == dt and cached["layers"] is layers:
-            return cached["bound"]
-        signature = dt, tuple(map(_LAYOUT, layers)), tuple(map(id, chain.from_iterable(map(_BOUND, layers))))
-        if cached is None or cached["signature"] != signature:
-            records = [_record(layer, state) for layer, state in zip(layers, self._validated_state())]
-            cached = dict(signature=signature, bound=(records, self._models(dt)))
-        self._bound = dict(cached, change=change, dt=dt, layers=layers)
-        return cached["bound"]
+        if cached is not None and cached["dt"] == dt and cached["layers"] is layers:
+            previous = cached["change"]
+            if previous == change or all(layer._revision <= previous for layer in layers):
+                cached["change"] = change
+                return cached["bound"]
+        records = [_record(layer, state) for layer, state in zip(layers, self._validated_state())]
+        bound = records, self._models(dt)
+        self._bound = dict(change=change, dt=dt, layers=layers, bound=bound)
+        return bound
 
     def _run(self, inputs, values, values_name, dt, tau_m, tau_r, eta, record_layer, *, vectorized=False,
              threads=None, eta_backward=0.0, weight_decay=0.0, descent=("sgd", 0.0, False, None, None),

@@ -14,6 +14,24 @@ class DenseTrajectory(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     network._cpu_bindings(1.0)
 
+    def test_shared_layer_rebinds_in_every_network_after_an_unrelated_edit(self):
+        network = MultilayerGLE.from_widths(2, (3, 3, 3), seed=5)
+        shared = MultilayerGLE(network.layers)
+        other = MultilayerGLE.from_widths(2, (3, 3), seed=7)
+        bindings = [model._cpu_bindings(1.0) for model in (network, shared)]
+        other.layers[0].eta_scale = 0.5
+        for model, previous in zip((network, shared), bindings):
+            self.assertIs(model._cpu_bindings(1.0), previous)
+        layer = network.layers[1]
+        layer.weights = array("f", layer.weights)
+        layer.eta_scale = 0.25
+        other.layers[0].eta_scale = 0.75
+        for model, previous in zip((network, shared), bindings):
+            current = model._cpu_bindings(1.0)
+            self.assertIsNot(current, previous)
+            self.assertIs(current[0][1]["weights"], layer.weights)
+            self.assertEqual(current[0][1]["eta_scale"], 0.25)
+
     def test_two_steps(self):
         for chunks in ((2,), (1, 1)):
             layer = DenseGLE(2, 2, 1, [1, -1])
