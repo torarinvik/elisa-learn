@@ -188,8 +188,10 @@ For a sequence of equally sized batches, include `src/experts/training.elisa`
 and call `Routing::train_routes` (also exposed as `_cpu.train_routes`).
 When expert layers only specify activations, `Routing::train_activation_routes`
 accepts one `Activation::Kind` per layer in place of the model records.
-It checks the count before training. Python selects this form automatically
-and retains full records for layers with feedback or time buffers.
+It checks the count before training. Python reads activation codes directly
+from dense layers and defers full model records until interactive execution
+or a layer with feedback or time buffers requires them. The transition
+reuses validated parameter buffers.
 For independent rows the Python binding calls `Routing::train_independent_routes`.
 It borrows only weights, biases, learning-rate scales, optimizer buffers
 and plasticity gates. The team workspace supplies the rates, so recurrent

@@ -178,21 +178,25 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         return ([] if all(layer.is_plain for layer in self._layers)
                 else [layer._model(dt, eta_tau) for layer in self._layers])
 
-    def _cpu_bindings(self, dt):
+    def _cpu_bindings(self, dt, *, defer_models=False):
         """The layer records and models a native call borrows, checked again only when a buffer or setting changes.
 
         A change elsewhere only requires checking each layer's revision.
         Native calls still validate shapes for buffers resized in place.
+        Activation-only trainers can defer model dictionaries. None means
+        pending, while an empty list represents a validated plain network.
         """
         layers, change = self._layers, _latest_change[0]
         cached = self.__dict__.get("_bound")
         if cached is not None and cached["dt"] == dt and cached["layers"] is layers:
             previous = cached["change"]
             if previous == change or all(layer._revision <= previous for layer in layers):
+                if not defer_models and cached["bound"][1] is None:
+                    cached["bound"] = cached["bound"][0], self._models(dt)
                 cached["change"] = change
                 return cached["bound"]
         records = [_record(layer, state) for layer, state in zip(layers, self._validated_state(first_binding=True))]
-        bound = records, self._models(dt)
+        bound = records, None if defer_models else self._models(dt)
         self._bound = dict(change=change, dt=dt, layers=layers, bound=bound)
         return bound
 

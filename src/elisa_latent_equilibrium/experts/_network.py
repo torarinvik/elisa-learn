@@ -279,9 +279,14 @@ class ExpertNetwork:
             child._check_forward()
 
     @staticmethod
-    def _expert_buffers(network):
-        records, models = network._cpu_bindings(1.0)
-        models = models or [layer._model(1.0) for layer in network._layers]
+    def _expert_bindings(network, defer_models):
+        records, models = network._cpu_bindings(1.0, defer_models=defer_models)
+        if not defer_models and not models:
+            models = [layer._model(1.0) for layer in network._layers]
+        return records, models
+
+    def _expert_buffers(self, network, defer_models):
+        records, models = self._expert_bindings(network, defer_models)
         width = sum(layer.outputs for layer in network._layers)
         size = sum(len(record["weights"]) + len(record["bias"]) for record in records)
         return records, models, width, size
@@ -295,7 +300,7 @@ class ExpertNetwork:
         for place, network in self._networks.items():
             for layer in network._layers:
                 if layer._revision > previous:
-                    records, models, width, size = self._expert_buffers(network)
+                    records, models, width, size = self._expert_buffers(network, self._models is None)
                     if (width != self._widths[place] or len(records) != depths[place]
                             or size != self._offsets[place + 1] - self._offsets[place]):
                         return
@@ -304,10 +309,12 @@ class ExpertNetwork:
             start += depths[place]
         # Publish only after every changed network has validated.
         if updates:
-            records, models = self._records.copy(), self._models.copy()
+            records = self._records.copy()
+            models = None if self._models is None else self._models.copy()
             for place, start, own, configuration in updates:
                 records[start:start + len(own)] = own
-                models[start:start + len(own)] = configuration
+                if models is not None:
+                    models[start:start + len(own)] = configuration
                 self._parts[place] = own, configuration
             self._records, self._models = records, models
             self._compact[0].clear()
@@ -316,7 +323,7 @@ class ExpertNetwork:
             self._moment_names, self._moment_buffers = (), ()
         self._bound_at = change
 
-    def _bound(self, moments=()):
+    def _bound(self, moments=(), *, defer_models=False):
         """Prepare optimizer buffers before collecting the native layer records."""
         # Replacing a buffer changes the layer revision. Clearing one in place
         # leaves the revision unchanged, so check the bound arrays as well.
@@ -332,7 +339,7 @@ class ExpertNetwork:
         if self._bound_at is not None and self._bound_at != change:
             self._refresh_experts(change)
         if self._bound_at != change:
-            records, models = [], []
+            records, models = [], None if defer_models else []
             widths = array("I", [0]) * len(self.experts)
             self._selected = None
             depths = array("I", [0]) * len(self.experts)
@@ -343,9 +350,10 @@ class ExpertNetwork:
                 if network is None:
                     offsets.append(offsets[-1])
                     continue
-                own, own_models, widths[place], size = self._expert_buffers(network)
+                own, own_models, widths[place], size = self._expert_buffers(network, defer_models)
                 records += own
-                models += own_models
+                if models is not None:
+                    models += own_models
                 depths[place] = len(own)
                 parts[place] = own, own_models
                 offsets.append(offsets[-1] + size)
@@ -364,6 +372,14 @@ class ExpertNetwork:
         if moments and self._moment_names != moments:
             self._moment_buffers = tuple(record[name] for record in self._records for name in moments)
             self._moment_names = moments
+        if self._models is None and not defer_models:
+            # Upgrade an activation-only binding atomically after all models validate.
+            parts, models = {}, []
+            for place, network in self._networks.items():
+                _, configuration = self._expert_bindings(network, defer_models=False)
+                parts[place] = self._parts[place][0], configuration
+                models.extend(configuration)
+            self._parts, self._models = parts, models
         return self._records, self._models, self._team
 
     def _selected_bindings(self):

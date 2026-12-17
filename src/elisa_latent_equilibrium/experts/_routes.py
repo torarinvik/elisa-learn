@@ -6,7 +6,7 @@ from operator import sub
 
 from .._credit._buffers import flat, zeros
 from .._descent import _ADAM_STEP_LIMIT, _wanted_moments
-from .._layers import _cpu_backend
+from .._layers import DenseGLE, _ACTIVATIONS, _cpu_backend
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,17 +38,20 @@ def _pack(routes, inputs, outputs):
     return rows, packed
 
 
-def _route_binding(team, layers, models, moments):
+def _route_binding(team, layers, moments):
     # Only omit model fields that do not exist. An attached empty buffer may
     # grow in place without invalidating the network's binding revision.
     if team._route_binding is None:
+        activations = []
         for network in team._networks.values():
             for layer in network._layers:
-                if (layer.tau_m is not None or layer.tau_r is not None or layer.backward_weights is not None
+                if (type(layer) is not DenseGLE or layer.tau_m is not None or layer.tau_r is not None or layer.backward_weights is not None
                         or layer.error_slope is not None or layer.aligned_weights is not None
                         or layer.time_state is not None or layer.time_moments is not None):
+                    _, models, _ = team._bound()
                     team._route_binding = (False, models, None)
                     return team._route_binding
+                activations.append(_ACTIVATIONS.index(layer.activation))
         # A live array can grow without a revision. Keep its owner, never a
         # borrowed address, and recheck emptiness immediately before dispatch.
         optional = None
@@ -56,7 +59,7 @@ def _route_binding(team, layers, models, moments):
                                for layer in layers):
             optional = tuple(buffer for layer in layers
                              for buffer in (layer["velocity"], layer["second_moment"], layer["plasticity"]))
-        team._route_binding = (True, [model["activation"] for model in models], optional)
+        team._route_binding = (True, activations, optional)
     return team._route_binding
 
 
@@ -74,8 +77,8 @@ def train_routes(team, routes, eta):
     if adam["stepping"]:
         for index, expert in enumerate(team.experts):
             team._taken[index] = min(expert.network._adam_steps, _ADAM_STEP_LIMIT)
-    layers, models, layout = team._bound(moments)
-    compact, configuration, optional = _route_binding(team, layers, models, moments)
+    layers, _, layout = team._bound(moments, defer_models=True)
+    compact, configuration, optional = _route_binding(team, layers, moments)
     router_layers, router_models = router.network._cpu_bindings(1.0)
     take = team._kept.take
     below = batch * team._inputs if any(route["below"] for route in packed) else 0

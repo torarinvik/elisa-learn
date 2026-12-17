@@ -167,6 +167,43 @@ class NativeRouteTests(unittest.TestCase):
                 model.step(0.001)
             self.assertEqual(parameters(native), parameters(reference))
 
+    def test_activation_only_routes_defer_full_models_until_interactive_use(self):
+        model = team()
+        route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
+        network = model.experts[0].network
+        layer = network.layers[0]
+        layer.activation = "tanh"
+        with patch.object(network, "_models", wraps=network._models) as build:
+            model.train_routes([route], eta=0.001)
+            layer.activation = "relu"
+            model.train_routes([route], eta=0.001)
+            build.assert_not_called()
+            records = model._records
+            model.rows(route.inputs)
+            build.assert_called_once_with(1.0)
+            self.assertIs(model._records, records)
+            self.assertEqual(model._models[0]["activation"], layer._model(1.0)["activation"])
+            self.assertIs(network._cpu_bindings(1.0)[0][0], records[0])
+            build.assert_called_once_with(1.0)
+
+    def test_invalid_late_time_constant_does_not_publish_partial_models(self):
+        model = team()
+        route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
+        model.train_routes([route], eta=0.001)
+        before = [buffer[:] for buffer in parameters(model)]
+        layer = model.experts[-1].network.layers[-1]
+        layer.tau_m = array("f", [0.5]) * layer.outputs
+        with self.assertRaisesRegex(ValueError, "tau_m"):
+            model.train_routes([route], eta=0.001)
+        self.assertIsNone(model._models)
+        self.assertEqual(parameters(model), before)
+        layer.tau_m[:] = array("f", [2.0]) * layer.outputs
+        _, models, _ = model._bound()
+        self.assertIs(models[-1]["tau_m"], layer.tau_m)
+        layer.tau_m = None
+        model.train_routes([route], eta=0.001)
+        self.assertTrue(model._route_binding[0])
+
     def test_route_binding_tracks_activation_and_feedback_changes(self):
         model = team()
         layer = model.experts[0].network.layers[0]
