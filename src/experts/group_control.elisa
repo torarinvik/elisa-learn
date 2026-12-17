@@ -1,0 +1,8 @@
+module Experts:
+    public:
+        effect GroupControl:
+            def proceed(completed_rows: usize) -> bool
+
+        handler static Uninterrupted() for GroupControl:
+            def proceed(completed_rows: usize) -> bool:
+                true

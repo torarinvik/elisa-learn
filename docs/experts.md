@@ -146,6 +146,12 @@ block for the whole pass, keeping its activation workspace paired with
 its backward kernel. The dense implementation is known at compile time.
 The signal handler runs once for the grouped answers.
 
+Use `DenseLayer::train_fused_controlled` to apply the same
+`Experts::GroupControl` policy to fused groups. A rejected checkpoint
+leaves completed rates and answers in place. It skips signal generation
+and gradient accumulation. A member that fails during forward reports
+`InvalidForward` without advancing the completed row count.
+
 Use a positive depth for every member. Row offsets start at zero. Equal
 adjacent offsets skip a member while preserving its gradient slots. Supply
 one input and one answer row per routed place, a matching signal buffer,

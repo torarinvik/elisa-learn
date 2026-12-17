@@ -1,3 +1,5 @@
+include "./group_control.elisa"
+
 """
 A team of networks without memory, each of which answers some rows. The rows
 of one follow those of the one before, and so do its rates, signals and
@@ -215,9 +217,18 @@ extend DenseLayer:
             def apply(member: Member, team: Team) -> bool:
                 step_block(member.layers, gradients[offsets[member.network].usize():offsets[member.network + 1].usize()], 1, eta, weight_keep, momentum, nesterov, AdamRule{..adam, first_step: steps[member.network]})
 
+        enum VisitResult:
+            Finished
+            Failed
+            Cancelled
+
+        def visit_team(layers: darray[LayerBuffers], models: darray[LayerModel], team: Team) -> bool can[VisitMember]:
+            can Experts::GroupControl with Experts::Uninterrupted():
+                return visit_controlled(layers, models, team) == VisitResult.Finished
+
         # Inactive members still occupy parameter space. Nested teams have depth zero
         # and their own tape, so they take no space in this team's layer buffers.
-        def visit_team(layers: darray[LayerBuffers], models: darray[LayerModel], team: Team) -> bool can[VisitMember]:
+        def visit_controlled(layers: darray[LayerBuffers], models: darray[LayerModel], team: Team) -> VisitResult can[VisitMember, Experts::GroupControl]:
             for network, size in team.depths.enumerate() |first: mutable usize = 0, first_rate: mutable usize = 0, first_weight: mutable usize = 0|:
                 depth: usize = size.usize()
                 continue if depth == 0
@@ -229,12 +240,13 @@ extend DenseLayer:
                             models: [models[first + position] for position in 0..<(depth if models.count != 0 else 0)],
                             network: network, rows: rows, first_rate: first_rate, first_weight: first_weight
                         }
-                        return false if not VisitMember.apply(member, team)
+                        return VisitResult.Failed if not VisitMember.apply(member, team)
+                        return VisitResult.Cancelled if not Experts::GroupControl.proceed(team.starts[member.network + 1].usize())
                     for position in first..<first + depth |first_rate, first_weight|:
                         first_rate <- first_rate + layers[position].bias.len * rows
                         first_weight <- first_weight + layers[position].weights.len + layers[position].bias.len
                 first <- first + depth
-            true
+            VisitResult.Finished
 
         def run_member(member: Member, team: Team, inputs: view[f32], rates: mutable view[f32], answers: mutable view[f32]) -> bool:
             return false if not rates_fit(member, rates)

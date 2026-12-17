@@ -10,9 +10,19 @@ extend DenseLayer:
             gradients: (mutable view[f32])
 
         def train_fused(block: mutable Fused&, inputs: view[f32], answers: mutable view[f32], signals: mutable view[f32], share: f32, below: mutable view[f32]) -> void error[TrainingFailure] can[Experts::SupplySignals, Memory.Allocate, Abort.Panic]:
+            can Experts::GroupControl with Experts::Uninterrupted():
+                try train_fused_controlled(block, inputs, answers, signals, share, below) can[Memory.Allocate, Abort.Panic]
+
+        def train_fused_controlled(block: mutable Fused&, inputs: view[f32], answers: mutable view[f32], signals: mutable view[f32], share: f32, below: mutable view[f32]) -> void error[TrainingFailure] can[Experts::SupplySignals, Experts::GroupControl, Memory.Allocate, Abort.Panic]:
             raise TrainingFailure.InvalidSignals if answers.len != signals.len
             raise TrainingFailure.InvalidForward if not batch_fits(block.layers, block.models, block.team, inputs.len, answers.len, true)
             raise TrainingFailure.InvalidBackward if parameter_count(block.layers) != block.gradients.len or not backward_fits(inputs.len, below.len, share)
-            raise TrainingFailure.InvalidForward if not run_team_validated(block.layers, block.models, block.team, inputs, block.rates, answers)
+            raise TrainingFailure.InvalidSignals if not Experts::GroupControl.proceed(0)
+            can VisitMember with ForwardTeam(inputs, block.rates, answers):
+                status = visit_controlled(block.layers, block.models, block.team)
+                if status == VisitResult.Failed:
+                    raise TrainingFailure.InvalidForward
+                elif status == VisitResult.Cancelled:
+                    raise TrainingFailure.InvalidSignals
             raise TrainingFailure.InvalidSignals if not (Experts::SupplySignals.request(answers, signals) can[Memory.Allocate, Abort.Panic])
             raise TrainingFailure.InvalidBackward if not reverse_team_validated(block.layers, block.models, block.team, inputs, block.rates, signals, share, block.gradients, below)

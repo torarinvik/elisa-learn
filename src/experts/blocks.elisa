@@ -1,3 +1,5 @@
+include "./group_control.elisa"
+
 error TrainingFailure:
     InvalidForward
     InvalidSignals
@@ -8,7 +10,7 @@ protocol TrainableBlock:
     def forward(self: mutable Self&, inputs: view[f32], answers: mutable view[f32]) -> Tape error[TrainingFailure]
     def backward(self: mutable Self&, tape: Tape, inputs: view[f32], signals: mutable view[f32], share: f32, below: mutable view[f32]) -> bool
 
-module Experts:
+extend Experts:
     public:
         effect SupplySignals:
             def request(answers: view[f32], signals: mutable view[f32]) -> bool
@@ -23,9 +25,6 @@ module Experts:
         def train_group(blocks: view[dyn TrainableBlock], starts: view[u32], inputs: view[f32], answers: mutable view[f32], signals: mutable view[f32], share: f32, below: mutable view[f32]) -> void error[TrainingFailure] can[SupplySignals, Memory.Allocate, Abort.Panic]:
             can GroupControl with Uninterrupted():
                 try train_group_controlled(blocks, starts, inputs, answers, signals, share, below) can[Memory.Allocate, Abort.Panic]
-
-        effect GroupControl:
-            def proceed(completed_rows: usize) -> bool
 
         def train_group_controlled(blocks: view[dyn TrainableBlock], starts: view[u32], inputs: view[f32], answers: mutable view[f32], signals: mutable view[f32], share: f32, below: mutable view[f32]) -> void error[TrainingFailure] can[SupplySignals, GroupControl, Memory.Allocate, Abort.Panic]:
             raise TrainingFailure.InvalidForward if starts.len != blocks.len + 1 or starts[0] != 0
@@ -42,10 +41,6 @@ module Experts:
             try visit(&group, blocks, 0) can[Memory.Allocate, Abort.Panic]
 
     private:
-        handler static Uninterrupted() for GroupControl:
-            def proceed(completed_rows: usize) -> bool:
-                true
-
         struct GroupLayout:
             starts: view[u32]
             inputs: usize
