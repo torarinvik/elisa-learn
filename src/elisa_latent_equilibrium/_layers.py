@@ -225,10 +225,12 @@ class DenseGLE(InitializedLayer):
 
 def _sequence_buffer(values, rows, columns, name, *, borrow=False):
     """Normalize matrices to native FP32. Only synchronous readers may borrow mutable storage."""
-    try:
-        view = memoryview(values)
-    except TypeError:
-        view = None
+    view = None
+    if type(values) is not list and type(values) is not tuple:
+        try:
+            view = memoryview(values)
+        except TypeError:
+            pass
     if view is not None and view.ndim == 3:
         if view.shape[1:] != (rows, columns):
             raise ValueError(f"{name} expects shape (steps, {rows}, {columns}), received {view.shape}")
@@ -243,12 +245,19 @@ def _sequence_buffer(values, rows, columns, name, *, borrow=False):
         return packed
 
     packed = array("f")
-    for position, frame in enumerate(values):
-        if type(frame) is array and frame.typecode == "f" and len(frame) == rows * columns:
+    frame_size = rows * columns
+    for frame in values:
+        if type(frame) is array and frame.typecode == "f" and len(frame) == frame_size:
             packed.extend(frame)
         else:
+            position = len(packed) // frame_size if frame_size else 0
             matrix = _matrix(frame, rows, columns, f"{name}[{position}]", borrow=True)
-            packed.frombytes(memoryview(matrix).cast("B"))
+            if isinstance(matrix, memoryview):
+                packed.frombytes(matrix.cast("B"))
+            else:
+                packed.extend(matrix)
+            # The iterator may resize its scratch buffer before yielding again.
+            del matrix, frame
     return packed
 
 
@@ -261,7 +270,8 @@ def _frozen_rates(model, inputs, record_layer, **timing):
         raise ValueError("inputs must contain at least one frame")
     # Immutable backing lets run borrow both packed buffers without revisiting
     # their frames in Python.
-    frames = memoryview(frames.tobytes()).cast("f", (steps, first.batch, first.inputs))
+    storage = frames.cast("B") if isinstance(frames, memoryview) else memoryview(frames.tobytes())
+    frames = storage.cast("f", (steps, first.batch, first.inputs))
     silence = memoryview(bytes(4 * steps * first.batch * last.outputs)).cast(
         "f", (steps, first.batch, last.outputs))
     return model.run(frames, silence, eta=0.0, record_layer=record_layer, **timing)

@@ -4,6 +4,38 @@ from elisa_latent_equilibrium import DenseGLE, MultilayerGLE, TwoLayerGLE
 
 
 class DenseTrajectory(unittest.TestCase):
+    def test_sequence_releases_frame_before_requesting_next(self):
+        from elisa_latent_equilibrium._layers import _sequence_buffer
+
+        def frames():
+            scratch = array("f", [1, 2])
+            yield memoryview(scratch)
+            scratch.append(3)
+            yield scratch[1:]
+            yield [[4, 5]]
+
+        self.assertEqual(_sequence_buffer(frames(), 1, 2, "inputs"), array("f", [1, 2, 2, 3, 4, 5]))
+        with self.assertRaisesRegex(ValueError, r"inputs\[2\]"):
+            _sequence_buffer([array("f", [1, 2]), [3, 4], [5]], 1, 2, "inputs")
+
+    def test_frozen_rates_preserves_immutable_slice_and_snapshots_mutable_input(self):
+        from unittest.mock import Mock
+        from elisa_latent_equilibrium._layers import _frozen_rates
+
+        model = Mock()
+        model._layers = [Mock(batch=1, inputs=2, outputs=1)]
+        data = array("f", range(8))
+        immutable = data.tobytes()
+        for source in (immutable, bytearray(immutable)):
+            frames = memoryview(source).cast("f", (4, 1, 2))[1:3]
+            _frozen_rates(model, frames, -1)
+            packed = model.run.call_args.args[0]
+            if source is immutable:
+                self.assertIs(packed.obj, immutable)
+            else:
+                source[:] = bytes(len(source))
+            self.assertEqual(packed.tolist(), [[[2, 3]], [[4, 5]]])
+
     def test_replacement_releases_previous_cpu_buffers_before_rebinding(self):
         from weakref import ref
 
