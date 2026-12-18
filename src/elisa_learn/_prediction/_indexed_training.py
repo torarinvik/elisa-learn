@@ -28,21 +28,22 @@ def _executed_actions(actions, steps, batch, choices, *, encoded_actions=False,
     frames = iter(actions)
 
     executed = array("I", [0]) * (steps * batch)
-    for step in range(steps):
+    position = 0
+    for _ in range(steps):
         frame = next(frames, None)
         if frame is None:
             raise ValueError(shape_error)
-        start = step * batch
-        count = 0
-        for count, action in enumerate(frame, 1):
-            if count > batch:
+        stop = position + batch
+        for action in frame:
+            if position == stop:
                 raise ValueError(shape_error)
             if action is not None:
                 selected = index(action)
                 if not 0 <= selected < choices:
                     raise ValueError(_FAILURE[-2.0])
-                executed[start + count - 1] = selected + 1
-        if count != batch:
+                executed[position] = selected + 1
+            position += 1
+        if position != stop:
             raise ValueError(shape_error)
         del frame
     for _ in frames:

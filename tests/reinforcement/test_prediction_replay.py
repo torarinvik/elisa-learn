@@ -257,6 +257,18 @@ class ReplaySchedule(unittest.TestCase):
             self.assertEqual(list(observed), counts)
             self.assertEqual(list(packed), [-1] * 3)
 
+    def test_action_rows_stop_at_the_first_wrong_width(self):
+        args = array("f", [1, 2, 3, 4]), 2, 2, 1, 2, None
+
+        def rows(last):
+            yield iter((None, 1))
+            yield iter(last)
+            self.fail("consumed another row after invalid action width")
+
+        for last in ((), (0,), (1, None, None)):
+            with self.assertRaisesRegex(ValueError, "one executed action"):
+                _prediction_replay._compact_targets(rows(last), *args)
+
     def test_encoded_action_layouts_and_masked_features(self):
         features = array("f", [1, float("nan"), 3, 4])
         codes = memoryview(array("I", [2, 0, 1, 2])).cast("B").cast("I", (2, 2))
