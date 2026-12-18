@@ -18,6 +18,7 @@ from ._sequences import _Schedule, _Time, _device_call
 _SCRATCH_VALUES = 2**24
 _NO_DAMPING = array("f", [0.0])
 _SCHEDULE = _Schedule()
+_ZERO_SCALE = array("d", [0.0])
 
 
 class SuccessorReplay:
@@ -64,7 +65,7 @@ class ReplayBatches:
             raise ValueError("replay must contain whole batches")
         _, steps, _, features = replay.shape
         coordinates = steps * batch * replay._signal_width
-        scales = array("d", [0.0]) * (len(numbers) // batch)
+        scales = _ZERO_SCALE * (len(numbers) // batch)
         backend = _cpu_backend()
         if not backend.replay_scales(replay._observed, numbers, batch, coordinates, features, scales):
             if not backend.valid_examples(numbers, len(replay)):
@@ -114,11 +115,11 @@ def replay_batches(predictor, replay, batches):
     batch = predictor.network._layers[0].batch
     snapshot = _numbers(batches, None, batch, snapshot=True)
     # The schedule last checked returns with its setup when the same numbers come again.
-    key, last = (batch, snapshot), replay._checked
-    if last is not None and last[0] == key:
-        return last[1]
+    last = replay._checked
+    if last is not None and last._batch == batch and last._numbers.obj == snapshot:
+        return last
     checked = ReplayBatches(replay, batch, snapshot)
-    replay._checked = key, checked
+    replay._checked = checked
     return checked
 
 

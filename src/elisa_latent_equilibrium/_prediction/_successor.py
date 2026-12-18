@@ -6,6 +6,7 @@ from operator import index
 
 from .._arguments import _matrix, _step_parameters
 from .._gpu_training._prediction import train_prediction
+from .._gpu_training._prediction_replay import keep_replay, replay_batches, train_replay
 from .._layers import DenseGLE, _cpu_backend, _frozen_rates, _sequence_buffer
 from .._network import MultilayerGLE
 from ._indexed_training import train_indexed
@@ -240,20 +241,14 @@ class SuccessorPredictor:
 
     def keep_replay(self, observations, actions, next_features):
         """Upload equal-length logged histories as compact GPU replay examples."""
-        from .._gpu_training._prediction_replay import keep_replay
-
         return keep_replay(self, observations, actions, next_features)
 
     def replay_batches(self, replay, batches):
         """Check replay batches once against a kept history, so training on them repeats no per-example work."""
-        from .._gpu_training._prediction_replay import replay_batches
-
         return replay_batches(self, replay, batches)
 
     def train_replay(self, replay, batches, *, eta, optimizer="adam", matrix_precision="single", max_batches=None):
         """Replay indexed GPU histories, with one update per batch and a loss per batch."""
-        from .._gpu_training._prediction_replay import train_replay
-
         return train_replay(self, replay, batches, eta, optimizer, matrix_precision, max_batches)
 
     def _check_forward_credit(self, checkpoint_steps):

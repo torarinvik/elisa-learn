@@ -73,6 +73,21 @@ class ReplaySchedule(unittest.TestCase):
         self.assertIs(single._numbers.obj, raw)
         self.assertEqual(len(single), 1)
 
+    def test_snapshot_cache_distinguishes_batch_boundaries_and_mutable_owners(self):
+        packed = array("I", [0, 1, 2, 3, 4, 5])
+        data = memoryview(packed).cast("B").toreadonly()
+        rows = data.cast("I", (2, 3))
+        checked = self.model.replay_batches(self.replay, rows)
+        self.assertIs(self.model.replay_batches(self.replay, rows), checked)
+        other = SuccessorPredictor(2, WIDTH, (8, 5), ACTIONS, FEATURES, seed=29, device="cpu", **TIMING)
+        pairs = other.replay_batches(self.replay, data.cast("I", (3, 2)))
+        self.assertEqual(len(pairs), 3)
+        self.assertIsNot(pairs, checked)
+        packed[0] = 6
+        self.assertEqual(pairs._numbers[0], 0)
+        self.assertEqual(checked._numbers[0], 0)
+        self.assertIsNot(other.replay_batches(self.replay, data.cast("I", (3, 2))), pairs)
+
     def test_invalid_schedule_leaves_cached_batches_usable(self):
         checked = self.model.replay_batches(self.replay, BATCHES)
         for row, error in (((4, 2, 2), "each replay batch"), ((1, 2, EXAMPLES), "from 0")):

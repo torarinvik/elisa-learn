@@ -153,7 +153,7 @@ def _numbers(batches, examples, batch, *, snapshot=False):
     checked to name one of `examples` examples. Without `examples` the caller checks the upper end.
     A replay snapshot uses immutable bytes for both the cache key and the native input."""
     try:
-        view = memoryview(batches)
+        view = batches if type(batches) is memoryview else memoryview(batches)
     except TypeError:
         view = None
     if view is None:
