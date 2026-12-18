@@ -128,6 +128,15 @@ space for one frame per active member plus its implementation-specific
 tape, including alignment. The signal handler runs at maximum depth.
 For large homogeneous groups, the fused path below avoids this recursion.
 
+Both `train_group` and `train_group_controlled` accept a final
+`max_active: u32` argument. Set it to the number of simultaneous tapes
+the caller can accommodate. A member with several rows counts once.
+Exceeding the limit returns `TrainingFailure.InvalidForward` before any
+handler or block runs. Zero rejects every nonempty batch. Omitting the
+limit accepts all counts representable by the row offsets. The limit
+bounds active members per group, so callers must still account for tape
+sizes, nested groups and the stack available to the calling thread.
+
 For cooperative cancellation, install a static `Experts::GroupControl`
 handler and call `Experts::train_group_controlled` with the same arguments.
 The trainer calls `proceed(completed_rows)` once at zero after validating

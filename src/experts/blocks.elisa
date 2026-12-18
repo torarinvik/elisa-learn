@@ -22,13 +22,18 @@ extend Experts:
             raise TrainingFailure.InvalidBackward if not block.backward(tape, inputs, signals, share, below)
 
         # Intervals in starts describe already grouped rows, including empty members.
-        def train_group(blocks: view[dyn TrainableBlock], starts: view[u32], inputs: view[f32], answers: mutable view[f32], signals: mutable view[f32], share: f32, below: mutable view[f32]) -> void error[TrainingFailure] can[SupplySignals, Memory.Allocate, Abort.Panic]:
+        def train_group(blocks: view[dyn TrainableBlock], starts: view[u32], inputs: view[f32], answers: mutable view[f32], signals: mutable view[f32], share: f32, below: mutable view[f32], max_active: u32 = 4294967295) -> void error[TrainingFailure] can[SupplySignals, Memory.Allocate, Abort.Panic]:
             can GroupControl with Uninterrupted():
-                try train_group_controlled(blocks, starts, inputs, answers, signals, share, below) can[Memory.Allocate, Abort.Panic]
+                try train_group_controlled(blocks, starts, inputs, answers, signals, share, below, max_active) can[Memory.Allocate, Abort.Panic]
 
-        def train_group_controlled(blocks: view[dyn TrainableBlock], starts: view[u32], inputs: view[f32], answers: mutable view[f32], signals: mutable view[f32], share: f32, below: mutable view[f32]) -> void error[TrainingFailure] can[SupplySignals, GroupControl, Memory.Allocate, Abort.Panic]:
+        def train_group_controlled(blocks: view[dyn TrainableBlock], starts: view[u32], inputs: view[f32], answers: mutable view[f32], signals: mutable view[f32], share: f32, below: mutable view[f32], max_active: u32 = 4294967295) -> void error[TrainingFailure] can[SupplySignals, GroupControl, Memory.Allocate, Abort.Panic]:
             raise TrainingFailure.InvalidForward if starts.len != blocks.len + 1 or starts[0] != 0
             raise TrainingFailure.InvalidForward if any i in 0..<blocks.len where starts[i] > starts[i + 1]
+            # Every active member owns at least one row. The default
+            # accepts every representable row count without another scan.
+            if starts[blocks.len] > max_active:
+                active = (count + 1 for i in 0..<blocks.len if starts[i] < starts[i + 1] with count: u32 = 0)
+                raise TrainingFailure.InvalidForward if active > max_active
             layout =
                 rows = starts[blocks.len].usize()
                 raise TrainingFailure.InvalidForward if rows == 0 or inputs.len == 0 or inputs.len % rows != 0
