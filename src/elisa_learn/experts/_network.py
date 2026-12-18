@@ -280,14 +280,14 @@ class ExpertNetwork:
             child._check_forward()
 
     @staticmethod
-    def _expert_bindings(network, defer_models):
-        records, models = network._cpu_bindings(1.0, defer_models=defer_models)
+    def _expert_bindings(network, defer_models, moments=()):
+        records, models = network._cpu_bindings(1.0, defer_models=defer_models, moments=moments)
         if not defer_models and not models:
             models = [layer._model(1.0) for layer in network._layers]
         return records, models
 
-    def _expert_buffers(self, network, defer_models):
-        records, models = self._expert_bindings(network, defer_models)
+    def _expert_buffers(self, network, defer_models, moments=()):
+        records, models = self._expert_bindings(network, defer_models, moments)
         width = size = 0
         for layer in network._layers:
             width += layer.outputs
@@ -354,7 +354,8 @@ class ExpertNetwork:
         # Replacing a buffer changes the layer revision. Clearing one in place
         # leaves the revision unchanged, so check the bound arrays as well.
         initialize = moments and self._moment_names != moments
-        if initialize:
+        cold_moments = moments if initialize and self._bound_at is None else ()
+        if initialize and not cold_moments:
             for network in self._networks.values():
                 network._start_moments(moments)
         elif moments and not all(self._moment_buffers):
@@ -374,7 +375,7 @@ class ExpertNetwork:
                 if network is None:
                     offsets.append(offsets[-1])
                     continue
-                own, own_models, widths[place], size = self._expert_buffers(network, defer_models)
+                own, own_models, widths[place], size = self._expert_buffers(network, defer_models, cold_moments)
                 parts[place] = own, own_models, len(records)
                 records += own
                 if models is not None:
@@ -392,7 +393,7 @@ class ExpertNetwork:
             self._team = dict(depths=depths, starts=self._starts, threads=self.router._threads)
             self._compact = [], [], dict(self._team, depths=array("I", [0]) * len(depths))
             self._moment_names, self._moment_buffers = (), []
-            self._bound_at = change
+            self._bound_at = _latest_change[0] if cold_moments else change
         if moments and self._moment_names != moments:
             self._moment_buffers = [record[name] for record in self._records for name in moments]
             self._moment_names = moments

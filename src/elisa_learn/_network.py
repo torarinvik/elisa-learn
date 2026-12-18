@@ -8,7 +8,7 @@ from typing import Optional
 
 from ._arguments import (_alignment, _buffer, _check_time_constants, _eta_scale, _finite_fp32, _step_parameters,
                          _thread_count, _weight_keep)
-from ._descent import (_check_moments, _descent, _restore_moments, _start_entry_moments,
+from ._descent import (_MOMENTS, _VELOCITY, _check_moments, _descent, _restore_moments, _start_entry_moments,
                        _start_layer_moments, _wanted_moments)
 from ._devices import _check_device
 from ._gpu_training._block_methods import BlockMethods
@@ -142,21 +142,34 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
             for layer in self._layers:
                 layer.reset_state()
 
-    def _cpu_records(self):
+    def _cpu_records(self, moments=()):
+        # Return the records and the last revision covered by their validation.
         # Unchanged layers still have the constructor's dimensions, independent
         # storage and FP32 moment types. In-place resizing needs a fresh check.
         initial = self._initial_layout
         self._initial_layout = None
-        if initial is not None and initial[0] is self._layers:
+        if initial is not None and initial[0] is self._layers and moments in ((), _VELOCITY, _MOMENTS):
+            change = _latest_change[0]
             records = []
             for position, layer in enumerate(self._layers):
                 if type(layer) is not DenseGLE or layer._layout_revision > initial[1]:
                     break
                 state = _recheck_buffers(layer, position)
+                if moments:
+                    first = not layer.velocity
+                    second = moments == _MOMENTS and not layer.second_moment
+                    if first or second:
+                        layer._allocate_moments(len(state[0]) + len(state[1]), first, second)
+                        # A gap may include a change outside this binding.
+                        if layer._revision == change + 1:
+                            change = layer._revision
                 records.append(_record(layer, state))
             else:
-                return records
-        return [_record(layer, state) for layer, state in zip(self._layers, self._validated_state())]
+                return records, change
+        if moments:
+            self._start_moments(moments)
+        change = _latest_change[0]
+        return [_record(layer, state) for layer, state in zip(self._layers, self._validated_state())], change
 
     def _validated_state(self):
         states = []
@@ -253,7 +266,7 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         return ([] if all(layer.is_plain for layer in self._layers)
                 else [layer._model(dt, eta_tau) for layer in self._layers])
 
-    def _cpu_bindings(self, dt, *, defer_models=False, recheck=False):
+    def _cpu_bindings(self, dt, *, defer_models=False, recheck=False, moments=()):
         """The layer records and models a native call borrows, refreshed on buffer or setting changes.
 
         A change elsewhere only requires checking each layer's revision.
@@ -262,6 +275,9 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         Activation-only trainers can defer model dictionaries. None means
         pending, while an empty list represents a validated plain network.
         """
+        if moments and self._initial_layout is None:
+            self._start_moments(moments)
+            moments = ()
         layers, change = self._layers, _latest_change[0]
         cached = self._bound
         if cached is not None and cached.layers is layers:
@@ -273,7 +289,7 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
                     cached.arguments = cached.arguments[0], self._models(dt)
                 cached.change = change
                 return cached.arguments
-        records = self._cpu_records()
+        records, change = self._cpu_records(moments)
         bound = records, None if defer_models else self._models(dt)
         self._bound = _CpuBinding(change, dt, layers, bound)
         return bound
@@ -284,7 +300,8 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         records, models = cached.arguments
         for position, layer in enumerate(self._layers):
             if type(layer) is not DenseGLE:
-                records, models = self._cpu_records(), None
+                records, change = self._cpu_records()
+                models = None
                 break
             _recheck_buffers(layer, position)
             if models and not defer_models:

@@ -48,6 +48,35 @@ class ScheduleTests(unittest.TestCase):
             self.assertEqual(_cpu.schedule_routers(*args), dict(active=0, nested=0))
             self.assertEqual(args[3:], before)
 
+    def test_cold_route_binding_preserves_existing_adam_storage(self):
+        from elisa_learn import MultilayerGLE
+        from elisa_learn.experts import ExpertNetwork
+
+        from .test_network import INPUTS, OUTPUTS, network
+
+        names = ("velocity", "second_moment")
+        for kept, missing in (names, names[::-1]):
+            with self.subTest(kept=kept):
+                layers = network(INPUTS, 4, OUTPUTS).layers
+                layer = layers[0]
+                size = len(layer.weights) + len(layer.bias)
+                existing = array("f", [0.25]) * size
+                setattr(layer, kept, existing)
+                expert = MultilayerGLE(layers)
+                team = ExpertNetwork([expert, network(INPUTS, OUTPUTS)], network(INPUTS, 2), keep=2)
+                existing.pop()
+                with self.assertRaisesRegex(ValueError, kept):
+                    team._bound(names, defer_models=True)
+                self.assertFalse(getattr(layer, missing))
+                existing.append(0.25)
+                expert = MultilayerGLE(layers)
+                team = ExpertNetwork([expert, network(INPUTS, OUTPUTS)], network(INPUTS, 2), keep=2)
+                records, _, _ = team._bound(names, defer_models=True)
+                binding, _ = expert._cpu_bindings(1.0, defer_models=True)
+                self.assertIs(records[0], binding[0])
+                self.assertIs(records[0][kept], existing)
+                self.assertEqual(records[0][missing], array("f", [0]) * size)
+
     def test_mixed_depth_moment_edits_publish_together_after_validation(self):
         from elisa_learn.experts import ExpertNetwork
         from .test_network import INPUTS, OUTPUTS, network
