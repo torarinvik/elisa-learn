@@ -191,7 +191,7 @@ class ExpertNetwork:
     def train_routes(self, routes, *, eta):
         """Train dense experts on equally sized TrainingRoute batches in one native call.
 
-        Return independent (answers, input signals or None) buffers for each route.
+        Return independent per-route buffers, or flat buffers for PackedTrainingRoutes.
         An update applies all gradients since the previous update. The last route
         must request an update. Finish pending interactive training first.
         """

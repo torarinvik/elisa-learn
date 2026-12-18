@@ -4,6 +4,8 @@ event is numbered from one, with zero denoting an unobserved row.
 Only one block's expanded targets and coefficients need scratch.
 """
 
+include "./objectives/grouping.elisa"
+
 extend DenseLayer:
     public:
         struct IndexedTargets:

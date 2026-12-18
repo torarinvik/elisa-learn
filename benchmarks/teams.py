@@ -14,7 +14,12 @@ from time import perf_counter_ns, process_time_ns
 from unittest.mock import patch
 
 from elisa_learn import MultilayerGLE, _cpu
-from elisa_learn.experts import ExpertNetwork, TrainingRoute
+from elisa_learn.experts import (
+    ExpertNetwork,
+    PackedTrainingRoutes,
+    RouteFlags,
+    TrainingRoute,
+)
 
 
 def noise(length, seed):
@@ -42,6 +47,8 @@ def check_samples(count, samples, budget, crossings):
 
 
 SEQUENCE_ENTRIES = {"sgd": "train_sgd_routes", "momentum": "train_moment_routes", "adam": "train_moment_routes"}
+PACKED_ENTRIES = {"sgd": "train_sgd_packed_routes", "momentum": "train_moment_packed_routes",
+                  "adam": "train_moment_packed_routes"}
 
 
 # These generated statements start successive stages of route preparation.
@@ -162,7 +169,7 @@ def replace_selected_moment(team, optimizer, index):
 
 
 def measure_sequences(count, accumulate, budget=None, *, binding=None, edit_expert=False, replace_moment=False,
-                      optimizer="sgd", matrix_views=False):
+                      optimizer="sgd", matrix_views=False, packed_routes=False):
     inputs, signals = noise(32 * 3, 1), noise(32 * 2, 5)
     reference, team = make_team(count, optimizer), make_team(count, optimizer)
     samples, durations = [], []
@@ -179,12 +186,25 @@ def measure_sequences(count, accumulate, budget=None, *, binding=None, edit_expe
         if matrix_views:
             values = memoryview(inputs).cast("B").cast("f", (32, 3))
             targets = memoryview(signals).cast("B").cast("f", (32, 2))
-        routes = [TrainingRoute(values, targets, input_signals=True, update=not accumulate)]
-        if accumulate:
-            routes.append(TrainingRoute(values, targets, explore=True))
-        results = team.train_routes(routes * 28, eta=0.001)
+        if packed_routes:
+            flags = ([RouteFlags.INPUT_SIGNALS, RouteFlags.EXPLORE | RouteFlags.UPDATE] if accumulate
+                     else [RouteFlags.INPUT_SIGNALS | RouteFlags.UPDATE])
+            routes = PackedTrainingRoutes(values, targets, [0] * (28 * len(flags)), batch_size=32, flags=flags * 28)
+            results = team.train_routes(routes, eta=0.001)
+        else:
+            routes = [TrainingRoute(values, targets, input_signals=True, update=not accumulate)]
+            if accumulate:
+                routes.append(TrainingRoute(values, targets, explore=True))
+            results = team.train_routes(routes * 28, eta=0.001)
         elapsed = process_time_ns() - before
         durations.append(perf_counter_ns() - start)
+        if packed_routes:
+            answers, below = memoryview(results.answers), memoryview(results.input_signals)
+            signals_stride = 2 if accumulate else 1
+            results = [(answers[position * 64:(position + 1) * 64],
+                        below[(position // signals_stride) * 96:(position // signals_stride + 1) * 96]
+                        if position % signals_stride == 0 else None)
+                       for position in range(len(routes))]
         if budget:
             samples.append((elapsed, budget.elapsed() - previous, budget.calls() - calls))
             if binding is not None:
@@ -196,7 +216,7 @@ def measure_sequences(count, accumulate, budget=None, *, binding=None, edit_expe
                 print(f"{count} experts sequence {index + 1} preparation ns "
                       f"(setup, layers, activations, router models and layers, routes, overlap and final setup) {phases}")
                 print(f"{count} experts sequence {index + 1} (binding preparation ns, cleanup ns, residual ns) {costs}")
-            entry = SEQUENCE_ENTRIES[optimizer]
+            entry = (PACKED_ENTRIES if packed_routes else SEQUENCE_ENTRIES)[optimizer]
             if budget.entry() != entry.encode():
                 raise RuntimeError(f"expected native {entry}")
         actual = sequence_digest(team, results, optimizer)
@@ -223,6 +243,7 @@ def main():
     parser.add_argument("--cpu-budget", type=int, choices=(1, 5))
     parser.add_argument("--profile-binding", action="store_true", help="split sequence overhead by binding phase")
     parser.add_argument("--matrix-views", action="store_true", help="borrow repeated contiguous FP32 matrices")
+    parser.add_argument("--packed-routes", action="store_true", help="submit the sequence as an indexed batch catalogue")
     parser.add_argument("--edit-expert", action="store_true", help="change a selected expert between sequences")
     parser.add_argument("--replace-moment", action="store_true", help="replace a selected expert's optimizer buffer")
     parser.add_argument("--optimizer", choices=SEQUENCE_ENTRIES, default="sgd")
@@ -231,6 +252,8 @@ def main():
         parser.error(f"{options.optimizer} requires --sequences")
     if options.replace_moment and options.optimizer == "sgd":
         parser.error("--replace-moment requires --optimizer momentum or adam")
+    if options.packed_routes and not options.sequences:
+        parser.error("--packed-routes requires --sequences")
     if options.matrix_views and not options.sequences:
         parser.error("--matrix-views requires --sequences")
     if options.edit_expert and not options.sequences:
@@ -243,12 +266,13 @@ def main():
     benchmark, entries = measure, ENTRIES
     if options.sequences:
         benchmark = partial(measure_sequences, edit_expert=options.edit_expert, replace_moment=options.replace_moment,
-                            optimizer=options.optimizer, matrix_views=options.matrix_views)
+                            optimizer=options.optimizer, matrix_views=options.matrix_views,
+                            packed_routes=options.packed_routes)
         if options.matrix_views:
             print("Repeated matrix views checked against flat arrays")
         if options.replace_moment:
             print("Replacing selected optimizer storage before sequences 2 and 3")
-        entries = (SEQUENCE_ENTRIES[options.optimizer],)
+        entries = ((PACKED_ENTRIES if options.packed_routes else SEQUENCE_ENTRIES)[options.optimizer],)
         print(f"Optimizer {options.optimizer}, expected native entry {entries[0]}")
     controls = {size: benchmark(size, options.accumulate) for size in (3, 32, 128, 512)}
     if not options.cpu_budget:
@@ -257,9 +281,10 @@ def main():
 
     source = Path(__file__).resolve().parents[1] / "src/cpu.elisa"
     with TemporaryDirectory() as directory:
+        markers = tuple(marker.replace('"routes"', '"schedule"') for marker in _ROUTE_MARKERS) if options.packed_routes else _ROUTE_MARKERS
         extension, clock = _cpu_budget.build(options.compiler, directory, source, "_cpu", entries,
                                              profile_binding=options.profile_binding,
-                                             preparation_markers=_ROUTE_MARKERS if options.profile_binding else ())
+                                             preparation_markers=markers if options.profile_binding else ())
         if options.profile_binding:
             clock.learn_offset.argtypes = [ctypes.c_uint]
             clock.learn_offset.restype = ctypes.c_uint64

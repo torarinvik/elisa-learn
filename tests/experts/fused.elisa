@@ -14,6 +14,7 @@ include "../../src/experts/fused.elisa"
 include "../../src/experts/routing.elisa"
 include "../../src/experts/routed.elisa"
 include "../../src/experts/training.elisa"
+include "../../src/experts/route_schedule.elisa"
 
 include "./affine_blocks.elisa"
 
@@ -234,7 +235,7 @@ handler static PauseRoutes(stop: usize, visits: mutable view[u32], checkpoint: m
         checkpoint[1] <- completed_updates
         completed_routes < stop
 
-def sequence(kept: usize, stop: usize, result: mutable view[f32]) -> i32 can[Memory.Allocate, Abort.Panic]:
+def sequence(kept: usize, stop: usize, result: mutable view[f32], use_schedule: bool = false) -> i32 can[Memory.Allocate, Abort.Panic]:
     requires result.len == 27 and (kept == 1 or kept == 2)
     # Three answers, then expert and router weights, biases and both moments.
     result[3] <- 2.0
@@ -310,7 +311,14 @@ def sequence(kept: usize, stop: usize, result: mutable view[f32]) -> i32 can[Mem
             return 28 if any value in router_gradients where value != 0.0
         first = checkpoint[0]
         if first == 0:
-            return 25 if not Routing::train_routes(layers, models, routing, models, routes, choice, grouped, experts, router, update, 0, first)
+            if use_schedule:
+                batches: u32[3] = [0, 0, 0]
+                flags: u8[3] = [0, 1, 1]
+                schedule = Routing::PackedRouteSchedule{inputs: inputs[:], signals: signals[:], batches: batches[:], flags: flags[:],
+                    answers: result[:3], below: empty[:], input_size: 1, answer_size: 1}
+                return 54 if not Routing::train_packed_routes(layers, models, routing, models, schedule, choice, grouped, experts, router, update, 0, first)
+            else:
+                return 25 if not Routing::train_routes(layers, models, routing, models, routes, choice, grouped, experts, router, update, 0, first)
         else:
             remaining: darray[Routing::TrainingRoute] = [routes[first]]
             resumed = Routing::resume_update(update, kept, checkpoint[1])
@@ -351,6 +359,11 @@ def main() -> i32:
     for kept in 1..<3:
         reference: mutable f32[27] = []
         return 20 if sequence(kept, 3, reference[:]) != 0
+        _ =
+            scheduled: mutable f32[27] = []
+            assert(scheduled[:].len == 27 and (kept == 1 or kept == 2))
+            return 55 if sequence(kept, 3, scheduled[:], true) != 0
+            return 56 if any i in 0..<27 where reference[i] != scheduled[i]
         for stop in 0..<2:
             resumed: mutable f32[27] = []
             _ =

@@ -9,6 +9,7 @@ from operator import ne, not_
 from .._credit._buffers import _ZERO, flat, zeros
 from .._descent import _ADAM_STEP_LIMIT, _wanted_moments
 from .._layers import DenseGLE, _ACTIVATIONS, _cpu_backend
+from ._route_schedule import PackedTrainingRoutes
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,8 +164,17 @@ def _route_binding(team, moments):
 def train_routes(team, routes, eta):
     if team._children or team.router._credit != "reverse":
         raise ValueError("train_routes requires dense experts and reverse credit")
-    batch, packed, below, updates = _pack(routes, team._inputs, team._outputs)
+    result = None
+    if isinstance(routes, PackedTrainingRoutes):
+        batch, packed, below, updates, result = routes._bind(team._inputs, team._outputs)
+        route_count = len(routes)
+    else:
+        batch, packed, below, updates = _pack(routes, team._inputs, team._outputs)
+        route_count = len(packed)
     team._check_layout_change()
+    backend = _cpu_backend()
+    if result is not None and not hasattr(backend, "train_packed_routes"):
+        raise RuntimeError("packed route training requires a CPU extension with packed schedule support")
     router = team.router
     count, kept = len(team.experts), team._choice["kept"]
     places = batch * kept
@@ -190,7 +200,7 @@ def train_routes(team, routes, eta):
                "worth": take("worth", places)}
     # Stage native totals privately. A rejected sequence must not publish a
     # partial count. Keep the prior totals to identify participating experts.
-    bound = team._usage_bound + places * len(packed)
+    bound = team._usage_bound + places * route_count
     previous = team._route_usage if bound < (1 << 64) else None
     usage = previous[:] if previous is not None else array("Q", [0]) * count
     experts = {"depths": layout["depths"], "awake": team._awake, "rates": take("rates", places * team._widest),
@@ -211,10 +221,12 @@ def train_routes(team, routes, eta):
             "gradients": gradients, "credit": take("router_credit", batch * count), "below": router_below}
     team._forward_valid = False
     team._fit_choice(places)
-    backend = _cpu_backend()
-    train = backend.train_activation_routes if compact else backend.train_routes
+    entries = ("train_activation_routes", "train_activation_packed_routes") if compact else (
+        "train_routes", "train_packed_routes")
     if optional is not None and not any(optional):
-        train = backend.train_moment_routes if moments else backend.train_sgd_routes
+        entries = ("train_moment_routes", "train_moment_packed_routes") if moments else (
+            "train_sgd_routes", "train_sgd_packed_routes")
+    train = getattr(backend, entries[result is not None])
     # The final step_block clears accumulated gradients. A rejected or
     # interrupted sequence may leave partial gradients, so retire them first.
     team._router_gradients = None
@@ -229,8 +241,8 @@ def train_routes(team, routes, eta):
         team._gradients = empty
         raise
     team._router_gradients = gradients
-    team._step += len(packed)
-    router.network._steps += len(packed)
+    team._step += route_count
+    router.network._steps += route_count
     router.network._block_learner.continues = False
     if stepping:
         team._taken = taken
@@ -255,4 +267,4 @@ def train_routes(team, routes, eta):
                 network._adam_steps = taken[index] if steps <= _ADAM_STEP_LIMIT else (
                     steps - _ADAM_STEP_LIMIT + taken[index]
                 )
-    return [(route["answers"], route["below"] or None) for route in packed]
+    return result if result is not None else [(route["answers"], route["below"] or None) for route in packed]

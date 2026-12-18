@@ -187,6 +187,11 @@ usage and all router and expert parameters with the split implementation.
 Run both with and without `--accumulate`. Compare sequence results separately
 from the per-step benchmark, which excludes four warmup steps.
 
+Add `--packed-routes` to train the same sequence from a contiguous
+batch catalogue and indexed route flags. Each sample includes schedule
+preparation, contiguous result allocation and one packed native crossing.
+Result slices are compared against the same split reference outside the timer.
+
 Add `--edit-expert` to `--sequences` to change the first hidden activation
 of the previous batch’s first selected expert before calls two and three.
 Timing includes the edit and binding refresh. The split reference makes

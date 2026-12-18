@@ -365,6 +365,28 @@ results = team.train_routes([
 ], eta=0.001)
 ```
 
+A producer that already has FP32 batches in contiguous storage can pass
+`PackedTrainingRoutes` to the same method. Each route indexes a batch in
+the shared input and signal catalogues. `RouteFlags` specifies updates,
+exploration and input signals. Batch indices and flags are copied when the
+schedule is prepared. Keep the FP32 inputs and signals unchanged while
+training runs.
+
+```python
+from elisa_learn.experts import PackedTrainingRoutes, RouteFlags
+
+schedule = PackedTrainingRoutes(
+    packed_inputs, packed_signals, [0, 1, 0], batch_size=32,
+    flags=[RouteFlags.INPUT_SIGNALS, RouteFlags.UPDATE, RouteFlags.UPDATE],
+)
+result = team.train_routes(schedule, eta=0.001)
+```
+
+Elisa checks the whole schedule before training and borrows one batch at
+a time through a static route handler. `result.answers` is a flat FP32
+buffer in route order. `result.input_signals` holds only the requested
+signals, in their corresponding route order, or is `None`.
+
 ## Let them find their own specialities
 
 `SpecialisingExperts` lets the experts compete for every row. Whoever

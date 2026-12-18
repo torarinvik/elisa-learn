@@ -1,0 +1,71 @@
+extend Routing:
+    public:
+        # An indexed catalogue of equally sized batches and a sequence of route flags.
+        # Answers use route order. Only routes requesting input signals occupy below.
+        struct PackedRouteSchedule:
+            inputs: view[f32]
+            signals: view[f32]
+            batches: view[u32]
+            flags: view[u8]
+            answers: mutable view[f32]
+            below: mutable view[f32]
+            input_size: usize
+            answer_size: usize
+
+        def train_packed_routes(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], router_layers: darray[DenseLayer::LayerBuffers], router_models: darray[DenseLayer::LayerModel], schedule: PackedRouteSchedule, choice: Choice, grouped: GroupedRows, experts: ExpertWork, router: RouterWork, update: TeamUpdate, seed: usize, step: usize) -> bool can[Memory.Allocate, Abort.Panic]:
+            shape: RouteSequence = get packed_route_sequence(schedule) else return false
+            can RouteControl with AllRoutes():
+                can RouteSource with PackedRoutes(&schedule):
+                    return train_route_source(layers, models, router_layers, router_models, shape, choice, grouped, experts, router, update, seed, step) == RouteStatus.Complete
+
+        def train_activation_packed_routes(layers: darray[IndependentLayer], activations: darray[Activation::Kind], router_layers: darray[DenseLayer::LayerBuffers], router_models: darray[DenseLayer::LayerModel], schedule: PackedRouteSchedule, choice: Choice, grouped: GroupedRows, experts: ExpertWork, router: RouterWork, update: TeamUpdate, seed: usize, step: usize) -> bool can[Memory.Allocate, Abort.Panic]:
+            buffers = [independent_buffers(layer) for layer in layers]
+            train_packed_activations(buffers, activations, router_layers, router_models, schedule, choice, grouped, experts, router, update, seed, step)
+
+        def train_sgd_packed_routes(layers: darray[SGDLayer], activations: darray[Activation::Kind], router_layers: darray[DenseLayer::LayerBuffers], router_models: darray[DenseLayer::LayerModel], schedule: PackedRouteSchedule, choice: Choice, grouped: GroupedRows, experts: ExpertWork, router: RouterWork, update: TeamUpdate, seed: usize, step: usize) -> bool can[Memory.Allocate, Abort.Panic]:
+            return false if update.adam.stepping or update.momentum != 0.0
+            buffers = [independent_buffers(sgd_layer(layer)) for layer in layers]
+            train_packed_activations(buffers, activations, router_layers, router_models, schedule, choice, grouped, experts, router, update, seed, step)
+
+        def train_moment_packed_routes(layers: darray[MomentLayer], activations: darray[Activation::Kind], router_layers: darray[DenseLayer::LayerBuffers], router_models: darray[DenseLayer::LayerModel], schedule: PackedRouteSchedule, choice: Choice, grouped: GroupedRows, experts: ExpertWork, router: RouterWork, update: TeamUpdate, seed: usize, step: usize) -> bool can[Memory.Allocate, Abort.Panic]:
+            buffers = [independent_buffers(moment_layer(layer)) for layer in layers]
+            train_packed_activations(buffers, activations, router_layers, router_models, schedule, choice, grouped, experts, router, update, seed, step)
+
+    private:
+        def train_packed_activations(layers: darray[DenseLayer::LayerBuffers], activations: darray[Activation::Kind], router_layers: darray[DenseLayer::LayerBuffers], router_models: darray[DenseLayer::LayerModel], schedule: PackedRouteSchedule, choice: Choice, grouped: GroupedRows, experts: ExpertWork, router: RouterWork, update: TeamUpdate, seed: usize, step: usize) -> bool can[Memory.Allocate, Abort.Panic]:
+            return false if layers.count != activations.count
+            models = DenseLayer::activation_models(layers, activations)
+            train_packed_routes(layers, models, router_layers, router_models, schedule, choice, grouped, experts, router, update, seed, step)
+
+        const RouteUpdate: u8 = 1
+        const RouteExplore: u8 = 2
+        const RouteInputSignals: u8 = 4
+
+        def packed_route_sequence(schedule: PackedRouteSchedule&) -> RouteSequence? can[Abort.Panic]:
+            input_size = schedule.input_size
+            answer_size = schedule.answer_size
+            return null if:
+                input_size == 0 or answer_size == 0
+                schedule.flags.len == 0 or schedule.flags.len != schedule.batches.len
+                schedule.inputs.len % input_size != 0 or schedule.signals.len % answer_size != 0
+                schedule.inputs.len / input_size != schedule.signals.len / answer_size
+                schedule.answers.len % answer_size != 0 or schedule.answers.len / answer_size != schedule.flags.len
+                schedule.below.len % input_size != 0 or (schedule.flags[schedule.flags.len - 1] & RouteUpdate) == 0
+                any batch in schedule.batches where batch.usize() >= schedule.inputs.len / input_size
+                any flags in schedule.flags where flags > (RouteUpdate | RouteExplore | RouteInputSignals)
+                (count flags in schedule.flags where (flags & RouteInputSignals) != 0) != schedule.below.len / input_size
+            updates = count flags in schedule.flags where (flags & RouteUpdate) != 0
+            RouteSequence{count: schedule.flags.len, inputs: input_size, answers: answer_size, below_requested: schedule.below.len != 0, updates: updates}
+
+        handler static PackedRoutes(schedule: PackedRouteSchedule&) for RouteSource:
+            def batch(position: usize, below_start: usize) -> Routing::TrainingRoute:
+                flags = schedule.flags[position]
+                below_end = below_start + (schedule.input_size if (flags & RouteInputSignals) != 0 else 0)
+                first = schedule.batches[position].usize()
+                TrainingRoute{
+                    inputs: schedule.inputs[first * schedule.input_size:(first + 1) * schedule.input_size],
+                    signals: schedule.signals[first * schedule.answer_size:(first + 1) * schedule.answer_size],
+                    answers: schedule.answers[position * schedule.answer_size:(position + 1) * schedule.answer_size],
+                    below: schedule.below[below_start:below_end],
+                    explore: (flags & RouteExplore) != 0,
+                    update: (flags & RouteUpdate) != 0}
