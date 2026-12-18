@@ -49,16 +49,17 @@ order of the updates and the returned losses intact. Reported losses
 are mean squared error over the observed coordinates in each batch,
 using the same gradient normalization as ordinary predictive training.
 
-Checking a schedule names every example in it, which is Python work for
-each example. To train on the same schedule more than once, check it once
-with `predictor.replay_batches(replay, batches)` and pass the result to
-`train_replay` in place of the batches. The checked schedule belongs to
-that replay and batch size, and trains exactly as the batches would.
-It keeps neither the replay nor a network alive. A replay also remembers
-the schedule it checked last, so repeating the same batches costs one
-conversion and comparison; a contiguous buffer of unsigned 32-bit
-integers of shape (sequences, batch) is compared without visiting each
-number in Python.
+Elisa checks the indices and computes one loss scale per batch in a single
+native call. Python converts iterables and snapshots mutable index buffers.
+A contiguous native unsigned 32-bit buffer of shape (sequences, batch)
+backed by an entire immutable bytes object can share that storage.
+
+For repeated training, pass the result of
+`predictor.replay_batches(replay, batches)` to `train_replay`. The schedule
+belongs to that replay and batch size and holds neither the history nor
+the network alive. The replay caches the last successful schedule. Passing
+the same indices again still requires conversion and comparison.
+
 Each device submission also has a fixed cost in Python, so list several
 passes in one checked schedule instead of calling once per pass.
 

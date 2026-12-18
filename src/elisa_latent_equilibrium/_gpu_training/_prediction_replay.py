@@ -54,9 +54,27 @@ class ReplayBatches:
     the history nor a network alive.
     """
 
-    def __init__(self, replay, batch, numbers, counts):
-        self._replay, self._batch, self._numbers, self._counts = ref(replay), batch, numbers, counts
-        self._scales = self._shared = None
+    def __init__(self, replay, batch, numbers, counts=None):
+        # Direct callers may supply the old counts argument. Derive the
+        # normalization from the history even when given a count hint.
+        if type(numbers) is not bytes:
+            numbers = array("I", numbers).tobytes()
+        numbers = memoryview(numbers).cast("I")
+        if batch < 1 or not numbers or len(numbers) % batch:
+            raise ValueError("replay must contain whole batches")
+        _, steps, _, features = replay.shape
+        coordinates = steps * batch * replay._signal_width
+        scales = array("d", [0.0]) * (len(numbers) // batch)
+        backend = _cpu_backend()
+        if not backend.replay_scales(replay._observed, numbers, batch, coordinates, features, scales):
+            if not backend.valid_examples(numbers, len(replay)):
+                raise ValueError(f"batches must name examples from 0 to {len(replay) - 1}")
+            raise ValueError("each replay batch must contain an observed successor")
+        if counts is not None and (len(counts) != len(scales) or any(
+                n <= 0 or coordinates / (n * features) != scale for n, scale in zip(counts, scales))):
+            raise ValueError("observation counts must match the selected replay batches")
+        self._replay, self._batch, self._numbers = ref(replay), batch, numbers
+        self._scales, self._shared = scales, None
         self._gathered = {}
 
     def _call(self, model, eta, matrix_precision, make):
@@ -71,7 +89,7 @@ class ReplayBatches:
         submission holds `limit` batches."""
         chunks = self._gathered.get(limit)
         if chunks is None:
-            batch, numbers = self._batch, memoryview(self._numbers)
+            batch, numbers = self._batch, self._numbers
 
             # The device binding needs a writable address. Each submission
             # owns its slice once and retains it across training calls.
@@ -82,21 +100,12 @@ class ReplayBatches:
 
             chunks = self._gathered[limit] = [
                 (start, submission(start),
-                 array("f", [1.0]) * min(limit, len(self._counts) - start), {})
-                for start in range(0, len(self._counts), limit)]
+                 array("f", [1.0]) * min(limit, len(self._scales) - start), {})
+                for start in range(0, len(self._scales), limit)]
         return chunks
 
-    def _loss_scales(self, coordinates, features):
-        """What turns each batch's device loss over `coordinates` values into a mean over its observed features."""
-        if self._scales is None or self._scales[0] != (coordinates, features):
-            scales = array("d", [0.0]) * len(self._counts)
-            if not _cpu_backend().replay_scales(self._counts, coordinates, features, scales):
-                raise ValueError("each replay batch must contain an observed successor")
-            self._scales = (coordinates, features), scales
-        return self._scales[1]
-
     def __len__(self):
-        return len(self._counts)
+        return len(self._scales)
 
 
 def replay_batches(predictor, replay, batches):
@@ -108,14 +117,7 @@ def replay_batches(predictor, replay, batches):
     key, last = (batch, snapshot), replay._checked
     if last is not None and last[0] == key:
         return last[1]
-    numbers = memoryview(snapshot).cast("I")
-    counts = array("Q", [0]) * (len(numbers) // batch)
-    if not _cpu_backend().replay_counts(replay._observed, numbers, batch, counts):
-        raise ValueError(f"batches must name examples from 0 to {len(replay) - 1}")
-    checked = ReplayBatches(replay, batch, numbers, counts)
-    # Validate every batch before replacing a previously usable schedule.
-    _, steps, _, features = replay.shape
-    checked._loss_scales(steps * batch * replay._signal_width, features)
+    checked = ReplayBatches(replay, batch, snapshot)
     replay._checked = key, checked
     return checked
 
@@ -235,7 +237,7 @@ def train_replay(predictor, replay, batches, eta, optimizer, matrix_precision, m
     plan, timing, signal_width = batches._call(model, eta, matrix_precision, lambda: _constants(
         predictor, replay, eta, matrix_precision, steps, features, composed))
     chunks = batches._chunks(_submission_limit(max_batches, batch * steps * (first.inputs + 2 * signal_width)))
-    scales = batches._loss_scales(steps * batch * signal_width, features)
+    scales = batches._scales
     losses = []
     momentum, nesterov, adam = _descent(optimizer, 0.0, False, None, None, model._adam_steps)
     model._start_moments(_wanted_moments(momentum, adam))

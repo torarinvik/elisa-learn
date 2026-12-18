@@ -47,9 +47,9 @@ class ReplaySchedule(unittest.TestCase):
         packed[0] = 6
         self.assertIs(self.model.replay_batches(self.replay, BATCHES), checked)
         counts = [sum(self.observed[i] for i in row) for row in BATCHES]
-        self.assertEqual(list(checked._counts), counts)
+        self.assertEqual(len(checked), len(counts))
         coordinates = 5 * BATCH * ACTIONS * FEATURES
-        self.assertEqual(list(checked._loss_scales(coordinates, FEATURES)),
+        self.assertEqual(list(checked._scales),
                          [coordinates / (n * FEATURES) for n in counts])
         for limit in (1, 2, 5):
             submissions = checked._chunks(limit)
@@ -86,21 +86,28 @@ class ReplaySchedule(unittest.TestCase):
         data = array("I", [6, 6, 6, 0, 1, 1]).tobytes()
         rows = memoryview(data)[12:].cast("I", (1, BATCH))
         checked = self.model.replay_batches(replay, rows)
-        self.assertEqual(list(checked._counts), [4])
-        self.assertEqual(checked._scales[0], (5 * BATCH * (FEATURES + 2), FEATURES))
+        self.assertEqual(list(checked._scales), [5 * BATCH * (FEATURES + 2) / (4 * FEATURES)])
+
+    def test_direct_schedule_checks_supplied_counts(self):
+        numbers = array("I", BATCHES[0])
+        checked = _prediction_replay.ReplayBatches(self.replay, BATCH, numbers, array("Q", [4]))
+        self.assertEqual(list(checked._scales), [5 * BATCH * ACTIONS / 4])
+        with self.assertRaisesRegex(ValueError, "observation counts"):
+            _prediction_replay.ReplayBatches(self.replay, BATCH, numbers, array("Q", [3]))
 
     def test_native_invalid_late_entries_do_not_write_a_prefix(self):
         from elisa_latent_equilibrium import _cpu
 
-        counts = array("Q", [7, 7])
-        for numbers in ([0, 1, 2, 3, 4, 2**32 - 1], [1, 2, 3, 4, 5]):
-            self.assertFalse(_cpu.replay_counts(self.observed, array("I", numbers), BATCH, counts))
-            self.assertEqual(list(counts), [7, 7])
         scales = array("d", [-1, -1])
-        self.assertFalse(_cpu.replay_scales(array("Q", [1, 0]), 20, 2, scales))
-        self.assertEqual(list(scales), [-1, -1])
-        self.assertTrue(_cpu.replay_counts(array("I", [2**32 - 1]), array("I", [0]) * 6, BATCH, counts))
-        self.assertEqual(list(counts), [BATCH * (2**32 - 1)] * 2)
+        for numbers in ([0, 1, 2, 3, 4, 2**32 - 1], [1, 2, 3, 4, 5], [0, 1, 2, 2, 4, 2]):
+            self.assertFalse(_cpu.replay_scales(self.observed, array("I", numbers), BATCH, 20, 2, scales))
+            self.assertEqual(list(scales), [-1, -1])
+        numbers = array("I", [0]) * 6
+        for args in ((0, 20, 2), (BATCH, 0, 2), (BATCH, 20, 0), (BATCH + 1, 20, 2)):
+            self.assertFalse(_cpu.replay_scales(self.observed, numbers, *args, scales))
+            self.assertEqual(list(scales), [-1, -1])
+        self.assertTrue(_cpu.replay_scales(array("I", [2**32 - 1]), numbers, BATCH, 20, 2, scales))
+        self.assertEqual(list(scales), [20 / (BATCH * (2**32 - 1) * 2)] * 2)
 
 
 @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)

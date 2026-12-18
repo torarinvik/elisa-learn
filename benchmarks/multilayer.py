@@ -237,7 +237,7 @@ def measure_examples(steps, inputs, outputs, sequences, batch, budget, extension
     print(f"  {label} installed wall ns {durations}, {rate:.1f} rows/s, peak traced bytes {peak}")
 
 
-_REPLAY_ENTRIES = ("replay_counts", "replay_scales")
+_REPLAY_ENTRIES = ("replay_scales",)
 
 
 def measure_replay(batch, blocks, immutable, budget, extension):
@@ -275,13 +275,12 @@ def measure_replay(batch, blocks, immutable, budget, extension):
     finally:
         tracemalloc.stop()
     with patch.multiple(_cpu, **{name: getattr(extension, name) for name in _REPLAY_ENTRIES}):
-        budget.check(label, "replay_scales", prepare, 5, expected_calls=32)
+        budget.check(label, "replay_scales", prepare, 5, expected_calls=16)
         for schedule in schedules:
             result = model.replay_batches(replay, schedule)
             expected = [sum(observed[i] for i in row) for row in schedule.tolist()]
             coordinates = batch * steps * features * actions
-            scales = result._loss_scales(coordinates, features)
-            if list(result._counts) != expected or list(scales) != [coordinates / (n * features) for n in expected]:
+            if list(result._scales) != [coordinates / (n * features) for n in expected]:
                 raise RuntimeError(f"incorrect {label} counts or normalization")
     rate = 1e9 * 16 * blocks * batch / median(durations)
     print(f"  {label} installed wall ns {durations}, {rate:.1f} selections/s, peak traced bytes {peak}")
