@@ -69,7 +69,10 @@ native training. For the two 4,096-row fixtures, materialized lists and tuples
 make eight additional Elisa calls of 512 rows each. Each call validates
 indices and encodes missing values in a slice of the final buffer. The replay target
 controls count the same conversion before packing targets. Both include
-row snapshots and Python binding conversion in the CPU budget. The streaming
+Python binding conversion and any row snapshots in the CPU budget. Bindings
+with `__elisa_stable_i64_rows__` read plain integer rows directly and
+snapshot mutable rows before an index callback. Older bindings receive
+tuple snapshots from the caller. The streaming
 control passes an iterator over the same 4,096 rows. It counts one encoding
 call per row containing an observation plus the training call. The expected
 count comes from the original numeric codes. Missing rows keep their zero

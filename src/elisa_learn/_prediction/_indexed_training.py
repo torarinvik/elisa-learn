@@ -47,18 +47,22 @@ def _executed_actions(actions, steps, batch, choices, *, encoded_actions=False,
             raise ValueError(f"encoded actions must be contiguous with shape ({steps}, {batch})")
         return codes.cast("B").cast("I")
     executed = array("I", [0]) * (steps * batch)
-    if type(actions) in (list, tuple) and all(type(row) in (list, tuple) for row in actions):
+    if (type(actions) is list or type(actions) is tuple) and all(
+            type(row) is list or type(row) is tuple for row in actions):
         if batch <= 0 or len(actions) != steps:
             raise ValueError(shape_error)
-        # Keep the row references stable, then freeze each block before __index__
-        # can run. The binding releases its temporary native rows after each call.
+        # Hold the outer sequence stable across blocks. New bindings snapshot
+        # mutable rows before any __index__ callback and borrow exact integers.
+        stable_rows = getattr(_cpu_backend(), "__elisa_stable_i64_rows__", 0)
         source = tuple(actions)
         block = min(_ACTION_ROWS, max(1, _ACTION_VALUES // batch))
         output = memoryview(executed)
         for start in range(0, steps, block):
             stop = start + block
-            _encode_rows(tuple(map(tuple, source[start:stop])), batch, choices,
-                         output[start * batch:stop * batch], shape_error)
+            rows = source[start:stop]
+            if not stable_rows:
+                rows = tuple(map(tuple, rows))
+            _encode_rows(rows, batch, choices, output[start * batch:stop * batch], shape_error)
         return executed
 
     # Iterators may reuse a single row or have no end. Consume each row once.
@@ -72,7 +76,7 @@ def _executed_actions(actions, steps, batch, choices, *, encoded_actions=False,
         if frame is None:
             raise ValueError(shape_error)
         stop = position + batch
-        if output is not None and type(frame) in (list, tuple):
+        if output is not None and (type(frame) is list or type(frame) is tuple):
             if len(frame) != batch:
                 raise ValueError(shape_error)
             # A missing row already has its final zero codes. Identity checks

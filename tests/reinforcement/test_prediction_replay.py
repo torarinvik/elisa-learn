@@ -277,6 +277,37 @@ class ReplaySchedule(unittest.TestCase):
         with self.assertRaises(TypeError):
             _executed_actions([[1.5]], 1, 1, 2)
 
+    def test_action_conversion_keeps_the_block_stable_across_index_callbacks(self):
+        from elisa_learn import _cpu
+        from elisa_learn._prediction._indexed_training import _executed_actions
+
+        class ClearingIndex:
+            def __index__(self):
+                first.clear()
+                last.clear()
+                rows.clear()
+                return 0
+
+        for stable in (getattr(_cpu, "__elisa_stable_i64_rows__", 0), 0):
+            first, last = [ClearingIndex(), None], [1, 0]
+            rows = [first, last]
+            with patch.object(_cpu, "__elisa_stable_i64_rows__", stable, create=True):
+                self.assertEqual(_executed_actions(rows, 2, 2, 2), array("I", [1, 0, 2, 1]))
+            self.assertFalse(rows)
+
+    def test_row_dispatch_does_not_call_user_defined_type_equality(self):
+        from elisa_learn._prediction._indexed_training import _executed_actions
+
+        class RowType(type):
+            def __eq__(self, other):
+                raise AssertionError("row dispatch must use type identity")
+
+        class Row(metaclass=RowType):
+            def __iter__(self):
+                return iter([0] * 32)
+
+        self.assertEqual(_executed_actions([Row()], 1, 32, 1), array("I", [1]) * 32)
+
     def test_action_blocks_write_the_tail_and_validate_late_rows(self):
         from elisa_learn._prediction._indexed_training import _executed_actions
 
