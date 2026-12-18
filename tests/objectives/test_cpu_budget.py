@@ -140,3 +140,20 @@ class RouteBudget(unittest.TestCase):
         idle._adam_steps = 1
         with self.assertRaisesRegex(RuntimeError, "Adam clock"):
             sequence_digest(team, results, "momentum")
+
+    def test_selected_moment_replacement_changes_only_the_requested_storage(self):
+        from benchmarks.teams import TrainingRoute, make_team, noise, replace_selected_moment, sequence_digest
+
+        for optimizer in ("adam", "momentum"):
+            team = make_team(3, optimizer)
+            results = team.train_routes([TrainingRoute(noise(96, 1), noise(64, 5))], eta=0.001)
+            expected = sequence_digest(team, results, optimizer)
+            selected = team.experts[team._choice["chosen"][0]].network.layers[0]
+            for index in (1, 2):
+                with self.subTest(optimizer=optimizer, index=index):
+                    velocity, second = selected.velocity, selected.second_moment
+                    replace_selected_moment(team, optimizer, index)
+                    replace_second = optimizer == "adam" and index == 2
+                    self.assertEqual(selected.velocity is velocity, replace_second)
+                    self.assertEqual(selected.second_moment is second, not replace_second)
+                    self.assertEqual(sequence_digest(team, results, optimizer), expected)

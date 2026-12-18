@@ -151,7 +151,18 @@ def edit_selected_expert(team):
     layer.activation = "relu" if layer.activation == "tanh" else "tanh"
 
 
-def measure_sequences(count, accumulate, budget=None, *, binding=None, edit_expert=False, optimizer="sgd"):
+def replace_selected_moment(team, optimizer, index):
+    """Move one live buffer to independent storage without changing the training trajectory."""
+    layer = team.experts[team._choice["chosen"][0]].network.layers[0]
+    name = "second_moment" if optimizer == "adam" and index == 2 else "velocity"
+    current = getattr(layer, name)
+    if not current:
+        raise RuntimeError(f"selected expert has no {name} to replace")
+    setattr(layer, name, current[:])
+
+
+def measure_sequences(count, accumulate, budget=None, *, binding=None, edit_expert=False, replace_moment=False,
+                      optimizer="sgd"):
     inputs, signals = noise(32 * 3, 1), noise(32 * 2, 5)
     reference, team = make_team(count, optimizer), make_team(count, optimizer)
     samples, durations = [], []
@@ -162,6 +173,8 @@ def measure_sequences(count, accumulate, budget=None, *, binding=None, edit_expe
         before = process_time_ns()
         if edit_expert and index:
             edit_selected_expert(team)
+        if replace_moment and index:
+            replace_selected_moment(team, optimizer, index)
         routes = [TrainingRoute(inputs, signals, input_signals=True, update=not accumulate)]
         if accumulate:
             routes.append(TrainingRoute(inputs, signals, explore=True))
@@ -185,6 +198,8 @@ def measure_sequences(count, accumulate, budget=None, *, binding=None, edit_expe
         actual = sequence_digest(team, results, optimizer)
         if edit_expert and index:
             edit_selected_expert(reference)
+        # The split reference retains the original buffers. Replacement
+        # changes identity only and must preserve every optimizer value.
         expected = split_sequence(reference, inputs, signals, accumulate, optimizer)
         if actual != expected:
             raise RuntimeError(f"{count} experts sequence {index + 1} differs from split training")
@@ -204,10 +219,13 @@ def main():
     parser.add_argument("--cpu-budget", type=int, choices=(1, 5))
     parser.add_argument("--profile-binding", action="store_true", help="split sequence overhead by binding phase")
     parser.add_argument("--edit-expert", action="store_true", help="change a selected expert between sequences")
+    parser.add_argument("--replace-moment", action="store_true", help="replace a selected expert's optimizer buffer")
     parser.add_argument("--optimizer", choices=SEQUENCE_ENTRIES, default="sgd")
     options = parser.parse_args()
     if options.optimizer != "sgd" and not options.sequences:
         parser.error(f"{options.optimizer} requires --sequences")
+    if options.replace_moment and options.optimizer == "sgd":
+        parser.error("--replace-moment requires --optimizer momentum or adam")
     if options.edit_expert and not options.sequences:
         parser.error("--edit-expert requires --sequences")
     if options.profile_binding and not (options.sequences and options.cpu_budget):
@@ -217,7 +235,10 @@ def main():
         print("size     cpu_us    wall_us     rows/s sha256")
     benchmark, entries = measure, ENTRIES
     if options.sequences:
-        benchmark = partial(measure_sequences, edit_expert=options.edit_expert, optimizer=options.optimizer)
+        benchmark = partial(measure_sequences, edit_expert=options.edit_expert, replace_moment=options.replace_moment,
+                            optimizer=options.optimizer)
+        if options.replace_moment:
+            print("Replacing selected optimizer storage before sequences 2 and 3")
         entries = (SEQUENCE_ENTRIES[options.optimizer],)
         print(f"Optimizer {options.optimizer}, expected native entry {entries[0]}")
     controls = {size: benchmark(size, options.accumulate) for size in (3, 32, 128, 512)}

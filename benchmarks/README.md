@@ -55,6 +55,16 @@ of the previous batch’s first selected expert before calls two and three.
 Timing includes the edit and binding refresh. The split reference makes
 the same edits independently. Omit the flag for the fixed-network control.
 
+Add `--replace-moment` to a momentum or Adam sequence to measure
+optimizer buffer replacement. Before calls two and three, the timed
+workload copies a moment of the previous batch’s first selected expert
+into a new array and rebinds it. Momentum replaces velocity both times.
+Adam replaces velocity first and the second moment next. The split
+reference keeps the original storage. Both paths must produce identical
+results and optimizer state. For example, run
+`python3 -m benchmarks.teams --sequences --optimizer adam --replace-moment --cpu-budget 5`.
+Repeat with `--accumulate` to check two routes per update.
+
 Add `--profile-binding` to a sequence CPU-budget run to split each
 sample's outside-Elisa time into three costs. Preparation covers the
 generated wrapper up to the kernel call, including conversion and overlap
