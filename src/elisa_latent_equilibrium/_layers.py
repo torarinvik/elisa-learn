@@ -182,7 +182,13 @@ class DenseGLE(InitializedLayer):
 
     def _checked_sizes(self, position):
         state = _STATE(self)
-        if tuple(map(len, state)) != self._state_sizes():
+        # Avoid two temporary size tuples per layer on the first CPU binding.
+        # Keep the full validator for field-specific diagnostics on a resize.
+        weights, bias, soma, error_state, rates, errors, feedback = state
+        rows = self.batch * self.outputs
+        if (len(weights) != self.inputs * self.outputs or len(bias) != self.outputs
+                or len(soma) != rows or len(error_state) != rows or len(rates) != rows
+                or len(errors) != rows or len(feedback) != self.batch * self.inputs):
             return self._state_buffers(position=position)
         return state
 
