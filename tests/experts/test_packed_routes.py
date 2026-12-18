@@ -60,8 +60,8 @@ class PackedRoutesTests(TestCase):
                 self.assertIs(network.layers[0].weights, current)
                 current[0] = reference_network.layers[0].weights[0] = 0.25
                 initial = previous[:]
-                with patch.object(_cpu, "train_flat_moment_packed_routes",
-                                  wraps=_cpu.train_flat_moment_packed_routes) as native:
+                with patch.object(_cpu, "train_flat_routes_with_workspace",
+                                  wraps=_cpu.train_flat_routes_with_workspace) as native:
                     self.assertEqual(prepared.train_routes(schedule, eta=0.001),
                                      reference.train_routes(schedule, eta=0.001))
                     native.assert_called_once()
@@ -79,6 +79,28 @@ class PackedRoutesTests(TestCase):
                 self.assertEqual(parameters(prepared), parameters(reference))
                 prepared.prepare_flat_routes()
                 self.assertIsInstance(network.layers[0].weights, memoryview)
+
+    def test_flat_workspace_rejects_short_scratch_before_training(self):
+        model = team(optimizer="adam")
+        model.prepare_flat_routes()
+        schedule = PackedTrainingRoutes(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS, seed=2),
+                                        [0, 0], batch_size=ROWS,
+                                        flags=[RouteFlags.INPUT_SIGNALS, RouteFlags.UPDATE])
+        initial = [array("f", buffer) for buffer in parameters(model)]
+        train = _cpu.train_flat_routes_with_workspace
+
+        def truncate(layers, activations, router, models, routes, choice, state, work, *options):
+            short = {**work, "values": work["values"][:-1]}
+            return train(layers, activations, router, models, routes, choice, state, short, *options)
+
+        with patch.object(_cpu, "train_flat_routes_with_workspace", side_effect=truncate):
+            with self.assertRaisesRegex(ValueError, "rejected"):
+                model.train_routes(schedule, eta=0.001)
+        self.assertEqual(parameters(model), initial)
+        self.assertFalse(any(model.usage))
+        self.assertEqual(model._step, 0)
+        self.assertEqual(model.train_routes(schedule, eta=0.001),
+                         team(optimizer="adam").train_routes(schedule, eta=0.001))
 
     def test_flat_preparation_rejects_aliases_before_moving_parameters(self):
         model = team(momentum=0.8)

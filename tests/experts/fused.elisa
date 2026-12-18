@@ -16,6 +16,7 @@ include "../../src/experts/routed.elisa"
 include "../../src/experts/training.elisa"
 include "../../src/experts/route_schedule.elisa"
 include "../../src/experts/flat_training.elisa"
+include "../../src/experts/route_workspace.elisa"
 
 include "./affine_blocks.elisa"
 
@@ -325,7 +326,15 @@ def sequence(kept: usize, stop: usize, result: mutable view[f32], use_schedule: 
                             scales: f32[2] = [1.0, 1.0]
                             flat = Routing::FlatMomentLayers{parameters: values[:], velocity: result[11:15], second_moment: result[19:23], weights: sizes[:], biases: sizes[:], scales: scales[:]}
                             activations: darray[Activation::Kind] = [Activation::Kind.Linear, Activation::Kind.Linear]
-                            return 57 if not Routing::train_flat_moment_packed_routes(flat, activations, routing, models, schedule, choice, grouped, experts, router, update, 0, first)
+                            state = Routing::FlatExpertState{depths: experts.depths, awake: experts.awake, gradients: experts.gradients,
+                                                             steps: experts.steps, usage: experts.usage, pending: experts.pending,
+                                                             active: experts.active, nested: experts.nested}
+                            _ =
+                                scratch: mutable f32[32] = []
+                                workspace = Routing::FlatRouteWorkspace{values: scratch[:], router_gradients: router.gradients, batch: timing.batch,
+                                                                        widest: 1, normalization: router.normalization, threads: timing.threads,
+                                                                        dt: timing.dt, tau_m: timing.tau_m, tau_r: timing.tau_r}
+                                return 57 if not Routing::train_flat_routes_with_workspace(flat, activations, routing, models, schedule, choice, state, workspace, update, 0, first)
                         values
                     result[3] <- parameters[0]
                     result[7] <- parameters[1]

@@ -391,7 +391,8 @@ For a stable team of plain dense CPU experts using momentum or Adam,
 call `team.prepare_flat_routes()` once before repeated packed training.
 Weights and biases move into a shared FP32 parameter column, with a
 column for each optimizer moment. The same `train_routes` method then
-passes those columns directly to Elisa.
+passes those columns directly to Elisa and lends one reusable scratch
+buffer. Elisa divides it into the disjoint views needed for each call.
 
 The exposed expert buffers become fixed-size, writable views. Reacquire
 them from the layers after preparation. Older references still point to
@@ -476,3 +477,20 @@ count, bias count and learning-rate scale per layer. The native entry derives
 the layer views, checks the complete layout, and updates the original buffers
 in place. The packed route schedule and the router retain their existing
 interfaces.
+
+`Routing::train_flat_routes_with_workspace` accepts the same flat parameters
+and schedule, plus a reusable FP32 workspace and separately owned gradients
+and optimizer state. Let `batch` be the number of rows in a route, `kept` the choices per row,
+and `places = batch * kept`. The workspace needs this many FP32 values.
+
+```text
+kept * (input_size + 2 * answer_size + below)
++ places * (1 + widest)
++ batch * (router_neurons + expert_count)
++ (below if kept > 1 else 0)
+```
+
+`input_size` and `answer_size` are the FP32 counts in one route, `below`
+is `input_size` when any route requests input signals and zero otherwise,
+and `widest` is the largest sum of layer output widths among the experts.
+The entry checks capacity before training changes parameters or counters.

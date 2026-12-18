@@ -55,8 +55,9 @@ PACKED_ENTRIES = {"sgd": "train_sgd_packed_routes", "momentum": "train_moment_pa
 # The older route list converts after the other sequences.
 _ROUTE_PARAMETERS = ("layers", "activations", "router_layers", "router_models", "routes")
 _PACKED_PARAMETERS = ("schedule", "layers", "activations", "router_layers", "router_models")
-_FLAT_PARAMETERS = ("layers", "schedule", "activations", "router_layers", "router_models")
-_FLAT_ENTRY = "train_flat_moment_packed_routes"
+_FLAT_PARAMETERS = ("layers", "schedule", "choice", "state", "work", "update", "activations",
+                    "router_layers", "router_models")
+_FLAT_ENTRY = "train_flat_routes_with_workspace"
 
 
 def preparation_markers(parameters):

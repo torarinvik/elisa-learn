@@ -171,8 +171,8 @@ def prepare_flat_routes(self):
     self._check_layout_change()
     if self._children or self.router._credit != "reverse":
         raise ValueError("flat routes require dense experts and reverse credit")
-    if not hasattr(_cpu_backend(), "train_flat_moment_packed_routes"):
-        raise RuntimeError("flat routes require a CPU extension with flat optimizer storage")
+    if not hasattr(_cpu_backend(), "train_flat_routes_with_workspace"):
+        raise RuntimeError("flat routes require a CPU extension with native workspace support")
     momentum, _, adam = self.router._rule
     moments = _wanted_moments(momentum, adam)
     if not moments:
@@ -227,31 +227,20 @@ def train_routes(team, routes, eta):
     layers, _, layout = team._bound(moments, defer_models=True)
     compact, configuration, optional, _ = _route_binding(team, moments)
     router_layers, router_models = router.network._cpu_bindings(1.0)
-    take = team._kept.take
-    grouped = {"inputs": take("inputs", places * team._inputs), "answers": take("answers", places * team._outputs),
-               "signals": take("signals", places * team._outputs), "below": take("below", kept * below),
-               "worth": take("worth", places)}
-    # Stage native totals privately. A rejected sequence must not publish a
-    # partial count. Keep the prior totals to identify participating experts.
+    # Stage totals and clocks privately until the native call succeeds.
     bound = team._usage_bound + places * route_count
     previous = team._route_usage if bound < (1 << 64) else None
     usage = previous[:] if previous is not None else array("Q", [0]) * count
-    experts = {"depths": layout["depths"], "awake": team._awake, "rates": take("rates", places * team._widest),
-               "gradients": team._gradients, "steps": taken, "usage": usage,
-               "pending": team._route_pending, "active": team._active, "nested": team._nested}
+    experts = {"depths": layout["depths"], "awake": team._awake, "gradients": team._gradients,
+               "steps": taken, "usage": usage, "pending": team._route_pending, "active": team._active,
+               "nested": team._nested}
     empty = zeros(0)
-    timing = {**router._timing, "batch": batch, "steps": 1, "threads": router._threads,
-              "fresh": False, "elapsed": empty, "gates": empty}
-    # With one choice the router only runs forward.
-    gradients = router_below = empty
+    gradients = empty
     if kept > 1:
         size = sum(len(layer["weights"]) + len(layer["bias"]) for layer in router_layers)
         gradients = team._router_gradients
         if gradients is None or len(gradients) != size:
             gradients = zeros(size)
-        router_below = take("router_below", below)
-    work = {"timing": timing, "normalization": router._batch, "rates": take("router_rates", batch * router._neurons),
-            "gradients": gradients, "credit": take("router_credit", batch * count), "below": router_below}
     team._forward_valid = False
     team._fit_choice(places)
     entries = ("train_activation_routes", "train_activation_packed_routes") if compact else (
@@ -260,18 +249,40 @@ def train_routes(team, routes, eta):
         entries = ("train_moment_routes", "train_moment_packed_routes") if moments else (
             "train_sgd_routes", "train_sgd_packed_routes")
     entry = entries[result is not None]
-    if entry == "train_moment_packed_routes":
-        flat = team._flat_route_parameters
-        # A layer edit or restore publishes a different list of validated records.
-        if flat is not None and flat[0] is layers and flat[1] == moments:
-            layers, entry = flat[2], "train_flat_moment_packed_routes"
-    train = getattr(backend, entry)
+    flat = team._flat_route_parameters
+    use_flat = (entry == "train_moment_packed_routes" and flat is not None
+                and flat[0] is layers and flat[1] == moments)
+    if use_flat:
+        # Elisa partitions one slab into the grouped, expert and router views.
+        size = (places * (team._inputs + 2 * team._outputs + 1 + team._widest)
+                + kept * below + batch * (router._neurons + count) + (below if kept > 1 else 0))
+        work = {**router._timing, "values": team._kept.take("route_workspace", size),
+                "router_gradients": gradients, "batch": batch, "widest": team._widest,
+                "normalization": router._batch, "threads": router._threads}
+    else:
+        take = team._kept.take
+        grouped = {"inputs": take("inputs", places * team._inputs),
+                   "answers": take("answers", places * team._outputs),
+                   "signals": take("signals", places * team._outputs),
+                   "below": take("below", kept * below), "worth": take("worth", places)}
+        experts["rates"] = take("rates", places * team._widest)
+        timing = {**router._timing, "batch": batch, "steps": 1, "threads": router._threads,
+                  "fresh": False, "elapsed": empty, "gates": empty}
+        work = {"timing": timing, "normalization": router._batch, "rates": take("router_rates", batch * router._neurons),
+                "gradients": gradients, "credit": take("router_credit", batch * count),
+                "below": take("router_below", below) if kept > 1 else empty}
     # The final step_block clears accumulated gradients. A rejected or
     # interrupted sequence may leave partial gradients, so retire them first.
     team._router_gradients = None
     try:
-        if not train(layers, configuration, router_layers, router_models, packed, team._choice,
-                     grouped, experts, work, update, team._seed, team._step):
+        if use_flat:
+            trained = backend.train_flat_routes_with_workspace(flat[2], configuration, router_layers, router_models,
+                                                               packed, team._choice, experts, work, update,
+                                                               team._seed, team._step)
+        else:
+            trained = getattr(backend, entry)(layers, configuration, router_layers, router_models, packed,
+                                              team._choice, grouped, experts, work, update, team._seed, team._step)
+        if not trained:
             raise ValueError("native route training rejected the network layout or buffers")
     except BaseException:
         # Even idle slots can hold gradients from an earlier route in the
