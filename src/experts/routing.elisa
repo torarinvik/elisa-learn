@@ -121,8 +121,7 @@ module Routing:
         def ready(scores: view[f32], awake: view[u32], choice: Choice) -> bool:
             return false if choice.kept == 0 or choice.chosen.len != choice.shares.len or not choice_fits(scores.len, awake.len, choice)
             return false if choice.places.len != choice.chosen.len or choice.starts.len != awake.len + 1
-            return false if awake_count(awake) < choice.kept
-            true
+            enough_awake(awake, choice.kept)
 
         def explore_rows(scores: view[f32], awake: view[u32], choice: Choice, seed: usize, step: usize, tried: mutable view[f32]) -> void:
             requires scores.len == tried.len
@@ -171,9 +170,12 @@ module Routing:
                 starts[starts.len - turn] <- starts[starts.len - turn - 1]
             starts[0] <- 0
 
-        def awake_count(awake: view[u32]) -> usize:
-            for expert in awake |count: usize = 0| -> count:
-                count <- count + (1 if expert != 0 else 0)
+        def enough_awake(awake: view[u32], kept: usize) -> bool:
+            requires kept > 0
+            for expert in awake |count: usize = 0| -> false:
+                continue if expert == 0
+                count <- count + 1
+                return true if count == kept
 
         def taken(chosen: view[u32], expert: usize) -> bool:
             for other in chosen:

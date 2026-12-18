@@ -231,6 +231,9 @@ call `Routing::train_routes_controlled` with the same arguments.
 group, starting at zero. Returning false pauses before the next router
 forward pass. The handler can save both counts for a checkpoint. No
 callback interrupts a partial accumulation or follows the last update.
+The sequence checks workspace dimensions and the full range of route
+steps before the first callback. Keep the awake mask fixed throughout
+the sequence. Change it between calls when resuming a paused sequence.
 
 - `RouteStatus.Paused` leaves completed updates in place. Resume with the
   unprocessed suffix, the same seed, and the starting step advanced by

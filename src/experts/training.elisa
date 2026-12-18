@@ -133,7 +133,7 @@ extend Routing:
             return RouteStatus.Rejected if router.credit.len != router.timing.batch * experts.awake.len or router.rates.len < router.credit.len
             return RouteStatus.Rejected if experts.usage.len != experts.awake.len or experts.steps.len != experts.awake.len or experts.depths.len != experts.awake.len
             return RouteStatus.Rejected if experts.pending.len != experts.awake.len or experts.active.len < experts.awake.len or experts.nested.len < experts.awake.len
-            return RouteStatus.Rejected if choice.kept == 0 or choice.kept > experts.awake.len
+            return RouteStatus.Rejected if not ready(router.credit, experts.awake, choice)
             return RouteStatus.Rejected if choice.kept > 1 and router.gradients.len != DenseLayer::parameter_count(router_layers)
             return RouteStatus.Rejected if choice.kept > 1 and not DenseLayer::optimizer_buffers_valid(router_layers, update.adam, update.momentum != 0.0)
             # Choices within a row are distinct. Reserve one increment per row
@@ -141,6 +141,7 @@ extend Routing:
             _ =
                 limit: u64 =
                     maximum: u64 = 18446744073709551615
+                    return RouteStatus.Rejected if step.u64() > maximum - (routes.count - 1).u64()
                     return RouteStatus.Rejected if router.timing.batch.u64() > maximum / routes.count.u64()
                     maximum - router.timing.batch.u64() * routes.count.u64()
                 return RouteStatus.Rejected if any index in 0..<experts.awake.len where experts.awake[index] != 0 and experts.usage[index] > limit
@@ -156,6 +157,13 @@ extend Routing:
                 below = inputs if grouped.below.len == inputs * choice.kept and (choice.kept == 1 or router.below.len >= inputs) else 0
                 answers = routes[0].answers.len
                 _ =
+                    valid: bool = catch validate_workspace(choice, inputs, answers, grouped):
+                        ok: true
+                        TrainingFailure.InvalidForward: false
+                        TrainingFailure.InvalidSignals: false
+                        TrainingFailure.InvalidBackward: false
+                    return RouteStatus.Rejected if not valid
+                _ =
                     batch = router.timing.batch
                     return RouteStatus.Rejected if inputs % batch != 0 or answers % batch != 0
                     return RouteStatus.Rejected if not DenseLayer::training_members_valid(layers, models, experts.depths, inputs / batch, answers / batch, update.adam, update.momentum != 0.0)
@@ -165,13 +173,15 @@ extend Routing:
                 team = DenseLayer::Team{depths: experts.depths, starts: choice.starts, threads: router.timing.threads}
                 block: mutable DenseLayer::Fused = DenseLayer::Fused{layers: layers, models: models, team: team, rates: experts.rates, gradients: experts.gradients}
                 for index, route in routes.enumerate() |reset: bool = true, completed: usize = 0|:
-                    return RouteStatus.Paused if reset and not RouteControl.proceed(index, completed)
+                    if reset:
+                        return RouteStatus.Paused if not RouteControl.proceed(index, completed)
+                        return RouteStatus.Rejected if not enough_awake(experts.awake, choice.kept)
                     return RouteStatus.Rejected if not DenseLayer::run_block(router_layers, router_models, route.inputs, router.rates, router.timing)
                     _ =
                         scores = router.rates[router.rates.len - router.credit.len:router.rates.len]
                         rows = RoutedRows{inputs: route.inputs, answers: route.answers, signals: route.signals, below: route.below, scores: scores, credit: router.credit}
                         below = grouped.below[0:(0 if route.below.len == 0 else grouped.below.len)]
-                        success: bool = catch train_routed(&block, choice, experts.awake, rows, GroupedRows{..grouped, below: below}, 1.0 / router.timing.batch.f32(), route.explore, seed, step + index):
+                        success: bool = catch train_validated(&block, choice, experts.awake, rows, GroupedRows{..grouped, below: below}, 1.0 / router.timing.batch.f32(), route.explore, seed, step + index):
                             ok: true
                             TrainingFailure.InvalidForward: false
                             TrainingFailure.InvalidSignals: false

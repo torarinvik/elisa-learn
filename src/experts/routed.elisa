@@ -56,6 +56,12 @@ extend Routing:
 
     private:
         @inline(always)
+        def train_validated(block: mutable DenseLayer::Fused&, choice: Choice, awake: view[u32], rows: RoutedRows, grouped: GroupedRows, share: f32, exploring: bool, seed: usize, step: usize) -> void error[TrainingFailure] can[Memory.Allocate, Abort.Panic]:
+            try select_rows(choice, awake, rows, grouped, exploring, seed, step) can[Memory.Allocate, Abort.Panic]
+            can Experts::GroupControl with Experts::Uninterrupted():
+                try train_selected(block, choice, rows, grouped, share) can[Memory.Allocate, Abort.Panic]
+
+        @inline(always)
         def train_selected_group(blocks: view[dyn TrainableBlock], choice: Choice, rows: RoutedRows, grouped: GroupedRows, share: f32, max_active: u32) -> void error[TrainingFailure] can[Experts::GroupControl, Memory.Allocate, Abort.Panic]:
             can Experts::SupplySignals with Mix(choice, rows, grouped.worth):
                 try Experts::train_group_controlled(blocks, choice.starts, grouped.inputs, grouped.answers, grouped.signals, share, grouped.below, max_active) can[Memory.Allocate, Abort.Panic]
@@ -69,14 +75,18 @@ extend Routing:
             try select_rows(choice, awake, rows, grouped, exploring, seed, step) can[Memory.Allocate, Abort.Panic]
 
         @inline(always)
+        def validate_workspace(choice: Choice, inputs: usize, answers: usize, grouped: GroupedRows) -> void error[TrainingFailure]:
+            raise TrainingFailure.InvalidForward if grouped.inputs.len != inputs * choice.kept or grouped.answers.len != answers * choice.kept
+            raise TrainingFailure.InvalidSignals if grouped.signals.len != grouped.answers.len or grouped.worth.len != choice.chosen.len
+
+        @inline(always)
         def validate_rows(choice: Choice, awake: view[u32], rows: RoutedRows, grouped: GroupedRows) -> void error[TrainingFailure]:
             raise TrainingFailure.InvalidForward if rows.inputs.len == 0 or rows.answers.len == 0
-            raise TrainingFailure.InvalidSignals if grouped.signals.len != grouped.answers.len
             _ =
                 count = rows.scores.len / awake.len
                 raise TrainingFailure.InvalidForward if rows.inputs.len % count != 0 or rows.answers.len % count != 0
-            raise TrainingFailure.InvalidForward if grouped.inputs.len != rows.inputs.len * choice.kept or grouped.answers.len != rows.answers.len * choice.kept
-            raise TrainingFailure.InvalidSignals if rows.signals.len != rows.answers.len or rows.credit.len != rows.scores.len or grouped.worth.len != choice.chosen.len
+            try validate_workspace(choice, rows.inputs.len, rows.answers.len, grouped)
+            raise TrainingFailure.InvalidSignals if rows.signals.len != rows.answers.len or rows.credit.len != rows.scores.len
             raise TrainingFailure.InvalidBackward if rows.below.len != 0 and rows.below.len != rows.inputs.len
             raise TrainingFailure.InvalidBackward if grouped.below.len != rows.below.len * choice.kept
 

@@ -285,7 +285,18 @@ def sequence(kept: usize, stop: usize, result: mutable view[f32]) -> i32 can[Mem
         routes: darray[Routing::TrainingRoute] = [
             Routing::TrainingRoute{inputs: inputs[:], signals: signals[:], answers: result[index:index + 1], below: empty[:], explore: false, update: index != 0}
             for index in 0..<3]
+        _ =
+            # The last step would wrap. Reject before even the first forward.
+            start: usize = 18446744073709551614
+            return 50 if Routing::train_routes(layers, models, routing, models, routes, choice, grouped, experts, router, update, 0, start)
+        return 51 if result[0] != 0.0 or usage[0] != 0 or steps[0] != 0
         checkpoint: mutable usize[2] = []
+        _ =
+            visits: mutable u32[3] = []
+            can Routing::RouteControl with PauseRoutes(0, visits[:], checkpoint[:]):
+                status = Routing::train_routes_controlled(layers, models, routing, models, routes, choice, Routing::GroupedRows{..grouped, worth: empty[:]}, experts, router, update, 0, 0)
+                return 52 if status != Routing::RouteStatus.Rejected
+            return 53 if visits[0] != 0
         if stop < 3:
             _ =
                 visits: mutable u32[3] = []
