@@ -104,6 +104,43 @@ class ReplaySchedule(unittest.TestCase):
         self.assertIsNot(self.model.replay_batches(self.replay, mutable), changed)
         self.assertEqual(len(single), 1)
 
+    def test_stream_snapshots_indices_before_advancing(self):
+        class Selection:
+            def __index__(self):
+                return self.number
+
+        def rows():
+            item = Selection()
+            for item.number in (0, 1, 3):
+                yield [item] * BATCH
+
+        checked = self.model.replay_batches(self.replay, rows())
+        self.assertEqual(list(checked._numbers), [0] * BATCH + [1] * BATCH + [3] * BATCH)
+
+    def test_stream_can_release_and_resize_between_rows(self):
+        def rows():
+            scratch = array("I")
+            for row in BATCHES:
+                scratch.extend(row)
+                yield memoryview(scratch)
+                del scratch[:]
+
+        checked = self.model.replay_batches(self.replay, rows())
+        for code in ("I", "h", "Q"):
+            self.assertIs(self.model.replay_batches(self.replay, (array(code, row) for row in BATCHES)), checked)
+        with self.assertRaisesRegex(ValueError, "name examples"):
+            self.model.replay_batches(self.replay, [array("i", [0, 1, -1])])
+        self.assertIs(self.model.replay_batches(self.replay, BATCHES), checked)
+
+    def test_stream_checks_actual_row_width_before_requesting_another(self):
+        def rows():
+            yield iter(BATCHES[0])
+            yield iter(BATCHES[1][:-1])
+            self.fail("consumed a row after a shape error")
+
+        with self.assertRaisesRegex(ValueError, "expects shape"):
+            self.model.replay_batches(self.replay, rows())
+
     def test_snapshot_cache_distinguishes_batch_boundaries_and_mutable_owners(self):
         packed = array("I", [0, 1, 2, 3, 4, 5])
         data = memoryview(packed).cast("B").toreadonly()

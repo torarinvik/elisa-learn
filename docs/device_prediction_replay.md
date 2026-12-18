@@ -57,6 +57,9 @@ native call. For a borrowed contiguous schedule, Elisa checks each index
 as it copies it into the schedule's private buffer. Failed checks discard
 that buffer and preserve the previous schedule. Python still packs general
 iterables and copies mixed inputs when comparing against an immutable key.
+For a stream of batches, each row is converted to unsigned indices and
+checked for width before the next row is requested. A producer can reuse
+its row buffer and index objects between yields.
 A contiguous native unsigned 32-bit buffer of shape (sequences, batch)
 backed by an entire immutable bytes object shares that storage until the
 first device submission needs a writable address. Each checked schedule

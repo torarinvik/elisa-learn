@@ -157,16 +157,26 @@ def _numbers(batches, examples, batch, *, for_replay=False):
     except TypeError:
         view = None
     if view is None:
-        # A generator can reuse one row. Consume it before requesting the next.
-        rows = batches if type(batches) in (list, tuple) else list(map(tuple, batches))
-        try:
-            widths = set(map(len, rows))
-        except TypeError:
-            rows = list(map(tuple, rows))
-            widths = set(map(len, rows))
-        if widths - {batch}:
-            raise ValueError(f"batches expects shape (sequences, {batch})")
-        flat = chain.from_iterable(rows)
+        # Convert indices before advancing a producer that may reuse both
+        # its row and the objects implementing __index__ inside that row.
+        packed = array("I")
+        extend = packed.extend
+        end = 0
+        for row in batches:
+            end += batch
+            try:
+                try:
+                    extend(row)
+                except TypeError:
+                    # array.extend requires matching typecodes for bulk copies.
+                    if not isinstance(row, array) or row.typecode == "I":
+                        raise
+                    extend(iter(row))
+            except OverflowError:
+                raise ValueError(_outside(examples)) from None
+            if len(packed) != end:
+                raise ValueError(f"batches expects shape (sequences, {batch})")
+            del row
     else:
         if view.ndim != 2 or view.shape[1] != batch:
             raise ValueError(f"batches expects shape (sequences, {batch}), received {view.shape}")
@@ -179,14 +189,11 @@ def _numbers(batches, examples, batch, *, for_replay=False):
                 return view.cast("B")
             packed = array("I")
             packed.frombytes(view.cast("B"))
-            flat = None
         else:
-            flat = chain.from_iterable(view.tolist())
-    try:
-        if flat is not None:
-            packed = array("I", flat)
-    except OverflowError:
-        raise ValueError(_outside(examples)) from None
+            try:
+                packed = array("I", chain.from_iterable(view.tolist()))
+            except OverflowError:
+                raise ValueError(_outside(examples)) from None
     if not packed:
         raise ValueError("batches must name the examples of at least one sequence")
     if examples is not None and not _cpu_backend().valid_examples(packed, examples):
