@@ -112,3 +112,31 @@ class ObjectiveBudget(unittest.TestCase):
     def test_wrong_backend_entry_fails(self):
         with self.assertRaisesRegex(RuntimeError, "expected apply"):
             self.run_gate(5, 9999, b"other")
+
+
+class RouteBudget(unittest.TestCase):
+    def test_momentum_digest_tracks_velocity_without_an_adam_clock(self):
+        from benchmarks.teams import TrainingRoute, make_team, noise, sequence_digest
+
+        team = make_team(3, "momentum")
+        team.sleep(2)
+        results = team.train_routes([TrainingRoute(noise(96, 1), noise(64, 5))], eta=0.001)
+        expected = sequence_digest(team, results, "momentum")
+        for trainer in (team.router, team.experts[0]):
+            velocity = trainer.network.layers[0].velocity
+            saved = velocity[:]
+            velocity[0] += 1
+            self.assertNotEqual(sequence_digest(team, results, "momentum"), expected)
+            del velocity[:]
+            with self.assertRaisesRegex(RuntimeError, "incomplete"):
+                sequence_digest(team, results, "momentum")
+            velocity[:] = saved
+        idle = team.experts[2].network
+        idle.layers[0].velocity.pop()
+        with self.assertRaisesRegex(RuntimeError, "incomplete"):
+            sequence_digest(team, results, "momentum")
+        del idle.layers[0].velocity[:]
+        self.assertEqual(sequence_digest(team, results, "momentum"), expected)
+        idle._adam_steps = 1
+        with self.assertRaisesRegex(RuntimeError, "Adam clock"):
+            sequence_digest(team, results, "momentum")

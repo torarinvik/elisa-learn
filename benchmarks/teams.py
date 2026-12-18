@@ -41,7 +41,7 @@ def check_samples(count, samples, budget, crossings):
           f"5% {peak <= 5}, 1% {peak <= 1}, selected {budget.limit}% {peak <= budget.limit}")
 
 
-SEQUENCE_ENTRIES = {"sgd": "train_sgd_routes", "adam": "train_moment_routes"}
+SEQUENCE_ENTRIES = {"sgd": "train_sgd_routes", "momentum": "train_moment_routes", "adam": "train_moment_routes"}
 
 
 # These generated statements start successive stages of route preparation.
@@ -57,6 +57,8 @@ _ROUTE_MARKERS = (
 def make_team(count, optimizer="sgd"):
     experts = [MultilayerGLE.from_widths(4, (3, 4, 2), seed=5 + i) for i in range(count)]
     router = MultilayerGLE.from_widths(4, (3, 5, count), seed=55)
+    if optimizer == "momentum":
+        return ExpertNetwork(experts, router, keep=2, momentum=0.8)
     return ExpertNetwork(experts, router, keep=2, optimizer=optimizer)
 
 
@@ -100,7 +102,7 @@ def measure(count, accumulate=False, budget=None):
     return digest.hexdigest()
 
 
-def sequence_digest(team, results):
+def sequence_digest(team, results, optimizer):
     digest = sha256()
     for answers, below in results:
         digest.update(answers)
@@ -109,21 +111,28 @@ def sequence_digest(team, results):
     for field in ("chosen", "shares", "places", "starts"):
         digest.update(team._choice[field])
     digest.update(array("Q", team.usage))
-    for trainer in (*team.experts, team.router):
-        digest.update(str(trainer.network._adam_steps).encode() + b"\0")
+    # The two-choice router learns on every update. Split training only
+    # allocates moments for experts that have participated.
+    for trainer, used in zip((*team.experts, team.router), (*team.usage, True), strict=True):
+        steps = trainer.network._adam_steps
+        if bool(steps) != (optimizer == "adam" and bool(used)):
+            raise RuntimeError("unexpected Adam clock for route participation")
+        digest.update(str(steps).encode() + b"\0")
         for layer in trainer.network.layers:
             digest.update(layer.weights)
             digest.update(layer.bias)
-            # Split training initializes moments lazily for idle experts.
-            for moment in (layer.velocity, layer.second_moment):
-                if trainer.network._adam_steps:
+            required = len(layer.weights) + len(layer.bias)
+            for moment, enabled in ((layer.velocity, optimizer != "sgd"), (layer.second_moment, optimizer == "adam")):
+                if len(moment) != required and (moment or (used and enabled)):
+                    raise RuntimeError("missing or incomplete route optimizer state")
+                if used and enabled:
                     digest.update(moment)
                 elif any(moment):
-                    raise RuntimeError("unstepped network has nonzero optimizer state")
+                    raise RuntimeError("unexpected nonzero route optimizer state")
     return digest.hexdigest()
 
 
-def split_sequence(team, inputs, signals, accumulate):
+def split_sequence(team, inputs, signals, accumulate, optimizer):
     results = []
     for _ in range(28):
         # Interactive answers are live and may be overwritten by the next route.
@@ -134,7 +143,7 @@ def split_sequence(team, inputs, signals, accumulate):
             results.append((array("f", team.rows(inputs, explore=True)), None))
             team.backward(signals)
         team.step(0.001)
-    return sequence_digest(team, results)
+    return sequence_digest(team, results, optimizer)
 
 
 def edit_selected_expert(team):
@@ -173,10 +182,10 @@ def measure_sequences(count, accumulate, budget=None, *, binding=None, edit_expe
             entry = SEQUENCE_ENTRIES[optimizer]
             if budget.entry() != entry.encode():
                 raise RuntimeError(f"expected native {entry}")
-        actual = sequence_digest(team, results)
+        actual = sequence_digest(team, results, optimizer)
         if edit_expert and index:
             edit_selected_expert(reference)
-        expected = split_sequence(reference, inputs, signals, accumulate)
+        expected = split_sequence(reference, inputs, signals, accumulate, optimizer)
         if actual != expected:
             raise RuntimeError(f"{count} experts sequence {index + 1} differs from split training")
     if budget:
@@ -198,7 +207,7 @@ def main():
     parser.add_argument("--optimizer", choices=SEQUENCE_ENTRIES, default="sgd")
     options = parser.parse_args()
     if options.optimizer != "sgd" and not options.sequences:
-        parser.error("Adam requires --sequences")
+        parser.error(f"{options.optimizer} requires --sequences")
     if options.edit_expert and not options.sequences:
         parser.error("--edit-expert requires --sequences")
     if options.profile_binding and not (options.sequences and options.cpu_budget):
