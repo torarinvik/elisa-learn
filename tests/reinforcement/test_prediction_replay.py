@@ -308,6 +308,22 @@ class ReplaySchedule(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "one executed action"):
                 _prediction_replay._compact_targets(rows(last), *args)
 
+    def test_replay_staging_reuses_a_typed_prefix_without_truncating_capacity(self):
+        features = array("f", [1, 2, 3, 4])
+        for catalog in (None, ((1, 2), (3, 4))):
+            args = features, 2, 2, 1, 2, catalog
+            staging, _ = _prediction_replay._compact_targets([[0, 1], [1, 0]], *args)
+            original = staging.tobytes()
+            short, _ = _prediction_replay._compact_targets(
+                [[1, 0]], features[:2], 1, 2, 1, 2, catalog, scratch=staging)
+            self.assertEqual(short.format, "f")
+            self.assertIs(short.obj, staging.obj)
+            self.assertNotEqual(short.tobytes(), original[:short.nbytes])
+            self.assertEqual(staging[len(short):].tobytes(), original[short.nbytes:])
+            full, _ = _prediction_replay._compact_targets([[0, 1], [1, 0]], *args, scratch=staging)
+            self.assertIs(full, staging)
+            self.assertEqual(full.tobytes(), original)
+
     def test_encoded_action_layouts_and_masked_features(self):
         features = array("f", [1, float("nan"), 3, 4])
         codes = memoryview(array("I", [2, 0, 1, 2])).cast("B").cast("I", (2, 2))

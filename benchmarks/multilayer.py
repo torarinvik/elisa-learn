@@ -299,7 +299,7 @@ def measure_replay_targets(composed, encoded, reuse, budget, extension):
     rows = [[code - 1 if code else None for code in row] for row in view.tolist()]
     args = features, count, steps, width, choices, catalog
     expected, counts = _compact_targets(rows, *args)
-    scratch = expected[:] if reuse else None
+    scratch = memoryview(bytearray(expected)).cast("f") if reuse else None
     actions = view if encoded else rows
 
     def prepare():
