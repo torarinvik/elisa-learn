@@ -170,6 +170,7 @@ module MatrixProducts:
             0
 
         def add_few_rows(totals: mutable view[f32], rows: view[f32], scales: view[f32], shape: RunShape, run_count: usize, width: usize) -> void:
+            requires shape.row_count <= CACHED_ROWS
             grouped: usize = run_count / RUNS if width >= NARROWEST else 0
             if width >= LANES and grouped > 1 and shape.row_count >= FEWEST_COPIED:
                 if width % LANES != 0:
