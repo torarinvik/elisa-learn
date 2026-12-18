@@ -47,8 +47,9 @@ indices. Supply several independent histories in one call with
 `reset_each_block=True`, and set `passes` to repeat the same ordered
 histories. See [CPU block training](predictive_learning.md#train-several-cpu-blocks-in-one-call).
 
-Matching each logged event against the schema is Python work, about as
-costly per row as the training itself on a small model. When the same log
+Python converts action indices and looks up each event in a shared catalog.
+Elisa checks the resulting codes against the events allowed for each action.
+Rows can be iterators that reuse their current item. When the same log
 trains more than once, encode it once and pass the result in place of the
 actions and events:
 

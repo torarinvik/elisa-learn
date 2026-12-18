@@ -34,6 +34,48 @@ class OutcomeLearning(unittest.TestCase):
         self.assertEqual(list(log.actions), [1, 0])
         self.assertEqual(list(log.events), [1, 0])
 
+    def test_streamed_rows_capture_each_action_and_event_before_advancing(self):
+        class Cursor:
+            def __index__(self):
+                return self.value
+
+        def actions():
+            cursor = Cursor()
+            for cursor.value in (0, 1):
+                yield cursor
+
+        def events():
+            observation = [0.0]
+            event = SuccessorEvent(observation, 0.0, False)
+            for observation[0] in (0.0, 1.0):
+                yield event
+
+        model = make(events=((SuccessorEvent((0.0,)),), (OPEN,)))
+        log = model.encode([actions()], [events()])
+        self.assertEqual(list(log.actions), [1, 2])
+        self.assertEqual(list(log.events), [1, 2])
+
+    def test_raw_transitions_check_membership_and_shape(self):
+        model = make()
+        for invalid in ((OPEN, OPEN), (DOWN, DOWN)):
+            with self.assertRaisesRegex(ValueError, "event schema"):
+                model.encode([(0, 1)], [invalid])
+        for actions, events in [((0,), (DOWN, UP)), ((0, 1), (DOWN,)), ((0,), (DOWN,))]:
+            with self.assertRaises(ValueError):
+                model.encode([iter(actions)], [iter(events)])
+
+    def test_index_conversion_cannot_replace_remaining_list_entries(self):
+        class MutatingIndex:
+            def __index__(self):
+                actions.clear()
+                events.clear()
+                return 0
+
+        actions, events = [MutatingIndex(), 1], [DOWN, OPEN]
+        log = make().encode([actions], [events])
+        self.assertEqual(list(log.actions), [1, 2])
+        self.assertEqual(list(log.events), [1, 3])
+
     def test_direct_event_targets_validate_before_writing(self):
         from elisa_learn import _cpu
 

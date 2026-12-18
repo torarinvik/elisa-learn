@@ -104,8 +104,7 @@ class OutcomeSuccessor:
         self._columns = tuple(tuple(positions[event] for event in offered) for offered in events)
         self._offsets = array("Q", accumulate(map(len, self._columns), initial=0))
         self._allowed = array("I", (column + 1 for offered in self._columns for column in sorted(offered)))
-        self._observed = tuple({event: positions[event] for event in offered} for offered in events)
-        self._positions = positions
+        self._codes = {event: position + 1 for event, position in positions.items()}
 
     @classmethod
     def from_widths(cls, batch: SupportsIndex, observation_width: SupportsIndex, hidden_widths: Iterable[SupportsIndex],
@@ -169,9 +168,12 @@ class OutcomeSuccessor:
             batch = executed.shape[1]
             executed = executed.cast("B").cast("I")
             codes = codes.cast("B").cast("I")
-        if not _cpu_backend().valid_outcomes(executed, codes, self._offsets, self._allowed):
-            raise ValueError("encoded transitions violate the action event schema")
+        self._validate(executed, codes)
         return executed, codes, batch
+
+    def _validate(self, executed, codes):
+        if not _cpu_backend().valid_outcomes(executed, codes, self._offsets, self._allowed):
+            raise ValueError("observed event is outside the action's event schema")
 
     def train_blocks(self, observations, actions: Iterable[Iterable[SupportsIndex | None]] | EncodedOutcomes,
                      events: Iterable[Iterable[SuccessorEvent | None]] | None = None, *, block: SupportsIndex,
@@ -215,7 +217,7 @@ class OutcomeSuccessor:
         """Decode one raw forecast into feasible joint outcomes for an action."""
         action = self._action(action)
         scores = tuple(map(float, forecast))
-        if len(scores) != len(self._positions) or not all(map(isfinite, scores)):
+        if len(scores) != len(self._codes) or not all(map(isfinite, scores)):
             raise ValueError("forecast must supply one finite score per distinct event")
         probabilities = _probabilities(tuple(scores[column] for column in self._columns[action]))
         return tuple(ObservationOutcome(event.observation, mass, event.reward, event.terminal)
@@ -229,35 +231,42 @@ class OutcomeSuccessor:
 
     def _encode(self, actions, events, rows=None):
         executed, targets = array("I"), array("I")
+        codes = self._codes
+        choices = len(self._events)
         for action_row, event_row in zip_longest(actions, events):
             if action_row is None or event_row is None:
                 raise ValueError("actions and events must have the same shape")
-            chosen, wanted = tuple(action_row), tuple(event_row)
-            rows = len(chosen) if rows is None else rows
-            if rows < 1 or len(chosen) != rows or len(wanted) != rows:
-                raise ValueError("actions and events must align with the batch or history shape")
-            for action, event in zip(chosen, wanted):
+            start = len(executed)
+            # Freeze concrete rows before index conversions can mutate them.
+            # Consume iterators incrementally as they can reuse a single item.
+            if type(action_row) is list:
+                action_row = tuple(action_row)
+            if type(event_row) is list:
+                event_row = tuple(event_row)
+            for action, event in zip(action_row, event_row, strict=True):
                 if action is None:
                     if event is not None:
                         raise ValueError("an event requires an executed action")
                     executed.append(0)
                     targets.append(0)
-                else:
-                    selected = self._action(action)
-                    targets.append(self._target(selected, event) + 1)
-                    executed.append(selected + 1)
+                    continue
+                selected = index(action)
+                if not 0 <= selected < choices:
+                    raise ValueError("action is outside the event schema")
+                if event is None:
+                    raise ValueError("an executed action requires an event")
+                try:
+                    code = codes[event]
+                except (KeyError, TypeError):
+                    code = codes.get(_event(event))
+                    if code is None:
+                        raise ValueError("observed event is outside the action's event schema") from None
+                targets.append(code)
+                executed.append(selected + 1)
+            size = len(executed) - start
+            rows = size if rows is None else rows
+            if rows < 1 or size != rows:
+                raise ValueError("actions and events must align with the batch or history shape")
+        if executed:
+            self._validate(executed, targets)
         return executed, targets, rows
-
-    def _target(self, action, event):
-        if event is None:
-            raise ValueError("an executed action requires an event")
-        allowed = self._observed[action]
-        try:
-            column = allowed.get(event)
-        except TypeError:
-            column = None
-        if column is None:
-            column = allowed.get(_event(event))
-        if column is None:
-            raise ValueError("observed event is outside the action's event schema")
-        return column
