@@ -55,6 +55,9 @@ of the previous batch’s first selected expert before calls two and three.
 Timing includes the edit and binding refresh. The split reference makes
 the same edits independently. Omit the flag for the fixed-network control.
 
+Add `--matrix-views` to a sequence to time construction and repeated borrowing
+of contiguous FP32 input and signal matrices. The split reference uses flat arrays.
+
 Add `--replace-moment` to a momentum or Adam sequence to measure
 optimizer buffer replacement. Before calls two and three, the timed
 workload copies a moment of the previous batch’s first selected expert

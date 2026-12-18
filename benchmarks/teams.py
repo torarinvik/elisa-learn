@@ -162,7 +162,7 @@ def replace_selected_moment(team, optimizer, index):
 
 
 def measure_sequences(count, accumulate, budget=None, *, binding=None, edit_expert=False, replace_moment=False,
-                      optimizer="sgd"):
+                      optimizer="sgd", matrix_views=False):
     inputs, signals = noise(32 * 3, 1), noise(32 * 2, 5)
     reference, team = make_team(count, optimizer), make_team(count, optimizer)
     samples, durations = [], []
@@ -175,9 +175,13 @@ def measure_sequences(count, accumulate, budget=None, *, binding=None, edit_expe
             edit_selected_expert(team)
         if replace_moment and index:
             replace_selected_moment(team, optimizer, index)
-        routes = [TrainingRoute(inputs, signals, input_signals=True, update=not accumulate)]
+        values, targets = inputs, signals
+        if matrix_views:
+            values = memoryview(inputs).cast("B").cast("f", (32, 3))
+            targets = memoryview(signals).cast("B").cast("f", (32, 2))
+        routes = [TrainingRoute(values, targets, input_signals=True, update=not accumulate)]
         if accumulate:
-            routes.append(TrainingRoute(inputs, signals, explore=True))
+            routes.append(TrainingRoute(values, targets, explore=True))
         results = team.train_routes(routes * 28, eta=0.001)
         elapsed = process_time_ns() - before
         durations.append(perf_counter_ns() - start)
@@ -218,6 +222,7 @@ def main():
     parser.add_argument("--compiler", default=os.environ.get("ELISAC", "elisac-stage1"))
     parser.add_argument("--cpu-budget", type=int, choices=(1, 5))
     parser.add_argument("--profile-binding", action="store_true", help="split sequence overhead by binding phase")
+    parser.add_argument("--matrix-views", action="store_true", help="borrow repeated contiguous FP32 matrices")
     parser.add_argument("--edit-expert", action="store_true", help="change a selected expert between sequences")
     parser.add_argument("--replace-moment", action="store_true", help="replace a selected expert's optimizer buffer")
     parser.add_argument("--optimizer", choices=SEQUENCE_ENTRIES, default="sgd")
@@ -226,6 +231,8 @@ def main():
         parser.error(f"{options.optimizer} requires --sequences")
     if options.replace_moment and options.optimizer == "sgd":
         parser.error("--replace-moment requires --optimizer momentum or adam")
+    if options.matrix_views and not options.sequences:
+        parser.error("--matrix-views requires --sequences")
     if options.edit_expert and not options.sequences:
         parser.error("--edit-expert requires --sequences")
     if options.profile_binding and not (options.sequences and options.cpu_budget):
@@ -236,7 +243,9 @@ def main():
     benchmark, entries = measure, ENTRIES
     if options.sequences:
         benchmark = partial(measure_sequences, edit_expert=options.edit_expert, replace_moment=options.replace_moment,
-                            optimizer=options.optimizer)
+                            optimizer=options.optimizer, matrix_views=options.matrix_views)
+        if options.matrix_views:
+            print("Repeated matrix views checked against flat arrays")
         if options.replace_moment:
             print("Replacing selected optimizer storage before sequences 2 and 3")
         entries = (SEQUENCE_ENTRIES[options.optimizer],)

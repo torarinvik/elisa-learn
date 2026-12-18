@@ -25,15 +25,20 @@ def _pack(routes, inputs, outputs):
     packed = []
     rows = below_size = updates = 0
     empty = zeros(0)
-    # Only reuse inputs borrowed unchanged. A generator may
-    # mutate and yield a list again, which needs a fresh snapshot each time.
+    # A contiguous memoryview pins its layout. Check contiguity on reuse
+    # so a released view still raises. Lists and strided views need fresh
+    # snapshots because a generator may mutate them between yields.
+    previous_source = previous_target = empty
     values = signals = answers = empty
     gradient = None
     for route in routes:
         source, target = route.inputs, route.signals
-        if source is not values or target is not signals:
-            values = source if type(source) is array and source.typecode == "f" else flat(source, "inputs")
-            signals = target if type(target) is array and target.typecode == "f" else flat(target, "signals")
+        if source is not values and (source is not previous_source or not source.c_contiguous):
+            values = flat(source, "inputs")
+            previous_source = source if type(source) is memoryview else values
+        if target is not signals and (target is not previous_target or not target.c_contiguous):
+            signals = flat(target, "signals")
+            previous_target = target if type(target) is memoryview else signals
         if not packed:
             rows = len(values) // inputs
             input_size, output_size = rows * inputs, rows * outputs

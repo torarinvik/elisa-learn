@@ -145,3 +145,33 @@ class ScheduleTests(unittest.TestCase):
             self.assertIsNone(model._router_gradients)
             self.assertEqual(model.train_routes([route], eta=0.001), reference.train_routes([route], eta=0.001))
             self.assertIsNot(model._router_gradients, first)
+
+    def test_route_matrix_borrows_are_independent_of_strided_snapshots(self):
+        from elisa_latent_equilibrium.experts._routes import TrainingRoute, _pack
+
+        matrix = memoryview(array("f", range(6))).cast("B").cast("f", (2, 3))
+        strided = memoryview(array("f", range(8)))[::2]
+        route = TrainingRoute(matrix, strided)
+
+        def repeated(inputs, signals):
+            yield TrainingRoute(inputs, signals)
+            strided[0] += 1
+            yield TrainingRoute(inputs, signals)
+
+        for inputs, signals, widths, shared, copied in (
+            (matrix, strided, (3, 2), "inputs", "signals"),
+            (strided, matrix, (2, 3), "signals", "inputs"),
+        ):
+            before = strided[0]
+            _, (first, last), _, _ = _pack(repeated(inputs, signals), *widths)
+            self.assertIs(first[shared], last[shared])
+            self.assertEqual(first[copied][0], before)
+            self.assertEqual(last[copied][0], before + 1)
+
+        def released():
+            yield route
+            matrix.release()
+            yield route
+
+        with self.assertRaises(ValueError):
+            _pack(released(), 3, 2)
