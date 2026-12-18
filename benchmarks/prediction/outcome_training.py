@@ -107,6 +107,17 @@ def _measure_targets(model, log, steps, batch, composed, replay, budget, extensi
     _measure(label, steps * batch, prepare)
     with patch.multiple(_cpu, **{name: getattr(extension, name) for name in ENTRIES}):
         budget.check(label, entry, prepare, 5, expected_calls=2)
+
+        # Keep the single preparation gate and measure recurring staging with every
+        # schema validation, buffer checkout and publication inside the timer.
+        preparations = 64
+
+        def sustained():
+            for _ in range(preparations):
+                prepare()
+
+        series = f"{label} sustained ({preparations} preparations)"
+        budget.check(series, entry, sustained, 5, expected_calls=2 * preparations)
         packed, counts = prepare()
     if packed.tobytes() != snapshot or counts != expected:
         raise RuntimeError(f"{label} diverged from dense targets")
