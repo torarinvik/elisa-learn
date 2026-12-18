@@ -25,9 +25,21 @@ def _executed_actions(actions, steps, batch, choices, *, encoded_actions=False,
         if codes.shape != (steps, batch) or not codes.c_contiguous:
             raise ValueError(f"encoded actions must be contiguous with shape ({steps}, {batch})")
         return codes.cast("B").cast("I")
-    frames = iter(actions)
-
     executed = array("I", [0]) * (steps * batch)
+    if type(actions) in (list, tuple) and all(type(row) in (list, tuple) for row in actions):
+        # Freeze row boundaries before the binding invokes any __index__ methods.
+        rows = tuple(map(tuple, actions))
+        backend = _cpu_backend()
+        try:
+            backend.encode_actions(rows, batch, choices, executed)
+        except backend.ReplayTargetError as error:
+            raise ValueError(shape_error if error.variant == "Shape" else _FAILURE[-2.0]) from error
+        except OverflowError as error:
+            raise ValueError(_FAILURE[-2.0]) from error
+        return executed
+
+    # Iterators may reuse a single row or have no end. Consume each row once.
+    frames = iter(actions)
     position = 0
     for _ in range(steps):
         frame = next(frames, None)

@@ -257,6 +257,26 @@ class ReplaySchedule(unittest.TestCase):
             self.assertEqual(list(observed), counts)
             self.assertEqual(list(packed), [-1] * 3)
 
+    def test_native_action_rows_match_streaming_and_reject_invalid_entries(self):
+        from elisa_learn._prediction._indexed_training import _executed_actions
+
+        class Action:
+            def __index__(self):
+                return 1
+
+        rows = [(None, Action()), [0, None]]
+        expected = array("I", [0, 2, 1, 0])
+        for actions in (rows, tuple(rows), iter(rows)):
+            self.assertEqual(_executed_actions(actions, 2, 2, 2), expected)
+        for actions in ([[0]], [[0], [0, 1]], [[0, 1], [0, 1, None]]):
+            with self.assertRaisesRegex(ValueError, "one batch"):
+                _executed_actions(actions, 2, 2, 2)
+        for action in (-1, 2, 2**80):
+            with self.assertRaisesRegex(ValueError, "outside the predictor"):
+                _executed_actions([[action]], 1, 1, 2)
+        with self.assertRaises(TypeError):
+            _executed_actions([[1.5]], 1, 1, 2)
+
     def test_action_rows_stop_at_the_first_wrong_width(self):
         args = array("f", [1, 2, 3, 4]), 2, 2, 1, 2, None
 

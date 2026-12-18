@@ -70,6 +70,7 @@ export pymodule _cpu:
     fn add_sampled_objectives = Objectives::add_sampled
     fn decorrelate_blocks = Representations::decorrelate_blocks
     fn snapshot_replay = Grouping::snapshot_replay
+    fn encode_actions = Grouping::encode_actions
     fn replay_targets = Grouping::replay_targets
     fn replay_losses = Grouping::replay_losses
     fn replay_scales = Grouping::replay_scales

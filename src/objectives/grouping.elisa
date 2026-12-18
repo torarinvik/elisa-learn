@@ -160,6 +160,21 @@ module Grouping:
                         ReplayLayout.write(position, action.usize(), features[position * width:(position + 1) * width])
 
     public:
+        # A failed conversion leaves the caller's scratch buffer incomplete.
+        def encode_actions(rows: darray[darray[i64?]], batch: usize, choices: usize, output: mutable view[u32]) -> void error[ReplayTargetError]:
+            raise ReplayTargetError.Shape if:
+                batch == 0 or choices == 0 or choices > 0xFFFFFFFF.usize()
+                output.len % batch != 0 or rows.count != output.len / batch
+            for step, row in rows.enumerate() |output|:
+                raise ReplayTargetError.Shape if row.count != batch
+                for offset, action in row.enumerate() |output|:
+                    output[step * batch + offset] <-
+                        if action is selected:
+                            raise ReplayTargetError.Action if selected < 0 or selected.usize() >= choices
+                            selected.u32() + 1
+                        else:
+                            0
+
         # Zero marks missing observations. Check the whole history before
         # publishing either output. Indexed actions must fit exactly in FP32.
         def replay_targets(actions: view[u32], features: view[f32], choices: usize, catalog: view[f32], output: mutable view[f32], observed: mutable view[u32]) -> void error[ReplayTargetError]:

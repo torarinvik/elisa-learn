@@ -317,8 +317,8 @@ def measure_replay_targets(composed, encoded, reuse, budget, extension):
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
-    with patch.object(_cpu, "replay_targets", extension.replay_targets):
-        budget.check(label, "replay_targets", prepare, 5)
+    with patch.multiple(_cpu, replay_targets=extension.replay_targets, encode_actions=extension.encode_actions):
+        budget.check(label, "replay_targets", prepare, 5, expected_calls=1 if encoded else 2)
         packed, observed = prepare()
         if observed != counts or packed.tobytes() != expected.tobytes():
             raise RuntimeError(f"incorrect {label} observations or targets")
@@ -365,9 +365,10 @@ def measure_successor(budget, extension):
         rate = 1e9 * steps * batch / median(durations)
         print(f"  {label} installed wall ns {durations}, {rate:.1f} rows/s, peak traced bytes {peak}")
         measured = predictor()
-        with patch.object(_cpu, "train_indexed_prediction", extension.train_indexed_prediction):
+        with patch.multiple(_cpu, train_indexed_prediction=extension.train_indexed_prediction, encode_actions=extension.encode_actions):
             results = [train(measured, encoded)]
-            budget.check(label, "train_indexed_prediction", lambda: results.append(train(measured, encoded)), 5)
+            budget.check(label, "train_indexed_prediction", lambda: results.append(train(measured, encoded)), 5,
+                         expected_calls=1 if encoded else 2)
         if results != expected or measured.network.state_dict() != reference.network.state_dict():
             raise RuntimeError(f"instrumented {label} diverged from list training")
 
@@ -398,7 +399,7 @@ def main():
     with TemporaryDirectory() as directory:
         source = worker_source(source, directory)
         extension, clock = _cpu_budget.build(args.compiler, directory, source, "_cpu",
-                                             (*_FIT_ENTRIES, *_EXAMPLE_ENTRIES, *_REPLAY_ENTRIES, "replay_targets",
+                                             (*_FIT_ENTRIES, *_EXAMPLE_ENTRIES, *_REPLAY_ENTRIES, "encode_actions", "replay_targets",
                                               "advance_sequence", "train_indexed_prediction"),
                                              process_interval=True, worker_cpu=True)
         budget = _cpu_budget.Budget(clock, args.cpu_budget, process_interval=True, worker_cpu=True)
