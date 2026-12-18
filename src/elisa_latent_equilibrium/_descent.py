@@ -11,6 +11,7 @@ from ._layers import DenseGLE
 
 # The moments a layer keeps, in the order checkpoints list them.
 _MOMENTS = ("velocity", "second_moment")
+_VELOCITY = _MOMENTS[:1]
 # Adam's decays and epsilon where a call gives none.
 _DEFAULT_BETAS = (0.9, 0.999)
 _DEFAULT_EPSILON = 1e-8
@@ -72,7 +73,7 @@ _DEFAULT_ADAM = (*_betas(_DEFAULT_BETAS), _finite_fp32(_DEFAULT_EPSILON, "epsilo
 
 def _wanted_moments(momentum, adam):
     """The moments a chunk needs: velocities under momentum, and second moments too under Adam."""
-    return _MOMENTS if adam["stepping"] else _MOMENTS[:1] if momentum != 0.0 else ()
+    return _MOMENTS if adam["stepping"] else _VELOCITY if momentum != 0.0 else ()
 
 
 def _moment_count(layer):
@@ -82,8 +83,11 @@ def _moment_count(layer):
 
 def _start_layer_moments(layer, names):
     """Give a host layer zero moments `names` where it keeps none yet."""
-    if names == _MOMENTS and type(layer) is DenseGLE and not len(layer.velocity) and not len(layer.second_moment):
-        layer._allocate_adam_moments(_moment_count(layer))
+    if type(layer) is DenseGLE and names in (_VELOCITY, _MOMENTS):
+        velocity = not len(layer.velocity)
+        second = names == _MOMENTS and not len(layer.second_moment)
+        if velocity or second:
+            layer._allocate_moments(_moment_count(layer), velocity, second)
         return
     for name in names:
         if not len(getattr(layer, name)):

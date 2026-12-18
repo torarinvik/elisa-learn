@@ -109,11 +109,14 @@ class DenseGLE(InitializedLayer):
         self._bindings_changed()
         object.__setattr__(self, "_layout_revision", self._revision)
 
-    def _allocate_adam_moments(self, size):
+    def _allocate_moments(self, size, velocity, second):
         # Fresh arrays cannot alias state. Invalidate native records while
         # retaining the constructor's checks on dimensions and state storage.
         zeros = _ZERO * size
-        self.__dict__.update(velocity=zeros, second_moment=zeros[:])
+        if velocity and second:
+            self.__dict__.update(velocity=zeros, second_moment=zeros[:])
+        else:
+            object.__setattr__(self, "velocity" if velocity else "second_moment", zeros)
         self._bindings_changed()
 
     def _bindings_changed(self):

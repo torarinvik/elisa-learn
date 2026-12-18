@@ -4,6 +4,29 @@ from elisa_latent_equilibrium import DenseGLE, MultilayerGLE, TwoLayerGLE
 
 
 class DenseTrajectory(unittest.TestCase):
+    def test_velocity_allocation_preserves_layout_and_existing_second_moment(self):
+        for bind_first in (False, True):
+            with self.subTest(bind_first=bind_first):
+                network = MultilayerGLE.from_widths(2, (3, 3, 3))
+                layer = network.layers[0]
+                if bind_first:
+                    network._cpu_bindings(1.0)
+                revision = layer._layout_revision
+                network._start_moments(("velocity",))
+                self.assertEqual(layer._layout_revision, revision)
+                self.assertFalse(layer.second_moment)
+                self.assertIs(network._cpu_bindings(1.0)[0][0]["velocity"], layer.velocity)
+                layer.velocity[0] = 2.0
+                network._start_moments(("velocity", "second_moment"))
+                self.assertEqual(layer.velocity[0], 2.0)
+                second = layer.second_moment
+                second[0] = 3.0
+                del layer.velocity[:]
+                network._start_moments(("velocity",))
+                self.assertIs(layer.second_moment, second)
+                self.assertEqual(second[0], 3.0)
+                self.assertFalse(any(layer.velocity))
+
     def test_adam_allocation_preserves_layout_checks_and_refreshes_records(self):
         names = ("velocity", "second_moment")
         for bind_first in (False, True):
