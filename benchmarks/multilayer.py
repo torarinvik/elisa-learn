@@ -17,7 +17,7 @@ from elisa_learn import DenseGLE, MultilayerGLE
 
 
 def worker_source(source, directory):
-    """Time the worker bodies only in a private copy of the dense backend."""
+    """Time worker loops and target expansion in a private copy of the backend."""
     root = Path(directory) / "src"
     for file in source.parent.rglob("*.elisa"):
         target = root / file.relative_to(source.parent)
@@ -47,7 +47,16 @@ def worker_source(source, directory):
             raise ValueError(f"missing or ambiguous dense worker instrumentation site {marker!r}")
         text = text.replace(marker, replacement)
     bands.write_text(text)
-    return root / source.name
+    binding = root / source.name
+    text = binding.read_text()
+    marker = "        try Grouping::expand_prediction_targets(actions, features, choices, catalog, output)"
+    if text.count(marker) != 1:
+        raise ValueError("missing or ambiguous fresh target expansion")
+    # Credit only the expansion. Python allocation and publication stay outside.
+    timing = "        learn_start_target()\n        defer block:\n            learn_finish_target()\n"
+    binding.write_text("extern learn_start_target() -> void\nextern learn_finish_target() -> void\n" +
+                       text.replace(marker, timing + marker))
+    return binding
 
 
 def measure(batch, widths, steps=128, *, supervised=False, vectorized=False, packed=False,
@@ -365,9 +374,10 @@ def measure_device_targets(composed, encoded, budget, extension, *, reuse=False)
     finally:
         tracemalloc.stop()
     expected = original.tobytes()
-    with patch.multiple(_cpu, expand_prediction_targets=extension.expand_prediction_targets,
+    entry = "expand_prediction_targets" if reuse else "fresh_prediction_targets"
+    with patch.multiple(_cpu, **{entry: getattr(extension, entry)},
                         **{name: getattr(extension, name) for name in _ACTION_ENTRIES}):
-        budget.check(label, "expand_prediction_targets", prepare, 5, expected_calls=1 if encoded else 4)
+        budget.check(label, entry, prepare, 5, expected_calls=1 if encoded else 4)
         actual, observed = prepare()
     if observed != count or count != len(codes) - codes.count(0) or expected != actual.tobytes():
         raise RuntimeError(f"incorrect {label} observations or targets")
@@ -535,7 +545,7 @@ def main():
         source = worker_source(source, directory)
         extension, clock = _cpu_budget.build(args.compiler, directory, source, "_cpu",
                                              (*_FIT_ENTRIES, *_EXAMPLE_ENTRIES, *_REPLAY_ENTRIES, *_ACTION_ENTRIES, "replay_targets",
-                                              "expand_prediction_targets", "advance_sequence", "train_indexed_prediction",
+                                              "expand_prediction_targets", "fresh_prediction_targets", "advance_sequence", "train_indexed_prediction",
                                               *_RIDGE_ENTRIES, *outcome_training.ENTRIES),
                                              process_interval=True, worker_cpu=True)
         budget = _cpu_budget.Budget(clock, args.cpu_budget, process_interval=True, worker_cpu=True)

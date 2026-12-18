@@ -42,6 +42,15 @@ static uint64_t process_ns(void) {
 _WORKER_CLOCK = """
 static _Thread_local int learn_in_kernel;
 static _Thread_local uint64_t worker_elapsed, worker_tasks;
+static _Thread_local uint64_t target_start, target_process_start;
+void learn_start_target(void) {
+    target_process_start = process_ns();
+    target_start = thread_ns();
+}
+void learn_finish_target(void) {
+    elapsed += thread_ns() - target_start;
+    process_elapsed += process_ns() - target_process_start;
+}
 uint64_t learn_worker_elapsed(void) { return worker_elapsed; }
 uint64_t learn_worker_tasks(void) { return worker_tasks; }
 /* Inline execution is already included in the submitting thread's CPU. */
@@ -111,7 +120,12 @@ def instrument(source, module, entries, *, profile_binding=False, preparation_ma
         i = matches[0]
         # Row classification and streaming inspect Python objects. Count each crossing,
         # but charge even the Elisa loop to the host.
-        if host_rows:
+        # The fresh target wrapper allocates and publishes Python storage.
+        # Its private kernel copy times just the expansion between those calls.
+        fresh = module == "_cpu" and entry == "fresh_prediction_targets"
+        if fresh and not worker_cpu:
+            raise ValueError("fresh targets require internal kernel timing")
+        if host_rows or fresh:
             if profile_binding:
                 raise ValueError("row classification is charged entirely to the host")
             lines[i] = f'    ++calls; last_entry = "{entry}";\n' + lines[i]

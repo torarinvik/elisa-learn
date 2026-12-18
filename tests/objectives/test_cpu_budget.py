@@ -38,6 +38,14 @@ class ObjectiveBudget(unittest.TestCase):
         self.assertIn('    ++calls; last_entry = "stream_actions";\n' + call, timed)
         self.assertNotIn("elapsed +=", timed[timed.index("    ++calls;"):])
 
+    def test_fresh_targets_do_not_credit_allocation_or_publication(self):
+        call = "    int32_t native_status = elisa_pymodule__cpu_fresh_prediction_targets(&native_result, rows);\n"
+        with self.assertRaisesRegex(ValueError, "internal kernel timing"):
+            instrument(call, "_cpu", ["fresh_prediction_targets"])
+        timed = instrument(call, "_cpu", ["fresh_prediction_targets"], process_interval=True, worker_cpu=True)
+        self.assertIn('    ++calls; last_entry = "fresh_prediction_targets";\n' + call, timed)
+        self.assertNotIn("elapsed +=", timed[timed.index("    ++calls;"):])
+
     def test_error_union_times_only_the_native_status_call(self):
         call = "    int32_t native_status = elisa_pymodule_example_apply(&native_result, value);\n"
         timed = instrument(call + "report(native_status);\n", "example", ["apply"])

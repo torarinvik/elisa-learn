@@ -285,9 +285,14 @@ class SuccessorPredictor:
             raise ValueError("actions and events must have the same shape")
         stride = (self._feature_width * self._actions if self._coefficients is None
                   else self._feature_width + len(self._coefficients[0]))
-        targets = target_buffer(steps * batch * stride, scratch)
+        length = steps * batch * stride
         backend = _cpu_backend()
         try:
+            if events is None and (scratch is None or len(scratch) < length):
+                result = []
+                count = backend.fresh_prediction_targets(codes, features, self._actions, self._catalog, length, result)
+                return memoryview(result[0]).cast("f"), count
+            targets = target_buffer(length, scratch)
             if events is None:
                 count = backend.expand_prediction_targets(codes, features, self._actions, self._catalog, targets)
             else:

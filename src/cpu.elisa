@@ -131,7 +131,27 @@ def stream_actions(source: py::Object, missing: py::Object, list_type: py::Objec
         return false if not (try action_row(row, missing, list_type, tuple_type, choices, output[step * batch:(step + 1) * batch]))
     exhausted(rows)
 
+extern PyByteArray_FromStringAndSize(data: u8&?, size: isize) -> py::Object?
+extern PyByteArray_AsString(storage: py::Object) -> mutable f32&?
+extern PyList_Append(items: py::Object, item: py::Object) -> i32
+
+# The bytearray stays private and cannot resize during expansion. Both
+# layouts write every float on success. Never publish a partial buffer.
+def fresh_prediction_targets(actions: view[u32], features: view[f32], choices: usize, catalog: view[f32], length: usize, result: py::Object) -> usize error[ReplayTargetError] can[Unsafe.PointerCast]:
+    raise ReplayTargetError.Shape if length == 0 or length > 0xFFFFFFFFFFFFFFFF.usize() / 8
+    storage: py::Object = get PyByteArray_FromStringAndSize(null, (length * 4).isize()) else return 0
+    defer block:
+        Py_DecRef(storage)
+    count: usize =
+        output: mutable view[f32] =
+            data: mutable f32& = get PyByteArray_AsString(storage) else return 0
+            DynArrayView{data: data, len: length}
+        try Grouping::expand_prediction_targets(actions, features, choices, catalog, output)
+    return 0 if PyList_Append(result, storage) != 0
+    count
+
 export pymodule _cpu:
+    fn fresh_prediction_targets
     fn concrete_rows
     fn stream_actions
     fn prefer_native_curvature = HostCurvature::preferred

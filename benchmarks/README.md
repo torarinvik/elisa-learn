@@ -121,7 +121,9 @@ Eight direct GPU target controls measure host preparation for 1,024 steps
 of 32 examples, with five actions and eight features. They compare action
 lists and encoded inputs for both dense masks and interleaved coefficients.
 Each layout runs with fresh output allocation and with a retained staging
-buffer. Each sample includes one expansion call. Lists also
+buffer. Fresh expansion fills private bytearray storage before publishing it.
+The instrumented build times only the expansion kernel so allocation and
+publication remain host costs. Each sample includes one expansion call. Lists also
 require one row classification and two encoding calls. Each layout is checked against independent
 per-action patterns. Device transfer and execution are outside these controls.
 
