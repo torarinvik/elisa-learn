@@ -114,6 +114,7 @@ class ExpertNetwork:
         self._active = memoryview(array("I", [0]) * count)
         self._nested = memoryview(array("I", [0]) * count)
         self._empty_depths = array("I", [0]) * count
+        self._router_gradients = None
         self._route_pending = array("I", [0]) * count
         self._taken = array("I", [0]) * count
         self._ran, self._inner_ran, self._kept = (), (), Workspace()

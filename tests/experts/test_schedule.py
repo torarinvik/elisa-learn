@@ -114,3 +114,34 @@ class ScheduleTests(unittest.TestCase):
                 last.velocity = array("f", last.velocity)
                 refreshed, _, _ = model._bound(names, defer_models=True)
                 self.assertIs(refreshed[-1]["velocity"], last.velocity)
+
+    def test_router_reuses_only_cleared_gradients_after_a_complete_sequence(self):
+        from unittest.mock import patch
+
+        from elisa_latent_equilibrium.experts import TrainingRoute
+
+        from .test_network import INPUTS, OUTPUTS, ROWS, noise, team
+
+        route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
+        for failure in (False, RuntimeError("interrupted")):
+            model, reference = team(), team()
+            self.assertEqual(model.train_routes([route], eta=0.001), reference.train_routes([route], eta=0.001))
+            first = model._router_gradients
+            self.assertFalse(any(first))
+            self.assertEqual(model.train_routes([route], eta=0.001), reference.train_routes([route], eta=0.001))
+            self.assertIs(model._router_gradients, first)
+            self.assertFalse(any(first))
+
+            def interrupt(*args):
+                self.assertIs(args[8]["gradients"], first)
+                first[0] = 42
+                if failure:
+                    raise failure
+                return False
+
+            with patch.object(_cpu, "train_sgd_routes", side_effect=interrupt):
+                with self.assertRaises(RuntimeError if failure else ValueError):
+                    model.train_routes([route], eta=0.001)
+            self.assertIsNone(model._router_gradients)
+            self.assertEqual(model.train_routes([route], eta=0.001), reference.train_routes([route], eta=0.001))
+            self.assertIsNot(model._router_gradients, first)

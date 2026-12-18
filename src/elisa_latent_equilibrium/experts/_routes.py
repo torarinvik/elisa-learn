@@ -156,7 +156,10 @@ def train_routes(team, routes, eta):
     # With one choice the router only runs forward.
     gradients = router_below = empty
     if kept > 1:
-        gradients = zeros(sum(len(layer["weights"]) + len(layer["bias"]) for layer in router_layers))
+        size = sum(len(layer["weights"]) + len(layer["bias"]) for layer in router_layers)
+        gradients = team._router_gradients
+        if gradients is None or len(gradients) != size:
+            gradients = zeros(size)
         router_below = take("router_below", below)
     work = {"timing": timing, "normalization": router._batch, "rates": take("router_rates", batch * router._neurons),
             "gradients": gradients, "credit": take("router_credit", batch * count), "below": router_below}
@@ -166,9 +169,13 @@ def train_routes(team, routes, eta):
     train = backend.train_activation_routes if compact else backend.train_routes
     if optional is not None and not any(optional):
         train = backend.train_moment_routes if moments else backend.train_sgd_routes
+    # The final step_block clears accumulated gradients. A rejected or
+    # interrupted sequence may leave partial gradients, so retire them first.
+    team._router_gradients = None
     if not train(layers, configuration, router_layers, router_models, packed, team._choice,
                  grouped, experts, work, update, team._seed, team._step):
         raise ValueError("native route training rejected the network layout or buffers")
+    team._router_gradients = gradients
     team._step += len(packed)
     router.network._steps += len(packed)
     router.network._block_learner.continues = False
