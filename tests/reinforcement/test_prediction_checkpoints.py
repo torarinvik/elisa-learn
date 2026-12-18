@@ -1,5 +1,6 @@
 """Checkpointing changes the tape size while preserving temporal gradients and state."""
 
+from array import array
 from random import Random
 import unittest
 
@@ -9,6 +10,25 @@ TIMING = dict(dt=0.125, tau_m=0.625, tau_r=0.375)
 
 
 class PredictionCheckpoints(unittest.TestCase):
+    def test_encoded_actions_match_lists_and_reject_invalid_codes_before_updates(self):
+        observations = [[(0.1,), (0.2,)]] * 3
+        targets = [[(0.7,), (0.3,)]] * 3
+        actions = [(None, 1), (0, None), (1, 0)]
+        codes = memoryview(array("I", [0, 2, 1, 0, 2, 1])).cast("B").cast("I", (3, 2))
+        for descriptors in (None, ((0.0,), (1.0,))):
+            plain = SuccessorPredictor(2, 1, (3,), 2, 1, action_descriptors=descriptors, **TIMING)
+            encoded = plain.with_batch(2)
+            options = dict(block=2, eta=0.01, checkpoint_steps=1, passes=2, start=True)
+            expected = plain.train_blocks(observations, actions, targets, **options)
+            actual = encoded.train_blocks(observations, codes, targets, encoded_actions=True, **options)
+            self.assertEqual(expected, actual)
+            self.assertEqual(plain.network.state_dict(), encoded.network.state_dict())
+            codes[2, 1] = 3
+            with self.assertRaisesRegex(ValueError, "outside the predictor"):
+                encoded.train_blocks(observations, codes, targets, encoded_actions=True, **options)
+            self.assertEqual(plain.network.state_dict(), encoded.network.state_dict())
+            codes[2, 1] = 1
+
     def test_losses_weights_moments_and_live_state_match_across_updates(self):
         generator = Random(97)
         observations = [[tuple(generator.uniform(-1.0, 1.0) for _ in range(3)) for _ in range(2)]

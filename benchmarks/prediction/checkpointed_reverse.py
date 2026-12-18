@@ -22,18 +22,19 @@ def sequence(seed, steps, batch):
     generator = Random(seed)
     observations = array("f", [0.0]) * (steps * batch * OBSERVATION_WIDTH)
     targets = array("f", [0.0]) * (steps * batch * FEATURES)
-    actions = [(None,) * batch] * steps
+    actions = array("I", [0]) * (steps * batch)
     gap = max(8, steps // 16)
     for time in range(0, steps - 2, gap):
         for row in range(batch):
             start = (time * batch + row) * OBSERVATION_WIDTH
             observations[start:start + OBSERVATION_WIDTH] = array("f", (generator.random(), 0.0, 1.0))
         observed = min(steps - 1, time + gap - 1)
-        actions[observed] = tuple(generator.randrange(ACTIONS) for _ in range(batch))
+        actions[observed * batch:(observed + 1) * batch] = array("I", (1 + generator.randrange(ACTIONS) for _ in range(batch)))
         start = observed * batch * FEATURES
         targets[start:start + batch * FEATURES] = array("f", (generator.random() for _ in range(batch * FEATURES)))
     # The last observed consequence can credit every earlier frame.
-    actions[-1] = tuple(row % ACTIONS for row in range(batch))
+    actions[-batch:] = array("I", (1 + row % ACTIONS for row in range(batch)))
+    actions = memoryview(actions).cast("B").cast("I", (steps, batch))
     return (memoryview(observations).cast("B").cast("f", (steps, batch, OBSERVATION_WIDTH)), actions,
             memoryview(targets).cast("B").cast("f", (steps, batch, FEATURES)))
 
@@ -46,7 +47,7 @@ def measure(seed, steps, batch, width, checkpoint, repeats, *, forward=False, in
     if forward:
         options["temporal_credit"] = "forward"
     started = perf_counter()
-    losses = [model.train_blocks(observations, actions, targets, block=steps, eta=0.003, start=True, **options)
+    losses = [model.train_blocks(observations, actions, targets, block=steps, eta=0.003, start=True, encoded_actions=True, **options)
               for _ in range(repeats)]
     elapsed = perf_counter() - started
     rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024)

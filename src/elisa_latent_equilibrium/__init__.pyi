@@ -476,12 +476,12 @@ class SuccessorPredictor:
     def train_replay(self, replay: SuccessorReplay, batches: Iterable[Iterable[SupportsIndex]] | Buffer | ReplayBatches,
                      *, eta: float, optimizer: Literal["adam", "sgd"] = "adam", matrix_precision: str = "single", max_batches: SupportsIndex | None = None) -> tuple[float, ...]: ...
     def train_blocks(self, observations: Iterable[_Matrix] | Buffer,
-                     actions: Iterable[Iterable[SupportsIndex | None]], next_features: Iterable[_Matrix] | Buffer,
+                     actions: Iterable[Iterable[SupportsIndex | None]] | Buffer, next_features: Iterable[_Matrix] | Buffer,
                      *, block: SupportsIndex, eta: float, optimizer: Literal["adam", "sgd"] = "adam",
                      matrix_precision: str = "single", start: bool = False,
                      checkpoint_steps: SupportsIndex | None = None,
                      temporal_credit: Literal["reverse", "forward"] = "reverse", reset_each_block: bool = False, passes: SupportsIndex = 1,
-                     precision: Iterable[float] | None = None) -> float: ...
+                     precision: Iterable[float] | None = None, encoded_actions: bool = False) -> float: ...
 
 def build_fingerprint(device: str) -> str: ...
 

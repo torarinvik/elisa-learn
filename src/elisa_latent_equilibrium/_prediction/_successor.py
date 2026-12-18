@@ -141,7 +141,7 @@ class SuccessorPredictor:
 
     def train_blocks(self, observations, actions, next_features, *, block, eta, optimizer="adam",
                      matrix_precision="single", start=False, checkpoint_steps=None, temporal_credit="reverse",
-                     reset_each_block=False, passes=1, precision=None):
+                     reset_each_block=False, passes=1, precision=None, encoded_actions=False):
         """Train one update per EVLE block on aligned transitions.
 
         Each step has a batch of current observations, executed action indices,
@@ -151,6 +151,8 @@ class SuccessorPredictor:
         batch to replace episodes so their state cannot cross a boundary.
         On CPU, reset_each_block=True starts each block at rest so adjacent
         blocks can hold independent batches of equal-length episodes.
+        On CPU, encoded_actions=True takes contiguous native uint32 codes
+        shaped (steps, batch), with zero for missing and action index plus one otherwise.
         CPU passes repeat the ordered blocks in one call and return the
         mean loss over their observed targets.
 
@@ -167,10 +169,12 @@ class SuccessorPredictor:
         return self._train_blocks(observations, actions, next_features, None, block=block, eta=eta,
                                   optimizer=optimizer, matrix_precision=matrix_precision, start=start,
                                   checkpoint_steps=checkpoint_steps, temporal_credit=temporal_credit,
-                                  reset_each_block=reset_each_block, passes=passes, precision=precision)
+                                  reset_each_block=reset_each_block, passes=passes, precision=precision,
+                                  encoded_actions=encoded_actions)
 
     def _train_blocks(self, observations, actions, next_features, events, *, block, eta, optimizer,
-                      matrix_precision, start, checkpoint_steps, temporal_credit, reset_each_block, passes, precision=None):
+                      matrix_precision, start, checkpoint_steps, temporal_credit, reset_each_block, passes,
+                      precision=None, encoded_actions=False):
         if temporal_credit not in ("reverse", "forward"):
             raise ValueError("temporal_credit must be 'reverse' or 'forward'")
         forward = temporal_credit == "forward"
@@ -202,8 +206,11 @@ class SuccessorPredictor:
                 raise ValueError("CPU prediction training requires matrix_precision='single'")
             loss = train_indexed(self, frames, actions, features, events, block=block, eta=eta,
                                  optimizer=optimizer, start=start, checkpoint_steps=checkpoint_steps,
-                                 forward=forward, reset_each_block=reset_each_block, passes=passes, precision=precision)
+                                 forward=forward, reset_each_block=reset_each_block, passes=passes, precision=precision,
+                                 encoded_actions=encoded_actions)
         else:
+            if encoded_actions:
+                raise ValueError("encoded actions require CPU training or keep_replay on GPU")
             if reset_each_block or passes != 1:
                 raise ValueError("reset_each_block and multiple passes require CPU training; use kept replay on GPU")
             targets, mix, count = self._targets(actions, features, steps, first.batch)

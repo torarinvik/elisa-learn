@@ -155,18 +155,10 @@ def _compact_targets(actions, features, count, steps, width, choices, catalog, *
     stored = count * steps * (width + (1 if catalog is None else len(catalog[0]))) + int(catalog is None)
     if (catalog is None and choices > 2**24) or stored > _UINT_MAX:
         raise ValueError("predictive replay exceeds the GPU indexing limit")
-    if encoded_actions:
-        codes = memoryview(actions)
-        if codes.format != "I" or codes.itemsize != 4:
-            raise TypeError("encoded actions must use native unsigned 32-bit integers")
-        if codes.shape != (count, steps) or not codes.c_contiguous:
-            raise ValueError(f"encoded actions must be contiguous with shape ({count}, {steps})")
-        executed = codes.cast("B").cast("I")
-    else:
-        from .._prediction._indexed_training import _executed_actions
+    from .._prediction._indexed_training import _executed_actions
 
-        executed = _executed_actions(actions, count, steps, choices,
-                                     shape_error="actions must hold one executed action or None per example and step")
+    executed = _executed_actions(actions, count, steps, choices, encoded_actions=encoded_actions,
+                                 shape_error="actions must hold one executed action or None per example and step")
     coefficients = array("f", chain.from_iterable(catalog)) if catalog is not None else array("f")
     if scratch is None or len(scratch) < stored:
         packed = array("f", [0.0]) * stored

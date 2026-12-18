@@ -199,6 +199,13 @@ control checks whether the agent can solve the task from later screens alone.
 
 ## Train long histories with less tape memory
 
+For repeated CPU training, pass `encoded_actions=True` to `train_blocks`
+with a contiguous native unsigned 32-bit buffer shaped `(steps, batch)`.
+Use zero for a missing target and the action index plus one otherwise.
+Elisa checks the codes before updating the model. Keep the buffer unchanged
+until the call returns. GPU replay uses the same codes with the axes in
+`(examples, steps)` order through `keep_replay`.
+
 On CPU, pass `checkpoint_steps` to keep only a window of rates for the
 reverse pass. `block` still sets the number of steps per optimizer
 update. Set `block` to the full history when a late observed outcome

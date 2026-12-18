@@ -16,8 +16,15 @@ _FAILURE = {
 }
 
 
-def _executed_actions(actions, steps, batch, choices, *,
+def _executed_actions(actions, steps, batch, choices, *, encoded_actions=False,
                       shape_error="actions must have one batch of action indices per step"):
+    if encoded_actions:
+        codes = memoryview(actions)
+        if codes.format != "I" or codes.itemsize != 4:
+            raise TypeError("encoded actions must use native unsigned 32-bit integers")
+        if codes.shape != (steps, batch) or not codes.c_contiguous:
+            raise ValueError(f"encoded actions must be contiguous with shape ({steps}, {batch})")
+        return codes.cast("B").cast("I")
     frames = iter(actions)
 
     executed = array("I", [0]) * (steps * batch)
@@ -44,7 +51,7 @@ def _executed_actions(actions, steps, batch, choices, *,
 
 
 def train_indexed(predictor, frames, actions, features, events, *, block, eta, optimizer,
-                  start, checkpoint_steps, forward, reset_each_block, passes, precision):
+                  start, checkpoint_steps, forward, reset_each_block, passes, precision, encoded_actions):
     backend = _cpu_backend()
     entry = getattr(backend, "train_indexed_prediction", None)
     if entry is None:
@@ -53,7 +60,8 @@ def train_indexed(predictor, frames, actions, features, events, *, block, eta, o
     first = model._layers[0]
     steps = len(frames) // (first.batch * first.inputs)
     choices = predictor._actions
-    executed = _executed_actions(actions, steps, first.batch, choices) if events is None else actions
+    executed = (actions if events is not None else
+                _executed_actions(actions, steps, first.batch, choices, encoded_actions=encoded_actions))
     # One predictor keeps its timing, so the FP32 step is converted again only when eta changes.
     stepped = predictor.__dict__.get("_stepped")
     if stepped is None or stepped[0] != eta:
