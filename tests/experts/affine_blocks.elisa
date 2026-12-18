@@ -1,0 +1,39 @@
+struct Scale:
+    factor: f32
+    gradient: mutable f32
+
+struct InputTape:
+    length: usize
+    factor: f32
+
+impl TrainableBlock for Scale:
+    type Tape = InputTape
+    def forward(self: mutable Self&, inputs: view[f32], answers: mutable view[f32]) -> InputTape error[TrainingFailure]:
+        raise TrainingFailure.InvalidForward if inputs.len == 0 or inputs.len != answers.len
+        for i in 0..<inputs.len:
+            answers[i] <- self.factor * inputs[i]
+        InputTape{length: inputs.len, factor: self.factor}
+    def backward(self: mutable Self&, tape: InputTape, inputs: view[f32], signals: mutable view[f32], share: f32, below: mutable view[f32]) -> bool:
+        return false if below.len != tape.length
+        for i in 0..<below.len:
+            below[i] <- tape.factor * signals[i]
+            self.gradient <- self.gradient + inputs[i] * signals[i] * share
+        true
+
+struct Bias:
+    value: f32
+    gradient: mutable f32
+
+impl TrainableBlock for Bias:
+    type Tape = usize
+    def forward(self: mutable Self&, inputs: view[f32], answers: mutable view[f32]) -> usize error[TrainingFailure]:
+        raise TrainingFailure.InvalidForward if inputs.len != answers.len
+        for i in 0..<inputs.len:
+            answers[i] <- inputs[i] + self.value
+        inputs.len
+    def backward(self: mutable Self&, tape: usize, inputs: view[f32], signals: mutable view[f32], share: f32, below: mutable view[f32]) -> bool:
+        return false if below.len != tape
+        for i in 0..<tape:
+            below[i] <- signals[i]
+            self.gradient <- self.gradient + signals[i] * share
+        true

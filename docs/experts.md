@@ -177,6 +177,22 @@ as exploration scratch, so keep it separate from scores. The call replaces
 answers and router credit, and accumulates expert parameter gradients.
 The caller still runs the router and applies optimizer updates.
 
+For a mix of custom blocks, pass a `view[dyn TrainableBlock]` as the
+first argument to `Routing::train_routed_group`. Its order matches the
+score columns and awake mask. The remaining arguments are the same as
+for `train_routed`, with an optional final `max_active` tape limit.
+Use a finite, nonzero gradient share. Selection and gathering run once
+for the batch. Each active block receives its selected rows together,
+retains its own forward tape and consumes it in reverse group order.
+The same static signal handler mixes answers and computes router credit
+for both dense and heterogeneous groups. Input signals are summed back
+into the original row order after all backward calls succeed.
+
+Use `Routing::train_routed_group_controlled` to supply a cancellation
+handler. The active tape limit and stack considerations of
+`Experts::train_group` apply after selection. See the two distinct tape
+types and sleeping member in `tests/experts/fused.elisa`.
+
 Install a static `Experts::GroupControl` handler and call
 `Routing::train_routed_controlled` to cancel before mixing answers.
 The initial check runs after selection and gathering. Later checks count
