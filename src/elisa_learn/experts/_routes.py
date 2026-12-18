@@ -7,8 +7,9 @@ from itertools import compress
 from operator import ne, not_
 
 from .._credit._buffers import _ZERO, flat, zeros
-from .._descent import _ADAM_STEP_LIMIT, _wanted_moments
+from .._descent import AdamClockColumn, _ADAM_STEP_LIMIT, _wanted_moments
 from .._layers import DenseGLE, _ACTIVATIONS, _cpu_backend
+from .._network import MultilayerGLE
 from ._flat_storage import pack_route_parameters
 from ._route_schedule import PackedTrainingRoutes
 
@@ -162,6 +163,18 @@ def _route_binding(team, moments):
     return team._route_binding
 
 
+def _retain_adam_clocks(networks):
+    if any(type(network) is not MultilayerGLE for network in networks):
+        return None
+    counts = [network._adam_steps for network in networks]
+    if any(type(count) is not int or not 0 <= count <= _ADAM_STEP_LIMIT for count in counts):
+        return None
+    column = AdamClockColumn(counts)
+    for position, network in enumerate(networks):
+        network._bind_adam_clock(column, position)
+    return column
+
+
 def prepare_flat_routes(self):
     """Place dense CPU expert state in fixed-size views for packed Adam or momentum training.
 
@@ -183,14 +196,19 @@ def prepare_flat_routes(self):
         raise ValueError("flat routes require experts with plain dense layers and no plasticity gates")
 
     old = self._flat_route_parameters
+    retained = old[3] if old is not None and old[3] is not None and old[3].valid else None
     if old is not None and old[0] is records and old[1] == moments:
+        if adam["stepping"] and retained is None:
+            self._flat_route_parameters = (*old[:3], _retain_adam_clocks(self._networks.values()))
         return
     self.router._pace(0.0)
     router_records, router_models = self.router.network._cpu_bindings(1.0)
     layers = (layer for network in self._networks.values() for layer in network._layers)
     flat = pack_route_parameters(layers, records, router_records, router_models, moments)
     records, _, _ = self._bound(moments, defer_models=True)
-    self._flat_route_parameters = records, moments, flat
+    if adam["stepping"] and retained is None:
+        retained = _retain_adam_clocks(self._networks.values())
+    self._flat_route_parameters = records, moments, flat, retained
     self._forward_valid = False
 
 
@@ -215,18 +233,30 @@ def train_routes(team, routes, eta):
     update = {"eta": rate, "weight_keep": decay, "momentum": momentum, "nesterov": nesterov, "adam": adam}
     moments = _wanted_moments(momentum, adam)
     stepping = adam["stepping"]
+    layers, _, layout = team._bound(moments, defer_models=True)
+    compact, configuration, optional, _ = _route_binding(team, moments)
+    router_layers, router_models = router.network._cpu_bindings(1.0)
+    entries = ("train_activation_routes", "train_activation_packed_routes") if compact else (
+        "train_routes", "train_packed_routes")
+    if optional is not None and not any(optional):
+        entries = ("train_moment_routes", "train_moment_packed_routes") if moments else (
+            "train_sgd_routes", "train_sgd_packed_routes")
+    entry = entries[result is not None]
+    flat = team._flat_route_parameters
+    use_flat = (entry == "train_moment_packed_routes" and flat is not None
+                and flat[0] is layers and flat[1] == moments)
     taken = team._taken
-    if stepping:
-        # Dense teams keep networks in slot order. Stage the capped native
-        # clocks privately so a failed call cannot publish partial advances.
+    clocks = None
+    column = flat[3] if use_flat and stepping else None
+    staged = column.stage(updates) if column is not None else None
+    if staged is not None:
+        taken, revision = staged
+    elif stepping:
         clocks = [network._adam_steps for network in team._networks.values()]
         if max(clocks) > _ADAM_STEP_LIMIT:
             taken = array("I", [min(clock, _ADAM_STEP_LIMIT) for clock in clocks])
         else:
             taken = array("I", clocks)
-    layers, _, layout = team._bound(moments, defer_models=True)
-    compact, configuration, optional, _ = _route_binding(team, moments)
-    router_layers, router_models = router.network._cpu_bindings(1.0)
     # Stage totals and clocks privately until the native call succeeds.
     bound = team._usage_bound + places * route_count
     previous = team._route_usage if bound < (1 << 64) else None
@@ -243,15 +273,6 @@ def train_routes(team, routes, eta):
             gradients = zeros(size)
     team._forward_valid = False
     team._fit_choice(places)
-    entries = ("train_activation_routes", "train_activation_packed_routes") if compact else (
-        "train_routes", "train_packed_routes")
-    if optional is not None and not any(optional):
-        entries = ("train_moment_routes", "train_moment_packed_routes") if moments else (
-            "train_sgd_routes", "train_sgd_packed_routes")
-    entry = entries[result is not None]
-    flat = team._flat_route_parameters
-    use_flat = (entry == "train_moment_packed_routes" and flat is not None
-                and flat[0] is layers and flat[1] == moments)
     if use_flat:
         # Elisa partitions one slab into the grouped, expert and router views.
         size = (places * (team._inputs + 2 * team._outputs + 1 + team._widest)
@@ -294,8 +315,10 @@ def train_routes(team, routes, eta):
     team._step += route_count
     router.network._steps += route_count
     router.network._block_learner.continues = False
+    publish_members = stepping and not (staged is not None and column.publish(taken, updates, revision))
     if stepping:
-        team._taken = taken
+        if publish_members:
+            team._taken = taken
         if kept > 1:
             router.network._adam_steps += updates
     if previous is not None and team._route_usage is previous:
@@ -305,14 +328,14 @@ def train_routes(team, routes, eta):
     else:
         # Preserve a live list even when first requested during dispatch.
         counts = team.usage
-    if stepping or counts is not None:
+    if publish_members or counts is not None:
         changed = usage if previous is None else map(ne, usage, previous)
         for index in compress(range(count), changed):
             if counts is not None:
                 counts[index] += usage[index] if previous is None else usage[index] - previous[index]
-            if stepping:
+            if publish_members:
                 network = team._networks[index]
-                steps = clocks[index]
+                steps = clocks[index] if clocks is not None else 0
                 # Carry the portion of the checkpoint clock above the cap.
                 network._adam_steps = taken[index] if steps <= _ADAM_STEP_LIMIT else (
                     steps - _ADAM_STEP_LIMIT + taken[index]

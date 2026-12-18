@@ -8,7 +8,7 @@ from typing import Optional
 
 from ._arguments import (_alignment, _buffer, _check_time_constants, _eta_scale, _finite_fp32, _step_parameters,
                          _thread_count, _weight_keep)
-from ._descent import (_MOMENTS, _VELOCITY, _check_moments, _descent, _restore_moments, _start_entry_moments,
+from ._descent import (_ADAM_STEP_LIMIT, _MOMENTS, _VELOCITY, _check_moments, _descent, _restore_moments, _start_entry_moments,
                        _start_layer_moments, _wanted_moments)
 from ._devices import _check_device
 from ._gpu_training._block_methods import BlockMethods
@@ -84,6 +84,7 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
 
     _bound: Optional[_CpuBinding] = None
     _initial_layout = None
+    _adam_clock = None
 
     def __init__(self, layers, *, device="cpu"):
         self._layers = tuple(layers)
@@ -112,6 +113,31 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
                                                  outputs=layer.outputs, activation=layer.activation,
                                                  tau_m=layer.tau_m, tau_r=layer.tau_r, eta_scale=layer.eta_scale)
                                  for layer in self._layers)
+
+    @property
+    def _adam_steps(self):
+        binding = self._adam_clock
+        if binding is None:
+            return self.__dict__["_adam_steps"]
+        column, position = binding
+        return column.values[position]
+
+    @_adam_steps.setter
+    def _adam_steps(self, value):
+        binding = self._adam_clock
+        if binding is not None:
+            column, position = binding
+            if type(value) is int and 0 <= value <= _ADAM_STEP_LIMIT:
+                column.write(position, value)
+                return
+            column.valid = False
+            self._adam_clock = None
+        self.__dict__["_adam_steps"] = value
+
+    def _bind_adam_clock(self, column, position):
+        if self._adam_clock is not None:
+            self._adam_clock[0].valid = False
+        self._adam_clock = column, position
 
     @property
     def device(self):

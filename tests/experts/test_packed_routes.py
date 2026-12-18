@@ -5,9 +5,10 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from elisa_learn import _cpu
-from elisa_learn.experts import PackedTrainingRoutes, RouteFlags, TrainingRoute
+from elisa_learn.experts import ExpertNetwork, PackedTrainingRoutes, RouteFlags, TrainingRoute
 
 from .test_network import INPUTS, OUTPUTS, ROWS, noise, parameters, team
+from .test_routes import single_awake_route
 
 
 class PackedRoutesTests(TestCase):
@@ -80,6 +81,88 @@ class PackedRoutesTests(TestCase):
                 prepared.prepare_flat_routes()
                 self.assertIsInstance(network.layers[0].weights, memoryview)
 
+    def test_flat_adam_column_publishes_exact_live_clocks(self):
+        model, route = single_awake_route("adam")
+        network = model.experts[0].network
+        network._adam_steps = 6
+        model.prepare_flat_routes()
+        column = model._flat_route_parameters[3]
+        before = column.values
+        native = _cpu.train_flat_routes_with_workspace
+
+        def inspect(layers, activations, router, models, schedule, choice, state, work, *options):
+            self.assertIsNot(state["steps"], before)
+            done = native(layers, activations, router, models, schedule, choice, state, work, *options)
+            self.assertEqual(column.values.tolist(), [6, 0, 0])
+            self.assertEqual(state["steps"].tolist(), [7, 0, 0])
+            return done
+
+        schedule = PackedTrainingRoutes(route.inputs, route.signals, [0], batch_size=ROWS)
+        with patch.object(_cpu, "train_flat_routes_with_workspace", side_effect=inspect):
+            model.train_routes(schedule, eta=0.001)
+        self.assertEqual(column.values.tolist(), [7, 0, 0])
+        self.assertEqual(network.copy().state_dict()["adam_steps"], 7)
+        model.rows(route.inputs)
+        model.backward(route.signals)
+        model.step(0.001)
+        self.assertEqual(column.values.tolist(), [8, 0, 0])
+        model.train_routes(schedule, eta=0.001)
+        self.assertEqual(column.values.tolist(), [9, 0, 0])
+
+    def test_flat_adam_keeps_idle_clock_changes_made_during_dispatch(self):
+        model, route = single_awake_route("adam")
+        model.prepare_flat_routes()
+        schedule = PackedTrainingRoutes(route.inputs, route.signals, [0], batch_size=ROWS)
+        native = _cpu.train_flat_routes_with_workspace
+
+        def inspect(*args):
+            done = native(*args)
+            model.experts[1].network._adam_steps = 23
+            self.assertFalse(any(model.usage))
+            return done
+
+        with patch.object(_cpu, "train_flat_routes_with_workspace", side_effect=inspect):
+            model.train_routes(schedule, eta=0.001)
+        self.assertEqual([expert.network._adam_steps for expert in model.experts], [1, 23, 0])
+        self.assertEqual(model.usage, [ROWS, 0, 0])
+
+    def test_flat_adam_clocks_survive_large_checkpoints_and_repreparation(self):
+        model, route = single_awake_route("adam")
+        model.prepare_flat_routes()
+        network = model.experts[0].network
+        schedule = PackedTrainingRoutes(route.inputs, route.signals, [0], batch_size=ROWS)
+        network._adam_steps = 2**31 - 1
+        model.train_routes(schedule, eta=0.001)
+        self.assertEqual(network._adam_steps, 2**31)
+        model.train_routes(schedule, eta=0.001)
+        self.assertEqual(network._adam_steps, 2**31 + 1)
+        network.load_state_dict({**network.state_dict(), "adam_steps": 2**40})
+        model.prepare_flat_routes()
+        model.train_routes(schedule, eta=0.001)
+        self.assertEqual(network.state_dict()["adam_steps"], 2**40 + 1)
+        network.load_state_dict({**network.state_dict(), "adam_steps": 7})
+        model.prepare_flat_routes()
+        model.train_routes(schedule, eta=0.001)
+        self.assertEqual(network.state_dict()["adam_steps"], 8)
+
+    def test_flat_adam_clock_owner_can_move_to_another_team(self):
+        first, route = single_awake_route("adam")
+        first.prepare_flat_routes()
+        old = first._flat_route_parameters[3]
+        schedule = PackedTrainingRoutes(route.inputs, route.signals, [0], batch_size=ROWS)
+        first.train_routes(schedule, eta=0.001)
+        second = ExpertNetwork([expert.network for expert in first.experts],
+                               first.router.network.copy(), optimizer="adam", keep=1)
+        second.sleep(1)
+        second.sleep(2)
+        second.prepare_flat_routes()
+        self.assertFalse(old.valid)
+        second.train_routes(schedule, eta=0.001)
+        first.train_routes(schedule, eta=0.001)
+        network = first.experts[0].network
+        self.assertEqual(network.state_dict()["adam_steps"], 3)
+        self.assertEqual(second._flat_route_parameters[3].values.tolist(), [3, 0, 0])
+
     def test_flat_workspace_rejects_short_scratch_before_training(self):
         model = team(optimizer="adam")
         model.prepare_flat_routes()
@@ -88,10 +171,13 @@ class PackedRoutesTests(TestCase):
                                         flags=[RouteFlags.INPUT_SIGNALS, RouteFlags.UPDATE])
         initial = [array("f", buffer) for buffer in parameters(model)]
         train = _cpu.train_flat_routes_with_workspace
+        clocks = model._flat_route_parameters[3].values
 
         def truncate(layers, activations, router, models, routes, choice, state, work, *options):
             short = {**work, "values": work["values"][:-1]}
-            return train(layers, activations, router, models, routes, choice, state, short, *options)
+            trained = train(layers, activations, router, models, routes, choice, state, short, *options)
+            state["steps"][0] += 9
+            return trained
 
         with patch.object(_cpu, "train_flat_routes_with_workspace", side_effect=truncate):
             with self.assertRaisesRegex(ValueError, "rejected"):
@@ -99,6 +185,8 @@ class PackedRoutesTests(TestCase):
         self.assertEqual(parameters(model), initial)
         self.assertFalse(any(model.usage))
         self.assertEqual(model._step, 0)
+        self.assertFalse(any(clocks))
+        self.assertEqual([expert.network._adam_steps for expert in model.experts], [0, 0, 0])
         self.assertEqual(model.train_routes(schedule, eta=0.001),
                          team(optimizer="adam").train_routes(schedule, eta=0.001))
 

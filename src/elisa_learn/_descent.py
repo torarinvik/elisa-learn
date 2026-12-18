@@ -22,6 +22,44 @@ _ADAM_STEP_LIMIT = 2**31
 _QUIET_ADAM = {"stepping": False, "second_decay": 0.0, "epsilon": 0.0, "first_step": 0}
 
 
+class AdamClockColumn:
+    """Published exact Adam clocks for a prepared team.
+
+    Elisa advances a private copy. The team publishes the whole column once a
+    sequence succeeds, and readers on individual networks see the new column.
+    """
+
+    __slots__ = ("values", "upper", "revision", "valid")
+
+    def __init__(self, counts):
+        self.values = array("I", counts)
+        self.upper = max(counts)
+        self.revision = 0
+        self.valid = True
+
+    def write(self, position, value):
+        self.values[position] = value
+        self.upper = max(self.upper, value)
+        self.revision += 1
+
+    def stage(self, updates):
+        # All exact clocks must fit below the legacy bias-correction cap
+        # throughout this sequence. Larger checkpoint clocks use the scalar path.
+        if self.valid and self.upper + updates <= _ADAM_STEP_LIMIT:
+            return self.values[:], self.revision
+        return None
+
+    def publish(self, values, updates, revision):
+        # A clock write or a reassignment of its owner during dispatch can
+        # invalidate the snapshot. Publish those sequences per expert instead.
+        if not self.valid or self.revision != revision:
+            return False
+        self.values = values
+        self.upper += updates
+        self.revision += 1
+        return True
+
+
 def _descent(optimizer, momentum, nesterov, betas, epsilon, adam_steps):
     """The momentum, Nesterov's flag and the Adam settings every backend takes for one chunk.
 
