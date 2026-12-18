@@ -42,22 +42,21 @@ def _executed_actions(actions, steps, batch, choices, *, encoded_actions=False,
         if codes.shape != (steps, batch) or not codes.c_contiguous:
             raise ValueError(f"encoded actions must be contiguous with shape ({steps}, {batch})")
         return codes.cast("B").cast("I")
-    executed = array("I", [0]) * (steps * batch)
     source = tuple(actions) if type(actions) is list or type(actions) is tuple else None
+    if batch <= 0 or steps < 0 or (source is not None and len(source) != steps):
+        raise ValueError(shape_error)
+    executed = memoryview(bytearray(4 * steps * batch)).cast("I")
     if source is not None and _cpu_backend().concrete_rows(source, list, tuple):
-        if batch <= 0 or len(actions) != steps:
-            raise ValueError(shape_error)
         # Hold the outer sequence stable across blocks. New bindings snapshot
         # mutable rows before any __index__ callback and borrow exact integers.
         stable_rows = getattr(_cpu_backend(), "__elisa_stable_i64_rows__", 0)
         block = min(_ACTION_ROWS, max(1, _ACTION_VALUES // batch))
-        output = memoryview(executed)
         for start in range(0, steps, block):
             stop = start + block
             rows = source[start:stop]
             if not stable_rows:
                 rows = tuple(map(tuple, rows))
-            _encode_rows(rows, batch, choices, output[start * batch:stop * batch], shape_error)
+            _encode_rows(rows, batch, choices, executed[start * batch:stop * batch], shape_error)
         return executed
 
     del source
