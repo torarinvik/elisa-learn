@@ -308,6 +308,31 @@ class DenseTrajectory(unittest.TestCase):
             self.assertEqual(copysign(1.0, alignment["deviation"]), -1.0)
             self.assertEqual(copysign(1.0, alignment["decay"]), 1.0)
 
+    def test_step_conversion_preserves_fp32_rounding_and_callback_order(self):
+        from elisa_learn._arguments import _step_parameters
+
+        calls = []
+
+        class Number:
+            def __init__(self, value):
+                self.value = value
+
+            def __float__(self):
+                calls.append(self.value)
+                return self.value
+
+        values = (0.1, 0.1 - 1e-12, 0.3, -0.0)
+        plain = _step_parameters(1, *values)
+        custom = _step_parameters(1, *map(Number, values))
+        self.assertEqual(calls, list(values))
+        for result in (plain, custom):
+            self.assertEqual(array("f", result[1:]).tobytes(), array("f", values).tobytes())
+            self.assertEqual(result[1], result[2])
+        calls.clear()
+        with self.assertRaisesRegex(ValueError, "^tau_m "):
+            _step_parameters(1, Number(0.1), Number(1e100), Number(0.2), Number(0.1))
+        self.assertEqual(calls, [0.1, 1e100])
+
     def test_invalid_step_parameters_identify_the_argument_before_mutation(self):
         for model in (DenseGLE(1, 1, 1, [1.]), TwoLayerGLE(1, 1, 1, 1, [1.], [1.])):
             layers = (model,) if isinstance(model, DenseGLE) else (model.hidden, model.output)

@@ -245,18 +245,21 @@ def _step_parameters(steps, dt, tau_m, tau_r, eta):
     if steps < 0:
         raise ValueError("steps expects a nonnegative integer")
 
-    parameters = array("f")
-    for name, value in zip(("dt", "tau_m", "tau_r", "eta"), (dt, tau_m, tau_r, eta)):
+    # Indexed writes convert each number once. array.append can invoke a
+    # custom __float__ twice, changing the value between checks and storage.
+    names = ("dt", "tau_m", "tau_r", "eta")
+    parameters = _ZERO * len(names)
+    for position, value in enumerate((dt, tau_m, tau_r, eta)):
         try:
-            parameters.append(value)
+            parameters[position] = value
         except TypeError as error:
-            raise TypeError(f"{name} expects a finite FP32 number") from error
+            raise TypeError(f"{names[position]} expects a finite FP32 number") from error
         except OverflowError as error:
-            raise OverflowError(f"{name} expects a finite FP32 number") from error
+            raise OverflowError(f"{names[position]} expects a finite FP32 number") from error
         except ValueError as error:
-            raise ValueError(f"{name} expects a finite FP32 number") from error
-        if not isfinite(parameters[-1]):
-            raise ValueError(f"{name} expects a finite FP32 number")
+            raise ValueError(f"{names[position]} expects a finite FP32 number") from error
+        if not isfinite(parameters[position]):
+            raise ValueError(f"{names[position]} expects a finite FP32 number")
     dt, tau_m, tau_r, eta = parameters
     if dt <= 0:
         raise ValueError("dt must be positive after FP32 conversion")
