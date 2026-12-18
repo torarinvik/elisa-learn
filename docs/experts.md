@@ -341,7 +341,10 @@ a nonempty input-signal buffer of the wrong length before scaling signals
 or accumulating gradients. Split passes allow zero-depth slots for nested teams.
 
 In Python, use `ExpertNetwork.train_routes` for dense experts with reverse
-credit. Finish pending updates first. Nested networks still use the
+credit. Finish pending updates first. `TrainingRoute` checks that
+`explore`, `update` and `input_signals` are booleans at construction.
+Use `True` and `False` even for flags read from numeric data.
+Nested networks still use the
 interactive interface. Each result contains independent answers and the
 requested input signals (otherwise `None`). Clearing a required CPU moment
 buffer on the router or an expert restarts that buffer from zero at the

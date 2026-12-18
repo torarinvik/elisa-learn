@@ -21,6 +21,16 @@ class TrainingRoute:
     update: bool = True
     input_signals: bool = False
 
+    def __post_init__(self):
+        # The native binding checks update and explore only after optimizer
+        # preparation. input_signals determines the output layout in Python.
+        if type(self.explore) is not bool:
+            raise TypeError("explore must be a bool")
+        if type(self.update) is not bool:
+            raise TypeError("update must be a bool")
+        if type(self.input_signals) is not bool:
+            raise TypeError("input_signals must be a bool")
+
 
 def _pack(routes, inputs, outputs):
     packed = []

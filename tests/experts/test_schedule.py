@@ -346,3 +346,23 @@ class ScheduleTests(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             _pack(released(), 3, 2)
+
+    def test_invalid_route_flags_do_not_prepare_adam_or_train_earlier_batches(self):
+        from elisa_latent_equilibrium.experts import TrainingRoute
+        from .test_network import INPUTS, OUTPUTS, ROWS, noise, team
+
+        def batches(field, value):
+            yield route
+            yield TrainingRoute(route.inputs, route.signals, **{field: value})
+
+        route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
+        for field in ("explore", "update", "input_signals"):
+            for value in (0, 1, None, "false"):
+                with self.subTest(field=field, value=value):
+                    model = team(optimizer="adam")
+                    networks = [model.router.network, *(expert.network for expert in model.experts)]
+                    before = [network.state_dict() for network in networks]
+                    with self.assertRaisesRegex(TypeError, field):
+                        model.train_routes(batches(field, value), eta=0.001)
+                    self.assertEqual([network.state_dict() for network in networks], before)
+                    self.assertEqual(model._step, 0)
