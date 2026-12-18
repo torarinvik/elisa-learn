@@ -78,6 +78,11 @@ first device submission needs a writable address. Each checked schedule
 owns one index buffer at submission time. Changing `max_batches` partitions
 that buffer into views without copying the indices again.
 
+A replay can retain one spare pair of index and scale buffers, up to
+64 MiB combined. A schedule releases its buffers only when its last owner
+is gone. A new schedule reuses matching sizes and checks the incoming
+indices again before replacing the cached schedule.
+
 For repeated training, pass the result of
 `predictor.replay_batches(replay, batches)` to `train_replay`. The schedule
 belongs to that replay and batch size and holds neither the history nor

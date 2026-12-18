@@ -2,6 +2,7 @@
 
 import unittest
 from array import array
+from copy import copy
 from gc import collect
 from math import sin
 from types import SimpleNamespace
@@ -116,6 +117,31 @@ class ReplaySchedule(unittest.TestCase):
             checked = self.model.replay_batches(self.replay, mutable[:incoming])
             self.assertIsNot(checked, cached)
             self.assertEqual(len(checked), incoming)
+
+    def test_only_released_schedules_lend_their_storage(self):
+        def schedule(number):
+            data = array("I", [number]) * BATCH
+            rows = memoryview(data).cast("B").cast("I", (1, BATCH))
+            return self.model.replay_batches(self.replay, rows)
+
+        retained = copy(schedule(0))
+        first_scales = list(retained._scales)
+        second = schedule(1)
+        indices, scales = second._numbers.obj, second._scales
+        del second
+        third = schedule(3)
+        self.assertIsNot(third._numbers.obj, retained._numbers.obj)
+        self.assertIsNot(third._scales, retained._scales)
+        collect()
+        fourth = schedule(5)
+        self.assertIs(fourth._numbers.obj, indices)
+        self.assertIs(fourth._scales, scales)
+        self.assertEqual(list(fourth._numbers), [5] * BATCH)
+        self.assertEqual(list(retained._numbers), [0] * BATCH)
+        self.assertEqual(list(retained._scales), first_scales)
+        with self.assertRaises(ValueError):
+            schedule(EXAMPLES)
+        self.assertIs(schedule(5), fourth)
 
     def test_stream_snapshots_indices_before_advancing(self):
         class Selection:

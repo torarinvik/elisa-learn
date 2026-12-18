@@ -32,6 +32,7 @@ class SuccessorReplay:
         self._actions, self._catalog = actions, catalog
         self._kept, self._observed = kept, observed
         self._checked = None
+        self._schedule_buffers = {}
 
     def __len__(self):
         return self.shape[0]
@@ -45,6 +46,20 @@ class SuccessorReplay:
     def device_bytes(self):
         """Bytes of the packed observations and compact target data."""
         return 4 * sum(map(len, self._kept))
+
+
+class _ScheduleStorage:
+    """Return one bounded buffer pair when the last schedule sharing it dies."""
+
+    __slots__ = ("history", "indices", "scales")
+
+    def __init__(self, history, indices, scales):
+        self.history, self.indices, self.scales = history, indices, scales
+
+    def __del__(self):
+        replay = self.history()
+        if replay is not None:
+            replay._schedule_buffers["spare"] = self.indices, self.scales
 
 
 class ReplayBatches:
@@ -68,10 +83,15 @@ class ReplayBatches:
             raise ValueError("replay must contain whole batches")
         _, steps, _, features = replay.shape
         coordinates = steps * batch * replay._signal_width
-        scales = _ZERO_SCALE * (len(numbers) // batch)
+        blocks = len(numbers) // batch
+        storage, scales = replay._schedule_buffers.pop("spare", (None, None))
+        if scales is None or len(scales) != blocks:
+            scales = _ZERO_SCALE * blocks
         backend = _cpu_backend()
         if borrowed:
-            snapshot = memoryview(bytearray(numbers.nbytes)).cast("I")
+            if storage is None or len(storage) != numbers.nbytes:
+                storage = bytearray(numbers.nbytes)
+            snapshot = memoryview(storage).cast("I")
             valid = backend.snapshot_replay(replay._observed, numbers, batch, coordinates, features, snapshot, scales)
         else:
             valid = backend.replay_scales(replay._observed, numbers, batch, coordinates, features, scales)
@@ -84,6 +104,8 @@ class ReplayBatches:
             raise ValueError("observation counts must match the selected replay batches")
         self._replay, self._batch, self._numbers = ref(replay), batch, snapshot if borrowed else numbers
         self._scales, self._shared = scales, None
+        if numbers.nbytes + scales.itemsize * blocks <= 4 * _SCRATCH_VALUES:
+            self._storage = _ScheduleStorage(self._replay, storage if borrowed else None, scales)
         self._gathered = {}
 
     def _call(self, model, eta, matrix_precision, make):
