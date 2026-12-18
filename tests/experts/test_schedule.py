@@ -203,6 +203,58 @@ class ScheduleTests(unittest.TestCase):
                     self.assertEqual(parameters(model), parameters(reference))
                     self.assertFalse(any(model._gradients))
 
+    def test_native_adam_reserves_only_awake_update_slots(self):
+        from unittest.mock import patch
+
+        from elisa_latent_equilibrium.experts import TrainingRoute
+        from .test_routes import single_awake_route
+
+        model, route = single_awake_route("adam")
+        accumulate = TrainingRoute(route.inputs, route.signals, update=False)
+        train = _cpu.train_moment_routes
+        maximum = 2**32 - 1
+
+        def near_limit(*args):
+            steps = args[7]["steps"]
+            steps[:] = array("I", [maximum - 1, maximum, maximum])
+            self.assertFalse(train(*args))
+            self.assertFalse(any(args[7]["usage"]))
+            self.assertFalse(any(args[4][0]["answers"]))
+            steps[0] = maximum - 2
+            self.assertTrue(train(*args))
+            self.assertEqual(list(steps), [maximum] * 3)
+            return True
+
+        with patch.object(_cpu, "train_moment_routes", side_effect=near_limit):
+            model.train_routes([accumulate, route, route], eta=0.001)
+
+    def test_rejected_sequence_preserves_published_adam_clocks(self):
+        from unittest.mock import patch
+
+        from .test_routes import single_awake_route
+
+        model, route = single_awake_route("adam")
+        model.train_routes([route], eta=0.001)
+        committed = model._taken
+        self.assertEqual(list(committed), [1, 0, 0])
+        model.experts[1].network._adam_steps = 2**40
+
+        def reject(*args):
+            steps = args[7]["steps"]
+            self.assertEqual(list(steps), [1, 2**31, 0])
+            steps[0] += 1
+            return False
+
+        with patch.object(_cpu, "train_moment_routes", side_effect=reject):
+            with self.assertRaisesRegex(ValueError, "native route training rejected"):
+                model.train_routes([route], eta=0.001)
+        self.assertIs(model._taken, committed)
+        self.assertEqual(list(committed), [1, 0, 0])
+        model.wake(1)
+        model.sleep(0)
+        model.train_routes([route], eta=0.001)
+        self.assertEqual([expert.network._adam_steps for expert in model.experts], [1, 2**40 + 1, 0])
+
     def test_sequence_reserves_rates_before_a_wider_expert_can_be_selected(self):
         from unittest.mock import patch
 

@@ -279,6 +279,11 @@ building the update mask. An expert with gradients from an earlier route
 remains scheduled even when it receives zero new rows. Its usage stays
 unchanged in that case. The route driver checks counter headroom before
 training and supplies validated row partitions to the handler.
+Only awake experts need room for new rows and Adam updates. A sleeping
+expert can retain a full counter until it wakes. Python stages the
+bias-correction clocks privately on each call so an independent update
+is visible and a rejected call cannot publish partial clock advances.
+This does not roll back parameter changes.
 Reading `usage` materializes a live list once. Subsequent updates preserve
 its identity. For Adam, a change in a counter identifies a participating
 expert. Its checkpoint clock advances by the number of optimizer updates

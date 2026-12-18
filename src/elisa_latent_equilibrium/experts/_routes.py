@@ -153,11 +153,13 @@ def train_routes(team, routes, eta):
     stepping = adam["stepping"]
     taken = team._taken
     if stepping:
-        # Only bias correction saturates. Reuse the native step buffer even
-        # when an expert was updated independently between sequences.
-        for index, network in team._networks.items():
-            steps = network._adam_steps
-            taken[index] = steps if steps < _ADAM_STEP_LIMIT else _ADAM_STEP_LIMIT
+        # Dense teams keep networks in slot order. Stage the capped native
+        # clocks privately so a failed call cannot publish partial advances.
+        clocks = [network._adam_steps for network in team._networks.values()]
+        if max(clocks) > _ADAM_STEP_LIMIT:
+            taken = array("I", [min(clock, _ADAM_STEP_LIMIT) for clock in clocks])
+        else:
+            taken = array("I", clocks)
     layers, _, layout = team._bound(moments, defer_models=True)
     compact, configuration, optional, _ = _route_binding(team, moments)
     router_layers, router_models = router.network._cpu_bindings(1.0)
@@ -209,8 +211,10 @@ def train_routes(team, routes, eta):
     team._step += len(packed)
     router.network._steps += len(packed)
     router.network._block_learner.continues = False
-    if stepping and kept > 1:
-        router.network._adam_steps += updates
+    if stepping:
+        team._taken = taken
+        if kept > 1:
+            router.network._adam_steps += updates
     if previous is not None and team._route_usage is previous:
         team._route_usage = usage
         team._usage_bound = bound
@@ -225,7 +229,7 @@ def train_routes(team, routes, eta):
                 counts[index] += usage[index] if previous is None else usage[index] - previous[index]
             if stepping:
                 network = team._networks[index]
-                steps = network._adam_steps
+                steps = clocks[index]
                 # Carry the portion of the checkpoint clock above the cap.
                 network._adam_steps = taken[index] if steps <= _ADAM_STEP_LIMIT else (
                     steps - _ADAM_STEP_LIMIT + taken[index]

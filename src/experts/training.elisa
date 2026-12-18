@@ -136,21 +136,24 @@ extend Routing:
             return RouteStatus.Rejected if not ready(router.credit, experts.awake, choice)
             return RouteStatus.Rejected if choice.kept > 1 and router.gradients.len != DenseLayer::parameter_count(router_layers)
             return RouteStatus.Rejected if choice.kept > 1 and not DenseLayer::optimizer_buffers_valid(router_layers, update.adam, update.momentum != 0.0)
-            # Choices within a row are distinct. Reserve one increment per row
-            # for every awake member before the first route can change weights.
+            # Reserve at most one choice per row and one Adam step per
+            # update for each awake member. Sleeping clocks remain untouched.
             _ =
-                limit: u64 =
+                usage_limit: u64 =
                     maximum: u64 = 18446744073709551615
                     return RouteStatus.Rejected if step.u64() > maximum - (routes.count - 1).u64()
                     return RouteStatus.Rejected if router.timing.batch.u64() > maximum / routes.count.u64()
                     maximum - router.timing.batch.u64() * routes.count.u64()
-                return RouteStatus.Rejected if any index in 0..<experts.awake.len where experts.awake[index] != 0 and experts.usage[index] > limit
-            # Reserve enough counter space even if one expert participates in every update.
-            if update.adam.stepping:
-                updates =
-                    for route in routes |total: usize = 0| -> total:
-                        total <- total + 1 if route.update
-                return RouteStatus.Rejected if any taken in experts.steps where updates > 4294967295 - taken.usize()
+                updates: usize =
+                    if update.adam.stepping:
+                        for route in routes |total: usize = 0| -> total:
+                            total <- total + 1 if route.update
+                    else:
+                        0
+                for index, awake in experts.awake.enumerate():
+                    continue if awake == 0
+                    return RouteStatus.Rejected if experts.usage[index] > usage_limit
+                    return RouteStatus.Rejected if updates > 4294967295 - experts.steps[index].usize()
             # Reject malformed later batches before an earlier update can change the weights.
             _ =
                 inputs = routes[0].inputs.len
