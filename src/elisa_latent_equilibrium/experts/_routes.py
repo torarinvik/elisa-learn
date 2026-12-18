@@ -2,7 +2,8 @@
 
 from array import array
 from dataclasses import dataclass
-from operator import sub
+from itertools import compress
+from operator import ne
 
 from .._credit._buffers import _ZERO, flat, zeros
 from .._descent import _ADAM_STEP_LIMIT, _wanted_moments
@@ -142,9 +143,9 @@ def train_routes(team, routes, eta):
                "signals": take("signals", places * team._outputs), "below": take("below", kept * below),
                "worth": take("worth", places)}
     # Stage native totals privately. A rejected sequence must not publish a
-    # partial count. Adam also needs per-call usage for its checkpoint clocks.
+    # partial count. Keep the prior totals to identify participating experts.
     bound = team._usage_bound + places * len(packed)
-    previous = team._route_usage if not stepping and bound < (1 << 64) else None
+    previous = team._route_usage if bound < (1 << 64) else None
     usage = previous[:] if previous is not None else array("Q", [0]) * count
     experts = {"depths": layout["depths"], "awake": team._awake, "rates": take("rates", places * team._widest),
                "gradients": team._gradients, "steps": taken, "usage": usage,
@@ -176,15 +177,15 @@ def train_routes(team, routes, eta):
     if previous is not None and team._route_usage is previous:
         team._route_usage = usage
         team._usage_bound = bound
+        counts = None
     else:
-        # A caller holding the public list must keep seeing updates in place.
+        # Preserve a live list even when first requested during dispatch.
         counts = team.usage
-        # The list may have been requested while the native call was running.
-        increments = usage if previous is None else map(sub, usage, previous)
-        for index, used in enumerate(increments):
-            if not used:
-                continue
-            counts[index] += used
+    if stepping or counts is not None:
+        changed = usage if previous is None else map(ne, usage, previous)
+        for index in compress(range(count), changed):
+            if counts is not None:
+                counts[index] += usage[index] if previous is None else usage[index] - previous[index]
             if stepping:
                 network = team._networks[index]
                 steps = network._adam_steps

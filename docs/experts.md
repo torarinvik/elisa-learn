@@ -213,10 +213,11 @@ For Adam and momentum with empty gates, `Routing::train_moment_routes`
 also borrows the velocity and second moment. The binding retains the
 gate arrays and checks them on every call. A nonempty gate switches
 the batch back to the independent-layer entry before any updates.
-For non-Adam sequences Elisa accumulates usage in a private counter buffer.
+Elisa accumulates usage in a private counter buffer for all optimizers.
 Reading `usage` materializes a live list once. Subsequent updates preserve
-its identity. Adam uses per-call counts to advance the participating
-experts' checkpoint clocks.
+its identity. For Adam, a change in a counter identifies a participating
+expert. Its checkpoint clock advances by the number of optimizer updates
+reported by Elisa, which can differ from the number of rows it processed.
 
 Each route supplies input rows, output signals, answer storage, optional
 input-gradient storage and an exploration flag. Mark the final route of
