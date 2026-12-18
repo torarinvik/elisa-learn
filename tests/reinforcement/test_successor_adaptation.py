@@ -67,6 +67,60 @@ class NativeRidge(unittest.TestCase):
 
 
 class SuccessorAdaptation(unittest.TestCase):
+    def test_composed_menu_matches_scalar_before_and_after_learning(self):
+        predictor = SuccessorPredictor(1, 2, (3,), 2, 2, seed=38, action_descriptors=((1,), (-1,)), **TIMING)
+        predictor.observe([(.25, -.5)])
+        for indices in ((), (2, 0)):
+            adapter = SuccessorAdapter(predictor, hidden_indices=indices, prior_precision=.7,
+                                       action_descriptors=((0,), (1,), (-1,)))
+            snapshot = adapter.capture()
+            for step in range(3):
+                for actions in ((), (2, 0, 2, 1), (0, 1, 2)):
+                    scalar = tuple(adapter.predict(snapshot, actions=(i,))[0] for i in actions)
+                    batch = adapter.predict(snapshot, actions=iter(actions))
+                    self.assertEqual(adapter.uncertainty(snapshot, actions=actions),
+                                     tuple(row.variance for row in batch))
+                    means = adapter.predict(snapshot, actions=actions, uncertainty=False)
+                    self.assertEqual(len(batch), len(scalar))
+                    for actual, expected, mean in zip(batch, scalar, means):
+                        self.assertIsNone(mean.variance)
+                        self.assertEqual(mean.features, actual.features)
+                        self.assertAlmostEqual(actual.variance, expected.variance, places=12)
+                        for left, right in zip(actual.features, expected.features):
+                            self.assertAlmostEqual(left, right, places=12)
+                adapter.update(snapshot, step, (1.25, -.5))
+
+    def test_packed_forecasts_own_their_results(self):
+        for descriptors in (None, ((1.,), (-1.,))):
+            predictor = SuccessorPredictor(1, 2, (3,), 2, 2, seed=38, action_descriptors=descriptors, **TIMING)
+            adapter = SuccessorAdapter(predictor)
+            snapshot = adapter.capture()
+            adapter.update(snapshot, 0, (.5, -.25))
+            for actions in ((), (1,), (1, 0, 1)):
+                expected = adapter.predict(snapshot, actions=actions)
+                means, variances = adapter.predict_packed(snapshot, actions=iter(actions))
+                self.assertTrue(means.readonly and variances.readonly)
+                self.assertEqual((means.format, variances.format), ("d", "d"))
+                self.assertEqual(tuple(means), tuple(value for row in expected for value in row.features))
+                self.assertEqual(tuple(variances), tuple(row.variance for row in expected))
+                self.assertEqual(adapter.predict_packed(snapshot, actions=actions, uncertainty=False), (means, None))
+            saved = means.tobytes(), variances.tobytes()
+            adapter.update(snapshot, 1, (3., 4.))
+            adapter.predict_packed(snapshot)
+            self.assertEqual((means.tobytes(), variances.tobytes()), saved)
+            with self.assertRaises(ValueError):
+                adapter.predict_packed(snapshot, actions=[2])
+
+    def test_composed_readout_cancellation_and_bounds(self):
+        predictor = SuccessorPredictor(1, 1, (1,), 2, 1, action_descriptors=((1, 1), (1, 1)), **TIMING)
+        adapter = SuccessorAdapter(predictor)
+        snapshot = adapter.capture()._replace(rates=(1e20, 1., -1e20))
+        self.assertEqual(tuple(row.features for row in adapter.predict(snapshot)), ((1.,), (1.,)))
+        for codes in ([1], [2**64 - 1]):
+            with self.assertRaises(_cpu.RidgeError):
+                _cpu.ridge_forecast([], [], 1., [1.], [1.], array("Q", codes), [1.],
+                                    array("d", [0]), array("d", [0]), array("d", [0]))
+
     def test_streaming_mean_and_variance_match_dense_ridge(self):
         predictor = SuccessorPredictor(1, 2, (2,), 3, 2, seed=38, action_descriptors=((0,), (1,), (-1,)), **TIMING)
         adapter = SuccessorAdapter(predictor, prior_precision=0.7, observation_variance=0.2, hidden_indices=(1,))

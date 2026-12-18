@@ -48,6 +48,17 @@ available. Skip updates where the environment did not return the
 actual successor. The planner reads the correction at each imagined
 state while using its separate rollout buffers.
 
+For large action menus, `means, variances = adapter.predict_packed(snapshot,
+actions=actions)` returns two flat, read-only FP64 memoryviews. Features
+are contiguous within each action, in the requested order. There is one
+variance per action, or `None` when `uncertainty=False`. Both buffers
+remain valid across later predictions and updates.
+
+Composed actions share one correction factor. Elisa scores the entire
+menu using one design vector as scratch. After an update, the first
+prediction also solves for the shared coefficients. Independent heads
+retain separate factors and use per-action predictions before packing.
+
 The adapter adds each observed row to a square-root ridge fit. Elisa's
 `SquareRootRidge` applies Givens rotations and solves for the correction
 and variance. The upper triangle is packed by row. Targets and feature

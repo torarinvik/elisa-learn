@@ -48,6 +48,22 @@ module SquareRootRidge:
                     try rotate(targets[row * response.len:(row + 1) * response.len], response, cosine, sine)
                 offset <- stop
 
+        def projected_variance(upper: view[f64], design: mutable view[f64]) -> f64 error[RidgeError]:
+            result: f64 = for row in 0..<design.len |offset: mutable usize = 0, total: f64 = 0.0, design| -> total:
+                weight = design[row] / upper[offset]
+                design[row] <- weight
+                for column in row + 1..<design.len:
+                    design[column] <- design[column] - upper[offset + (column - row)] * weight
+                total <- total + weight * weight
+                offset <- offset + (design.len - row)
+            raise RidgeError.Nonfinite if not (result < 1.0 / 0.0)
+            result
+
+        # Preserve small readout terms when large basis contributions cancel.
+        def readout(coefficients: view[f64], rates: view[f64], outputs: usize, output: usize) -> f64:
+            for group, coefficient in coefficients.enumerate() |sum: (high: f64, low: f64) = (high: 0.0, low: 0.0)| -> sum.high + sum.low:
+                sum <- Linear::accumulate(sum, coefficient * rates[group * outputs + output])
+
     public:
         # Fold all observations into one factor without forming normal equations.
         def update(upper: mutable view[f64], targets: mutable view[f64], width: usize, features: mutable view[f64], responses: mutable view[f64]) -> void error[RidgeError]:
@@ -92,12 +108,50 @@ module SquareRootRidge:
         # Solve Rᵀ v = x in place. The squared norm is epistemic variance.
         def variance(upper: view[f64], design: mutable view[f64]) -> f64 error[RidgeError]:
             try validate(upper, design.len)
-            result: f64 = for row in 0..<design.len |offset: mutable usize = 0, total: f64 = 0.0, design| -> total:
-                weight = design[row] / upper[offset]
-                design[row] <- weight
-                for column in row + 1..<design.len:
-                    design[column] <- design[column] - upper[offset + (column - row)] * weight
-                total <- total + weight * weight
-                offset <- offset + (design.len - row)
-            raise RidgeError.Nonfinite if not (result < 1.0 / 0.0)
-            result
+            try projected_variance(upper, design)
+
+        # Score selected tensor-product designs with one shared factor. Empty
+        # result views omit that statistic. An empty factor denotes the prior.
+        def forecast(upper: view[f64], weights: view[f64], precision: f64, point: view[f64], catalog: view[f64], actions: view[u64], rates: view[f64], design: mutable view[f64], means: mutable view[f64], variances: mutable view[f64]) -> void error[RidgeError]:
+            raise RidgeError.Shape if:
+                point.len == 0 or design.len == 0 or design.len % point.len != 0
+                variances.len != 0 and variances.len != actions.len
+                means.len != 0 and (actions.len == 0 or means.len % actions.len != 0)
+            raise RidgeError.Diagonal if not (precision > 0.0 and precision < 1.0 / 0.0)
+            if upper.len != 0 and variances.len != 0:
+                try validate(upper, design.len)
+            _ = |design, means, variances|
+                groups = design.len / point.len
+                raise RidgeError.Shape if catalog.len % groups != 0
+                outputs: usize = 0 if means.len == 0 else means.len / actions.len
+                if outputs != 0:
+                    raise RidgeError.Shape if:
+                        rates.len % groups != 0 or rates.len / groups != outputs
+                        upper.len == 0 and weights.len != 0
+                        upper.len != 0 and (weights.len % design.len != 0 or weights.len / design.len != outputs)
+                for row, action in actions.enumerate() |design, means, variances|:
+                    raise RidgeError.Shape if action >= (catalog.len / groups).u64()
+                    _ = |design, means|
+                        coefficients =
+                            start = action.usize() * groups
+                            catalog[start:start + groups]
+                        for group, coefficient in coefficients.enumerate() |design|:
+                            for column, value in point.enumerate() |design|:
+                                design[group * point.len + column] <- coefficient * value
+                        for output in 0..<outputs |means|:
+                            baseline = readout(coefficients, rates, outputs, output)
+                            correction: f64 =
+                                if weights.len == 0:
+                                    0.0
+                                else:
+                                    for column, value in design.enumerate() |total: f64 = 0.0| -> total:
+                                        total <- total + value * weights[column * outputs + output]
+                            means[row * outputs + output] <- baseline + correction
+                    if variances.len != 0:
+                        variances[row] <-
+                            if upper.len == 0:
+                                for value in design |total: f64 = 0.0| -> total:
+                                    total <- total + value * value / precision
+                            else:
+                                try projected_variance(upper, design)
+            raise RidgeError.Nonfinite if not finite(means) or not finite(variances)

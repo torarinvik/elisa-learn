@@ -143,6 +143,7 @@ export pymodule _cpu:
     fn ridge_coefficients = SquareRootRidge::coefficients
     fn ridge_predict = SquareRootRidge::predict
     fn ridge_variance = SquareRootRidge::variance
+    fn ridge_forecast = SquareRootRidge::forecast
     fn advance_belief = Beliefs::advance
     fn advance_belief_steps = Beliefs::advance_steps
     fn smooth_belief = Beliefs::smooth

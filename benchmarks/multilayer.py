@@ -436,7 +436,7 @@ def measure_successor(budget, extension):
             raise RuntimeError(f"instrumented {label} diverged from list training")
 
 
-_RIDGE_ENTRIES = ("ridge_update", "ridge_coefficients", "ridge_predict", "ridge_variance")
+_RIDGE_ENTRIES = ("ridge_update", "ridge_coefficients", "ridge_predict", "ridge_variance", "ridge_forecast")
 
 
 def measure_adaptation(budget, extension):
@@ -475,6 +475,39 @@ def measure_adaptation(budget, extension):
     print(f"  {label} installed wall ns {durations}, {rate:.1f} rows/s, peak traced bytes {peak}")
     with patch.multiple(_cpu, **{name: getattr(extension, name) for name in _RIDGE_ENTRIES}):
         budget.check(label, "ridge_variance", run, 5, expected_calls=4)
+
+
+def measure_menu(budget, extension):
+    from elisa_learn import SuccessorAdapter, SuccessorPredictor, _cpu
+
+    count = 512
+    descriptors = [(i / count, 1., -1.) for i in range(count)]
+    predictor = SuccessorPredictor(1, 2, (15,), count, 8, seed=38, action_descriptors=descriptors,
+                                   dt=.125, tau_m=.125, tau_r=.125)
+    predictor.observe([(.5, .25)])
+    adapter = SuccessorAdapter(predictor)
+    snapshot = adapter.capture()
+    adapter.update(snapshot, 0, range(8))
+    for method in (adapter.uncertainty, adapter.predict, adapter.predict_packed):
+        label = f"composed {method.__name__} actions={count}"
+        scalar = adapter.predict if method == adapter.predict_packed else method
+        expected = tuple(scalar(snapshot, actions=(i,))[0] for i in range(count))
+        if method == adapter.predict_packed:
+            expected = (array("d", (v for row in expected for v in row.features)),
+                        array("d", (row.variance for row in expected)))
+        durations = []
+        for _ in range(5):
+            start = perf_counter_ns()
+            result = method(snapshot)
+            durations.append(perf_counter_ns() - start)
+            if result != expected:
+                raise RuntimeError(f"{label} diverged from scalar forecasts")
+        print(f"  {label} installed wall ns {durations}, {1e9 * count / median(durations):.1f} actions/s")
+        samples = []
+        with patch.object(_cpu, "ridge_forecast", extension.ridge_forecast):
+            budget.check(label, "ridge_forecast", lambda: samples.append(method(snapshot)), 5)
+        if any(result != expected for result in samples):
+            raise RuntimeError(f"instrumentation changed {label}")
 
 
 def controls(measure):
@@ -551,6 +584,7 @@ def main():
                     measure_replay_targets(composed, encoded, reuse, budget, extension)
         measure_successor(budget, extension)
         measure_adaptation(budget, extension)
+        measure_menu(budget, extension)
         outcome_training.measure_outcomes(budget, extension)
         for composed in (False, True):
             for encoded in (False, True):

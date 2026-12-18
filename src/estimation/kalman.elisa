@@ -178,13 +178,7 @@ module Kalman:
         def dot(row: view[f64], values: view[f64]) -> f64:
             # Neumaier compensation retains small terms when large contributions cancel.
             for index, value in values.enumerate() |sum: (high: f64, low: f64) = (high: 0.0, low: 0.0)| -> sum.high + sum.low:
-                sum <-
-                    term = row[index] * value
-                    combined = sum.high + term
-                    (high: combined, low: sum.low + ((sum.high - combined) + term if magnitude(sum.high) >= magnitude(term) else (term - combined) + sum.high))
-
-        def magnitude(value: f64) -> f64:
-            -value if value < 0.0 else value
+                sum <- Linear::accumulate(sum, row[index] * value)
 
         effect LoadState:
             def prepare(index: usize, state: Gaussian) -> void
