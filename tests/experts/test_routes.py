@@ -151,6 +151,24 @@ class NativeRouteTests(unittest.TestCase):
                 model.backward(route.signals)
                 model.step(0.001)
 
+    def test_repeated_route_snapshots_converted_inputs_and_counts_updates(self):
+        model, reference = team(optimizer="adam"), team(optimizer="adam")
+        inputs, signals = list(noise(ROWS * INPUTS)), list(noise(ROWS * OUTPUTS))
+        route = TrainingRoute(inputs, signals, input_signals=True)
+        first = TrainingRoute(inputs[:], signals[:], input_signals=True)
+
+        def batches():
+            yield route
+            inputs[0] += 1
+            signals[0] -= 1
+            yield TrainingRoute(inputs, signals, update=False)
+            yield route
+
+        actual = model.train_routes(batches(), eta=0.001)
+        expected = reference.train_routes([first, TrainingRoute(inputs, signals, update=False), route], eta=0.001)
+        self.assertEqual(actual, expected)
+        self.assertEqual(model.router.network._adam_steps, 2)
+
     def test_late_input_signal_requests_own_independent_results(self):
         model = team()
         inputs, signals = noise(ROWS * INPUTS), noise(ROWS * OUTPUTS)

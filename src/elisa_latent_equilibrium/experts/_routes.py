@@ -22,11 +22,17 @@ class TrainingRoute:
 
 def _pack(routes, inputs, outputs):
     packed = []
-    rows = below_size = 0
+    rows = below_size = updates = 0
     empty = zeros(0)
+    # Only reuse an input if flat borrowed it unchanged. A generator may
+    # mutate and yield a list again, which needs a fresh snapshot each time.
+    values = signals = None
     for route in routes:
-        values = flat(route.inputs, "inputs")
-        signals = flat(route.signals, "signals")
+        source, target = route.inputs, route.signals
+        if source is not values or not packed:
+            values = flat(source, "inputs")
+        if target is not signals or not packed:
+            signals = flat(target, "signals")
         if not packed:
             rows = len(values) // inputs
             input_size, output_size = rows * inputs, rows * outputs
@@ -38,11 +44,14 @@ def _pack(routes, inputs, outputs):
         if route.input_signals:
             below_size = input_size
             below = _ZERO * input_size
+        update = route.update
+        if update is True:
+            updates += 1
         packed.append({"inputs": values, "signals": signals, "answers": _ZERO * output_size,
-                       "below": below, "explore": route.explore, "update": route.update})
+                       "below": below, "explore": route.explore, "update": update})
     if not packed or not packed[-1]["update"]:
         raise ValueError("supply at least one route and end with an update")
-    return rows, packed, below_size
+    return rows, packed, below_size, updates
 
 
 def _compact_binding(networks, layers, track_buffers):
@@ -108,7 +117,7 @@ def _route_binding(team, layers, moments):
 def train_routes(team, routes, eta):
     if team._children or team.router._credit != "reverse":
         raise ValueError("train_routes requires dense experts and reverse credit")
-    batch, packed, below = _pack(routes, team._inputs, team._outputs)
+    batch, packed, below, updates = _pack(routes, team._inputs, team._outputs)
     team._check_layout_change()
     router = team.router
     count, kept = len(team.experts), team._choice["kept"]
@@ -157,7 +166,7 @@ def train_routes(team, routes, eta):
     router.network._steps += len(packed)
     router.network._block_learner.continues = False
     if adam["stepping"] and kept > 1:
-        router.network._adam_steps += sum(route["update"] for route in packed)
+        router.network._adam_steps += updates
     if previous is not None and team._route_usage is previous:
         team._route_usage = usage
         team._usage_bound = bound
