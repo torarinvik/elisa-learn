@@ -10,8 +10,9 @@ extend DenseLayer:
     public:
         # Counts beyond this point have identical FP32 Adam bias corrections.
         # Keep the optimizer clock itself separate from this numerical limit.
-        def bias_step(taken: u32) -> u32:
-            taken if taken < 2147483648.u32() else 2147483648.u32()
+        def bias_step(taken: u32, additional: usize = 0) -> u32:
+            limit: u32 = 2147483648
+            limit if taken >= limit or additional >= (limit - taken).usize() else taken + additional.u32()
 
         struct Team:
             # How many layers each network has, or none for one that runs elsewhere.

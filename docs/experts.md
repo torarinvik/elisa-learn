@@ -206,8 +206,13 @@ callback interrupts a partial accumulation or follows the last update.
 - `RouteStatus.Paused` leaves completed updates in place. Resume with the
   unprocessed suffix, the same seed, and the starting step advanced by
   the completed route count. Preserve layer state, optimizer buffers,
-  usage and expert clocks. For a trained Adam router (multiple choices),
-  advance its bias correction clock by the completed update count.
+  usage and expert clocks. Pass
+  `Routing::resume_update(update, choice.kept, completed_updates)` as the
+  next update rule. It advances the Adam bias correction clock only for
+  a trained router (multiple choices). Two routes accumulated into one
+  update advance the route position by two and this clock by one.
+  The correction saturates at 2³¹. Keep the full update count separately
+  for checkpoint reporting.
 - `RouteStatus.Complete` means the last update finished.
 - `RouteStatus.Rejected` indicates invalid training data or a failed
   operation. Changes are not rolled back. Do not treat it as a pause.
