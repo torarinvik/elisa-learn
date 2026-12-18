@@ -127,9 +127,14 @@ def train_routes(team, routes, eta):
     rate, decay, momentum, nesterov, adam = router._pace(eta)
     update = {"eta": rate, "weight_keep": decay, "momentum": momentum, "nesterov": nesterov, "adam": adam}
     moments = _wanted_moments(momentum, adam)
-    if adam["stepping"]:
-        for index, expert in enumerate(team.experts):
-            team._taken[index] = min(expert.network._adam_steps, _ADAM_STEP_LIMIT)
+    stepping = adam["stepping"]
+    taken = team._taken
+    if stepping:
+        # Only bias correction saturates. Reuse the native step buffer even
+        # when an expert was updated independently between sequences.
+        for index, network in team._networks.items():
+            steps = network._adam_steps
+            taken[index] = steps if steps < _ADAM_STEP_LIMIT else _ADAM_STEP_LIMIT
     layers, _, layout = team._bound(moments, defer_models=True)
     compact, configuration, optional = _route_binding(team, layers, moments)
     router_layers, router_models = router.network._cpu_bindings(1.0)
@@ -140,10 +145,10 @@ def train_routes(team, routes, eta):
     # Stage native totals privately. A rejected sequence must not publish a
     # partial count. Adam also needs per-call usage for its checkpoint clocks.
     bound = team._usage_bound + places * len(packed)
-    previous = team._route_usage if not adam["stepping"] and bound < (1 << 64) else None
+    previous = team._route_usage if not stepping and bound < (1 << 64) else None
     usage = previous[:] if previous is not None else array("Q", [0]) * count
     experts = {"depths": layout["depths"], "awake": team._awake, "rates": take("rates", places * team._widest),
-               "gradients": team._gradients, "steps": team._taken, "usage": usage,
+               "gradients": team._gradients, "steps": taken, "usage": usage,
                "pending": team._route_pending, "active": team._active, "nested": team._nested}
     empty = zeros(0)
     timing = {**router._timing, "batch": batch, "steps": 1, "threads": router._threads,
@@ -167,7 +172,7 @@ def train_routes(team, routes, eta):
     team._step += len(packed)
     router.network._steps += len(packed)
     router.network._block_learner.continues = False
-    if adam["stepping"] and kept > 1:
+    if stepping and kept > 1:
         router.network._adam_steps += updates
     if previous is not None and team._route_usage is previous:
         team._route_usage = usage
@@ -181,9 +186,11 @@ def train_routes(team, routes, eta):
             if not used:
                 continue
             counts[index] += used
-            if adam["stepping"]:
-                network = team.experts[index].network
-                # Only the bias-correction input is capped. Retain the full
-                # checkpoint clock and apply the exact native update delta.
-                network._adam_steps += team._taken[index] - min(network._adam_steps, _ADAM_STEP_LIMIT)
+            if stepping:
+                network = team._networks[index]
+                steps = network._adam_steps
+                # Carry the portion of the checkpoint clock above the cap.
+                network._adam_steps = taken[index] if steps <= _ADAM_STEP_LIMIT else (
+                    steps - _ADAM_STEP_LIMIT + taken[index]
+                )
     return [(route["answers"], route["below"] or None) for route in packed]

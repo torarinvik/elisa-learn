@@ -151,6 +151,28 @@ class NativeRouteTests(unittest.TestCase):
                 model.backward(route.signals)
                 model.step(0.001)
 
+    def test_rejected_adam_sequence_reloads_checkpoint_clocks_on_retry(self):
+        model = team(keep=1, optimizer="adam")
+        model.sleep(1)
+        model.sleep(2)
+        route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
+        network = model.experts[0].network
+        network._adam_steps = 2**31
+
+        def reject(*args):
+            args[7]["steps"][0] += 9
+            return False
+
+        with patch.object(_cpu, "train_activation_routes", side_effect=reject):
+            with self.assertRaisesRegex(ValueError, "native route training rejected"):
+                model.train_routes([route], eta=0.001)
+        self.assertEqual(network._adam_steps, 2**31)
+        model.train_routes([route], eta=0.001)
+        self.assertEqual(network._adam_steps, 2**31 + 1)
+        network._adam_steps = 7
+        model.train_routes([route], eta=0.001)
+        self.assertEqual(network._adam_steps, 8)
+
     def test_repeated_route_snapshots_converted_inputs_and_counts_updates(self):
         model, reference = team(optimizer="adam"), team(optimizer="adam")
         inputs, signals = list(noise(ROWS * INPUTS)), list(noise(ROWS * OUTPUTS))
