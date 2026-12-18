@@ -9,7 +9,7 @@ from pathlib import Path
 from time import perf_counter
 
 from ._arguments import _eta_scale, _plasticity
-from ._layers import _cpu_backend, _shuffle_state
+from ._layers import _cpu_backend, _shuffle_words
 
 
 def _frames(values, batch, width, name):
@@ -17,6 +17,13 @@ def _frames(values, batch, width, name):
     from . import _sequence_buffer
     packed = _sequence_buffer(values, batch, width, name)
     return packed, len(packed) // (batch * width)
+
+
+def _frame_storage(count):
+    storage = BytesIO()
+    storage.seek(count * array("f").itemsize - 1)
+    storage.write(b"\0")
+    return storage
 
 
 def _chunk(packed, first, last, batch, width, repeat=1):
@@ -30,9 +37,7 @@ def _chunk(packed, first, last, batch, width, repeat=1):
         return memoryview(packed)[first * frame:last * frame].cast("B").cast("f", (last - first, batch, width))
     # Release the writable export before publishing the immutable snapshot.
     # CPython can then share the same storage with the next training call.
-    expanded = BytesIO()
-    expanded.seek((last - first) * frame * array("f").itemsize - 1)
-    expanded.write(b"\0")
+    expanded = _frame_storage((last - first) * frame)
     with expanded.getbuffer().cast("f") as output:
         if not _cpu_backend().repeat_frames(packed, first, last, repeat, frame, output):
             raise ValueError("repeated chunk lies outside the source sequence")
@@ -50,9 +55,27 @@ def _repeat(repeat):
 def _shuffle_order(blocks, seed):
     """One native permutation shared by all inputs and targets in this pass."""
     order = array("Q", [0]) * blocks
-    if not _cpu_backend().epoch_order(_shuffle_state(seed), order):
+    backend, magnitude = _cpu_backend(), abs(seed)
+    if magnitude.bit_length() <= 64:
+        seeded = backend.epoch_order_from_seed(magnitude, order)
+    else:
+        seeded = backend.epoch_order_from_words(_shuffle_words(magnitude), order)
+    if not seeded:
         raise RuntimeError("invalid shuffle state layout")
     return order
+
+
+def _shuffled_chunk(inputs, targets, order, first, last, batch, widths, hold, repeat):
+    input_width, output_width = widths
+    count = last - first
+    frames = _frame_storage(count * batch * input_width)
+    wanted = _frame_storage(count * batch * output_width)
+    with frames.getbuffer().cast("f") as frame_view, wanted.getbuffer().cast("f") as target_view:
+        if not _cpu_backend().shuffled_chunk(inputs, targets, order, hold, repeat, first, last,
+                                             batch * input_width, batch * output_width, frame_view, target_view):
+            raise ValueError("shuffle order must match the packed blocks")
+    return (memoryview(frames.getvalue()).cast("f", (count, batch, input_width)),
+            memoryview(wanted.getvalue()).cast("f", (count, batch, output_width)))
 
 
 def _reordered(packed, order, hold, frame):
@@ -381,13 +404,10 @@ class NetworkWorkflow:
             rate = eta if schedule is None else schedule(epoch)
             if reset_each_epoch:
                 self.reset_state()
-            epoch_inputs, epoch_targets = packed_inputs, packed_targets
-            if shuffle:
-                order = _shuffle_order(steps // hold, index(seed) + epoch)
-                epoch_inputs = _reordered(packed_inputs, order, hold, batch * input_width)
-                epoch_targets = _reordered(packed_targets, order, hold, batch * output_width)
-            history.append(self._train_pass(epoch_inputs, epoch_targets, steps * repeat, length, repeat,
-                                            dict(settings, dt=dt, tau_m=tau_m, tau_r=tau_r, eta=rate)))
+            order = _shuffle_order(steps // hold, index(seed) + epoch) if shuffle else None
+            history.append(self._train_pass(packed_inputs, packed_targets, steps * repeat, length, repeat,
+                                            dict(settings, dt=dt, tau_m=tau_m, tau_r=tau_r, eta=rate),
+                                            order=order, hold=hold))
             if not isfinite(history[-1]):
                 raise FloatingPointError(f"the loss became {history[-1]} at epoch {epoch}; lower eta")
             if validation is not None:
@@ -416,12 +436,17 @@ class NetworkWorkflow:
             self.load_state_dict(best_state)
         return history
 
-    def _train_pass(self, inputs, targets, steps, length, repeat, settings):
+    def _train_pass(self, inputs, targets, steps, length, repeat, settings, *, order=None, hold=1):
         """Train on a flat sequence in chunks of `length` steps and return the mean loss over its steps."""
         batch, input_width, output_width = _edges(self)
         total = 0.0
         for start in range(0, steps, length):
             stop = min(start + length, steps)
-            total += self.train(_chunk(inputs, start, stop, batch, input_width, repeat),
-                                _chunk(targets, start, stop, batch, output_width, repeat), **settings) * (stop - start)
+            if order is None:
+                frames = _chunk(inputs, start, stop, batch, input_width, repeat)
+                wanted = _chunk(targets, start, stop, batch, output_width, repeat)
+            else:
+                frames, wanted = _shuffled_chunk(inputs, targets, order, start, stop, batch,
+                                                 (input_width, output_width), hold, repeat)
+            total += self.train(frames, wanted, **settings) * (stop - start)
         return total / steps

@@ -99,6 +99,35 @@ module Grouping:
                 order[position] <- position.u64()
             shuffle(state, order)
 
+        def epoch_order_from_seed(seed: u64, order: mutable view[u64]) -> bool can[Abort.Panic]:
+            state: mutable u32[625] = []
+            seed_shuffle(seed, state[:]) and epoch_order(state[:], order)
+
+        def epoch_order_from_words(words: view[u32], order: mutable view[u64]) -> bool can[Abort.Panic]:
+            state: mutable u32[625] = []
+            seed_shuffle_words(words, state[:]) and epoch_order(state[:], order)
+
+        # Read the permutation and repetition together. A chunk can start
+        # halfway through either a shuffled block or a repeated frame.
+        def shuffled_chunk(inputs: view[f32], targets: view[f32], order: view[u64], hold: usize, copies: usize, first: usize, last: usize, input_width: usize, target_width: usize, frames: mutable view[f32], wanted: mutable view[f32]) -> bool can[Abort.Panic]:
+            return false if:
+                hold == 0 or copies == 0 or first > last or input_width == 0 or target_width == 0
+                inputs.len % input_width != 0 or targets.len % target_width != 0
+                frames.len % input_width != 0 or wanted.len % target_width != 0
+                frames.len / input_width != last - first or wanted.len / target_width != last - first
+            _ =
+                steps: usize = inputs.len / input_width
+                return false if targets.len / target_width != steps or steps % hold != 0 or order.len != steps / hold
+            return true if first == last
+            _ =
+                end: usize = (last - 1) / copies
+                return false if end >= inputs.len / input_width
+                for block in order[first / copies / hold: end / hold + 1]:
+                    return false if block >= order.len.u64()
+            can BlockIndex with ShuffledFrames(order, hold):
+                gather_repeated_pair(inputs, targets, input_width, target_width, first, last, copies, frames, wanted)
+            true
+
         def reorder_blocks(source: view[f32], order: view[u64], width: usize, output: mutable view[f32]) -> bool:
             return false if:
                 width == 0 or source.len % width != 0
@@ -427,6 +456,27 @@ module Grouping:
         handler static Repeated(first: usize, copies: usize) for BlockIndex:
             def at(position: usize) -> usize:
                 (first + position) / copies
+
+        handler static ShuffledFrames(order: view[u64], hold: usize) for BlockIndex:
+            def at(row: usize) -> usize:
+                order[row / hold].usize() * hold + row % hold
+
+        def gather_repeated_pair(inputs: view[f32], targets: view[f32], input_width: usize, target_width: usize, first: usize, last: usize, copies: usize, frames: mutable view[f32], wanted: mutable view[f32]) -> void can[BlockIndex]:
+            requires copies > 0 and first < last
+            for row in (first / copies)..<((last - 1) / copies + 1) |frames, wanted|:
+                begin, end =
+                    expanded = row * copies
+                    begin = first if first > expanded else expanded
+                    (begin, begin + min(copies - (begin - expanded), last - begin))
+                inputs_row, targets_row =
+                    origin = BlockIndex.at(row)
+                    (inputs[origin * input_width:(origin + 1) * input_width],
+                     targets[origin * target_width:(origin + 1) * target_width])
+                for step in (begin - first)..<(end - first) |frames, wanted|:
+                    for column, value in inputs_row.enumerate() |frames|:
+                        frames[step * input_width + column] <- value
+                    for column, value in targets_row.enumerate() |wanted|:
+                        wanted[step * target_width + column] <- value
 
         def gather(source: view[f32], width: usize, output: mutable view[f32]) -> void can[BlockIndex]:
             requires width > 0

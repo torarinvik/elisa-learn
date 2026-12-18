@@ -30,6 +30,13 @@ def _cpu_backend():
     return _cpu
 
 
+def _shuffle_words(magnitude):
+    words = array("I", magnitude.to_bytes(4 * ((magnitude.bit_length() + 31) // 32), "little"))
+    if sys.byteorder != "little":
+        words.byteswap()
+    return words
+
+
 def _shuffle_state(seed):
     """Seed the native shuffle with all words of a Python integer."""
     magnitude = abs(seed)
@@ -38,10 +45,7 @@ def _shuffle_state(seed):
     if bits <= 64:
         seeded = _cpu_backend().seed_shuffle(magnitude, state)
     else:
-        key = array("I", magnitude.to_bytes(4 * ((bits + 31) // 32), "little"))
-        if sys.byteorder != "little":
-            key.byteswap()
-        seeded = _cpu_backend().seed_shuffle_words(key, state)
+        seeded = _cpu_backend().seed_shuffle_words(_shuffle_words(magnitude), state)
     if not seeded:
         raise RuntimeError("invalid shuffle state layout")
     return state

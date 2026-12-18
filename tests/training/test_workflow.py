@@ -323,6 +323,22 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(_cpu.repeat_frames(source, 2, 5, 3, 2, output))
         self.assertEqual(list(output), [0, 1, 2, 3, 2, 3])
 
+    def test_shuffled_chunk_checks_both_destinations_before_writing(self):
+        from elisa_learn import _cpu
+
+        inputs = array("f", range(4))
+        targets = array("f", range(8))
+        frames, wanted = array("f", [-1]) * 4, array("f", [-1]) * 8
+        for order, destination in (([1, 2], wanted), ([1, 0], wanted[:-1])):
+            self.assertFalse(_cpu.shuffled_chunk(inputs, targets, array("Q", order), 2, 3, 5, 9,
+                                                  1, 2, frames, destination))
+            self.assertEqual(list(frames), [-1] * 4)
+            self.assertEqual(list(destination), [-1] * len(destination))
+        self.assertTrue(_cpu.shuffled_chunk(inputs, targets, array("Q", [1, 0]), 2, 3, 5, 9,
+                                             1, 2, frames, wanted))
+        self.assertEqual(list(frames), [3, 0, 0, 0])
+        self.assertEqual(list(wanted), [6, 7, 0, 1, 0, 1, 0, 1])
+
     def test_shuffled_fit_trains_on_each_pass_held_blocks_in_a_seeded_order(self):
         inputs, targets = frames(16, WIDTHS[0]), frames(17, WIDTHS[-1])
         fitted, manual = network(), network()

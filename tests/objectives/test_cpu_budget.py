@@ -235,7 +235,7 @@ class RouteBudget(unittest.TestCase):
 
 class SequenceBudget(unittest.TestCase):
     def test_epoch_gate_requires_all_crossings_in_each_sample(self):
-        for calls in (13, 14, 15):
+        for calls in (5, 6, 7):
             clock = Mock()
             clock.learn_calls.side_effect = [4, 4 + calls]
             clock.learn_elapsed.side_effect = [0, 9600]
@@ -243,31 +243,31 @@ class SequenceBudget(unittest.TestCase):
             clock.learn_entry.return_value = b"train_sequence"
             budget = Budget(clock, 5, process_interval=True)
             with patch("benchmarks._cpu_budget.process_time_ns", side_effect=[0, 10000]), redirect_stdout(StringIO()):
-                if calls == 14:
-                    budget.check("epoch", "train_sequence", lambda: None, 1, expected_calls=14)
+                if calls == 6:
+                    budget.check("epoch", "train_sequence", lambda: None, 1, expected_calls=6)
                     self.assertTrue(budget.passed)
                 else:
                     with self.assertRaisesRegex(RuntimeError, "invalid CPU sample"):
-                        budget.check("epoch", "train_sequence", lambda: None, 1, expected_calls=14)
+                        budget.check("epoch", "train_sequence", lambda: None, 1, expected_calls=6)
 
     def test_epoch_gate_rejects_wrong_order_and_restores_backend(self):
         from benchmarks.multilayer import _FIT_ENTRIES, measure_fit
         from elisa_learn import _cpu
 
         def check(label, entry, run, repeats, *, expected_calls):
-            self.assertEqual((entry, repeats, expected_calls), ("train_sequence", 5, 14))
+            self.assertEqual((entry, repeats, expected_calls), ("train_sequence", 5, 6))
             for _ in range(repeats):
                 run()
 
         installed = {name: getattr(_cpu, name) for name in _FIT_ENTRIES}
         extension = Mock(**installed)
 
-        def reversed_order(state, order):
-            self.assertTrue(installed["epoch_order"](state, order))
+        def reversed_order(seed, order):
+            self.assertTrue(installed["epoch_order_from_seed"](seed, order))
             order.reverse()
             return True
 
-        extension.epoch_order = reversed_order
+        extension.epoch_order_from_seed = reversed_order
         with self.assertRaisesRegex(RuntimeError, "instrumentation changed"):
             measure_fit(2, (2, 3, 1), 8, Mock(check=check), extension)
         for name, implementation in installed.items():

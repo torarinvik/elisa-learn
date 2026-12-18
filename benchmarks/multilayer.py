@@ -167,7 +167,7 @@ def measure(batch, widths, steps=128, *, supervised=False, vectorized=False, pac
           f"{(total - native.totaltime - normalization.totaltime) * 1000:.3f} ms")
 
 
-_FIT_ENTRIES = ("seed_shuffle", "epoch_order", "reorder_blocks", "repeat_frames", "train_sequence")
+_FIT_ENTRIES = ("epoch_order_from_seed", "shuffled_chunk", "train_sequence")
 
 
 def measure_fit(batch, widths, steps, budget, extension):
@@ -194,8 +194,8 @@ def measure_fit(batch, widths, steps, budget, extension):
         durations.append(perf_counter_ns() - start)
     label = f"shuffled fit {batch=} {widths=} {steps=}"
     with patch.multiple(_cpu, **{entry: getattr(extension, entry) for entry in _FIT_ENTRIES}):
-        # Each epoch seeds, permutes, gathers twice, expands twice and trains.
-        budget.check(label, "train_sequence", lambda: results.append(run(measured)), len(expected), expected_calls=14)
+        # Each epoch generates one order, gathers the pair, and trains.
+        budget.check(label, "train_sequence", lambda: results.append(run(measured)), len(expected), expected_calls=6)
     if results != expected or measured.state_dict() != reference.state_dict():
         raise RuntimeError(f"instrumentation changed {label} losses or network state")
     tracemalloc.start()
