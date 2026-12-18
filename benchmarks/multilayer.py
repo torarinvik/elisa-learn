@@ -16,6 +16,40 @@ from unittest.mock import patch
 from elisa_latent_equilibrium import DenseGLE, MultilayerGLE
 
 
+def worker_source(source, directory):
+    """Time the worker bodies only in a private copy of the dense backend."""
+    root = Path(directory) / "src"
+    for file in source.parent.rglob("*.elisa"):
+        target = root / file.relative_to(source.parent)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(file.read_bytes())
+
+    bands = root / "dense_bands.elisa"
+    text = bands.read_text()
+    # Each worker writes its own duration alongside the shared loss. The
+    # submitting thread collects them only once the nursery has joined.
+    edits = (
+        ("extend DenseLayer:", "extern learn_worker_ns() -> u64\n"
+         "extern learn_charge_worker(duration: u64) -> void\n\nextend DenseLayer:"),
+        ("                walked: Walk = walk_chunk(work, seat.worker)",
+         "                started = learn_worker_ns()\n"
+         "                walked: Walk = walk_chunk(work, seat.worker)"),
+        ("                    work.total[0] <- walked.total",
+         "                    work.total[0] <- walked.total\n"
+         "                work.total[seat.worker + 1] <- (learn_worker_ns() - started).f64()"),
+        ("zeroed_errors(1)", "zeroed_errors(thread_count + 1)"),
+        ("total: total[0:1]", "total: total[:]"),
+        ("            total[0]\n", "            for duration in total[1:]:\n"
+         "                learn_charge_worker(duration.u64())\n            total[0]\n"),
+    )
+    for marker, replacement in edits:
+        if text.count(marker) != 1:
+            raise ValueError(f"missing or ambiguous dense worker instrumentation site {marker!r}")
+        text = text.replace(marker, replacement)
+    bands.write_text(text)
+    return root / source.name
+
+
 def measure(batch, widths, steps=128, *, supervised=False, vectorized=False, packed=False,
             budget=None, extension=None):
     random = Random(177)
@@ -141,9 +175,10 @@ def main():
 
     source = Path(__file__).resolve().parents[1] / "src/cpu.elisa"
     with TemporaryDirectory() as directory:
+        source = worker_source(source, directory)
         extension, clock = _cpu_budget.build(args.compiler, directory, source, "_cpu",
-                                             ("train_sequence", "advance_sequence"), process_interval=True)
-        budget = _cpu_budget.Budget(clock, args.cpu_budget, process_interval=True)
+                                             ("train_sequence", "advance_sequence"), process_interval=True, worker_cpu=True)
+        budget = _cpu_budget.Budget(clock, args.cpu_budget, process_interval=True, worker_cpu=True)
         controls(partial(measure, budget=budget, extension=extension))
         if not budget.passed:
             raise SystemExit(1)

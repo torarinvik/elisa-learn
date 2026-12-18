@@ -8,8 +8,8 @@ from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from time import process_time_ns
 
-# Only the calling thread's native work is credited. Other threads and
-# instrumentation stay in the conservative outside-Elisa residual.
+# Credit only timed native bodies. Unattributed threads, wrapper work and
+# outer instrumentation stay in the conservative outside-Elisa residual.
 _CLOCK = """
 #include <stdint.h>
 #include <time.h>
@@ -35,6 +35,21 @@ static uint64_t process_ns(void) {
     struct timespec value;
     if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &value)) abort();
     return (uint64_t)value.tv_sec * 1000000000ULL + value.tv_nsec;
+}
+"""
+
+
+_WORKER_CLOCK = """
+static _Thread_local int learn_in_kernel;
+static _Thread_local uint64_t worker_elapsed, worker_tasks;
+uint64_t learn_worker_elapsed(void) { return worker_elapsed; }
+uint64_t learn_worker_tasks(void) { return worker_tasks; }
+/* Inline execution is already included in the submitting thread's CPU. */
+uint64_t learn_worker_ns(void) { return learn_in_kernel ? 0 : thread_ns(); }
+void learn_charge_worker(uint64_t duration) {
+    if (!learn_in_kernel) abort();
+    worker_elapsed += duration;
+    ++worker_tasks;
 }
 """
 
@@ -67,7 +82,7 @@ def preparation_intervals(preparation, offsets):
     return tuple(end - start for start, end in zip(points, points[1:]))
 
 
-def instrument(source, module, entries, *, profile_binding=False, preparation_markers=(), process_interval=False):
+def instrument(source, module, entries, *, profile_binding=False, preparation_markers=(), process_interval=False, worker_cpu=False):
     """Require one complete generated call for every selected entry."""
     lines = source.splitlines(keepends=True)
     if preparation_markers and not profile_binding:
@@ -75,6 +90,10 @@ def instrument(source, module, entries, *, profile_binding=False, preparation_ma
     clocks = _BINDING_CLOCK if profile_binding else ""
     if process_interval:
         clocks += _PROCESS_CLOCK
+    if worker_cpu:
+        if not process_interval or profile_binding:
+            raise ValueError("worker timing requires process intervals without binding profiling")
+        clocks += _WORKER_CLOCK
     if profile_binding and len(entries) != 1:
         raise ValueError("binding profiling requires one entry")
     for entry in entries:
@@ -115,6 +134,8 @@ def instrument(source, module, entries, *, profile_binding=False, preparation_ma
         lines[i] = ("    uint64_t started = thread_ns();\n" + lines[i]
                     + f'    elapsed += {finish} - started; ++calls; last_entry = "{entry}";\n'
                     + ("    preparation = started - preparation;\n" if profile_binding else ""))
+        if worker_cpu:
+            lines[i] = ("    learn_in_kernel = 1;\n" + lines[i] + "    learn_in_kernel = 0;\n")
         if process_interval:
             lines[i] = ("    uint64_t process_started = process_ns();\n" + lines[i]
                         + "    process_elapsed += process_ns() - process_started;\n")
@@ -130,7 +151,7 @@ def binding_breakdown(total, native, preparation, cleanup):
 
 
 def build(compiler, directory, source, module, entries, *, strict=False, profile_binding=False,
-          preparation_markers=(), process_interval=False):
+          preparation_markers=(), process_interval=False, worker_cpu=False):
     """Use the shipping optimization level and load only this temporary build."""
     directory = Path(directory)
     obj, wrapper = directory / "kernel.o", directory / "binding.c"
@@ -142,7 +163,8 @@ def build(compiler, directory, source, module, entries, *, strict=False, profile
                        env=dict(os.environ, ELISA_STAGE1_PIC="1", PYTHON_BIN=sys.executable),
                        check=True, timeout=180)
     wrapper.write_text(instrument(wrapper.read_text(), module, entries, profile_binding=profile_binding,
-                                  preparation_markers=preparation_markers, process_interval=process_interval))
+                                  preparation_markers=preparation_markers, process_interval=process_interval,
+                                  worker_cpu=worker_cpu))
     binary = directory / (module + sysconfig.get_config_var("EXT_SUFFIX"))
     link = ["-shared"]
     if sys.platform == "darwin":
@@ -167,7 +189,7 @@ def outside_percent(total, native, calls, *, expected=1):
 
 
 class Budget:
-    def __init__(self, clock, limit, *, process_interval=False):
+    def __init__(self, clock, limit, *, process_interval=False, worker_cpu=False):
         self.elapsed = clock.learn_elapsed
         self.calls = clock.learn_calls
         self.elapsed.restype = self.calls.restype = ctypes.c_uint64
@@ -176,33 +198,51 @@ class Budget:
         self.process_elapsed = clock.learn_process_elapsed if process_interval else None
         if self.process_elapsed is not None:
             self.process_elapsed.restype = ctypes.c_uint64
+        self.worker_elapsed = clock.learn_worker_elapsed if worker_cpu else None
+        if worker_cpu:
+            if not process_interval:
+                raise ValueError("worker timing requires process intervals")
+            self.worker_tasks = clock.learn_worker_tasks
+            self.worker_elapsed.restype = self.worker_tasks.restype = ctypes.c_uint64
         self.limit = limit
         self.passed = True
 
     def check(self, name, entry, run, repeats):
         samples = []
-        raw, intervals = [], []
+        raw, intervals, workers = [], [], []
         for _ in range(repeats):
             previous, count = self.elapsed(), self.calls()
             if self.process_elapsed is not None:
                 before = self.process_elapsed()
+            if self.worker_elapsed is not None:
+                prior_cpu, prior_tasks = self.worker_elapsed(), self.worker_tasks()
             start = process_time_ns()
             run()
             total = process_time_ns() - start
             native = self.elapsed() - previous
             crossings = self.calls() - count
-            samples.append(outside_percent(total, native, crossings))
+            caller = outside_percent(total, native, crossings)
             if self.entry() != entry.encode("ascii"):
                 raise RuntimeError(f"{name} expected {entry}")
             raw.append((total, native))
             if self.process_elapsed is not None:
                 interval = self.process_elapsed() - before
                 intervals.append((interval, outside_percent(total, interval, crossings)))
+            if self.worker_elapsed is not None:
+                extra = self.worker_elapsed() - prior_cpu
+                tasks = self.worker_tasks() - prior_tasks
+                if extra < 0 or tasks < 0 or (not tasks and extra) or (extra and native + extra > interval):
+                    raise RuntimeError(f"inconsistent worker CPU accounting {tasks=} {native=} {extra=} {interval=} {total=}")
+                workers.append((tasks, extra, caller))
+                native += extra
+            samples.append(outside_percent(total, native, crossings))
+        if workers:
+            print(f"  {name} (worker tasks, extra native ns, calling-thread residual %) {workers}")
         if intervals:
             durations, outside = zip(*intervals)
             print(f"  {name} all-thread CPU during call ns {durations}, "
                   f"outside interval {min(outside):.3f}–{max(outside):.3f}% (diagnostic)")
-        print(f"  {name} {entry} (process ns, native ns) {raw}")
+        print(f"  {name} {entry} (process ns, calling-thread native ns) {raw}")
         peak = max(samples)
         self.passed &= peak <= self.limit
         print(f"  {name} outside Elisa {min(samples):.3f}–{peak:.3f}%, {repeats} samples, one crossing each, "

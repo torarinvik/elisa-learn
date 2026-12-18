@@ -123,6 +123,30 @@ class ObjectiveBudget(unittest.TestCase):
         self.assertIn("outside interval 1.000", output.getvalue())
         self.assertIn("outside Elisa 99.000", output.getvalue())
 
+    def test_only_measured_worker_durations_count_toward_both_limits(self):
+        def check(tasks, worker, interval, limit=5):
+            clock = Mock()
+            clock.learn_calls.side_effect = [10, 11]
+            clock.learn_elapsed.side_effect = [200, 1200]
+            clock.learn_process_elapsed.side_effect = [50, 50 + interval]
+            clock.learn_worker_tasks.side_effect = [4, 4 + tasks]
+            clock.learn_worker_elapsed.side_effect = [800, 800 + worker]
+            clock.learn_entry.return_value = b"apply"
+            budget = Budget(clock, limit, process_interval=True, worker_cpu=True)
+            with patch("benchmarks._cpu_budget.process_time_ns", side_effect=[0, 10000]), redirect_stdout(StringIO()):
+                budget.check("parallel", "apply", lambda: None, 1)
+            return budget.passed
+
+        for limit in (1, 5):
+            boundary = 9000 - 100 * limit
+            self.assertTrue(check(2, boundary, 9999, limit))
+            self.assertFalse(check(2, boundary - 1, 9999, limit))
+        self.assertFalse(check(0, 0, 9900))
+        self.assertFalse(check(1, 0, 9900))
+        for invalid in ((0, 100, 9900), (2, 9000, 9900), (-1, 0, 9900), (2, -1, 9900)):
+            with self.assertRaisesRegex(RuntimeError, "inconsistent worker"):
+                check(*invalid)
+
     def test_wrong_backend_entry_fails(self):
         with self.assertRaisesRegex(RuntimeError, "expected apply"):
             self.run_gate(5, 9999, b"other")

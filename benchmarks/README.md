@@ -30,12 +30,19 @@ network, including the first binding. Both SGD and Adam run with and without
 a recorded trajectory. The check compares every result and the final
 checkpoint with the installed CPU extension. Unpacked controls include
 conversion of individual frames. The packed control starts with immutable
-FP32 inputs. Worker CPU counts toward the conservative residual. A
-second clock measures process CPU during the native call, including
-workers. The percentage outside that interval is diagnostic only, since
-unrelated threads can run during the call. It cannot turn a failed check
-into a pass. Wall times and
-median throughput use the installed extension. Separate calls on a fresh
+FP32 inputs.
+
+A temporary copy of the dense kernel times each worker's frame loop,
+including its phase barriers. Each worker writes one duration to a separate
+slot. The caller collects the slots after the nursery joins. The gate credits
+the calling thread and these measured worker durations. Work performed
+inline on the calling thread gets no second credit. Worker startup, teardown
+and unrelated threads remain in the residual. The report retains the
+calling-thread-only residual and a separate process clock for the whole
+call. That interval is diagnostic only, since unrelated threads can run
+during the call. Inconsistent clocks invalidate the sample.
+
+Wall times and median throughput use the installed extension. Separate calls on a fresh
 network measure peak Python-traced bytes per call, excluding allocations
 already live at the start of that call.
 
