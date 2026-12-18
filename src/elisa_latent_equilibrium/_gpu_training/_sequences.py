@@ -303,10 +303,12 @@ def _from(values, first, sequences, networks):
     return parts
 
 
-def _device_call(gpu, chunk, plan, newton, descent, *, replay_width=None, lent=None):
+def _device_call(gpu, chunk, plan, newton, descent, *, replay_width=None, lent=None, collect=None):
     """One call of the device's sequence entry. Returns every block's losses, network by network within a block,
     and what the call came to. A caller that repeats the same chunk and shares passes the same `lent` dictionary,
-    which keeps what the call hands the device between calls."""
+    which keeps what the call hands the device between calls. With an FP32
+    collector, append the losses before releasing the reusable device buffer
+    and return the collector in place of a list of Python floats."""
     source, batch, steps, time = chunk
     shares, schedule, dampings = newton
     count = steps // plan.length * gpu.networks
@@ -334,4 +336,7 @@ def _device_call(gpu, chunk, plan, newton, descent, *, replay_width=None, lent=N
                    byref(time), byref(plan), byref(given), byref(schedule), byref(found), *extra, error, len(error)):
             gpu._failed = True
             raise RuntimeError(error.value.decode(errors="replace"))
-    return losses[:], found.outcome
+        if collect is not None:
+            collect.frombytes(memoryview(losses).cast("B"))
+            return collect, found.outcome
+        return losses[:], found.outcome

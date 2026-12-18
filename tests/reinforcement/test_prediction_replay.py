@@ -141,6 +141,18 @@ class ReplaySchedule(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "observation counts"):
             _prediction_replay.ReplayBatches(self.replay, BATCH, numbers, array("Q", [3]))
 
+    def test_replay_loss_normalization_widens_before_multiplication(self):
+        from elisa_latent_equilibrium import _cpu
+
+        raw = array("f", [0.125, 1.1, 3e38, 0.0])
+        scales = array("d", [1 / 3, 17 / 5, 16.0, 1.0])
+        output = array("d", [-1.0]) * len(raw)
+        for values, factors in ((raw[:-1], scales), (raw, scales[:-1])):
+            self.assertFalse(_cpu.replay_losses(values, factors, output))
+            self.assertEqual(list(output), [-1.0] * len(raw))
+        self.assertTrue(_cpu.replay_losses(raw, scales, output))
+        self.assertEqual(list(output), [loss * scale for loss, scale in zip(raw, scales)])
+
     def test_native_snapshot_rejects_invalid_schedules_without_publishing_scales(self):
         from elisa_latent_equilibrium import _cpu
 

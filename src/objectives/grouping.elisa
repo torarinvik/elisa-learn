@@ -114,6 +114,14 @@ module Grouping:
                 return false if number.usize() >= examples
             true
 
+        # Keep device reporting in FP32 until the final normalization.
+        # Widen before multiplying to preserve the public FP64 result.
+        def replay_losses(raw: view[f32], scales: view[f64], output: mutable view[f64]) -> bool:
+            return false if raw.len != scales.len or raw.len != output.len
+            for index, loss in raw.enumerate() |output|:
+                output[index] <- loss.f64() * scales[index]
+            true
+
         # Scratch belongs to the new schedule. Discard it on rejection.
         # Check the exact value saved, including when the input is borrowed.
         def snapshot_replay(observed: view[u32], numbers: view[u32], batch: usize, coordinates: usize, features: usize, scratch: mutable view[u32], scales: mutable view[f64]) -> bool:

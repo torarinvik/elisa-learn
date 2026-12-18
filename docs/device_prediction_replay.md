@@ -48,6 +48,9 @@ each submission. The setting leaves the
 order of the updates and the returned losses intact. Reported losses
 are mean squared error over the observed coordinates in each batch,
 using the same gradient normalization as ordinary predictive training.
+Device submissions append FP32 losses in schedule order. After the last
+submission, the Elisa CPU backend widens each loss to FP64 and applies
+the corresponding scale before Python constructs the result tuple.
 
 Elisa checks the indices and computes one loss scale per batch in a single
 native call. For a borrowed contiguous schedule, Elisa checks each index

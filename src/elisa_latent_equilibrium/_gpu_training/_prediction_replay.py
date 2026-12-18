@@ -2,7 +2,7 @@
 
 from array import array
 from math import isfinite
-from operator import index, mul
+from operator import index
 from weakref import proxy, ref
 
 from .._arguments import _step_parameters
@@ -255,20 +255,24 @@ def train_replay(predictor, replay, batches, eta, optimizer, matrix_precision, m
         predictor, replay, eta, matrix_precision, steps, features, composed))
     chunks = batches._chunks(_submission_limit(max_batches, batch * steps * (first.inputs + 2 * signal_width)))
     scales = batches._scales
-    losses = []
+    normalize = _cpu_backend().replay_losses
+    raw = array("f")
+    losses = _ZERO_SCALE * len(scales)
     momentum, nesterov, adam = _descent(optimizer, 0.0, False, None, None, model._adam_steps)
     model._start_moments(_wanted_moments(momentum, adam))
-    for start, source, shares, lent in chunks:
+    for _, source, shares, lent in chunks:
         if adam["stepping"]:
             adam = dict(adam, first_step=min(model._adam_steps, _ADAM_STEP_LIMIT))
         descent = momentum, nesterov, adam
         chunk = source, batch, steps * source.count, timing
-        found, _ = _device_call(model._gpu, chunk, plan, (shares, _SCHEDULE, _NO_DAMPING),
-                                descent, replay_width=None if composed else features, lent=lent)
-        losses.extend(map(mul, found, scales[start:start + source.count]))
+        _device_call(model._gpu, chunk, plan, (shares, _SCHEDULE, _NO_DAMPING), descent,
+                     replay_width=None if composed else features, lent=lent, collect=raw)
         model._steps += steps * source.count
         if descent[2]["stepping"]:
             model._adam_steps += source.count
         model._block_learner.continues = True
     predictor._head = None
+    if not normalize(raw, scales, losses):
+        raise RuntimeError("device returned a different number of losses than replay batches")
+    del raw
     return tuple(losses)
