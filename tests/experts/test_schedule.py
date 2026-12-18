@@ -221,6 +221,14 @@ class ScheduleTests(unittest.TestCase):
             self.assertFalse(any(args[7]["usage"]))
             self.assertFalse(any(args[4][0]["answers"]))
             steps[0] = maximum - 2
+            # With enough clock space, a malformed final route must still
+            # reject the whole sequence before the first optimizer update.
+            routes = args[4]
+            malformed = [*routes[:-1], {**routes[-1], "signals": array("f")}]
+            self.assertFalse(train(*args[:4], malformed, *args[5:]))
+            self.assertEqual(list(steps), [maximum - 2, maximum, maximum])
+            self.assertFalse(any(args[7]["usage"]))
+            self.assertFalse(any(routes[0]["answers"]))
             self.assertTrue(train(*args))
             self.assertEqual(list(steps), [maximum] * 3)
             return True

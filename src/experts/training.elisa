@@ -144,34 +144,31 @@ extend Routing:
                     return RouteStatus.Rejected if step.u64() > maximum - (routes.count - 1).u64()
                     return RouteStatus.Rejected if router.timing.batch.u64() > maximum / routes.count.u64()
                     maximum - router.timing.batch.u64() * routes.count.u64()
+                # Reject malformed later batches before an earlier update can change the weights.
                 updates: usize =
-                    if update.adam.stepping:
-                        for route in routes |total: usize = 0| -> total:
-                            total <- total + 1 if route.update
-                    else:
-                        0
+                    inputs = routes[0].inputs.len
+                    below = inputs if grouped.below.len == inputs * choice.kept and (choice.kept == 1 or router.below.len >= inputs) else 0
+                    answers = routes[0].answers.len
+                    _ =
+                        valid: bool = catch validate_workspace(choice, inputs, answers, grouped):
+                            ok: true
+                            TrainingFailure.InvalidForward: false
+                            TrainingFailure.InvalidSignals: false
+                            TrainingFailure.InvalidBackward: false
+                        return RouteStatus.Rejected if not valid
+                    _ =
+                        batch = router.timing.batch
+                        return RouteStatus.Rejected if inputs % batch != 0 or answers % batch != 0
+                        return RouteStatus.Rejected if not DenseLayer::training_members_valid(layers, models, experts.depths, inputs / batch, answers / batch, update.adam, update.momentum != 0.0)
+                        return RouteStatus.Rejected if not rates_cover_choices(layers, experts, choice.kept, experts.rates.len / batch)
+                    for route in routes |total: usize = 0| -> total:
+                        return RouteStatus.Rejected if route.inputs.len != inputs or route.answers.len != answers or route.signals.len != answers
+                        return RouteStatus.Rejected if route.below.len != 0 and route.below.len != below
+                        total <- total + 1 if update.adam.stepping and route.update
                 for index, awake in experts.awake.enumerate():
                     continue if awake == 0
                     return RouteStatus.Rejected if experts.usage[index] > usage_limit
                     return RouteStatus.Rejected if updates > 4294967295 - experts.steps[index].usize()
-            # Reject malformed later batches before an earlier update can change the weights.
-            _ =
-                inputs = routes[0].inputs.len
-                below = inputs if grouped.below.len == inputs * choice.kept and (choice.kept == 1 or router.below.len >= inputs) else 0
-                answers = routes[0].answers.len
-                _ =
-                    valid: bool = catch validate_workspace(choice, inputs, answers, grouped):
-                        ok: true
-                        TrainingFailure.InvalidForward: false
-                        TrainingFailure.InvalidSignals: false
-                        TrainingFailure.InvalidBackward: false
-                    return RouteStatus.Rejected if not valid
-                _ =
-                    batch = router.timing.batch
-                    return RouteStatus.Rejected if inputs % batch != 0 or answers % batch != 0
-                    return RouteStatus.Rejected if not DenseLayer::training_members_valid(layers, models, experts.depths, inputs / batch, answers / batch, update.adam, update.momentum != 0.0)
-                    return RouteStatus.Rejected if not rates_cover_choices(layers, experts, choice.kept, experts.rates.len / batch)
-                return RouteStatus.Rejected if any route in routes where route.inputs.len != inputs or route.answers.len != answers or route.signals.len != answers or (route.below.len != 0 and route.below.len != below)
             _ =
                 team = DenseLayer::Team{depths: experts.depths, starts: choice.starts, threads: router.timing.threads}
                 block: mutable DenseLayer::Fused = DenseLayer::Fused{layers: layers, models: models, team: team, rates: experts.rates, gradients: experts.gradients}
