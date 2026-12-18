@@ -33,7 +33,7 @@ def indexed() -> i32 can[Memory.Allocate, Abort.Panic]:
         order: darray[u8] = [0, 0, 1, 0]
         weights: darray[f64] = [2.0, 0.0, 0.5, 3.0]
         scratch: mutable darray[f32] = [8.0, 9.0]
-        Objectives::add(choices[:], order[:], weights[:], rates[:], 2, signals[:], scratch[:], losses[:], sizes[:]) can[Memory.Allocate, Abort.Panic]
+        Objectives::add(choices[:], order[:], weights[:], rates[:], 2, signals[:], scratch[:], losses[:], sizes[:]) can[Objectives::Contribution, Memory.Allocate, Abort.Panic]
     if total != 25.0 or signals[0] != 25.0 or signals[1] != 2.0:
         1
     elif losses[0] != 3.0 or losses[1] != 0.0 or losses[2] != 2.0 or losses[3] != 6.0:
@@ -57,11 +57,11 @@ def declared() -> i32 can[Memory.Allocate, Abort.Panic]:
         choices: array[dyn SignalObjective, 4] = [dyn SignalObjective(&first), dyn SignalObjective(&first), dyn SignalObjective(&second), dyn SignalObjective(&third)]
         weights: f64[4] = [2.0, 0.0, 0.5, 3.0]
         scratch: mutable f32[2] = [8.0, 9.0]
-        invalid = Objectives::add_all(choices[0:3], weights[:], rates[:], 2, signals[:], scratch[:], losses[:], sizes[:]) can[Memory.Allocate, Abort.Panic]
+        invalid = Objectives::add_all(choices[0:3], weights[:], rates[:], 2, signals[:], scratch[:], losses[:], sizes[:]) can[Objectives::Contribution, Memory.Allocate, Abort.Panic]
         if invalid == invalid or scratch[0] != 8.0 or signals[0] != 1.0:
             0.0
         else:
-            Objectives::add_all(choices[:], weights[:], rates[:], 2, signals[:], scratch[:], losses[:], sizes[:]) can[Memory.Allocate, Abort.Panic]
+            Objectives::add_all(choices[:], weights[:], rates[:], 2, signals[:], scratch[:], losses[:], sizes[:]) can[Objectives::Contribution, Memory.Allocate, Abort.Panic]
     if total != 28.0 or signals[0] != 7.0 or signals[1] != 23.0:
         4
     elif losses[0] != 3.0 or losses[1] != 0.0 or losses[2] != 2.0 or losses[3] != 7.0:
@@ -82,7 +82,7 @@ def wide() -> i32 can[Memory.Allocate, Abort.Panic]:
         weights: mutable f64[257] = []
         weights[256] <- 2.0
         scratch: mutable f32[2] = []
-        Objectives::add_all(choices[:], weights[:], rates[:], 2, signals[:], scratch[:], losses[:], sizes[:]) can[Memory.Allocate, Abort.Panic]
+        Objectives::add_all(choices[:], weights[:], rates[:], 2, signals[:], scratch[:], losses[:], sizes[:]) can[Objectives::Contribution, Memory.Allocate, Abort.Panic]
     0 if total == 6.0 and signals[1] == 6.0 and losses[256] == 3.0 and sizes[256] == sqrt(18.0) else 7
 
 def reordered(final: usize) -> i32 can[Memory.Allocate, Abort.Panic]:
@@ -99,7 +99,7 @@ def reordered(final: usize) -> i32 can[Memory.Allocate, Abort.Panic]:
         order: usize[4] = [256, 256, 0, final]
         weights: f64[4] = [2.0, 0.0, 0.5, 3.0]
         scratch: mutable f32[2] = [8.0, 9.0]
-        Objectives::add_indexed(choices[:], order[:], weights[:], rates[:], 2, signals[:], scratch[:], losses[:], sizes[:]) can[Memory.Allocate, Abort.Panic]
+        Objectives::add_indexed(choices[:], order[:], weights[:], rates[:], 2, signals[:], scratch[:], losses[:], sizes[:]) can[Objectives::Contribution, Memory.Allocate, Abort.Panic]
     if final > 256:
         0 if total != total and signals[0] == 1.0 and signals[1] == 1.0 and losses[0] == 0.0 and sizes[0] == 0.0 else 8
     elif total != 25.0 or signals[0] != 25.0 or signals[1] != 2.0:
@@ -158,7 +158,7 @@ def stateful() -> i32 can[Memory.Allocate, Abort.Panic]:
         sizes: mutable f64[5] = []
         for batch in 0..<3 |signals, order, scratch, losses, sizes, total: mutable f64 = 0.0| -> total:
             order[4] <- 3 if batch == 0 else 0
-            total <- Objectives::add_stateful(objectives[:], order[:], weights[:], rates[:], 2, signals[:], scratch[:], losses[:], sizes[:]) can[Memory.Allocate, Abort.Panic]
+            total <- Objectives::add_stateful(objectives[:], order[:], weights[:], rates[:], 2, signals[:], scratch[:], losses[:], sizes[:]) can[Objectives::Contribution, Memory.Allocate, Abort.Panic]
             if batch == 0:
                 return 12 if total == total or signals[0] != 0.0
             elif batch == 1:
@@ -185,8 +185,8 @@ def batches() -> i32 can[Memory.Allocate, Abort.Panic]:
         rates: f32[4] = [1.0, 2.0, 3.0, 4.0]
         scratch: mutable f32[2] = []
         report = Objectives::BatchReport{totals: totals[:], losses: losses[:], sizes: sizes[:]}
-        return 17 if (Objectives::add_stateful_batches(objectives[:], order[:], weights[:], rates[:], 2, signals[:], scratch[:1], report) can[Memory.Allocate, Abort.Panic])
-        Objectives::add_stateful_batches(objectives[:], order[:], weights[:], rates[:], 2, signals[:], scratch[:], report) can[Memory.Allocate, Abort.Panic]
+        return 17 if (Objectives::add_stateful_batches(objectives[:], order[:], weights[:], rates[:], 2, signals[:], scratch[:1], report) can[Objectives::Contribution, Memory.Allocate, Abort.Panic])
+        Objectives::add_stateful_batches(objectives[:], order[:], weights[:], rates[:], 2, signals[:], scratch[:], report) can[Objectives::Contribution, Memory.Allocate, Abort.Panic]
     if not accepted or schedule.steps != 4 or position.calls != 2:
         18
     elif totals[0] != 7.0 or totals[1] != 10.0:
@@ -221,7 +221,7 @@ def stopped() -> i32 can[Memory.Allocate, Abort.Panic]:
         return 0 if signals[2] == 1.0 and totals[2] == 5.0 and losses[4] == 5.0 and sizes[4] == 5.0 else 27
 
 def main() -> i32 can[Memory.Allocate, Abort.Panic]:
-    can Memory.Allocate, Abort.Panic:
+    can Objectives::Contribution, Memory.Allocate, Abort.Panic:
         return 1 if indexed() != 0
         return 2 if declared() != 0
         return 3 if wide() != 0

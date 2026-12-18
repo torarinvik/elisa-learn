@@ -2,25 +2,25 @@ extend Experts:
     public:
         # Objective contributions add to the signal buffer. Reset it once per pass.
         handler static Teach(objectives: view[dyn SignalObjective], order: view[u8], weights: view[f64], width: usize, scratch: mutable view[f32], losses: mutable view[f64], sizes: mutable view[f64]) for SupplySignals:
-            def request(answers: view[f32], signals: mutable view[f32]) -> bool:
+            def request(answers: view[f32], signals: mutable view[f32]) -> bool can[Objectives::Contribution, Memory.Allocate, Abort.Panic]:
                 Matrices::fill(signals, 0.0)
-                total = Objectives::add(objectives, order, weights, answers, width, signals, scratch, losses, sizes) can[Memory.Allocate, Abort.Panic]
+                total = Objectives::add(objectives, order, weights, answers, width, signals, scratch, losses, sizes) can[Objectives::Contribution, Memory.Allocate, Abort.Panic]
                 total == total
 
         handler static TeachIndexed(objectives: view[dyn SignalObjective], order: view[usize], weights: view[f64], width: usize, scratch: mutable view[f32], losses: mutable view[f64], sizes: mutable view[f64]) for SupplySignals:
-            def request(answers: view[f32], signals: mutable view[f32]) -> bool:
+            def request(answers: view[f32], signals: mutable view[f32]) -> bool can[Objectives::Contribution, Memory.Allocate, Abort.Panic]:
                 Matrices::fill(signals, 0.0)
-                total = Objectives::add_indexed(objectives, order, weights, answers, width, signals, scratch, losses, sizes) can[Memory.Allocate, Abort.Panic]
+                total = Objectives::add_indexed(objectives, order, weights, answers, width, signals, scratch, losses, sizes) can[Objectives::Contribution, Memory.Allocate, Abort.Panic]
                 total == total
 
         handler static TeachAll(objectives: view[dyn SignalObjective], weights: view[f64], width: usize, scratch: mutable view[f32], losses: mutable view[f64], sizes: mutable view[f64]) for SupplySignals:
-            def request(answers: view[f32], signals: mutable view[f32]) -> bool:
+            def request(answers: view[f32], signals: mutable view[f32]) -> bool can[Objectives::Contribution, Memory.Allocate, Abort.Panic]:
                 Matrices::fill(signals, 0.0)
-                total = Objectives::add_all(objectives, weights, answers, width, signals, scratch, losses, sizes) can[Memory.Allocate, Abort.Panic]
+                total = Objectives::add_all(objectives, weights, answers, width, signals, scratch, losses, sizes) can[Objectives::Contribution, Memory.Allocate, Abort.Panic]
                 total == total
 
         handler static TeachStateful(objectives: view[dyn StatefulObjective], order: view[usize], weights: view[f64], width: usize, scratch: mutable view[f32], losses: mutable view[f64], sizes: mutable view[f64]) for SupplySignals:
-            def request(answers: view[f32], signals: mutable view[f32]) -> bool:
+            def request(answers: view[f32], signals: mutable view[f32]) -> bool can[Objectives::Contribution, Memory.Allocate, Abort.Panic]:
                 Matrices::fill(signals, 0.0)
-                total = Objectives::add_stateful(objectives, order, weights, answers, width, signals, scratch, losses, sizes) can[Memory.Allocate, Abort.Panic]
+                total = Objectives::add_stateful(objectives, order, weights, answers, width, signals, scratch, losses, sizes) can[Objectives::Contribution, Memory.Allocate, Abort.Panic]
                 total == total

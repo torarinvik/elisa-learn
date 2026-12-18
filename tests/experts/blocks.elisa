@@ -49,7 +49,7 @@ def exercise(length: usize, order_index: u8, capacity: usize) -> i32 can[Memory.
     losses: mutable darray[f64] = [0.0]
     sizes: mutable darray[f64] = [0.0]
     can Experts::SupplySignals with Experts::Teach(objectives[:], order[:], weights[:], 1, scratch[:], losses[:], sizes[:]):
-        result: i32 = catch Experts::train(dyn TrainableBlock(&scale), inputs[0:length], answers[:], signals[:], 0.5, below[0:capacity]) can[Memory.Allocate, Abort.Panic]:
+        result: i32 = catch Experts::train(dyn TrainableBlock(&scale), inputs[0:length], answers[:], signals[:], 0.5, below[0:capacity]):
             ok: 0 if below[0] == 4.0 and losses[0] == 8.0 and sizes[0] == 2.0 else 1
             TrainingFailure.InvalidForward: 2
             TrainingFailure.InvalidSignals: 3
@@ -283,7 +283,7 @@ def deep_group(count: usize, stride: usize, rows_per_member: usize, max_active: 
         return result
 
 def main() -> i32 can[Memory.Allocate, Abort.Panic]:
-    can Memory.Allocate, Abort.Panic, Experts::SupplySignals, Experts::GroupControl:
+    can Memory.Allocate, Abort.Panic, Experts::SupplySignals, Experts::GroupControl, Objectives::Contribution:
         return 19 if controlled(3, 0) != 0 or controlled(3, 1) != 0
         return 18 if partial_failure(true) != 0 or partial_failure(false) != 0
         return 21 if deep_group(64, 4, 8, 15) != 0

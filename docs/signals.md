@@ -200,6 +200,12 @@ For repeated or reordered terms, choose the selector width for the table.
 Both validate every index before applying any contribution, including
 indices for disabled terms. Static handlers select the lookup at compile time.
 
+At a direct call to these helpers, grant
+`can[Objectives::Contribution, Memory.Allocate, Abort.Panic]`. They install
+the contribution handler internally. The expert teaching handlers declare
+the same permissions on `request`, so their installation supplies those
+grants to the training call.
+
 All three paths add to the existing signal buffer and reuse caller-provided
 scratch. For expert training, use `Experts::TeachAll` for declaration order,
 `Experts::Teach` for byte indices or `Experts::TeachIndexed` for native indices.
