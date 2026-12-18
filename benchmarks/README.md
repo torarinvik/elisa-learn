@@ -56,8 +56,9 @@ of fresh schedules, excluding device submission and GPU training.
 Checkpointed CPU successor training compares action lists with pre-encoded
 uint32 inputs on the same 4,096 steps and batch of 32. After one warm-up
 update, each of five measured updates includes the public API, binding and
-native training. Materialized action lists and tuples make an additional
-Elisa call to validate indices and encode missing values. The replay target
+native training. For the two 4,096-row fixtures, materialized lists and tuples
+make eight additional Elisa calls of 512 rows each. Each call validates
+indices and encodes missing values in a slice of the final buffer. The replay target
 controls count the same conversion before packing targets. Both include
 row snapshots and Python binding conversion in the CPU budget. Streaming
 iterators retain incremental conversion so they can reuse row storage.

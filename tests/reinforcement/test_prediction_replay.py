@@ -277,6 +277,25 @@ class ReplaySchedule(unittest.TestCase):
         with self.assertRaises(TypeError):
             _executed_actions([[1.5]], 1, 1, 2)
 
+    def test_action_blocks_write_the_tail_and_validate_late_rows(self):
+        from elisa_learn._prediction._indexed_training import _executed_actions
+
+        with self.assertRaisesRegex(ValueError, "one batch"):
+            _executed_actions([[]], 1, 0, 3)
+        for steps, width in ((1025, 2), (257, 128), (2, 32769)):
+            rows = [[None] * width for _ in range(steps)]
+            for step, row in enumerate(rows):
+                row[0] = step % 3
+                row[-1] = (step + 1) % 3
+            expected = _executed_actions(iter(rows), steps, width, 3)
+            self.assertEqual(_executed_actions(rows, steps, width, 3), expected)
+            rows[-1][-1] = 3
+            with self.assertRaisesRegex(ValueError, "outside the predictor"):
+                _executed_actions(rows, steps, width, 3)
+            rows[-1].pop()
+            with self.assertRaisesRegex(ValueError, "one batch"):
+                _executed_actions(rows, steps, width, 3)
+
     def test_action_rows_stop_at_the_first_wrong_width(self):
         args = array("f", [1, 2, 3, 4]), 2, 2, 1, 2, None
 

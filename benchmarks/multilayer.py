@@ -318,7 +318,7 @@ def measure_replay_targets(composed, encoded, reuse, budget, extension):
     finally:
         tracemalloc.stop()
     with patch.multiple(_cpu, replay_targets=extension.replay_targets, encode_actions=extension.encode_actions):
-        budget.check(label, "replay_targets", prepare, 5, expected_calls=1 if encoded else 2)
+        budget.check(label, "replay_targets", prepare, 5, expected_calls=1 if encoded else 9)
         packed, observed = prepare()
         if observed != counts or packed.tobytes() != expected.tobytes():
             raise RuntimeError(f"incorrect {label} observations or targets")
@@ -368,7 +368,7 @@ def measure_successor(budget, extension):
         with patch.multiple(_cpu, train_indexed_prediction=extension.train_indexed_prediction, encode_actions=extension.encode_actions):
             results = [train(measured, encoded)]
             budget.check(label, "train_indexed_prediction", lambda: results.append(train(measured, encoded)), 5,
-                         expected_calls=1 if encoded else 2)
+                         expected_calls=1 if encoded else 9)
         if results != expected or measured.network.state_dict() != reference.network.state_dict():
             raise RuntimeError(f"instrumented {label} diverged from list training")
 

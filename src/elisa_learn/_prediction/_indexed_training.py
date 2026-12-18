@@ -7,6 +7,10 @@ from .._arguments import _step_parameters
 from .._descent import _descent, _wanted_moments
 from .._layers import _cpu_backend
 
+# Bound both row objects and optional integers in the binding's temporary arena.
+_ACTION_ROWS = 512
+_ACTION_VALUES = 32768
+
 _FAILURE = {
     -1.0: "state and sequence buffers must match the predictor dimensions",
     -2.0: "actions contains an index outside the predictor",
@@ -27,11 +31,19 @@ def _executed_actions(actions, steps, batch, choices, *, encoded_actions=False,
         return codes.cast("B").cast("I")
     executed = array("I", [0]) * (steps * batch)
     if type(actions) in (list, tuple) and all(type(row) in (list, tuple) for row in actions):
-        # Freeze row boundaries before the binding invokes any __index__ methods.
-        rows = tuple(map(tuple, actions))
+        if batch <= 0 or len(actions) != steps:
+            raise ValueError(shape_error)
+        # Keep the row references stable, then freeze each block before __index__
+        # can run. The binding releases its temporary native rows after each call.
+        source = tuple(actions)
+        block = min(_ACTION_ROWS, max(1, _ACTION_VALUES // batch))
         backend = _cpu_backend()
+        output = memoryview(executed)
         try:
-            backend.encode_actions(rows, batch, choices, executed)
+            for start in range(0, steps, block):
+                stop = start + block
+                backend.encode_actions(tuple(map(tuple, source[start:stop])), batch, choices,
+                                       output[start * batch:stop * batch])
         except backend.ReplayTargetError as error:
             raise ValueError(shape_error if error.variant == "Shape" else _FAILURE[-2.0]) from error
         except OverflowError as error:
