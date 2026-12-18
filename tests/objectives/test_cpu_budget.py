@@ -261,3 +261,24 @@ class SequenceBudget(unittest.TestCase):
             measure(2, (2, 3, 1), steps=4, supervised=True, budget=Mock(check=check), extension=extension)
         self.assertEqual(extension.train_sequence.call_count, 3)
         self.assertIs(_cpu.train_sequence, installed)
+
+    def test_replay_gate_rejects_corrupt_snapshot_even_with_correct_scales(self):
+        from benchmarks.multilayer import measure_replay
+        from elisa_learn import _cpu
+
+        installed = _cpu.snapshot_replay
+
+        def corrupt(*args):
+            valid = installed(*args)
+            args[-2][0] ^= 1
+            return valid
+
+        def check(label, entry, run, repeats, *, expected_calls):
+            self.assertEqual((entry, repeats, expected_calls), ("snapshot_replay", 5, 16))
+            for _ in range(repeats):
+                run()
+
+        extension = Mock(snapshot_replay=corrupt, replay_scales=_cpu.replay_scales)
+        with self.assertRaisesRegex(RuntimeError, "index snapshot"):
+            measure_replay(16, 4, False, Mock(check=check), extension)
+        self.assertIs(_cpu.snapshot_replay, installed)

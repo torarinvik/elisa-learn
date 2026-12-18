@@ -154,6 +154,14 @@ def binding_breakdown(total, native, preparation, cleanup):
 def build(compiler, directory, source, module, entries, *, strict=False, profile_binding=False,
           preparation_markers=(), process_interval=False, worker_cpu=False):
     """Use the shipping optimization level and load only this temporary build."""
+    obj, source_text = compile_kernel(compiler, directory, source, strict=strict)
+    return load_binding(directory, obj, source_text, module, entries, profile_binding=profile_binding,
+                        preparation_markers=preparation_markers, process_interval=process_interval,
+                        worker_cpu=worker_cpu)
+
+
+def compile_kernel(compiler, directory, source, *, strict=False):
+    """Keep the same native object and generated source across timing variants."""
     directory = Path(directory)
     obj, wrapper = directory / "kernel.o", directory / "binding.c"
     flags = ["-Wnever-leak=strict", "-O2"]
@@ -163,7 +171,14 @@ def build(compiler, directory, source, module, entries, *, strict=False, profile
         subprocess.run([compiler, *flags, "-emit", mode, "-o", output, source],
                        env=dict(os.environ, ELISA_STAGE1_PIC="1", PYTHON_BIN=sys.executable),
                        check=True, timeout=180)
-    wrapper.write_text(instrument(wrapper.read_text(), module, entries, profile_binding=profile_binding,
+    return obj, wrapper.read_text()
+
+
+def load_binding(directory, obj, source_text, module, entries, *, profile_binding=False,
+                 preparation_markers=(), process_interval=False, worker_cpu=False):
+    directory = Path(directory)
+    wrapper = directory / "binding.c"
+    wrapper.write_text(instrument(source_text, module, entries, profile_binding=profile_binding,
                                   preparation_markers=preparation_markers, process_interval=process_interval,
                                   worker_cpu=worker_cpu))
     binary = directory / (module + sysconfig.get_config_var("EXT_SUFFIX"))

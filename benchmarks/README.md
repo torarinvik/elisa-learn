@@ -53,6 +53,15 @@ per-batch loss scales. Each sample requires 16 native calls. The controls
 check scales against independent sums. They measure preparation
 of fresh schedules, excluding device submission and GPU training.
 
+To isolate timer cost, run
+`python3 -m benchmarks.multilayer --cpu-budget 5 --compare-replay-clocks`.
+This diagnostic links two bindings to the same optimized kernel object.
+Both time process CPU around each complete sample and thread CPU inside
+each kernel. One also reads process CPU before and after every crossing.
+It runs both orders, includes the first sample and fails if either variant
+exceeds the ceiling. Use the full multilayer command for acceptance.
+No timer cost is subtracted from the results.
+
 Checkpointed CPU successor training compares action lists with pre-encoded
 uint32 inputs on the same 4,096 steps and batch of 32. After one warm-up
 update, each of five measured updates includes the public API, binding and

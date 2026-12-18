@@ -278,6 +278,8 @@ def measure_replay(batch, blocks, immutable, budget, extension):
         budget.check(label, "replay_scales" if immutable else "snapshot_replay", prepare, 5, expected_calls=16)
         for schedule in schedules:
             result = model.replay_batches(replay, schedule)
+            if result._numbers.tobytes() != schedule.tobytes():
+                raise RuntimeError(f"incorrect {label} index snapshot")
             expected = [sum(observed[i] for i in row) for row in schedule.tolist()]
             coordinates = batch * steps * features * actions
             if list(result._scales) != [coordinates / (n * features) for n in expected]:
@@ -383,11 +385,37 @@ def controls(measure):
     measure(32, (256, 384, 64), 32, supervised=True, vectorized=True, packed=True)
 
 
+def compare_replay_clocks(compiler, directory, source, limit):
+    """Isolate process-clock overhead without subtracting it from any sample."""
+    from benchmarks import _cpu_budget
+
+    obj, binding = _cpu_budget.compile_kernel(compiler, directory, source)
+    variants = []
+    for intervals in (True, False):
+        folder = Path(directory) / ("intervals" if intervals else "outer")
+        folder.mkdir()
+        extension, clock = _cpu_budget.load_binding(folder, obj, binding, "_cpu", _REPLAY_ENTRIES,
+                                                    process_interval=intervals)
+        variants.append((intervals, _cpu_budget.Budget(clock, limit, process_interval=intervals), extension))
+    for order in (variants, reversed(variants)):
+        for intervals, budget, extension in order:
+            print(f"Replay diagnostic, per-crossing process clock {intervals}")
+            for immutable in (False, True):
+                measure_replay(16, 4096, immutable, budget, extension)
+                measure_replay(128, 1024, immutable, budget, extension)
+    if not all(budget.passed for _, budget, _ in variants):
+        raise SystemExit(1)
+
+
 def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--cpu-budget", type=int, choices=(1, 5))
     parser.add_argument("--compiler", default=os.environ.get("ELISAC", "elisac-stage1"))
+    parser.add_argument("--compare-replay-clocks", action="store_true",
+                        help="diagnose process-clock overhead on replay schedules only")
     args = parser.parse_args()
+    if args.compare_replay_clocks and args.cpu_budget is None:
+        parser.error("--compare-replay-clocks requires --cpu-budget")
     print(platform.platform(), platform.python_version())
     if args.cpu_budget is None:
         controls(measure)
@@ -397,6 +425,8 @@ def main():
 
     source = Path(__file__).resolve().parents[1] / "src/cpu.elisa"
     with TemporaryDirectory() as directory:
+        if args.compare_replay_clocks:
+            return compare_replay_clocks(args.compiler, directory, source, args.cpu_budget)
         source = worker_source(source, directory)
         extension, clock = _cpu_budget.build(args.compiler, directory, source, "_cpu",
                                              (*_FIT_ENTRIES, *_EXAMPLE_ENTRIES, *_REPLAY_ENTRIES, "encode_actions", "replay_targets",
