@@ -131,7 +131,7 @@ def train_examples(model, examples, batches, **options):
         return train_source(model, source, examples.shape[1], **options)
 
 
-def _examples_of(values, width, name, *, immutable_snapshot=False):
+def _examples_of(values, width, name, *, immutable_snapshot=False, scratch=None, slot=0):
     """Flat native FP32 data and the example and step counts.
 
     Buffer inputs can use an immutable snapshot. A contiguous view backed
@@ -171,6 +171,14 @@ def _examples_of(values, width, name, *, immutable_snapshot=False):
             if immutable_snapshot:
                 if view.c_contiguous and type(view.obj) is bytes:
                     return view.cast("B").cast("f"), shape
+                if view.c_contiguous and scratch is not None:
+                    storage = scratch[slot]
+                    if storage is None or len(storage) < view.nbytes:
+                        storage = scratch[slot] = bytearray(view.nbytes)
+                    destination = memoryview(storage)[:view.nbytes]
+                    if not _cpu_backend().copy_replay_input(view.cast("B"), destination):
+                        raise RuntimeError("replay snapshot length changed")
+                    return destination.cast("f"), shape
                 if not view.c_contiguous:
                     slabs = []
                     if _cpu_backend().snapshot_fp32_slabs(view, slabs):

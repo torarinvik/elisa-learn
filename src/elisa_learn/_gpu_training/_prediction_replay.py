@@ -249,9 +249,15 @@ def keep_replay(predictor, observations, actions, next_features, *, encoded_acti
     inputs = predictor.network._layers[0].inputs
     width = predictor._feature_width
     choices, catalog = predictor._actions, predictor._coefficients
-    frames, (count, steps) = _examples_of(observations, inputs, "observations", immutable_snapshot=True)
+    # A reentrant upload gets separate snapshot storage.
+    inputs_scratch = predictor.__dict__.pop("_replay_input_staging", None)
+    if inputs_scratch is None:
+        inputs_scratch = [None, None]
+    frames, (count, steps) = _examples_of(
+        observations, inputs, "observations", immutable_snapshot=True, scratch=inputs_scratch)
     if events is None:
-        features, shape = _examples_of(next_features, width, "next_features", immutable_snapshot=True)
+        features, shape = _examples_of(
+            next_features, width, "next_features", immutable_snapshot=True, scratch=inputs_scratch, slot=1)
         if shape != (count, steps):
             raise ValueError("observations and next_features must hold the same examples and steps")
     else:
@@ -266,6 +272,9 @@ def keep_replay(predictor, observations, actions, next_features, *, encoded_acti
                                         encoded_actions=encoded_actions, scratch=scratch, events=events)
     kept = gpu.keep_frames(frames), gpu.keep_frames(packed)
     release_targets(predictor, scratch, packed)
+    first, second = inputs_scratch
+    if (first or second) and (len(first or ()) + len(second or ())) <= 4 * _SCRATCH_VALUES:
+        predictor._replay_input_staging = inputs_scratch
     return SuccessorReplay(predictor.network.device, (count, steps, inputs, width), choices, catalog, kept, observed)
 
 

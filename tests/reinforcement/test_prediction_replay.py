@@ -394,6 +394,53 @@ class ReplaySchedule(unittest.TestCase):
         self.assertEqual(replay._kept, expected._kept)
         self.assertEqual(replay._kept[0], original)
 
+    def test_reentrant_replay_uses_independent_mutable_snapshots(self):
+        observations = array("f", range(2 * WIDTH))
+        features = array("f", range(2 * FEATURES))
+        frames = memoryview(observations).cast("B").cast("f", (1, 2, WIDTH))
+        targets = memoryview(features).cast("B").cast("f", (1, 2, FEATURES))
+        observed = []
+
+        def keep(values):
+            observed.append(values.obj)
+            return values.tobytes()
+
+        model = self.model
+
+        class ReentrantIndex:
+            def __index__(self):
+                observations[0] = -9.
+                features[0] = -8.
+                model.keep_replay(frames, [[0, 1]], targets)
+                return 0
+
+        with patch.object(_prediction_replay, "_trainer", return_value=SimpleNamespace(keep_frames=keep)):
+            first = model.keep_replay(frames, [[0, 1]], targets)
+            scratch, target_scratch = model._replay_input_staging
+            observed.clear()
+            second = model.keep_replay(frames, [[ReentrantIndex(), 1]], targets)
+        self.assertEqual(second._kept, first._kept)
+        self.assertIsNot(observed[0], scratch)
+        self.assertIs(observed[2], scratch)
+        self.assertIs(model._replay_input_staging[1], target_scratch)
+        with (patch.object(_prediction_replay, "_trainer", return_value=SimpleNamespace(keep_frames=keep)),
+              patch.object(_prediction_replay, "_SCRATCH_VALUES", 1)):
+            model.keep_replay(frames, [[0, 1]], targets)
+        self.assertFalse(hasattr(model, "_replay_input_staging"))
+
+    def test_native_replay_input_copy_rejects_aliasing_and_wrong_length(self):
+        from elisa_learn import _cpu
+
+        values = bytearray(range(8))
+        view = memoryview(values)
+        with self.assertRaisesRegex(ValueError, "shares memory"):
+            _cpu.copy_replay_input(view[:-1], view[1:])
+        target = bytearray(8)
+        self.assertFalse(_cpu.copy_replay_input(view[:-1], target))
+        self.assertEqual(target, bytearray(8))
+        self.assertTrue(_cpu.copy_replay_input(view, target))
+        self.assertEqual(target, values)
+
     def test_strided_replay_snapshots_keep_logical_order(self):
         from elisa_learn import _cpu
 

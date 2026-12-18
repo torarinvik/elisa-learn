@@ -30,7 +30,10 @@ mutable storage, are snapshotted before action conversion. Buffer
 snapshots are compact FP32 bytes. When the steps and features of each
 example are contiguous, Elisa copies whole examples in logical order,
 including reversed or gapped example axes. Other layouts use the
-general Python buffer snapshot.
+general Python buffer snapshot. A predictor can retain up to 64 MiB of
+combined observation and successor input storage for contiguous mutable
+histories. Reentrant uploads use separate staging storage, and reuse
+begins after the upload returns.
 
 For an existing numeric action log, pass `encoded_actions=True` to
 `keep_replay` and supply a contiguous native unsigned 32-bit buffer of

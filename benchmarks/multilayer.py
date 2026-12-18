@@ -379,9 +379,10 @@ def measure_replay_histories(budget, extension):
             if reference._kept[0][0].len != count * steps * width:
                 raise RuntimeError("incorrect replay observation view length")
             with patch.multiple(_cpu, replay_targets=extension.replay_targets,
-                                snapshot_fp32_slabs=extension.snapshot_fp32_slabs):
+                                snapshot_fp32_slabs=extension.snapshot_fp32_slabs,
+                                copy_replay_input=extension.copy_replay_input):
                 label = f"full FP32 replay host preparation {immutable=}" + (" strided" if strided else "")
-                budget.check(label, "replay_targets", prepare, 5, expected_calls=3 if strided else 1)
+                budget.check(label, "replay_targets", prepare, 5, expected_calls=1 if immutable else 3)
 
 
 def measure_device_targets(composed, encoded, budget, extension, *, reuse=False):
@@ -590,7 +591,7 @@ def main():
             return compare_replay_clocks(args.compiler, directory, source, args.cpu_budget)
         source = worker_source(source, directory)
         extension, clock = _cpu_budget.build(args.compiler, directory, source, "_cpu",
-                                             (*_FIT_ENTRIES, *_EXAMPLE_ENTRIES, *_REPLAY_ENTRIES, *_ACTION_ENTRIES, "replay_targets", "fresh_replay_targets", "snapshot_fp32_slabs",
+                                             (*_FIT_ENTRIES, *_EXAMPLE_ENTRIES, *_REPLAY_ENTRIES, *_ACTION_ENTRIES, "replay_targets", "fresh_replay_targets", "snapshot_fp32_slabs", "copy_replay_input",
                                               "expand_prediction_targets", "fresh_prediction_targets", "advance_sequence", "train_indexed_prediction",
                                               *_RIDGE_ENTRIES, *outcome_training.ENTRIES),
                                              process_interval=True, worker_cpu=True)

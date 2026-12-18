@@ -64,7 +64,9 @@ target staging and preparation of the pointers passed to the backend.
 A host fixture replaces device upload so the control can run without
 a GPU. For strided input the timer credits only the block copy itself,
 with buffer acquisition, bytes allocation and publication counted as host
-work.
+work. The contiguous mutable case warms the bounded input staging
+buffers before measurement, and includes both Elisa input copies on
+each preparation.
 
 To isolate timer cost, run
 `python3 -m benchmarks.multilayer --cpu-budget 5 --compare-replay-clocks`.

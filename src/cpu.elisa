@@ -221,6 +221,7 @@ def publish_targets(length: usize, result: py::Object) -> usize error[ReplayTarg
 
 export pymodule _cpu:
     fn snapshot_fp32_slabs
+    fn copy_replay_input
     fn fresh_prediction_targets
     fn fresh_replay_targets
     fn concrete_rows
