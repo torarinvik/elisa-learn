@@ -55,10 +55,11 @@ PACKED_ENTRIES = {"sgd": "train_sgd_packed_routes", "momentum": "train_moment_pa
 # The older route list converts after the other sequences.
 _ROUTE_PARAMETERS = ("layers", "activations", "router_layers", "router_models", "routes")
 _PACKED_PARAMETERS = ("schedule", "layers", "activations", "router_layers", "router_models")
+_FLAT_PARAMETERS = ("layers", "schedule", "activations", "router_layers", "router_models")
+_FLAT_ENTRY = "train_flat_moment_packed_routes"
 
 
-def preparation_markers(packed_routes):
-    parameters = _PACKED_PARAMETERS if packed_routes else _ROUTE_PARAMETERS
+def preparation_markers(parameters):
     return (*(f'elisa_pymodule_current_parameter = "{name}";' for name in parameters),
             "if (elisa_pymodule_records_disjoint(")
 
@@ -171,9 +172,13 @@ def replace_selected_moment(team, optimizer, index):
 
 
 def measure_sequences(count, accumulate, budget=None, *, binding=None, edit_expert=False, replace_moment=False,
-                      optimizer="sgd", matrix_views=False, packed_routes=False):
+                      optimizer="sgd", matrix_views=False, packed_routes=False, flat_parameters=False):
     inputs, signals = noise(32 * 3, 1), noise(32 * 2, 5)
     reference, team = make_team(count, optimizer), make_team(count, optimizer)
+    if flat_parameters:
+        before = process_time_ns()
+        team.prepare_flat_routes()
+        print(f"{count} experts flat placement CPU ns {process_time_ns() - before}")
     samples, durations = [], []
     for index in range(3):
         if budget:
@@ -216,13 +221,14 @@ def measure_sequences(count, accumulate, budget=None, *, binding=None, edit_expe
                 )
 
                 costs = binding_breakdown(elapsed, samples[-1][1], binding.learn_preparation(), binding.learn_cleanup())
-                parameters = _PACKED_PARAMETERS if packed_routes else _ROUTE_PARAMETERS
+                parameters = (_FLAT_PARAMETERS if flat_parameters else
+                              _PACKED_PARAMETERS if packed_routes else _ROUTE_PARAMETERS)
                 offsets = [binding.learn_offset(i) for i in range(len(parameters) + 1)]
                 phases = preparation_intervals(costs[0], offsets)
                 print(f"{count} experts sequence {index + 1} preparation ns "
                       f"{('setup', *parameters, 'overlap and final setup')} {phases}")
                 print(f"{count} experts sequence {index + 1} (binding preparation ns, cleanup ns, residual ns) {costs}")
-            entry = (PACKED_ENTRIES if packed_routes else SEQUENCE_ENTRIES)[optimizer]
+            entry = _FLAT_ENTRY if flat_parameters else (PACKED_ENTRIES if packed_routes else SEQUENCE_ENTRIES)[optimizer]
             if budget.entry() != entry.encode():
                 raise RuntimeError(f"expected native {entry}")
         actual = sequence_digest(team, results, optimizer)
@@ -250,6 +256,7 @@ def main():
     parser.add_argument("--profile-binding", action="store_true", help="split sequence overhead by binding phase")
     parser.add_argument("--matrix-views", action="store_true", help="borrow repeated contiguous FP32 matrices")
     parser.add_argument("--packed-routes", action="store_true", help="submit the sequence as an indexed batch catalogue")
+    parser.add_argument("--flat-parameters", action="store_true", help="place expert state in flat native columns once")
     parser.add_argument("--edit-expert", action="store_true", help="change a selected expert between sequences")
     parser.add_argument("--replace-moment", action="store_true", help="replace a selected expert's optimizer buffer")
     parser.add_argument("--optimizer", choices=SEQUENCE_ENTRIES, default="sgd")
@@ -260,6 +267,9 @@ def main():
         parser.error("--replace-moment requires --optimizer momentum or adam")
     if options.packed_routes and not options.sequences:
         parser.error("--packed-routes requires --sequences")
+    if options.flat_parameters and (not options.packed_routes or options.optimizer == "sgd"
+                                    or options.edit_expert or options.replace_moment):
+        parser.error("--flat-parameters needs packed routes with momentum or Adam and a stable layer layout")
     if options.matrix_views and not options.sequences:
         parser.error("--matrix-views requires --sequences")
     if options.edit_expert and not options.sequences:
@@ -273,12 +283,13 @@ def main():
     if options.sequences:
         benchmark = partial(measure_sequences, edit_expert=options.edit_expert, replace_moment=options.replace_moment,
                             optimizer=options.optimizer, matrix_views=options.matrix_views,
-                            packed_routes=options.packed_routes)
+                            packed_routes=options.packed_routes, flat_parameters=options.flat_parameters)
         if options.matrix_views:
             print("Repeated matrix views checked against flat arrays")
         if options.replace_moment:
             print("Replacing selected optimizer storage before sequences 2 and 3")
-        entries = ((PACKED_ENTRIES if options.packed_routes else SEQUENCE_ENTRIES)[options.optimizer],)
+        entries = (_FLAT_ENTRY if options.flat_parameters else
+                   (PACKED_ENTRIES if options.packed_routes else SEQUENCE_ENTRIES)[options.optimizer],)
         print(f"Optimizer {options.optimizer}, expected native entry {entries[0]}")
     controls = {size: benchmark(size, options.accumulate) for size in (3, 32, 128, 512)}
     if not options.cpu_budget:
@@ -286,10 +297,12 @@ def main():
     from benchmarks import _cpu_budget
 
     source = Path(__file__).resolve().parents[1] / "src/cpu.elisa"
+    parameters = (_FLAT_PARAMETERS if options.flat_parameters else
+                  _PACKED_PARAMETERS if options.packed_routes else _ROUTE_PARAMETERS)
     with TemporaryDirectory() as directory:
         extension, clock = _cpu_budget.build(options.compiler, directory, source, "_cpu", entries,
                                              profile_binding=options.profile_binding,
-                                             preparation_markers=preparation_markers(options.packed_routes) if options.profile_binding else ())
+                                             preparation_markers=preparation_markers(parameters) if options.profile_binding else ())
         if options.profile_binding:
             clock.learn_offset.argtypes = [ctypes.c_uint]
             clock.learn_offset.restype = ctypes.c_uint64

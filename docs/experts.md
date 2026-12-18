@@ -387,6 +387,19 @@ a time through a static route handler. `result.answers` is a flat FP32
 buffer in route order. `result.input_signals` holds only the requested
 signals, in their corresponding route order, or is `None`.
 
+For a stable team of plain dense CPU experts using momentum or Adam,
+call `team.prepare_flat_routes()` once before repeated packed training.
+Weights and biases move into a shared FP32 parameter column, with a
+column for each optimizer moment. The same `train_routes` method then
+passes those columns directly to Elisa.
+
+The exposed expert buffers become fixed-size, writable views. Reacquire
+them from the layers after preparation. Older references still point to
+the previous storage. In-place writes through the current views are live.
+Layer edits that invalidate the binding, checkpoint restores and changes
+to the team layout use the per-layer entry until you prepare the new
+layout. Checkpoint contents and numerical training behavior are the same.
+
 ## Let them find their own specialities
 
 `SpecialisingExperts` lets the experts compete for every row. Whoever

@@ -64,7 +64,7 @@ def _matrix(values, rows, columns, name, *, state=(), borrow=False):
     # An array owns its allocation. Other exporters can hide a shared base
     # (for example through frombuffer), so snapshot those before state updates.
     if borrow and view.c_contiguous and type(view.obj) in (array, bytes) and all(
-        view.obj is not field for field in state
+        view.obj is not (field.obj if type(field) is memoryview else field) for field in state
     ):
         return view if view.ndim == 1 else view.cast("B").cast("f")
     result = array("f")

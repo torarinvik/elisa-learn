@@ -81,14 +81,20 @@ def _moment_count(layer):
     return layer.inputs * layer.outputs + layer.outputs
 
 
+def _is_moment_buffer(layer, name, value):
+    return (type(value) is array and value.typecode == "f") or (
+        type(value) is memoryview and isinstance(layer, DenseGLE) and layer._owns_packed_view(name, value)
+    )
+
+
 def _start_layer_moments(layer, names):
     """Give a host layer zero moments `names` where it keeps none yet."""
     adam = names == _MOMENTS
     if adam or names == _VELOCITY:
         first, square = layer.velocity, layer.second_moment
-        if type(first) is not array or first.typecode != "f":
+        if not _is_moment_buffer(layer, "velocity", first):
             raise ValueError("velocity expects an FP32 array")
-        if adam and (type(square) is not array or square.typecode != "f"):
+        if adam and not _is_moment_buffer(layer, "second_moment", square):
             raise ValueError("second_moment expects an FP32 array")
         velocity = not first
         second = adam and not square
@@ -130,5 +136,5 @@ def _check_moments(layer, position):
     expected = _moment_count(layer)
     for name in _MOMENTS:
         part = getattr(layer, name)
-        if type(part) is not array or part.typecode != "f" or (part and len(part) != expected):
+        if not _is_moment_buffer(layer, name, part) or (part and len(part) != expected):
             raise ValueError(f"layers[{position}].{name} expects none or {expected} FP32 values")

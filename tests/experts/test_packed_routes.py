@@ -40,6 +40,74 @@ class PackedRoutesTests(TestCase):
                             self.assertEqual(layer.velocity, expected_layer.velocity)
                             self.assertEqual(layer.second_moment, expected_layer.second_moment)
 
+    def test_public_flat_routes_track_live_buffers_and_checkpoint_replacement(self):
+        schedule = PackedTrainingRoutes(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS, seed=2),
+                                        [0, 0], batch_size=ROWS,
+                                        flags=[RouteFlags.INPUT_SIGNALS, RouteFlags.UPDATE])
+        for optimizer in ({"optimizer": "adam"}, {"momentum": 0.8}):
+            with self.subTest(optimizer=optimizer):
+                prepared, reference = team(**optimizer), team(**optimizer)
+                for model in (prepared, reference):
+                    model.train_routes(schedule, eta=0.001)
+                network = prepared.experts[0].network
+                reference_network = reference.experts[0].network
+                previous = network.layers[0].weights
+                prepared.prepare_flat_routes()
+                current = network.layers[0].weights
+                self.assertIsInstance(current, memoryview)
+                self.assertIsNot(current, previous)
+                prepared.prepare_flat_routes()
+                self.assertIs(network.layers[0].weights, current)
+                current[0] = reference_network.layers[0].weights[0] = 0.25
+                initial = previous[:]
+                with patch.object(_cpu, "train_flat_moment_packed_routes",
+                                  wraps=_cpu.train_flat_moment_packed_routes) as native:
+                    self.assertEqual(prepared.train_routes(schedule, eta=0.001),
+                                     reference.train_routes(schedule, eta=0.001))
+                    native.assert_called_once()
+                self.assertEqual(previous, initial)
+                self.assertEqual(prepared.usage, reference.usage)
+                for got, want in zip(prepared.experts, reference.experts, strict=True):
+                    self.assertEqual(got.network.state_dict(), want.network.state_dict())
+                network.load_state_dict(network.state_dict())
+                with patch.object(_cpu, "train_moment_packed_routes",
+                                  wraps=_cpu.train_moment_packed_routes) as native:
+                    self.assertEqual(prepared.train_routes(schedule, eta=0.001),
+                                     reference.train_routes(schedule, eta=0.001))
+                    # The unpacked reference also used this entry.
+                    self.assertEqual(native.call_count, 2)
+                self.assertEqual(parameters(prepared), parameters(reference))
+                prepared.prepare_flat_routes()
+                self.assertIsInstance(network.layers[0].weights, memoryview)
+
+    def test_flat_preparation_rejects_aliases_before_moving_parameters(self):
+        model = team(momentum=0.8)
+        first, second = (expert.network.layers[0] for expert in model.experts[:2])
+        first.weights = second.weights
+        with self.assertRaisesRegex(ValueError, "independent"):
+            model.prepare_flat_routes()
+        self.assertIs(first.weights, second.weights)
+
+    def test_layer_input_from_its_flat_slab_is_snapshotted(self):
+        prepared, reference = team(momentum=0.8), team(momentum=0.8)
+        prepared.prepare_flat_routes()
+        packed = prepared.experts[0].network.layers[0]
+        regular = reference.experts[0].network.layers[0]
+        signals = noise(packed.batch * packed.outputs)
+        options = {"dt": 0.1, "tau_m": 1.0, "tau_r": 1.0, "eta": 0.001}
+        packed.advance(packed.weights, signals, **options)
+        regular.advance(regular.weights, signals, **options)
+        self.assertEqual(packed.weights, regular.weights)
+        self.assertEqual(packed.bias, regular.bias)
+        self.assertEqual(packed.soma, regular.soma)
+
+    def test_foreign_parameter_views_are_still_rejected(self):
+        model = team(momentum=0.8)
+        layer = model.experts[0].network.layers[0]
+        layer.weights = memoryview(layer.weights)
+        with self.assertRaisesRegex(ValueError, "independent FP32"):
+            model.prepare_flat_routes()
+
     def test_invalid_late_native_batch_leaves_the_entire_sequence_untrained(self):
         model = team(optimizer="adam")
         values, signals = noise(ROWS * INPUTS), noise(ROWS * OUTPUTS)

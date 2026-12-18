@@ -230,10 +230,16 @@ Compare separate per-layer buffers with a flat native parameter layout using
 same schedule, Adam steps, routing and optimizer updates across both layouts.
 It reports model setup separately and includes output allocation and recurring
 binding work in each timed call. The flat entry reuses caller-owned storage
-from one call to the next. Use it when parameters already have this layout.
-`ExpertNetwork.train_routes` continues to use the existing layer buffers.
-Use `--optimizer momentum` or `--accumulate` for the corresponding controls.
-Select `--layout flat` to gate only the flat entry.
+from one call to the next. Use `--optimizer momentum` or `--accumulate`
+for the corresponding controls. Select `--layout flat` to gate only
+the flat entry.
+
+Run `python3 -m benchmarks.teams --sequences --packed-routes --flat-parameters --optimizer adam --cpu-budget 5`
+to measure the public `ExpertNetwork.train_routes` path with prepared
+flat storage. It reports one-time placement separately and includes
+recurring schedule construction and orchestration in each sample.
+It verifies every sequence against split training and checks the native
+entry by name.
 
 ## Available benchmarks
 

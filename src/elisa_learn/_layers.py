@@ -124,12 +124,23 @@ class DenseGLE(InitializedLayer):
         self._changed()
 
     def __setattr__(self, name, value):
+        views = self.__dict__.get("_packed_views")
+        if views is not None and views.get(name) is not value:
+            views.pop(name, None)
         object.__setattr__(self, name, value)
         self._changed()
 
     def _changed(self):
         self._bindings_changed()
         object.__setattr__(self, "_layout_revision", self._revision)
+
+    def _install_packed_views(self, views):
+        self.__dict__.update(views, _packed_views={**self.__dict__.get("_packed_views", {}), **views})
+        self._changed()
+
+    def _owns_packed_view(self, name, value):
+        views = self.__dict__.get("_packed_views")
+        return type(value) is memoryview and views is not None and views.get(name) is value
 
     def _moment_buffers(self, size, velocity, second):
         """Keep existing moments and prepare zero storage for the missing ones."""
@@ -141,6 +152,11 @@ class DenseGLE(InitializedLayer):
     def _install_moments(self, velocity, second):
         # Fresh arrays cannot alias state. Invalidate native records while
         # retaining the constructor's checks on dimensions and state storage.
+        views = self.__dict__.get("_packed_views")
+        if views is not None:
+            for name, value in (("velocity", velocity), ("second_moment", second)):
+                if views.get(name) is not value:
+                    views.pop(name, None)
         self.__dict__["velocity"], self.__dict__["second_moment"] = velocity, second
         self._bindings_changed()
 
@@ -215,7 +231,7 @@ class DenseGLE(InitializedLayer):
             seen = set()
         sizes = self._state_sizes()
         for name, buffer, size in zip(_STATE_FIELDS, state, sizes):
-            if type(buffer) is not array or buffer.typecode != "f":
+            if (type(buffer) is not array or buffer.typecode != "f") and not self._owns_packed_view(name, buffer):
                 raise ValueError("state buffers must be independent FP32 arrays")
             if len(buffer) != size:
                 if position is None:

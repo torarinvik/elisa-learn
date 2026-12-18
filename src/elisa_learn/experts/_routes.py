@@ -9,6 +9,7 @@ from operator import ne, not_
 from .._credit._buffers import _ZERO, flat, zeros
 from .._descent import _ADAM_STEP_LIMIT, _wanted_moments
 from .._layers import DenseGLE, _ACTIVATIONS, _cpu_backend
+from ._flat_storage import pack_route_parameters
 from ._route_schedule import PackedTrainingRoutes
 
 
@@ -161,6 +162,38 @@ def _route_binding(team, moments):
     return team._route_binding
 
 
+def prepare_flat_routes(self):
+    """Place dense CPU expert state in fixed-size views for packed Adam or momentum training.
+
+    Reacquire weights, biases and moments from the layers afterward. Any
+    outstanding views or arrays keep their original storage.
+    """
+    self._check_layout_change()
+    if self._children or self.router._credit != "reverse":
+        raise ValueError("flat routes require dense experts and reverse credit")
+    if not hasattr(_cpu_backend(), "train_flat_moment_packed_routes"):
+        raise RuntimeError("flat routes require a CPU extension with flat optimizer storage")
+    momentum, _, adam = self.router._rule
+    moments = _wanted_moments(momentum, adam)
+    if not moments:
+        raise ValueError("flat routes require momentum or Adam")
+    records, _, _ = self._bound(moments, defer_models=True)
+    _, _, optional, _ = _route_binding(self, moments)
+    if optional is None or any(optional):
+        raise ValueError("flat routes require experts with plain dense layers and no plasticity gates")
+
+    old = self._flat_route_parameters
+    if old is not None and old[0] is records and old[1] == moments:
+        return
+    self.router._pace(0.0)
+    router_records, router_models = self.router.network._cpu_bindings(1.0)
+    layers = (layer for network in self._networks.values() for layer in network._layers)
+    flat = pack_route_parameters(layers, records, router_records, router_models, moments)
+    records, _, _ = self._bound(moments, defer_models=True)
+    self._flat_route_parameters = records, moments, flat
+    self._forward_valid = False
+
+
 def train_routes(team, routes, eta):
     if team._children or team.router._credit != "reverse":
         raise ValueError("train_routes requires dense experts and reverse credit")
@@ -226,7 +259,13 @@ def train_routes(team, routes, eta):
     if optional is not None and not any(optional):
         entries = ("train_moment_routes", "train_moment_packed_routes") if moments else (
             "train_sgd_routes", "train_sgd_packed_routes")
-    train = getattr(backend, entries[result is not None])
+    entry = entries[result is not None]
+    if entry == "train_moment_packed_routes":
+        flat = team._flat_route_parameters
+        # A layer edit or restore publishes a different list of validated records.
+        if flat is not None and flat[0] is layers and flat[1] == moments:
+            layers, entry = flat[2], "train_flat_moment_packed_routes"
+    train = getattr(backend, entry)
     # The final step_block clears accumulated gradients. A rejected or
     # interrupted sequence may leave partial gradients, so retire them first.
     team._router_gradients = None

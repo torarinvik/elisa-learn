@@ -11,7 +11,7 @@ from .._credit._buffers import Workspace, flat, zeros
 from .._descent import _ADAM_STEP_LIMIT, _descent, _wanted_moments
 from .._layers import _cpu_backend, _latest_change
 from ..plasticity import resized
-from ._routes import refresh_route_binding, restore_cleared_moments, train_routes
+from ._routes import prepare_flat_routes, refresh_route_binding, restore_cleared_moments, train_routes
 
 
 class _NestedRoute:
@@ -110,7 +110,6 @@ class ExpertNetwork:
         self._costs = array("f", (self._price * cost for cost in costs))
         self._starts = array("I", [0]) * (count + 1)
         self._choice.update(places=array("I"), starts=self._starts)
-        # Which experts answered the latest rows.
         self._active = memoryview(array("I", [0]) * count)
         self._nested = memoryview(array("I", [0]) * count)
         self._empty_depths = array("I", [0]) * count
@@ -122,13 +121,12 @@ class ExpertNetwork:
         self._pending = None
         self._rewarded = False
         self._taught = False
-        # The experts that are ExpertNetworks run on their own, and all the others in one native call.
         self._networks = {place: expert.network for place, expert in enumerate(self.experts)
                           if isinstance(expert, RowTrainer)}
         self._forward_valid = False
         self._children = {place: _NestedRoute(expert) for place, expert in enumerate(self.experts)
                           if isinstance(expert, ExpertNetwork)}
-        self._bound_at = self._gradients = self._route_binding = None
+        self._bound_at = self._gradients = self._route_binding = self._flat_route_parameters = None
         self._moment_names, self._moment_buffers = (), []
 
     @property
@@ -196,6 +194,8 @@ class ExpertNetwork:
         must request an update. Finish pending interactive training first.
         """
         return train_routes(self, routes, eta)
+
+    prepare_flat_routes = prepare_flat_routes
 
     def _fit_choice(self, places):
         if len(self._choice["chosen"]) != places or len(self._choice["places"]) != places:
