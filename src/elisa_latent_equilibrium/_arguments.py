@@ -74,10 +74,10 @@ def _matrix(values, rows, columns, name, *, state=(), borrow=False):
 
 def _available_cpus():
     """How many CPUs this process may run on."""
-    try:
-        return len(os.sched_getaffinity(0))
-    except AttributeError:
-        return os.cpu_count() or 1
+    affinity = getattr(os, "sched_getaffinity", None)
+    if affinity is not None:
+        return len(affinity(0))
+    return os.cpu_count() or 1
 
 
 # Where Linux describes the caches of the first CPU, one directory per cache.
@@ -141,6 +141,9 @@ def _time_constants(values, count, name):
 
 def _finite_fp32(value, name):
     """A finite FP32 number."""
+    # Disabled options already have an exact FP32 representation, including -0.0.
+    if type(value) is float and value == 0.0:
+        return value
     try:
         rate = array("f", [value])[0]
     except (TypeError, OverflowError) as error:
@@ -192,6 +195,8 @@ def _weight_keep(eta, weight_decay):
     decay = _finite_fp32(weight_decay, "weight_decay")
     if decay < 0:
         raise ValueError("weight_decay must not be negative")
+    if decay == 0.0 and type(eta) is float and isfinite(eta):
+        return 1.0
     keep = array("f", [1.0 - array("f", [eta * decay])[0]])[0]
     if not keep > 0:
         raise ValueError("eta times weight_decay must be less than one")
@@ -216,8 +221,10 @@ def _check_time_constants(layer, dt):
 def _alignment(pal_noise, pal_rate, pal_decay, pal_seed, step):
     """Phaseless Alignment Learning settings, as every backend takes them."""
     deviation = _finite_fp32(pal_noise, "pal_noise")
-    decay = (array("f", [deviation * deviation])[0] if pal_decay is None
-             else _finite_fp32(pal_decay, "pal_decay"))
+    if pal_decay is None:
+        decay = 0.0 if deviation == 0.0 else array("f", [deviation * deviation])[0]
+    else:
+        decay = _finite_fp32(pal_decay, "pal_decay")
     if deviation < 0 or decay < 0:
         raise ValueError("pal_noise and pal_decay must not be negative")
     try:

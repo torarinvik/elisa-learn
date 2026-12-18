@@ -268,6 +268,27 @@ class DenseTrajectory(unittest.TestCase):
             layer.advance([0], [1, 1], dt=1, tau_m=1, tau_r=1, eta=1)
         self.assertEqual(list(layer.weights), [1])
 
+    def test_disabled_options_preserve_fp32_conversion_and_sign(self):
+        from math import copysign
+        from elisa_latent_equilibrium._arguments import _alignment, _finite_fp32, _weight_keep
+
+        class Numeric:
+            def __eq__(self, other):
+                raise AssertionError("convert numeric inputs before comparing")
+
+            def __float__(self):
+                return 0.25
+
+        self.assertEqual(_finite_fp32(Numeric(), "rate"), 0.25)
+        self.assertEqual(_weight_keep(0.5, Numeric()), 0.875)
+        self.assertEqual(_weight_keep(0.5, 1e-100), 1.0)
+        with self.assertRaises(ValueError):
+            _weight_keep(float("inf"), 0.0)
+        for noise in (-0.0, -1e-100):
+            alignment = _alignment(noise, 0.0, None, 0, 0)
+            self.assertEqual(copysign(1.0, alignment["deviation"]), -1.0)
+            self.assertEqual(copysign(1.0, alignment["decay"]), 1.0)
+
     def test_invalid_step_parameters_identify_the_argument_before_mutation(self):
         for model in (DenseGLE(1, 1, 1, [1.]), TwoLayerGLE(1, 1, 1, 1, [1.], [1.])):
             layers = (model,) if isinstance(model, DenseGLE) else (model.hidden, model.output)
