@@ -299,7 +299,6 @@ class ExpertNetwork:
         previous = self._bound_at
         depths = self._team["depths"]
         updates = []
-        start = 0
         for place, network in self._networks.items():
             for layer in network._layers:
                 if layer._revision > previous:
@@ -313,9 +312,9 @@ class ExpertNetwork:
                             for member in self._networks.values():
                                 member._start_moments(moments)
                         return
+                    _, _, start = self._parts[place]
                     updates.append((place, start, records, models))
                     break
-            start += depths[place]
         # Publish only after every changed network has validated.
         if updates:
             route_binding = refresh_route_binding(self, updates)
@@ -337,7 +336,7 @@ class ExpertNetwork:
                 records[start:start + len(own)] = own
                 if models is not None:
                     models[start:start + len(own)] = configuration
-                self._parts[place] = own, configuration
+                self._parts[place] = own, configuration, start
             self._records, self._models = records, models
             self._moment_buffers = buffers
             self._compact[0].clear()
@@ -370,11 +369,11 @@ class ExpertNetwork:
                     offsets.append(offsets[-1])
                     continue
                 own, own_models, widths[place], size = self._expert_buffers(network, defer_models)
+                parts[place] = own, own_models, len(records)
                 records += own
                 if models is not None:
                     models += own_models
                 depths[place] = len(own)
-                parts[place] = own, own_models
                 offsets.append(offsets[-1] + size)
             size = offsets[-1]
             self._parts, self._offsets = parts, offsets
@@ -396,7 +395,8 @@ class ExpertNetwork:
             parts, models = {}, []
             for place, network in self._networks.items():
                 _, configuration = self._expert_bindings(network, defer_models=False)
-                parts[place] = self._parts[place][0], configuration
+                own, _, start = self._parts[place]
+                parts[place] = own, configuration, start
                 models.extend(configuration)
             self._parts, self._models = parts, models
         return self._records, self._models, self._team
@@ -419,7 +419,7 @@ class ExpertNetwork:
         depths[:] = self._empty_depths
         for place in active:
             if place in self._parts:
-                own, configurations = self._parts[place]
+                own, configurations, _ = self._parts[place]
                 depths[place] = len(own)
                 records.extend(own)
                 if models is not None:

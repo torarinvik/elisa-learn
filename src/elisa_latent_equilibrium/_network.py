@@ -307,6 +307,9 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
     def _take_over(self, other):
         """Become the CPU network `other`, whose layers may have other widths."""
         self._layers, self._steps, self._adam_steps = other._layers, other._steps, other._adam_steps
+        # A team tracks changes by layer revision. The incoming layers may
+        # predate its last binding, so publish the replacement explicitly.
+        self._layers[0]._bindings_changed()
         self._block_learner = BlockLearner(self)
 
     def _start_moments(self, names):

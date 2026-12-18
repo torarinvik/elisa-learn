@@ -73,3 +73,22 @@ class ScheduleTests(unittest.TestCase):
                 for old, saved, current, wanted in zip(before, original, model._moment_buffers, expected, strict=True):
                     self.assertIs(old, saved)
                     self.assertIs(current, wanted)
+
+    def test_replacing_a_bound_network_repositions_later_experts(self):
+        from .test_network import INPUTS, OUTPUTS, network, team
+
+        model = team()
+        replacement = network(INPUTS, 5, 4, OUTPUTS)
+        model._bound(defer_models=True)
+        model.experts[0].network._take_over(replacement)
+        records, _, layout = model._bound(defer_models=True)
+        self.assertEqual(list(layout["depths"]), [3, 2, 2])
+        self.assertIs(records[0]["weights"], replacement.layers[0].weights)
+
+        # Upgrading to full models must retain the new layer offsets.
+        model._bound()
+        last = model.experts[-1].network.layers[0]
+        last.weights = array("f", last.weights)
+        refreshed, _, _ = model._bound()
+        self.assertIs(refreshed[5]["weights"], last.weights)
+        self.assertIs(refreshed[4], records[4])
