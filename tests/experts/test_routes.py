@@ -312,6 +312,21 @@ class NativeRouteTests(unittest.TestCase):
             self.assertEqual(plain.call_count, 2)
             self.assertNotEqual(layer.weights, before)
 
+    def test_sgd_binding_checks_the_last_experts_optional_buffers(self):
+        model = team()
+        route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
+        last = model.experts[-1].network.layers[-1]
+        with patch.object(_cpu, "train_sgd_routes", wraps=_cpu.train_sgd_routes) as plain:
+            model.train_routes([route], eta=0.001)
+            self.assertEqual(plain.call_count, 1)
+            for buffer in (last.velocity, last.second_moment, last.plasticity):
+                buffer.extend(zeros(len(last.weights) + len(last.bias)))
+                model.train_routes([route], eta=0.001)
+                self.assertEqual(plain.call_count, 1)
+                del buffer[:]
+            model.train_routes([route], eta=0.001)
+            self.assertEqual(plain.call_count, 2)
+
     def test_native_usage_accumulates_until_the_live_list_is_requested(self):
         model = team(keep=1)
         model.sleep(1)

@@ -287,8 +287,11 @@ class ExpertNetwork:
 
     def _expert_buffers(self, network, defer_models):
         records, models = self._expert_bindings(network, defer_models)
-        width = sum(layer.outputs for layer in network._layers)
-        size = sum(len(record["weights"]) + len(record["bias"]) for record in records)
+        width = size = 0
+        for layer in network._layers:
+            width += layer.outputs
+        for record in records:
+            size += len(record["weights"]) + len(record["bias"])
         return records, models, width, size
 
     def _refresh_experts(self, change):

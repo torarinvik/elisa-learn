@@ -50,6 +50,8 @@ def _route_binding(team, layers, moments):
     # grow in place without invalidating the network's binding revision.
     if team._route_binding is None:
         activations = []
+        optional = None if moments else []
+        records = iter(layers)
         for network in team._networks.values():
             for layer in network._layers:
                 if (type(layer) is not DenseGLE or layer.tau_m is not None or layer.tau_r is not None or layer.backward_weights is not None
@@ -59,13 +61,15 @@ def _route_binding(team, layers, moments):
                     team._route_binding = (False, models, None)
                     return team._route_binding
                 activations.append(_ACTIVATIONS.index(layer.activation))
-        # A live array can grow without a revision. Keep its owner, never a
-        # borrowed address, and recheck emptiness immediately before dispatch.
-        optional = None
-        if not moments and all(type(layer["plasticity"]) is array and layer["plasticity"].typecode == "f"
-                               for layer in layers):
-            optional = tuple(buffer for layer in layers
-                             for buffer in (layer["velocity"], layer["second_moment"], layer["plasticity"]))
+                # Keep owners so a later in-place resize cannot bypass the
+                # emptiness check before dispatch.
+                if optional is not None:
+                    record = next(records)
+                    plasticity = record["plasticity"]
+                    if type(plasticity) is array and plasticity.typecode == "f":
+                        optional.extend((record["velocity"], record["second_moment"], plasticity))
+                    else:
+                        optional = None
         team._route_binding = (True, activations, optional)
     return team._route_binding
 
