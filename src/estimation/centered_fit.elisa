@@ -1,0 +1,35 @@
+include "./centering.elisa"
+include "./least_squares.elisa"
+
+error CenteredFitError:
+    Shape
+    Numeric
+    Unsettled
+
+extend LeastSquares:
+    public:
+        # Fit slopes after subtracting each input and target column's mean.
+        # The centered design is written directly into the Jacobi workspace.
+        def solve_centered(design: view[f64], targets: view[f64], columns: usize, cutoff: f64, solution: mutable view[f64]) -> i64 error[CenteredFitError] can[Memory.Allocate, Abort.Panic]:
+            raise CenteredFitError.Shape if:
+                columns == 0 or design.len == 0 or design.len % columns != 0
+                not (cutoff >= 0.0) or cutoff - cutoff != 0.0
+            rank: i64 = |solution|
+                rows: usize = design.len / columns
+                raise CenteredFitError.Shape if:
+                    targets.len == 0 or targets.len % rows != 0
+                    solution.len % columns != 0 or solution.len / columns != targets.len / rows
+                    design.len > 0x0FFFFFFFFFFFFFFF.usize()
+                    columns > (0x0FFFFFFFFFFFFFFF.usize() - design.len) / columns
+                work: mutable darray[f64] = [0.0 for _ in 0..<work_needed(rows, columns)]
+                centered: darray[f64] = |work|
+                    outputs: mutable darray[f64] = [0.0 for _ in targets]
+                    _ = |work, outputs|
+                        partials: mutable darray[f64] = [0.0 for _ in 0..<rows]
+                        raise CenteredFitError.Numeric if not (Centering::columns(design, columns, work[:design.len], partials[:]) can Abort.Panic)
+                        raise CenteredFitError.Numeric if not (Centering::columns(targets, targets.len / rows, outputs[:], partials[:]) can Abort.Panic)
+                    outputs
+                solve_prepared(rows, columns, centered[:], cutoff, solution, work[:])
+            raise CenteredFitError.Unsettled if rank < 0
+            raise CenteredFitError.Numeric if any value in solution where value - value != 0.0
+            rank

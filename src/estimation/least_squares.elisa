@@ -23,14 +23,23 @@ module LeastSquares:
             requires targets.len % (design.len / columns) == 0 and solution.len == columns * (targets.len / (design.len / columns))
             requires work.len == work_needed(design.len / columns, columns) and cutoff >= 0.0
             rows: usize = design.len / columns
-            for place in 0..<work.len |work|:
-                work[place] <- design[place] if place < design.len else (1.0 if (place - design.len) % (columns + 1) == 0 else 0.0)
-            # Sweeps over every pair of columns until a whole sweep turns none.
-            unsettled: bool =
-                # A column whose squared length is at most this is nought to working precision:
-                # rotations keep the design's sum of squares, and noise that small is never orthogonal.
-                negligible: f64 = for value in design |total: f64 = 0.0| -> total * Precision * Precision:
-                    total <- total + value * value
+            _ = |work|
+                for place, value in design.enumerate() |work|:
+                    work[place] <- value
+            solve_prepared(rows, columns, targets, cutoff, solution, work)
+
+    private:
+        # The first rows of work already contain the design.
+        def solve_prepared(rows: usize, columns: usize, targets: view[f64], cutoff: f64, solution: mutable view[f64], work: mutable view[f64]) -> i64:
+            unsettled: bool = |work|
+                # Sweeps over every pair of columns until a whole sweep turns none.
+                # Rotations preserve the sum of squares. Noise this small is never orthogonal.
+                negligible: f64 = |work|
+                    design_size: usize = rows * columns
+                    for place in design_size..<work.len |work|:
+                        work[place] <- 1.0 if (place - design_size) % (columns + 1) == 0 else 0.0
+                    for value in work[:design_size] |total: f64 = 0.0| -> total * Precision * Precision:
+                        total <- total + value * value
                 for sweep in 0..<MostSweeps |turning: bool = true, work| -> turning:
                     turning <- for first in 0..<columns |turned: bool = false, work| -> turned:
                         for second in first + 1..<columns:
@@ -38,7 +47,6 @@ module LeastSquares:
                     break if not turning
             -1 if unsettled else project(work, targets, rows, columns, cutoff, solution)
 
-    private:
         # The spacing of FP64 numbers at one: columns closer than this to orthogonal are left.
         const Precision: f64 = 2.220446049250313e-16
 

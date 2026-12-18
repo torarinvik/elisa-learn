@@ -1,0 +1,81 @@
+"""
+Center row-major FP64 columns using a floating-point expansion for each mean.
+The expansion sums the rounded input/count terms and requires strict FP evaluation.
+"""
+
+module Centering:
+    public:
+        # Reuse one partial per row across columns. Refuse nonfinite inputs or differences.
+        def columns(values: view[f64], width: usize, centered: mutable view[f64], partials: mutable view[f64]) -> bool can[Abort.Panic]:
+            return false if:
+                width == 0 or values.len == 0 or values.len % width != 0
+                centered.len != values.len or partials.len < values.len / width
+            _ = |centered, partials|
+                rows: usize = values.len / width
+                for column in 0..<width |centered, partials|:
+                    mean: f64 = get (column_mean(values, rows, width, column, partials) can Abort.Panic) else return false
+                    for row in 0..<rows |centered|:
+                        at: usize = row * width + column
+                        value: f64 = values[at] - mean
+                        return false if not finite(value)
+                        centered[at] <- value
+            true
+
+    private:
+        def finite(value: f64) -> bool:
+            value - value == 0.0
+
+        def magnitude(value: f64) -> f64:
+            value if value >= 0.0 else -value
+
+        def column_mean(values: view[f64], rows: usize, width: usize, column: usize, partials: mutable view[f64]) -> f64? can[Abort.Panic]:
+            count: usize = |partials|
+                scale: f64 = rows.f64()
+                for row in 0..<rows |partials, used: mutable usize = 0| -> used:
+                    used <- |partials|
+                        remainder, kept = |partials|
+                            scaled: f64 = values[row * width + column] / scale
+                            return null if not finite(scaled)
+                            # Keep each rounding error separately. The write position
+                            # is at or before the partial that has just been read.
+                            for at in 0..<used |partials, remainder: mutable f64 = scaled, kept: mutable usize = 0| -> (remainder, kept):
+                                remainder <- |partials, kept|
+                                    large, small =
+                                        existing: f64 = partials[at]
+                                        (remainder, existing) if magnitude(remainder) >= magnitude(existing) else (existing, remainder)
+                                    sum: f64 = large + small
+                                    return null if not finite(sum)
+                                    kept <- |partials|
+                                        discarded: f64 = small - (sum - large)
+                                        if discarded != 0.0:
+                                            partials[kept] <- discarded
+                                            kept + 1
+                                        else:
+                                            kept
+                                    sum
+                        if remainder != 0.0:
+                            partials[kept] <- remainder
+                            kept + 1
+                        else:
+                            kept
+            rounded(partials[:count]) can Abort.Panic
+
+        def rounded(partials: view[f64]) -> f64? can[Abort.Panic]:
+            for distance in 0..<partials.len |high: mutable f64 = 0.0| -> high:
+                high <-
+                    below: usize = partials.len - 1 - distance
+                    next, discarded =
+                        low: f64 = partials[below]
+                        sum: f64 = high + low
+                        return null if not finite(sum)
+                        (sum, low - (sum - high))
+                    if discarded == 0.0:
+                        next
+                    else:
+                        # At a rounding tie, a smaller partial in the same direction
+                        # decides which side of the midpoint the exact sum lies on.
+                        if below != 0 and (discarded > 0.0) == (partials[below - 1] > 0.0):
+                            twice: f64 = 2.0 * discarded
+                            adjusted: f64 = next + twice
+                            return adjusted if adjusted - next == twice
+                        return next

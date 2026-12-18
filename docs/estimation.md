@@ -282,3 +282,13 @@ that means weaker by more than the FP64 spacing at one times the longer side
 of the design, the rule NumPy and LAPACK use; `cutoff=` changes the ratio. An
 Elisa program can call `LeastSquares::solve` from
 `src/estimation/least_squares.elisa` directly with its own working space.
+
+For regression with an intercept fitted separately, include
+`src/estimation/centered_fit.elisa` and call
+`LeastSquares::solve_centered(design, targets, columns, cutoff, solution)`.
+The solver subtracts each design and target column's mean before finding the
+least-norm slopes. It returns the rank and writes the slopes row by row into
+`solution`. The design and targets must have the same positive row count,
+with at least one column each. Compile with `-fstrict-fp` so the compiler
+preserves the small terms recovered by the floating-point expansion. The
+caller should use `solution` only on success.
