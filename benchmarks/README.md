@@ -53,8 +53,8 @@ per-batch loss scales. Each sample requires 16 native calls. The controls
 check scales against independent sums. They measure preparation
 of fresh schedules, excluding device submission and GPU training. A fifth
 control starts from signed 64-bit index buffers. Elisa narrows the words
-into owned 32-bit storage and validates the schedule in two calls per
-preparation. The same narrowing path accepts native-endian unsigned
+into owned 32-bit storage and validates and normalizes the schedule in
+one call per preparation. The same narrowing path accepts native-endian unsigned
 64-bit buffers.
 
 To isolate timer cost, run

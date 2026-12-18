@@ -247,10 +247,10 @@ class ReplaySchedule(unittest.TestCase):
             if storage.itemsize != 8:
                 continue
             rows = memoryview(storage)[1:-1].cast("B").cast(kind, (len(BATCHES), BATCH)).toreadonly()
-            with patch.object(_cpu, "narrow_example_indices", wraps=_cpu.narrow_example_indices) as narrow:
+            with patch.object(_cpu, "snapshot_wide_replay", wraps=_cpu.snapshot_wide_replay) as prepare:
                 self.assertIs(self.model.replay_batches(self.replay, rows), reference)
-                self.assertEqual(list(_numbers(rows, EXAMPLES, BATCH)), [n for row in BATCHES for n in row])
-                self.assertEqual(narrow.call_count, 2)
+                self.assertEqual(prepare.call_count, 1)
+            self.assertEqual(list(_numbers(rows, EXAMPLES, BATCH)), [n for row in BATCHES for n in row])
             for value in ((-1, EXAMPLES, 2**32) if kind.islower() else (EXAMPLES, 2**32, 2**64 - 1)):
                 storage[-2] = value
                 with self.assertRaisesRegex(ValueError, "batches must name examples"):
@@ -259,6 +259,20 @@ class ReplaySchedule(unittest.TestCase):
                     _numbers(rows, EXAMPLES, BATCH)
                 self.assertIs(self.replay._checked, reference)
             self.assertEqual(list(reference._numbers), [n for row in BATCHES for n in row])
+
+    def test_wide_schedule_cache_requires_the_same_number_of_examples(self):
+        short = self.model.replay_batches(self.replay, [[0] * BATCH])
+        values = array("q", [0]) * (4 * BATCH)
+        rows = memoryview(values).cast("B").cast("q", (4, BATCH))
+        checked = self.model.replay_batches(self.replay, rows)
+        self.assertIsNot(checked, short)
+        self.assertEqual(len(checked), 4)
+        self.assertIs(self.model.replay_batches(self.replay, rows), checked)
+        rows[3, 0] = rows[3, 1] = rows[3, 2] = 2
+        with self.assertRaisesRegex(ValueError, "observed successor"):
+            self.model.replay_batches(self.replay, rows)
+        self.assertIs(self.replay._checked, checked)
+        self.assertEqual(list(checked._numbers), [0] * (4 * BATCH))
 
     def test_direct_schedule_checks_supplied_counts(self):
         numbers = array("I", BATCHES[0])

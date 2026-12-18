@@ -75,7 +75,9 @@ class ReplayBatches:
 
     def _initialize(self, replay, batch, numbers, counts=None):
         borrowed = type(numbers) is memoryview
-        numbers = numbers.cast("I") if borrowed else memoryview(numbers).cast("I")
+        wide = borrowed and numbers.format == "Q"
+        if not wide:
+            numbers = memoryview(numbers).cast("I") if not borrowed else numbers.cast("I")
         if batch < 1 or not numbers or len(numbers) % batch:
             raise ValueError("replay must contain whole batches")
         features = replay.shape[-1]
@@ -87,8 +89,17 @@ class ReplayBatches:
         backend = _cpu_backend()
         if borrowed:
             if snapshot is None or len(snapshot) != len(numbers):
-                snapshot = memoryview(bytearray(numbers.nbytes)).cast("I")
-            valid = backend.snapshot_replay(replay._observed, numbers, batch, coordinates, features, snapshot, scales)
+                snapshot = memoryview(bytearray(4 * len(numbers))).cast("I")
+            if wide:
+                try:
+                    backend.snapshot_wide_replay(replay._observed, numbers, batch, coordinates, features, snapshot, scales)
+                except backend.ReplayScheduleError as error:
+                    if error.variant == "Example":
+                        raise ValueError(f"batches must name examples from 0 to {len(replay) - 1}") from error
+                    raise ValueError("each replay batch must contain an observed successor") from error
+                valid = True
+            else:
+                valid = backend.snapshot_replay(replay._observed, numbers, batch, coordinates, features, snapshot, scales)
         else:
             valid = backend.replay_scales(replay._observed, numbers, batch, coordinates, features, scales)
         if not valid:
@@ -103,7 +114,7 @@ class ReplayBatches:
         # Only private snapshots compete with scales for spare space.
         remaining = 4 * _SCRATCH_VALUES - scales.itemsize * blocks
         if remaining >= 0:
-            spare = snapshot if borrowed and numbers.nbytes <= remaining else None
+            spare = snapshot if borrowed and snapshot.nbytes <= remaining else None
             self._storage = _ScheduleStorage(self._replay, spare, scales)
         else:
             self._storage = None
@@ -154,13 +165,17 @@ def replay_batches(predictor, replay, batches):
     indices = _numbers(batches, None, batch, for_replay=True)
     # bytes equality with a memoryview compares elements in Python.
     # Equal lengths turn the buffer-based prefix check into an exact match.
-    if type(previous) is bytes and type(indices) is memoryview:
-        if len(previous) == indices.nbytes and previous.startswith(indices):
+    wide = type(indices) is memoryview and indices.format == "Q"
+    if not wide:
+        if type(previous) is bytes and type(indices) is memoryview:
+            if len(previous) == indices.nbytes and previous.startswith(indices):
+                return last
+        elif previous == indices:
             return last
-    elif previous == indices:
-        return last
     checked = ReplayBatches.__new__(ReplayBatches)
     checked._initialize(replay, batch, indices)
+    if wide and previous == checked._numbers.obj:
+        return last
     replay._checked = checked
     return checked
 

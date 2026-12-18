@@ -257,6 +257,7 @@ export pymodule _cpu:
     fn add_sampled_objectives = Objectives::add_sampled
     fn decorrelate_blocks = Representations::decorrelate_blocks
     fn snapshot_replay = Grouping::snapshot_replay
+    fn snapshot_wide_replay = Grouping::snapshot_wide_replay
     fn encode_actions = Grouping::encode_actions
     fn replay_event_codes = Grouping::replay_event_codes
     fn replay_outcomes = Grouping::replay_outcomes

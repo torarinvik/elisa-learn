@@ -6,6 +6,11 @@ error ReplayTargetError:
     Feature
     Empty
 
+error ReplayScheduleError:
+    Shape
+    Example
+    Empty
+
 module Grouping:
     private:
         # Above one word Python consumes a full low word, then the needed
@@ -355,6 +360,13 @@ module Grouping:
                 return false if number.usize() >= observed.len
                 scratch[index] <- number
             checked_scales(observed, scratch, batch, coordinates, features, scales)
+
+        # Only the checked schedule can publish scratch. Normalization
+        # reads the exact snapshot that will be submitted to the device.
+        def snapshot_wide_replay(observed: view[u32], numbers: view[u64], batch: usize, coordinates: usize, features: usize, scratch: mutable view[u32], scales: mutable view[f64]) -> void error[ReplayScheduleError]:
+            raise ReplayScheduleError.Shape if scratch.len != numbers.len
+            raise ReplayScheduleError.Example if not narrow_example_indices(numbers, min(observed.len.u64(), 4294967296), scratch)
+            raise ReplayScheduleError.Empty if not checked_scales(observed, scratch, batch, coordinates, features, scales)
 
         def replay_scales(observed: view[u32], numbers: view[u32], batch: usize, coordinates: usize, features: usize, scales: mutable view[f64]) -> bool:
             return false if not valid_examples(numbers, observed.len)
