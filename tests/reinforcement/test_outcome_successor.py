@@ -143,6 +143,23 @@ class OutcomeLearning(unittest.TestCase):
                 model.train_blocks([[(0.0,), (0.1,)]], changed, block=1, eta=0.03)
         self.assertEqual(before, model.predictor.network.state_dict())
 
+    def test_replay_encoding_preserves_history_boundaries(self):
+        model = make()
+        log = model.encode([(0, 1, None)] * 2, [(DOWN, OPEN, None)] * 2, example_major=True)
+        self.assertEqual(log.actions.shape, (2, 3))
+        self.assertEqual(log.events.tolist(), [[1, 3, 0]] * 2)
+        self.assertTrue(log.events.readonly)
+        with self.assertRaisesRegex(ValueError, "layout"):
+            model.train_blocks([], log, block=1, eta=0.03)
+        with self.assertRaisesRegex(ValueError, "layout"):
+            model.keep_replay([], model.encode([(0, 1)], [(DOWN, OPEN)]))
+        with self.assertRaisesRegex(ValueError, "same shape"):
+            model.keep_replay([], log._replace(events=log.events.cast("B").cast("I", (3, 2))))
+        with self.assertRaisesRegex(ValueError, "event schema"):
+            model.keep_replay([], log._replace(events=memoryview(array("I", [3, 1, 0] * 2)).cast("B").cast("I", (2, 3))))
+        with self.assertRaisesRegex(ValueError, "at least one example"):
+            model.encode([], [], example_major=True)
+
     def test_replaced_state_buffers_are_checked_again(self):
         model = make()
         frames, actions, events = [[(0.0,), (0.1,)]], [(0, 1)], [(DOWN, UP)]
@@ -172,7 +189,12 @@ class OutcomeLearning(unittest.TestCase):
                 self.assertAlmostEqual(actual, expected, places=6)
                 self.assertEqual(kept.predictor.network.state_dict(), direct.predictor.network.state_dict())
                 again, plain = (make(device=BLOCK_DEVICE, descriptors=descriptors) for _ in range(2))
-                kept_again = again.keep_replay(*(tuple(zip(*data)) for data in (observations, actions, outcomes)))
+                histories = again.encode(zip(*actions), zip(*outcomes), example_major=True)
+                kept_again = again.keep_replay(tuple(zip(*observations)), histories)
+                self.assertEqual(kept_again.device_bytes, replay.device_bytes)
+                self.assertAlmostEqual(again.train_replay(kept_again, ((0, 1),), eta=0.03)[0], expected, places=6)
+                self.assertEqual(again.predictor.network.state_dict(), direct.predictor.network.state_dict())
+                again = make(device=BLOCK_DEVICE, descriptors=descriptors)
                 prepared = again.replay_batches(kept_again, ((0, 1),))
                 self.assertEqual(again.train_replay(kept_again, prepared, eta=0.03),
                                  plain.train_replay(kept_again, ((0, 1),), eta=0.03))

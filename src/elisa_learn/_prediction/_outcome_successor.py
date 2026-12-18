@@ -31,12 +31,14 @@ class EncodedOutcomes(NamedTuple):
     action_events: tuple[tuple[SuccessorEvent, ...], ...]
 
 
-def _stable_codes(value: memoryview) -> memoryview:
+def _stable_codes(value: memoryview, dimensions: int) -> memoryview:
     """A read-only view can still alias a writable array."""
     view = memoryview(value)
-    if view.format != "I" or view.ndim != 1 or not view.c_contiguous:
-        raise ValueError("encoded transitions require contiguous uint32 vectors")
-    return view if type(view.obj) is bytes else memoryview(view.tobytes()).cast("I")
+    if view.format != "I" or view.ndim != dimensions or not view.c_contiguous:
+        raise ValueError("encoded transitions require contiguous uint32 buffers in the expected layout")
+    if not view.nbytes:
+        raise ValueError("encoded transitions require a nonempty event schema log")
+    return view if type(view.obj) is bytes else memoryview(view.tobytes()).cast("I", view.shape)
 
 
 class OutcomeReplay(NamedTuple):
@@ -138,11 +140,38 @@ class OutcomeSuccessor:
         return OutcomeSuccessor(self._predictor.with_batch(batch, device=device), self._events)
 
     def encode(self, actions: Iterable[Iterable[SupportsIndex | None]],
-               events: Iterable[Iterable[SuccessorEvent | None]]) -> EncodedOutcomes:
-        """Check and index step-major transitions once, so training reads them without Python work."""
-        executed, codes, _ = self._encode(actions, events, self._predictor.network._layers[0].batch)
-        return EncodedOutcomes(memoryview(executed.tobytes()).cast("I"), memoryview(codes.tobytes()).cast("I"),
-                               self._events)
+               events: Iterable[Iterable[SuccessorEvent | None]], *, example_major: bool = False) -> EncodedOutcomes:
+        """Index step-major training rows or example-major replay histories once."""
+        batch = None if example_major else self._predictor.network._layers[0].batch
+        executed, codes, rows = self._encode(actions, events, batch)
+        if example_major and not rows:
+            raise ValueError("replay needs at least one example")
+        shape = (len(executed) // rows, rows) if example_major else None
+
+        def freeze(values):
+            data = memoryview(values.tobytes())
+            return data.cast("I", shape) if shape else data.cast("I")
+
+        return EncodedOutcomes(freeze(executed), freeze(codes), self._events)
+
+    def _transitions(self, actions, events, batch=None):
+        if type(actions) is not EncodedOutcomes:
+            return self._encode(actions, events, batch)
+        if events is not None or (actions.action_events is not self._events
+                                  and actions.action_events != self._events):
+            raise ValueError("encoded transitions carry their own events and must match the event schema")
+        dimensions = 2 if batch is None else 1
+        executed = _stable_codes(actions.actions, dimensions)
+        codes = _stable_codes(actions.events, dimensions)
+        if executed.shape != codes.shape:
+            raise ValueError("encoded actions and events must have the same shape for the event schema")
+        if batch is None:
+            batch = executed.shape[1]
+            executed = executed.cast("B").cast("I")
+            codes = codes.cast("B").cast("I")
+        if not _cpu_backend().valid_outcomes(executed, codes, self._offsets, self._allowed):
+            raise ValueError("encoded transitions violate the action event schema")
+        return executed, codes, batch
 
     def train_blocks(self, observations, actions: Iterable[Iterable[SupportsIndex | None]] | EncodedOutcomes,
                      events: Iterable[Iterable[SuccessorEvent | None]] | None = None, *, block: SupportsIndex,
@@ -150,15 +179,7 @@ class OutcomeSuccessor:
                      checkpoint_steps: SupportsIndex | None = None, temporal_credit: str = "reverse",
                      reset_each_block: bool = False, passes: SupportsIndex = 1) -> float:
         """Fit outcomes from executed transitions in step-major order."""
-        if type(actions) is EncodedOutcomes:
-            if events is not None or (actions.action_events is not self._events
-                                      and actions.action_events != self._events):
-                raise ValueError("encoded transitions carry their own events and must match the event schema")
-            executed, codes = _stable_codes(actions.actions), _stable_codes(actions.events)
-            if not _cpu_backend().valid_outcomes(executed, codes, self._offsets, self._allowed):
-                raise ValueError("encoded transitions violate the action event schema")
-        else:
-            executed, codes, _ = self._encode(actions, events, self._predictor.network._layers[0].batch)
+        executed, codes, _ = self._transitions(actions, events, self._predictor.network._layers[0].batch)
         options = dict(block=block, eta=eta, optimizer=optimizer, matrix_precision=matrix_precision, start=start,
                        checkpoint_steps=checkpoint_steps, temporal_credit=temporal_credit,
                        reset_each_block=reset_each_block, passes=passes)
@@ -179,10 +200,10 @@ class OutcomeSuccessor:
         return (memoryview(actions).cast("B").cast("I", shape),
                 features.cast("B").cast("f", (*shape, width)))
 
-    def keep_replay(self, observations, actions: Iterable[Iterable[SupportsIndex | None]],
-                    events: Iterable[Iterable[SuccessorEvent | None]]) -> OutcomeReplay:
+    def keep_replay(self, observations, actions: Iterable[Iterable[SupportsIndex | None]] | EncodedOutcomes,
+                    events: Iterable[Iterable[SuccessorEvent | None]] | None = None) -> OutcomeReplay:
         """Upload equal-length example-major histories of executed actions and events."""
-        executed, codes, steps = self._encode(actions, events)
+        executed, codes, steps = self._transitions(actions, events)
         if not steps:
             raise ValueError("replay needs at least one example")
         grouped, features = self._device_inputs(executed, codes, steps)

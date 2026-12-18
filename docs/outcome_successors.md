@@ -74,6 +74,11 @@ allowed events. Its output estimates likelihoods from the log and can
 benefit from calibration on independently collected transitions.
 
 `keep_replay` accepts equal-length GPU histories in example-major order.
+For repeated uploads, call `histories = model.encode(actions, events, example_major=True)`
+once and pass `model.keep_replay(observations, histories)`. The two-dimensional
+buffers retain the example count and history length. These histories and the
+step-major logs used by `train_blocks` have distinct layouts.
+
 `train_replay` uses the same sampling indices as
 [ordinary successor replay](device_prediction_replay.md). A kept history
 retains its ordered event schema so another same-width model cannot
