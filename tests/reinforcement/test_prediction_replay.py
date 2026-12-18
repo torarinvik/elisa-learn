@@ -296,6 +296,29 @@ class ReplaySchedule(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "one batch"):
                 _executed_actions(rows, steps, width, 3)
 
+    def test_streamed_action_rows_are_consumed_before_the_next_yield(self):
+        from elisa_learn._prediction._indexed_training import _executed_actions
+
+        def rows():
+            row = [None] * 32
+            row[0] = 1
+            yield row
+            row[:] = [0] * 32
+            yield row
+            yield iter([None] * 32)
+            yield tuple([1] * 32)
+
+        self.assertEqual(_executed_actions(rows(), 4, 32, 2),
+                         array("I", [2] + [0] * 31 + [1] * 32 + [0] * 32 + [2] * 32))
+
+        def invalid(row):
+            yield row
+            self.fail("advanced after an invalid streamed action row")
+
+        for row, message in (([None] * 33, "one batch"), ([None] * 31 + [2], "outside the predictor")):
+            with self.assertRaisesRegex(ValueError, message):
+                _executed_actions(invalid(row), 2, 32, 2)
+
     def test_action_rows_stop_at_the_first_wrong_width(self):
         args = array("f", [1, 2, 3, 4]), 2, 2, 1, 2, None
 

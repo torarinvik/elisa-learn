@@ -400,26 +400,27 @@ def measure_successor(budget, extension):
         return SuccessorPredictor(batch, OBSERVATION_WIDTH, (8,), ACTIONS, FEATURES, seed=17,
                                   dt=0.125, tau_m=steps * 0.008, tau_r=0.125)
 
-    def train(model, encoded):
-        return model.train_blocks(frames, codes if encoded else rows, targets, block=steps, eta=0.003,
+    def train(model, encoded, streaming=False):
+        actions = codes if encoded else iter(rows) if streaming else rows
+        return model.train_blocks(frames, actions, targets, block=steps, eta=0.003,
                                   start=True, checkpoint_steps=64, encoded_actions=encoded)
 
     reference = predictor()
     expected = [train(reference, False) for _ in range(6)]
-    for encoded in (False, True):
-        label = f"checkpointed successor {encoded=}"
+    for encoded, streaming, calls in ((False, False, 9), (True, False, 1), (False, True, steps + 1)):
+        label = "checkpointed successor streaming" if streaming else f"checkpointed successor {encoded=}"
         installed = predictor()
-        losses = [train(installed, encoded)]
+        losses = [train(installed, encoded, streaming)]
         durations = []
         for _ in range(5):
             start = perf_counter_ns()
-            losses.append(train(installed, encoded))
+            losses.append(train(installed, encoded, streaming))
             durations.append(perf_counter_ns() - start)
         if losses != expected or installed.network.state_dict() != reference.network.state_dict():
             raise RuntimeError(f"installed {label} diverged from list training")
         tracemalloc.start()
         try:
-            train(installed, encoded)
+            train(installed, encoded, streaming)
             peak = tracemalloc.get_traced_memory()[1]
         finally:
             tracemalloc.stop()
@@ -427,9 +428,9 @@ def measure_successor(budget, extension):
         print(f"  {label} installed wall ns {durations}, {rate:.1f} rows/s, peak traced bytes {peak}")
         measured = predictor()
         with patch.multiple(_cpu, train_indexed_prediction=extension.train_indexed_prediction, encode_actions=extension.encode_actions):
-            results = [train(measured, encoded)]
-            budget.check(label, "train_indexed_prediction", lambda: results.append(train(measured, encoded)), 5,
-                         expected_calls=1 if encoded else 9)
+            results = [train(measured, encoded, streaming)]
+            budget.check(label, "train_indexed_prediction", lambda: results.append(train(measured, encoded, streaming)), 5,
+                         expected_calls=calls)
         if results != expected or measured.network.state_dict() != reference.network.state_dict():
             raise RuntimeError(f"instrumented {label} diverged from list training")
 

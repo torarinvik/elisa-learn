@@ -69,8 +69,11 @@ native training. For the two 4,096-row fixtures, materialized lists and tuples
 make eight additional Elisa calls of 512 rows each. Each call validates
 indices and encodes missing values in a slice of the final buffer. The replay target
 controls count the same conversion before packing targets. Both include
-row snapshots and Python binding conversion in the CPU budget. Streaming
-iterators retain incremental conversion so they can reuse row storage.
+row snapshots and Python binding conversion in the CPU budget. The streaming
+control passes an iterator over the same 4,096 rows. It counts one encoding
+call per row plus the training call. This allows producers to reuse row
+storage. Rows of fewer than 32 actions and iterators within a row retain
+incremental Python conversion. Prefer packed codes for sustained training.
 Both installed and instrumented training runs must match all six
 losses and the final state of a list-based reference. A separate seventh
 update measures peak traced allocation on the warmed predictor.

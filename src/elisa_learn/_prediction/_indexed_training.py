@@ -20,6 +20,16 @@ _FAILURE = {
 }
 
 
+def _encode_rows(rows, batch, choices, output, shape_error):
+    backend = _cpu_backend()
+    try:
+        backend.encode_actions(rows, batch, choices, output)
+    except backend.ReplayTargetError as error:
+        raise ValueError(shape_error if error.variant == "Shape" else _FAILURE[-2.0]) from error
+    except OverflowError as error:
+        raise ValueError(_FAILURE[-2.0]) from error
+
+
 def _executed_actions(actions, steps, batch, choices, *, encoded_actions=False,
                       shape_error="actions must have one batch of action indices per step"):
     if encoded_actions:
@@ -37,20 +47,17 @@ def _executed_actions(actions, steps, batch, choices, *, encoded_actions=False,
         # can run. The binding releases its temporary native rows after each call.
         source = tuple(actions)
         block = min(_ACTION_ROWS, max(1, _ACTION_VALUES // batch))
-        backend = _cpu_backend()
         output = memoryview(executed)
-        try:
-            for start in range(0, steps, block):
-                stop = start + block
-                backend.encode_actions(tuple(map(tuple, source[start:stop])), batch, choices,
-                                       output[start * batch:stop * batch])
-        except backend.ReplayTargetError as error:
-            raise ValueError(shape_error if error.variant == "Shape" else _FAILURE[-2.0]) from error
-        except OverflowError as error:
-            raise ValueError(_FAILURE[-2.0]) from error
+        for start in range(0, steps, block):
+            stop = start + block
+            _encode_rows(tuple(map(tuple, source[start:stop])), batch, choices,
+                         output[start * batch:stop * batch], shape_error)
         return executed
 
     # Iterators may reuse a single row or have no end. Consume each row once.
+    # At 32 columns even sparse rows amortize a binding call. Snapshot only
+    # the current row because the producer can mutate it on the next step.
+    output = memoryview(executed) if batch >= 32 else None
     frames = iter(actions)
     position = 0
     for _ in range(steps):
@@ -58,6 +65,13 @@ def _executed_actions(actions, steps, batch, choices, *, encoded_actions=False,
         if frame is None:
             raise ValueError(shape_error)
         stop = position + batch
+        if output is not None and type(frame) in (list, tuple):
+            if len(frame) != batch:
+                raise ValueError(shape_error)
+            _encode_rows((tuple(frame),), batch, choices, output[position:stop], shape_error)
+            position = stop
+            del frame
+            continue
         for action in frame:
             if position == stop:
                 raise ValueError(shape_error)
