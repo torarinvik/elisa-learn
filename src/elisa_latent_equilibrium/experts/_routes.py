@@ -4,7 +4,7 @@ from array import array
 from dataclasses import dataclass
 from operator import sub
 
-from .._credit._buffers import flat, zeros
+from .._credit._buffers import _ZERO, flat, zeros
 from .._descent import _ADAM_STEP_LIMIT, _wanted_moments
 from .._layers import DenseGLE, _ACTIVATIONS, _cpu_backend
 
@@ -37,8 +37,8 @@ def _pack(routes, inputs, outputs):
         below = empty
         if route.input_signals:
             below_size = input_size
-            below = zeros(input_size)
-        packed.append({"inputs": values, "signals": signals, "answers": zeros(output_size),
+            below = _ZERO * input_size
+        packed.append({"inputs": values, "signals": signals, "answers": _ZERO * output_size,
                        "below": below, "explore": route.explore, "update": route.update})
     if not packed or not packed[-1]["update"]:
         raise ValueError("supply at least one route and end with an update")
