@@ -133,6 +133,8 @@ extend Routing:
             return RouteStatus.Rejected if router.credit.len != router.timing.batch * experts.awake.len or router.rates.len < router.credit.len
             return RouteStatus.Rejected if experts.usage.len != experts.awake.len or experts.steps.len != experts.awake.len or experts.depths.len != experts.awake.len
             return RouteStatus.Rejected if experts.pending.len != experts.awake.len or experts.active.len < experts.awake.len or experts.nested.len < experts.awake.len
+            return RouteStatus.Rejected if choice.kept == 0 or choice.kept > experts.awake.len
+            return RouteStatus.Rejected if choice.kept > 1 and router.gradients.len != DenseLayer::parameter_count(router_layers)
             return RouteStatus.Rejected if choice.kept > 1 and not DenseLayer::optimizer_buffers_valid(router_layers, update.adam, update.momentum != 0.0)
             # Choices within a row are distinct. Reserve one increment per row
             # for every awake member before the first route can change weights.
@@ -157,6 +159,7 @@ extend Routing:
                     batch = router.timing.batch
                     return RouteStatus.Rejected if inputs % batch != 0 or answers % batch != 0
                     return RouteStatus.Rejected if not DenseLayer::training_members_valid(layers, models, experts.depths, inputs / batch, answers / batch, update.adam, update.momentum != 0.0)
+                    return RouteStatus.Rejected if not rates_cover_choices(layers, experts, choice.kept, experts.rates.len / batch)
                 return RouteStatus.Rejected if any route in routes where route.inputs.len != inputs or route.answers.len != answers or route.signals.len != answers or (route.below.len != 0 and route.below.len != below)
             _ =
                 team = DenseLayer::Team{depths: experts.depths, starts: choice.starts, threads: router.timing.threads}
@@ -200,6 +203,37 @@ extend Routing:
             RouteStatus.Complete
 
     private:
+        @inline(always)
+        def member_width(layers: darray[DenseLayer::LayerBuffers], first: usize, depth: usize) -> usize:
+            (total + layers[position].bias.len for position in first..<first + depth with total: usize = 0)
+
+        # Each row can select any distinct awake experts. Most callers reserve
+        # the widest member for every place, so no scratch is needed there.
+        def rates_cover_choices(layers: darray[DenseLayer::LayerBuffers], experts: ExpertWork&, kept: usize, capacity: usize) -> bool can[Memory.Allocate, Abort.Panic]:
+            requires kept > 0
+            per_place = capacity / kept
+            for index, depth in experts.depths.enumerate() |first: usize = 0| -> true:
+                if experts.awake[index] != 0:
+                    width = member_width(layers, first, depth.usize())
+                    return tight_rates_fit(layers, experts, kept, capacity) if width > per_place
+                first <- first + depth.usize()
+
+        # A compact workspace need only fit the sum of the largest kept widths.
+        def tight_rates_fit(layers: darray[DenseLayer::LayerBuffers], experts: ExpertWork&, kept: usize, capacity: usize) -> bool can[Memory.Allocate, Abort.Panic]:
+            largest =
+                for index, depth in experts.depths.enumerate() |first: usize = 0, widths: mutable darray[usize] = [0.usize() for _ in 0..<kept]| -> widths:
+                    if experts.awake[index] != 0:
+                        width = member_width(layers, first, depth.usize())
+                        for slot in 0..<kept |candidate: usize = width, widths|:
+                            continue if candidate <= widths[slot]
+                            candidate <- |widths|
+                                displaced = widths[slot]
+                                widths[slot] <- candidate
+                                displaced
+                            break if candidate == 0
+                    first <- first + depth.usize()
+            (total + width for width in largest with total: usize = 0) <= capacity
+
         def sgd_layer(layer: SGDLayer) -> IndependentLayer:
             empty: mutable view[f32] = layer.bias[0:0]
             IndependentLayer{weights: layer.weights, bias: layer.bias, eta_scale: layer.eta_scale, velocity: empty, second_moment: empty, plasticity: empty}

@@ -267,7 +267,15 @@ choice buffer describes only the last route.
 The router runs one ungated step per route. Set its timing batch to the
 row count and its normalization to the router network batch size. Lend
 one router credit slot per score and enough grouped workspace for the
-largest route. The expert pending mask unions selections until the next
+largest route. For expert rates, add up the output widths of all layers
+in each awake expert. Take the largest `kept` of these sums, add them
+together and multiply by the batch size. This covers any selection the
+router can make after an earlier update. Reserving the widest expert's
+sum for every place also works and avoids temporary storage during
+validation. The trainer rejects smaller buffers before the first
+forward pass, even if the initial choices would fit.
+
+The expert pending mask unions selections until the next
 update. The trainer advances Adam counters only for participating experts.
 Native `usage` counters accumulate across calls. Each awake expert's u64
 counter must have room for one increment per row across the sequence.

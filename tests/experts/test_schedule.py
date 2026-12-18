@@ -203,6 +203,60 @@ class ScheduleTests(unittest.TestCase):
                     self.assertEqual(parameters(model), parameters(reference))
                     self.assertFalse(any(model._gradients))
 
+    def test_sequence_reserves_rates_before_a_wider_expert_can_be_selected(self):
+        from unittest.mock import patch
+
+        from elisa_latent_equilibrium.experts import ExpertNetwork, TrainingRoute
+        from .test_network import INPUTS, OUTPUTS, network, noise, parameters
+
+        experts = [network(INPUTS, width, OUTPUTS, seed=index) for index, width in enumerate((8, 5, 4))]
+        model = ExpertNetwork(experts, network(INPUTS, 5, 3, seed=55), keep=1, optimizer="adam")
+        routes = [TrainingRoute(noise(INPUTS, seed), noise(OUTPUTS)) for seed in (0, 1)]
+        train = _cpu.train_moment_routes
+
+        def limited(*args):
+            args[7]["rates"] = array("f", [0]) * (4 + OUTPUTS)
+            return train(*args)
+
+        initial = [values[:] for values in parameters(model)]
+        with patch.object(_cpu, "train_moment_routes", side_effect=limited):
+            with self.assertRaisesRegex(ValueError, "native route training rejected"):
+                model.train_routes(routes, eta=0.001)
+            self.assertEqual(parameters(model), initial)
+            self.assertFalse(any(model._taken))
+            model.sleep(0)
+            model.sleep(1)
+            model.train_routes(routes, eta=0.001)
+            self.assertEqual(model.usage, [0, 0, 2])
+
+    def test_compact_rate_capacity_uses_widest_distinct_awake_members(self):
+        from unittest.mock import patch
+
+        from elisa_latent_equilibrium.experts import ExpertNetwork, TrainingRoute
+        from .test_network import INPUTS, OUTPUTS, ROWS, network, noise
+
+        experts = [network(INPUTS, width, OUTPUTS) for width in (4, 9, 5, 12)]
+        model = ExpertNetwork(experts, network(INPUTS, 5, 4), keep=2)
+        model.sleep(3)
+        route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
+        train = _cpu.train_sgd_routes
+        required = ROWS * (9 + 5 + 2 * OUTPUTS)
+
+        def limited(*args):
+            args[7]["rates"] = array("f", [0]) * size
+            if short_gradients:
+                args[8]["gradients"] = array("f")
+            return train(*args)
+
+        with patch.object(_cpu, "train_sgd_routes", side_effect=limited):
+            for size, short_gradients in ((required - 1, False), (required, True)):
+                with self.assertRaisesRegex(ValueError, "native route training rejected"):
+                    model.train_routes([route, route], eta=0.001)
+                self.assertFalse(any(model._choice["starts"]))
+            size, short_gradients = required, False
+            model.train_routes([route, route], eta=0.001)
+            self.assertEqual(sum(model.usage), 4 * ROWS)
+
     def test_route_matrix_borrows_are_independent_of_strided_snapshots(self):
         from elisa_latent_equilibrium.experts._routes import TrainingRoute, _pack
 
