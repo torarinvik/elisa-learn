@@ -52,13 +52,18 @@ using the same gradient normalization as ordinary predictive training.
 Elisa checks the indices and computes one loss scale per batch in a single
 native call. Python converts iterables and snapshots mutable index buffers.
 A contiguous native unsigned 32-bit buffer of shape (sequences, batch)
-backed by an entire immutable bytes object can share that storage.
+backed by an entire immutable bytes object shares that storage until the
+first device submission needs a writable address. Each checked schedule
+owns one index buffer at submission time. Changing `max_batches` partitions
+that buffer into views without copying the indices again.
 
 For repeated training, pass the result of
 `predictor.replay_batches(replay, batches)` to `train_replay`. The schedule
 belongs to that replay and batch size and holds neither the history nor
-the network alive. The replay caches the last successful schedule. Passing
-the same indices again still requires conversion and comparison.
+the network alive. The replay caches the last successful schedule. Reusing a
+contiguous mutable buffer still requires a content comparison, but a match
+against an owned writable snapshot avoids another copy. Passing the checked
+schedule directly skips the comparison too.
 
 Each device submission also has a fixed cost in Python, so list several
 passes in one checked schedule instead of calling once per pass.

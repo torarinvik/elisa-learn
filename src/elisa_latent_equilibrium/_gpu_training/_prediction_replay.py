@@ -9,10 +9,9 @@ from .._arguments import _step_parameters
 from .._descent import _ADAM_STEP_LIMIT, _descent, _wanted_moments
 from .._layers import _cpu_backend
 from ._blocks import _STEP, _check_learns_blocks, _credit_phases, _plan, _settings
-from ._examples import _Gathered, _UINT_MAX, _examples_of, _numbers
+from ._examples import _UINT_MAX, _examples_of, _Gathered, _numbers
 from ._prediction import prediction_mode
-from ._sequences import _Schedule, _Time, _device_call
-
+from ._sequences import _device_call, _Schedule, _Time
 
 # The dense values one submission may gather by default: 64 MiB of FP32 scratch.
 _SCRATCH_VALUES = 2**24
@@ -59,7 +58,10 @@ class ReplayBatches:
         # Direct callers may supply the old counts argument. Derive the
         # normalization from the history even when given a count hint.
         if type(numbers) is not bytes:
-            numbers = array("I", numbers).tobytes()
+            numbers = bytearray(array("I", numbers))
+        self._initialize(replay, batch, numbers, counts)
+
+    def _initialize(self, replay, batch, numbers, counts=None):
         numbers = memoryview(numbers).cast("I")
         if batch < 1 or not numbers or len(numbers) % batch:
             raise ValueError("replay must contain whole batches")
@@ -88,16 +90,18 @@ class ReplayBatches:
     def _chunks(self, limit):
         """Each submission's first batch, gathered examples, shares and what it lends the device, when a
         submission holds `limit` batches."""
+        limit = min(limit, len(self._scales))
         chunks = self._gathered.get(limit)
         if chunks is None:
+            # ctypes needs a writable address. Only immutable snapshots need
+            # a separate buffer, shared by every partition of this schedule.
+            if self._numbers.readonly:
+                self._numbers = memoryview(bytearray(self._numbers)).cast("I")
             batch, numbers = self._batch, self._numbers
+            history = proxy(self._replay())
 
-            # The device binding needs a writable address. Each submission
-            # owns its slice once and retains it across training calls.
             def submission(start):
-                indices = array("I")
-                indices.frombytes(numbers[start * batch:(start + limit) * batch].cast("B"))
-                return _Gathered(proxy(self._replay()), indices, batch)
+                return _Gathered(history, numbers[start * batch:(start + limit) * batch], batch)
 
             chunks = self._gathered[limit] = [
                 (start, submission(start),
@@ -113,12 +117,20 @@ def replay_batches(predictor, replay, batches):
     if not isinstance(replay, SuccessorReplay):
         raise TypeError("replay must be the SuccessorReplay returned by keep_replay()")
     batch = predictor.network._layers[0].batch
-    snapshot = _numbers(batches, None, batch, snapshot=True)
     # The schedule last checked returns with its setup when the same numbers come again.
     last = replay._checked
-    if last is not None and last._batch == batch and last._numbers.obj == snapshot:
+    previous = last._numbers.obj if last is not None and last._batch == batch else None
+    indices = _numbers(batches, None, batch, for_replay=True)
+    # A bytearray compares contiguous buffers directly. For a bytes key,
+    # snapshot the incoming view first to avoid a Python element comparison.
+    if type(previous) is bytes and type(indices) is memoryview:
+        indices = bytearray(indices)
+    if previous == indices:
         return last
-    checked = ReplayBatches(replay, batch, snapshot)
+    snapshot = bytearray(indices) if type(indices) is memoryview else indices
+    # The snapshot already owns mutable input. Direct construction must copy it.
+    checked = ReplayBatches.__new__(ReplayBatches)
+    checked._initialize(replay, batch, snapshot)
     replay._checked = checked
     return checked
 

@@ -1,17 +1,19 @@
 """GPU replay keeps compact targets while preserving masked predictive updates."""
 
+import unittest
 from array import array
 from gc import collect
 from math import sin
-import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 from weakref import ref
 
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
-from elisa_latent_equilibrium import SuccessorReplay, SuccessorPredictor
+
+from elisa_latent_equilibrium import SuccessorPredictor, SuccessorReplay
 from elisa_latent_equilibrium._gpu_training import _prediction_replay
 
-TIMING = dict(dt=0.125, tau_m=0.625, tau_r=0.375)
+TIMING = {"dt": 0.125, "tau_m": 0.625, "tau_r": 0.375}
 BATCH, EXAMPLES, WIDTH, ACTIONS, FEATURES = 3, 7, 4, 5, 3
 BATCHES = ((0, 1, 1), (3, 2, 5), (6, 4, 2), (0, 4, 2), (3, 3, 5))
 
@@ -58,6 +60,26 @@ class ReplaySchedule(unittest.TestCase):
             self.assertEqual(actual, [n for row in BATCHES for n in row])
         self.assertIsNot(self.model.replay_batches(self.replay, rows), checked)
 
+    def test_partitions_lend_one_owned_index_buffer_at_the_correct_offsets(self):
+        self.replay._kept = SimpleNamespace(address=1), SimpleNamespace(address=2)
+        for immutable in (False, True):
+            packed = array("I", (n for row in BATCHES for n in row))
+            data = packed.tobytes() if immutable else packed
+            rows = memoryview(data).cast("B").cast("I", (len(BATCHES), BATCH))
+            self.replay._checked = None
+            checked = self.model.replay_batches(self.replay, rows)
+            packed[0] = 6
+            owner = checked._numbers.obj
+            for limit in (2, 1, len(BATCHES)):
+                for start, source, _, _ in checked._chunks(limit):
+                    self.assertIs(source.numbers.obj, checked._numbers.obj)
+                    _, kept = source.given()
+                    self.assertEqual(list(kept[3]), [n for row in BATCHES[start:start + limit] for n in row])
+            if not immutable:
+                self.assertIs(checked._numbers.obj, owner)
+            self.assertIs(checked._chunks(len(BATCHES)), checked._chunks(len(BATCHES) + 1))
+            self.assertIs(self.model.replay_batches(self.replay, BATCHES), checked)
+
     def test_iterator_can_reuse_its_row_and_immutable_storage_can_be_shared(self):
         def rows():
             scratch = []
@@ -71,6 +93,15 @@ class ReplaySchedule(unittest.TestCase):
         packed = memoryview(raw).cast("I", (1, BATCH))
         single = self.model.replay_batches(self.replay, packed)
         self.assertIs(single._numbers.obj, raw)
+        mutable = memoryview(bytearray(raw)).cast("I", (1, BATCH))
+        self.assertIs(self.model.replay_batches(self.replay, mutable), single)
+        mutable[0, BATCH - 1] = 3
+        changed = self.model.replay_batches(self.replay, mutable)
+        self.assertIsNot(changed, single)
+        self.assertIs(self.model.replay_batches(self.replay, mutable), changed)
+        mutable[0, BATCH - 1] = 1
+        self.assertEqual(changed._numbers[-1], 3)
+        self.assertIsNot(self.model.replay_batches(self.replay, mutable), changed)
         self.assertEqual(len(single), 1)
 
     def test_snapshot_cache_distinguishes_batch_boundaries_and_mutable_owners(self):

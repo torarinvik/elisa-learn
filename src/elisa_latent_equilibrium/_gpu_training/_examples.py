@@ -148,10 +148,10 @@ def _examples_of(values, width, name):
     return copied, tuple(shape)
 
 
-def _numbers(batches, examples, batch, *, snapshot=False):
+def _numbers(batches, examples, batch, *, for_replay=False):
     """The example numbers `batches` lists, of shape (sequences, batch), as native 32-bit unsigned integers, each
     checked to name one of `examples` examples. Without `examples` the caller checks the upper end.
-    A replay snapshot uses immutable bytes for both the cache key and the native input."""
+    Replay checks can borrow contiguous buffers until the caller takes a snapshot."""
     try:
         view = batches if type(batches) is memoryview else memoryview(batches)
     except TypeError:
@@ -173,10 +173,10 @@ def _numbers(batches, examples, batch, *, snapshot=False):
         if view.format not in _INTEGER_FORMATS:
             raise TypeError(f"batches expects integers, received format {view.format!r}")
         if view.c_contiguous and view.format == "I":
-            if snapshot and examples is None and view.nbytes:
+            if for_replay and examples is None and view.nbytes:
                 if type(view.obj) is bytes and len(view.obj) == view.nbytes:
                     return view.obj
-                return view.tobytes()
+                return view.cast("B")
             packed = array("I")
             packed.frombytes(view.cast("B"))
             flat = None
@@ -191,7 +191,7 @@ def _numbers(batches, examples, batch, *, snapshot=False):
         raise ValueError("batches must name the examples of at least one sequence")
     if examples is not None and not _cpu_backend().valid_examples(packed, examples):
         raise ValueError(_outside(examples))
-    return packed.tobytes() if snapshot else packed
+    return bytearray(packed) if for_replay else packed
 
 
 def _outside(examples):
