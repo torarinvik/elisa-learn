@@ -81,9 +81,11 @@ class NativeRouteTests(unittest.TestCase):
         for role, records in (("expert", layers), ("router", router_layers)):
             if role == "router" and keep == 1:
                 continue
-            for field in ("velocity", "second_moment", "plasticity"):
-                with self.subTest(role=role, malformed=field):
-                    damaged = [*records[:-1], {**records[-1], field: zeros(1)}]
+            invalid = [("velocity", 1), ("second_moment", 1), ("plasticity", 1)]
+            required = ("velocity", "second_moment") if adam["stepping"] else ("velocity",) if momentum else ()
+            for field, size in invalid + [(name, 0) for name in required]:
+                with self.subTest(role=role, malformed=field, size=size):
+                    damaged = [*records[:-1], {**records[-1], field: zeros(size)}]
                     own = damaged if role == "expert" else layers
                     routing = damaged if role == "router" else router_layers
                     if independent:

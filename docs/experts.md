@@ -226,7 +226,8 @@ Before processing any rows, training checks each expert's matrix dimensions,
 model settings and optimizer buffers, including those of idle experts.
 It also checks the router's optimizer buffers when the router learns. Each
 nonempty velocity, second moment or plasticity buffer must have one entry
-per weight and bias. Adam requires both moment buffers.
+per weight and bias. Nonzero momentum requires a velocity buffer. Adam
+requires both moment buffers even when its first decay is zero.
 Use separate outputs when retaining intermediate results. The shared
 choice buffer describes only the last route.
 

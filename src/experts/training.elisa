@@ -1,7 +1,7 @@
 extend DenseLayer:
     public:
         # Validate every member before any route can update a different one.
-        def training_members_valid(layers: darray[LayerBuffers], models: darray[LayerModel], depths: view[u32], inputs: usize, outputs: usize, adam: AdamRule) -> bool:
+        def training_members_valid(layers: darray[LayerBuffers], models: darray[LayerModel], depths: view[u32], inputs: usize, outputs: usize, adam: AdamRule, require_velocity: bool = false) -> bool:
             return false if inputs == 0 or outputs == 0 or (models.count != 0 and models.count != layers.count)
             for depth in depths |first: usize = 0| -> first == layers.count:
                 return false if depth == 0 or depth.usize() > layers.count - first
@@ -13,7 +13,7 @@ extend DenseLayer:
                             layer_outputs = layer.bias.len
                             return false if layer_outputs == 0 or width == 0
                             return false if not matches_matrix(layer.weights.len, layer_outputs, width)
-                        return false if not optimizer_layer_valid(layer, adam)
+                        return false if not optimizer_layer_valid(layer, adam, require_velocity)
                         return false if models.count != 0 and not model_valid(models[index], layer, index + 1 == stop)
                         width <- layer.bias.len
                     return false if layers[stop - 1].bias.len != outputs
@@ -109,7 +109,7 @@ extend Routing:
             return false if router.credit.len != router.timing.batch * experts.awake.len or router.rates.len < router.credit.len
             return false if experts.usage.len != experts.awake.len or experts.steps.len != experts.awake.len or experts.depths.len != experts.awake.len
             return false if experts.pending.len != experts.awake.len or experts.active.len < experts.awake.len or experts.nested.len < experts.awake.len
-            return false if choice.kept > 1 and not DenseLayer::optimizer_buffers_valid(router_layers, update.adam)
+            return false if choice.kept > 1 and not DenseLayer::optimizer_buffers_valid(router_layers, update.adam, update.momentum != 0.0)
             # Choices within a row are distinct. Reserve one increment per row
             # for every awake member before the first route can change weights.
             _ =
@@ -132,7 +132,7 @@ extend Routing:
                 _ =
                     batch = router.timing.batch
                     return false if inputs % batch != 0 or answers % batch != 0
-                    return false if not DenseLayer::training_members_valid(layers, models, experts.depths, inputs / batch, answers / batch, update.adam)
+                    return false if not DenseLayer::training_members_valid(layers, models, experts.depths, inputs / batch, answers / batch, update.adam, update.momentum != 0.0)
                 return false if any route in routes where route.inputs.len != inputs or route.answers.len != answers or route.signals.len != answers or (route.below.len != 0 and route.below.len != below)
             _ =
                 team = DenseLayer::Team{depths: experts.depths, starts: choice.starts, threads: router.timing.threads}
