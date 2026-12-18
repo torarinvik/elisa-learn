@@ -326,6 +326,52 @@ def measure_replay_targets(composed, encoded, reuse, budget, extension):
     print(f"  {label} installed wall ns {durations}, {rate:.1f} rows/s, peak traced bytes {peak}")
 
 
+def measure_successor(budget, extension):
+    """Compare list conversion and direct codes through the full CPU training binding."""
+    from benchmarks.prediction.checkpointed_reverse import ACTIONS, FEATURES, OBSERVATION_WIDTH, sequence
+    from elisa_latent_equilibrium import SuccessorPredictor, _cpu
+
+    steps, batch = 4096, 32
+    frames, codes, targets = sequence(17, steps, batch)
+    rows = [[code - 1 if code else None for code in row] for row in codes.tolist()]
+
+    def predictor():
+        return SuccessorPredictor(batch, OBSERVATION_WIDTH, (8,), ACTIONS, FEATURES, seed=17,
+                                  dt=0.125, tau_m=steps * 0.008, tau_r=0.125)
+
+    def train(model, encoded):
+        return model.train_blocks(frames, codes if encoded else rows, targets, block=steps, eta=0.003,
+                                  start=True, checkpoint_steps=64, encoded_actions=encoded)
+
+    reference = predictor()
+    expected = [train(reference, False) for _ in range(6)]
+    for encoded in (False, True):
+        label = f"checkpointed successor {encoded=}"
+        installed = predictor()
+        losses = [train(installed, encoded)]
+        durations = []
+        for _ in range(5):
+            start = perf_counter_ns()
+            losses.append(train(installed, encoded))
+            durations.append(perf_counter_ns() - start)
+        if losses != expected or installed.network.state_dict() != reference.network.state_dict():
+            raise RuntimeError(f"installed {label} diverged from list training")
+        tracemalloc.start()
+        try:
+            train(installed, encoded)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        rate = 1e9 * steps * batch / median(durations)
+        print(f"  {label} installed wall ns {durations}, {rate:.1f} rows/s, peak traced bytes {peak}")
+        measured = predictor()
+        with patch.object(_cpu, "train_indexed_prediction", extension.train_indexed_prediction):
+            results = [train(measured, encoded)]
+            budget.check(label, "train_indexed_prediction", lambda: results.append(train(measured, encoded)), 5)
+        if results != expected or measured.network.state_dict() != reference.network.state_dict():
+            raise RuntimeError(f"instrumented {label} diverged from list training")
+
+
 def controls(measure):
     measure(2, (2, 3, 1))
     measure(32, (64, 96, 16))
@@ -353,7 +399,7 @@ def main():
         source = worker_source(source, directory)
         extension, clock = _cpu_budget.build(args.compiler, directory, source, "_cpu",
                                              (*_FIT_ENTRIES, *_EXAMPLE_ENTRIES, *_REPLAY_ENTRIES, "replay_targets",
-                                              "advance_sequence"),
+                                              "advance_sequence", "train_indexed_prediction"),
                                              process_interval=True, worker_cpu=True)
         budget = _cpu_budget.Budget(clock, args.cpu_budget, process_interval=True, worker_cpu=True)
         controls(partial(measure, budget=budget, extension=extension))
@@ -368,6 +414,7 @@ def main():
             for encoded in (False, True):
                 for reuse in (False, True):
                     measure_replay_targets(composed, encoded, reuse, budget, extension)
+        measure_successor(budget, extension)
         if not budget.passed:
             raise SystemExit(1)
 

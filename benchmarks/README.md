@@ -53,6 +53,13 @@ per-batch loss scales. Each sample requires 16 native calls. The controls
 check scales against independent sums. They measure preparation
 of fresh schedules, excluding device submission and GPU training.
 
+Checkpointed CPU successor training compares action lists with pre-encoded
+uint32 inputs on the same 4,096 steps and batch of 32. After one warm-up
+update, each of five measured updates includes the public API, binding and
+one native call. Both installed and instrumented runs must match all six
+losses and the final state of a list-based reference. A separate seventh
+update measures peak traced allocation on the warmed predictor.
+
 A temporary copy of the dense kernel times each worker's frame loop,
 including its phase barriers. Each worker writes one duration to a separate
 slot. The caller collects the slots after the nursery joins. The gate credits
