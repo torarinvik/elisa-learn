@@ -24,30 +24,32 @@ def _pack(routes, inputs, outputs):
     packed = []
     rows = below_size = updates = 0
     empty = zeros(0)
-    # Only reuse an input if flat borrowed it unchanged. A generator may
+    # Only reuse inputs borrowed unchanged. A generator may
     # mutate and yield a list again, which needs a fresh snapshot each time.
-    values = signals = None
+    values = signals = answers = empty
+    gradient = None
     for route in routes:
         source, target = route.inputs, route.signals
-        if source is not values or not packed:
-            values = flat(source, "inputs")
-        if target is not signals or not packed:
-            signals = flat(target, "signals")
+        if source is not values or target is not signals:
+            values = source if type(source) is array and source.typecode == "f" else flat(source, "inputs")
+            signals = target if type(target) is array and target.typecode == "f" else flat(target, "signals")
         if not packed:
             rows = len(values) // inputs
             input_size, output_size = rows * inputs, rows * outputs
         if not rows or len(values) != input_size or len(signals) != output_size:
             raise ValueError("all routes must contain the same positive number of complete input and signal rows")
-        # Only zero-length views can share storage. Native training fills
-        # every requested result independently before returning to Python.
+        # Until native training starts, each output is still zero-filled.
+        # Copy it to give every requested result independent storage.
+        answers = answers[:] if packed else _ZERO * output_size
         below = empty
         if route.input_signals:
             below_size = input_size
-            below = _ZERO * input_size
+            gradient = gradient[:] if gradient is not None else _ZERO * input_size
+            below = gradient
         update = route.update
         if update is True:
             updates += 1
-        packed.append({"inputs": values, "signals": signals, "answers": _ZERO * output_size,
+        packed.append({"inputs": values, "signals": signals, "answers": answers,
                        "below": below, "explore": route.explore, "update": update})
     if not packed or not packed[-1]["update"]:
         raise ValueError("supply at least one route and end with an update")
