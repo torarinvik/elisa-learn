@@ -59,7 +59,11 @@ for _ in range(epochs):
 ```
 
 Encoded logs keep their event schema and work with both CPU and GPU
-training. On GPU, omit `reset_each_block`. Native Elisa expands the event
+training. Before training, Elisa checks that each event is allowed for its
+executed action. Logs from `encode` reuse immutable buffers. Training copies
+caller-supplied buffers backed by mutable storage before checking them.
+
+On GPU, omit `reset_each_block`. Native Elisa expands the event
 indices into one-hot features on the host before direct training or replay
 upload. Missing events produce zero features and remain masked by the
 action codes. Pack the observations into one

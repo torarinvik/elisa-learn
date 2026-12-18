@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from array import array
 from collections.abc import Iterable
-from itertools import zip_longest
+from itertools import accumulate, zip_longest
 from math import fsum, isfinite
 from operator import index
 from typing import NamedTuple, SupportsIndex
@@ -29,6 +29,14 @@ class EncodedOutcomes(NamedTuple):
     actions: memoryview
     events: memoryview
     action_events: tuple[tuple[SuccessorEvent, ...], ...]
+
+
+def _stable_codes(value: memoryview) -> memoryview:
+    """A read-only view can still alias a writable array."""
+    view = memoryview(value)
+    if view.format != "I" or view.ndim != 1 or not view.c_contiguous:
+        raise ValueError("encoded transitions require contiguous uint32 vectors")
+    return view if type(view.obj) is bytes else memoryview(view.tobytes()).cast("I")
 
 
 class OutcomeReplay(NamedTuple):
@@ -92,6 +100,8 @@ class OutcomeSuccessor:
         self._predictor = predictor
         self._events = events
         self._columns = tuple(tuple(positions[event] for event in offered) for offered in events)
+        self._offsets = array("Q", accumulate(map(len, self._columns), initial=0))
+        self._allowed = array("I", (column + 1 for offered in self._columns for column in sorted(offered)))
         self._observed = tuple({event: positions[event] for event in offered} for offered in events)
         self._positions = positions
 
@@ -144,7 +154,9 @@ class OutcomeSuccessor:
             if events is not None or (actions.action_events is not self._events
                                       and actions.action_events != self._events):
                 raise ValueError("encoded transitions carry their own events and must match the event schema")
-            executed, codes = actions.actions, actions.events
+            executed, codes = _stable_codes(actions.actions), _stable_codes(actions.events)
+            if not _cpu_backend().valid_outcomes(executed, codes, self._offsets, self._allowed):
+                raise ValueError("encoded transitions violate the action event schema")
         else:
             executed, codes, _ = self._encode(actions, events, self._predictor.network._layers[0].batch)
         options = dict(block=block, eta=eta, optimizer=optimizer, matrix_precision=matrix_precision, start=start,

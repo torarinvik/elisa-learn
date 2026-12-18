@@ -168,6 +168,26 @@ module Grouping:
                 observed[example] <- pack_rows(actions, features, width, example * steps, (example + 1) * steps).u32()
 
     public:
+        # Actions and events are one-based. Each action owns a sorted slice.
+        def valid_outcomes(actions: view[u32], events: view[u32], offsets: view[u64], allowed: view[u32]) -> bool:
+            return false if:
+                events.len == 0 or actions.len != events.len
+                offsets.len < 2 or offsets[0] != 0 or offsets[offsets.len - 1] != allowed.len.u64()
+            for row, event in events.enumerate():
+                action = actions[row].usize()
+                return false if action >= offsets.len or (action == 0) != (event == 0)
+                if action != 0:
+                    return false if offsets[action - 1] >= offsets[action] or offsets[action] > allowed.len.u64()
+                    position =
+                        while low < high |low: mutable usize = offsets[action - 1].usize(), high: mutable usize = offsets[action].usize()| -> low:
+                            middle = low + (high - low) / 2
+                            if allowed[middle] < event:
+                                low <- middle + 1
+                            else:
+                                high <- middle
+                    return false if position == offsets[action].usize() or allowed[position] != event
+            true
+
         # Event zero denotes a masked transition. Validate every code before
         # writing the dense feature matrix used by device training and replay.
         def expand_outcomes(actions: view[u32], events: view[u32], choices: usize, output: mutable view[f32]) -> bool:

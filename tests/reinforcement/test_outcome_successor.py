@@ -133,6 +133,16 @@ class OutcomeLearning(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "event schema"):
             encoded.train_blocks(frames, codes, events, block=1, eta=0.015)
 
+    def test_encoded_events_must_belong_to_their_executed_action(self):
+        model = make()
+        log = model.encode([(0, 1)], [(DOWN, OPEN)])
+        before = model.predictor.network.state_dict()
+        for values in ([3, 3], [1, 1], [0, 3], [1], [1, 0xffffffff]):
+            with self.subTest(values=values), self.assertRaisesRegex(ValueError, "event schema"):
+                changed = log._replace(events=memoryview(array("I", values)).toreadonly())
+                model.train_blocks([[(0.0,), (0.1,)]], changed, block=1, eta=0.03)
+        self.assertEqual(before, model.predictor.network.state_dict())
+
     def test_replaced_state_buffers_are_checked_again(self):
         model = make()
         frames, actions, events = [[(0.0,), (0.1,)]], [(0, 1)], [(DOWN, UP)]
