@@ -58,8 +58,11 @@ for _ in range(epochs):
     model.train_blocks(observations, log, block=1, eta=0.03, reset_each_block=True)
 ```
 
-Encoded logs keep their event schema, train on CPU, and train exactly as
-the original actions and events would. Pack the observations into one
+Encoded logs keep their event schema and work with both CPU and GPU
+training. On GPU, omit `reset_each_block`. Native Elisa expands the event
+indices into one-hot features on the host before direct training or replay
+upload. Missing events produce zero features and remain masked by the
+action codes. Pack the observations into one
 FP32 buffer of shape (steps, batch, width) as well, so a call does no
 per-row Python work at all.
 The decoder projects the selected action's scores to probabilities on its

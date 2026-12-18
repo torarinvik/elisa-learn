@@ -1,5 +1,6 @@
 """Individual stochastic outcomes train the same EVLE block path as feature targets."""
 
+from array import array
 import unittest
 
 from backends.block_device import BLOCKS_BUILT, BLOCK_DEVICE, NOT_BUILT
@@ -19,6 +20,30 @@ def make(batch=2, device="cpu", events=SCHEMA, descriptors=None):
 
 
 class OutcomeLearning(unittest.TestCase):
+    def test_encoded_action_is_the_index_checked_against_the_schema(self):
+        class Once:
+            calls = 0
+
+            def __index__(self):
+                self.calls += 1
+                return self.calls - 1
+
+        action = Once()
+        log = make().encode([(action, None)], [(DOWN, None)])
+        self.assertEqual(action.calls, 1)
+        self.assertEqual(list(log.actions), [1, 0])
+        self.assertEqual(list(log.events), [1, 0])
+
+    def test_expansion_validates_before_writing_and_clears_masked_rows(self):
+        from elisa_learn import _cpu
+
+        values = array("f", [-1]) * 6
+        for action, event in ((0, 1), (1, 0), (3, 2), (1, 4)):
+            self.assertFalse(_cpu.expand_outcomes(array("I", [1, action]), array("I", [2, event]), 2, values))
+            self.assertEqual(list(values), [-1] * 6)
+        self.assertTrue(_cpu.expand_outcomes(array("I", [1, 0]), array("I", [2, 0]), 2, values))
+        self.assertEqual(list(values), [0, 1, 0, 0, 0, 0])
+
     def test_observation_reward_and_terminal_stay_coupled(self):
         model = make()
         distribution = model.distribution(0, (0.3, 0.7, 100))
@@ -127,6 +152,11 @@ class OutcomeLearning(unittest.TestCase):
                 kept = make(device=BLOCK_DEVICE, descriptors=descriptors)
                 replay = kept.keep_replay(*(tuple(zip(*data)) for data in (observations, actions, outcomes)))
                 expected = direct.train_blocks(observations, actions, outcomes, block=2, eta=0.03, start=True)
+                encoded = make(device=BLOCK_DEVICE, descriptors=descriptors)
+                log = encoded.encode(actions, outcomes)
+                loss = encoded.train_blocks(observations, log, block=2, eta=0.03, start=True)
+                self.assertAlmostEqual(loss, expected, places=6)
+                self.assertEqual(encoded.predictor.network.state_dict(), direct.predictor.network.state_dict())
                 actual, = kept.train_replay(replay, ((0, 1),), eta=0.03)
                 self.assertGreater(replay.device_bytes, 0)
                 self.assertAlmostEqual(actual, expected, places=6)

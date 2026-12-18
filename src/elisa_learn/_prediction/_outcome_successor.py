@@ -10,6 +10,7 @@ from operator import index
 from typing import NamedTuple, SupportsIndex
 
 from .._gpu_training._prediction_replay import ReplayBatches, SuccessorReplay
+from .._layers import _cpu_backend
 from .._planning._contingent import ObservationOutcome
 from ._successor import SuccessorPredictor
 
@@ -23,7 +24,7 @@ class SuccessorEvent(NamedTuple):
 
 
 class EncodedOutcomes(NamedTuple):
-    """Executed actions and events stored as compact indices for repeated CPU training."""
+    """Executed actions and events stored as compact indices for repeated training."""
 
     actions: memoryview
     events: memoryview
@@ -128,8 +129,8 @@ class OutcomeSuccessor:
 
     def encode(self, actions: Iterable[Iterable[SupportsIndex | None]],
                events: Iterable[Iterable[SuccessorEvent | None]]) -> EncodedOutcomes:
-        """Check and index step-major transitions once, so CPU training reads them without Python work."""
-        executed, codes = self._encode(actions, events, self._predictor.network._layers[0].batch, coded=True)
+        """Check and index step-major transitions once, so training reads them without Python work."""
+        executed, codes, _ = self._encode(actions, events, self._predictor.network._layers[0].batch)
         return EncodedOutcomes(memoryview(executed.tobytes()).cast("I"), memoryview(codes.tobytes()).cast("I"),
                                self._events)
 
@@ -143,34 +144,38 @@ class OutcomeSuccessor:
             if events is not None or (actions.action_events is not self._events
                                       and actions.action_events != self._events):
                 raise ValueError("encoded transitions carry their own events and must match the event schema")
-            if self._predictor.network.device != "cpu":
-                raise ValueError("encoded transitions train on CPU; keep a replay to train on a GPU")
-            return self._predictor._train_blocks(
-                observations, actions.actions, (), actions.events, block=block, eta=eta, optimizer=optimizer,
-                matrix_precision=matrix_precision, start=start, checkpoint_steps=checkpoint_steps,
-                temporal_credit=temporal_credit, reset_each_block=reset_each_block, passes=passes)
-        batch = self._predictor.network._layers[0].batch
+            executed, codes = actions.actions, actions.events
+        else:
+            executed, codes, _ = self._encode(actions, events, self._predictor.network._layers[0].batch)
         options = dict(block=block, eta=eta, optimizer=optimizer, matrix_precision=matrix_precision, start=start,
                        checkpoint_steps=checkpoint_steps, temporal_credit=temporal_credit,
                        reset_each_block=reset_each_block, passes=passes)
         if self._predictor.network.device == "cpu":
-            executed, codes = self._encode(actions, events, batch, coded=True)
             return self._predictor._train_blocks(observations, executed, (), codes, **options)
-        executed, targets = self._encode(actions, events, batch)
-        return self._predictor.train_blocks(observations, executed, targets, **options)
+        executed, targets = self._device_inputs(executed, codes, self._predictor.network._layers[0].batch)
+        return self._predictor.train_blocks(observations, executed, targets, encoded_actions=True, **options)
+
+    def _device_inputs(self, actions, events, rows):
+        """Expand compact transitions in host Elisa before device target packing."""
+        if not actions or len(actions) % rows or len(actions) != len(events):
+            raise ValueError("actions and events must align with the batch or history shape")
+        width = len(self._positions)
+        features = memoryview(bytearray(4 * len(actions) * width)).cast("f")
+        if not _cpu_backend().expand_outcomes(actions, events, len(self._events), features):
+            raise ValueError("action and event indices must match the predictor's event schema")
+        shape = len(actions) // rows, rows
+        return (memoryview(actions).cast("B").cast("I", shape),
+                features.cast("B").cast("f", (*shape, width)))
 
     def keep_replay(self, observations, actions: Iterable[Iterable[SupportsIndex | None]],
                     events: Iterable[Iterable[SuccessorEvent | None]]) -> OutcomeReplay:
         """Upload equal-length example-major histories of executed actions and events."""
-        executed, targets = self._encode(actions, events)
-        if not targets:
+        executed, codes, steps = self._encode(actions, events)
+        if not steps:
             raise ValueError("replay needs at least one example")
-        packed = array("f")
-        for row in targets:
-            packed.extend(row)
-        shape = len(executed), len(executed[0]), len(self._positions)
-        grouped = memoryview(packed).cast("B").cast("f", shape)
-        return OutcomeReplay(self._predictor.keep_replay(observations, executed, grouped), self._events)
+        grouped, features = self._device_inputs(executed, codes, steps)
+        replay = self._predictor.keep_replay(observations, grouped, features, encoded_actions=True)
+        return OutcomeReplay(replay, self._events)
 
     def replay_batches(self, replay: OutcomeReplay, batches: Iterable[Iterable[SupportsIndex]]) -> ReplayBatches:
         """Check replay batches once, so repeated training on them does no per-example Python work."""
@@ -203,9 +208,8 @@ class OutcomeSuccessor:
             raise ValueError("action is outside the event schema")
         return action
 
-    def _encode(self, actions, events, rows=None, *, coded=False):
-        width = len(self._positions)
-        executed, targets = (array("I"), array("I")) if coded else ([], [])
+    def _encode(self, actions, events, rows=None):
+        executed, targets = array("I"), array("I")
         for action_row, event_row in zip_longest(actions, events):
             if action_row is None or event_row is None:
                 raise ValueError("actions and events must have the same shape")
@@ -213,27 +217,19 @@ class OutcomeSuccessor:
             rows = len(chosen) if rows is None else rows
             if rows < 1 or len(chosen) != rows or len(wanted) != rows:
                 raise ValueError("actions and events must align with the batch or history shape")
-            if coded:
-                for action, event in zip(chosen, wanted):
-                    column = self._target(action, event)
-                    executed.append(0 if column is None else index(action) + 1)
-                    targets.append(0 if column is None else column + 1)
-                continue
-            recorded = array("f", [0.0]) * (rows * width)
-            for row, (action, event) in enumerate(zip(chosen, wanted)):
-                column = self._target(action, event)
-                if column is not None:
-                    recorded[row * width + column] = 1.0
-            executed.append(chosen)
-            targets.append(recorded)
-        return executed, targets
+            for action, event in zip(chosen, wanted):
+                if action is None:
+                    if event is not None:
+                        raise ValueError("an event requires an executed action")
+                    executed.append(0)
+                    targets.append(0)
+                else:
+                    selected = self._action(action)
+                    targets.append(self._target(selected, event) + 1)
+                    executed.append(selected + 1)
+        return executed, targets, rows
 
     def _target(self, action, event):
-        if action is None:
-            if event is not None:
-                raise ValueError("an event requires an executed action")
-            return None
-        action = self._action(action)
         if event is None:
             raise ValueError("an executed action requires an event")
         allowed = self._observed[action]

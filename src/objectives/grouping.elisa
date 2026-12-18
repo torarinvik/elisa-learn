@@ -168,6 +168,23 @@ module Grouping:
                 observed[example] <- pack_rows(actions, features, width, example * steps, (example + 1) * steps).u32()
 
     public:
+        # Event zero denotes a masked transition. Validate every code before
+        # writing the dense feature matrix used by device training and replay.
+        def expand_outcomes(actions: view[u32], events: view[u32], choices: usize, output: mutable view[f32]) -> bool:
+            return false if:
+                choices == 0 or events.len == 0 or events.len != actions.len
+                output.len == 0 or output.len % events.len != 0
+            _ = |output|
+                width = output.len / events.len
+                for row, event in events.enumerate():
+                    return false if:
+                        actions[row].usize() > choices or event.usize() > width
+                        (actions[row] == 0) != (event == 0)
+                for row, event in events.enumerate() |output|:
+                    for column in 0..<width |output|:
+                        output[row * width + column] <- 1.0 if event.usize() == column + 1 else 0.0
+            true
+
         # Direct device training consumes dense masked rows or interleaved basis rows.
         def expand_prediction_targets(actions: view[u32], features: view[f32], choices: usize, catalog: view[f32], output: mutable view[f32]) -> usize error[ReplayTargetError]:
             raise ReplayTargetError.Shape if:
