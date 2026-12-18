@@ -9,7 +9,7 @@ from unittest.mock import patch
 from elisa_learn import OutcomeSuccessor, SuccessorEvent, _cpu
 from elisa_learn._gpu_training._prediction_replay import _compact_targets, release_targets
 
-ENTRIES = ("known_outcomes", "valid_outcomes", "prediction_outcomes", "replay_outcomes")
+ENTRIES = ("known_outcomes", "valid_outcomes", "prediction_event_codes", "replay_event_codes")
 
 
 def _measure(label, rows, run, verify=None):
@@ -77,7 +77,7 @@ def measure_outcomes(budget, extension):
 def _measure_targets(model, log, steps, batch, composed, replay, budget, extension):
     predictor = model.predictor
     label = f"outcome host targets {composed=} {replay=}"
-    entry = "replay_outcomes" if replay else "prediction_outcomes"
+    entry = "replay_event_codes" if replay else "prediction_event_codes"
 
     def prepare():
         actions, events, _ = model._transitions(log, None, None if replay else batch)

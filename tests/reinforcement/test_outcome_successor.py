@@ -152,6 +152,10 @@ class OutcomeLearning(unittest.TestCase):
             self.assertEqual(actual, expected)
             self.assertEqual(actual, 5)
             self.assertEqual(dense.tobytes(), packed.tobytes())
+            self.assertEqual(list(row), [0.] * 3)
+            packed = array("f", [-2]) * size
+            self.assertEqual(_cpu.prediction_event_codes(actions, events, 2, catalog, 3, packed), expected)
+            self.assertEqual(dense.tobytes(), packed.tobytes())
 
             size = 30 if coefficients else 25
             dense = array("f", [-1]) * size
@@ -164,6 +168,26 @@ class OutcomeLearning(unittest.TestCase):
             self.assertEqual(dense.tobytes(), packed.tobytes())
             self.assertEqual(observed, counts)
             self.assertEqual(list(observed), [2, 3])
+            self.assertEqual(list(row), [0.] * 3)
+            packed = array("f", [-2]) * size
+            observed = array("I", [7, 7])
+            _cpu.replay_event_codes(actions, events, 2, catalog, 3, packed, observed)
+            self.assertEqual(dense.tobytes(), packed.tobytes())
+            self.assertEqual(observed, counts)
+
+    def test_event_width_is_checked_before_writing(self):
+        from elisa_learn import _cpu
+
+        for width in (0, 2, 4, (1 << 64) - 1):
+            packed = array("f", [-1]) * 5
+            observed = array("I", [7])
+            args = array("I", [1]), array("I", [1]), 1, array("f", [1, 2]), width, packed
+            for operation, outputs in ((_cpu.prediction_event_codes, ()), (_cpu.replay_event_codes, (observed,))):
+                with self.assertRaises(_cpu.ReplayTargetError) as failure:
+                    operation(*args, *outputs)
+                self.assertEqual(failure.exception.variant, "Shape")
+                self.assertEqual(list(packed), [-1] * 5)
+                self.assertEqual(list(observed), [7])
 
     def test_invalid_event_replay_leaves_outputs_untouched(self):
         from elisa_learn import _cpu

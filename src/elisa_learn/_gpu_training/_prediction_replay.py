@@ -213,8 +213,7 @@ def _compact_targets(actions, features, count, steps, width, choices, catalog, *
         if events is None:
             backend.replay_targets(executed, features, choices, catalog, packed, observed)
         else:
-            row = array("f", [0]) * width
-            backend.replay_outcomes(executed, events, choices, catalog, row, packed, observed)
+            backend.replay_event_codes(executed, events, choices, catalog, width, packed, observed)
     except backend.ReplayTargetError as error:
         messages = {
             "Action": "actions contains an index outside the predictor",

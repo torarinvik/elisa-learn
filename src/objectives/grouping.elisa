@@ -121,30 +121,50 @@ module Grouping:
             true
 
     private:
+        # Specialize the feature source independently of the destination layout.
+        # A one-based event selects a single column without materializing a row.
+        effect FeatureSource:
+            def write(position: usize, output: mutable view[f32], start: usize, width: usize, present: bool) -> void
+
+        handler static DenseFeatures(features: view[f32]) for FeatureSource:
+            def write(position: usize, output: mutable view[f32], start: usize, width: usize, present: bool) -> void:
+                for index, value in features[position * width:(position + 1) * width].enumerate() |output|:
+                    output[start + index] <- value if present else 0.0
+
+        handler static EventFeatures(events: view[u32]) for FeatureSource:
+            def write(position: usize, output: mutable view[f32], start: usize, width: usize, present: bool) -> void:
+                event = events[position].usize()
+                for column in 0..<width |output|:
+                    output[start + column] <- (1.0 if column + 1 == event else 0.0) if present else 0.0
+
         effect ReplayLayout:
-            def write(position: usize, action: usize, values: view[f32]) -> void
+            def write(position: usize, action: usize, width: usize) -> void can[FeatureSource]
 
         handler static MaskedPrediction(output: mutable view[f32], choices: usize) for ReplayLayout:
-            def write(position: usize, action: usize, values: view[f32]) -> void:
-                first = position * choices * values.len
-                for choice in 0..<choices:
-                    for index, value in values.enumerate():
-                        output[first + choice * values.len + index] <- value if choice + 1 == action else 0.0 / 0.0
+            def write(position: usize, action: usize, width: usize) -> void can[FeatureSource]:
+                first = position * choices * width
+                for index in first..<first + choices * width:
+                    output[index] <- 0.0 / 0.0
+                if action != 0:
+                    start = first + (action - 1) * width
+                    FeatureSource.write(position, output, start, width, true)
 
         handler static IndexedReplay(output: mutable view[f32]) for ReplayLayout:
-            def write(position: usize, action: usize, values: view[f32]) -> void:
-                first = 1 + position * (values.len + 1)
+            def write(position: usize, action: usize, width: usize) -> void can[FeatureSource]:
+                first = 1 + position * (width + 1)
                 output[first] <- action.f32()
-                for index, value in values.enumerate():
-                    output[first + 1 + index] <- value if action != 0 else 0.0
+                FeatureSource.write(position, output, first + 1, width, action != 0)
 
         handler static ComposedReplay(output: mutable view[f32], catalog: view[f32], groups: usize) for ReplayLayout:
-            def write(position: usize, action: usize, values: view[f32]) -> void:
-                first = position * (values.len + groups)
-                for index, value in values.enumerate():
-                    output[first + index] <- value if action != 0 else 0.0 / 0.0
-                for group in 0..<groups:
-                    output[first + values.len + group] <- catalog[(action - 1) * groups + group] if action != 0 else 0.0
+            def write(position: usize, action: usize, width: usize) -> void can[FeatureSource]:
+                first = position * (width + groups)
+                if action != 0:
+                    FeatureSource.write(position, output, first, width, true)
+                    for group in 0..<groups:
+                        output[first + width + group] <- catalog[(action - 1) * groups + group]
+                else:
+                    for column in 0..<width + groups:
+                        output[first + column] <- 0.0 / 0.0 if column < width else 0.0
 
         def validate_replay(actions: view[u32], features: view[f32], choices: usize, width: usize) -> void error[ReplayTargetError]:
             present: bool =
@@ -156,39 +176,20 @@ module Grouping:
                         found <- true
             raise ReplayTargetError.Empty if not present
 
-        def pack_rows(actions: view[u32], features: view[f32], width: usize, start: usize, stop: usize) -> usize can[ReplayLayout]:
+        def pack_rows(actions: view[u32], width: usize, start: usize, stop: usize) -> usize can[FeatureSource, ReplayLayout]:
             for step, action in actions[start:stop].enumerate() |count: usize = 0| -> count:
                 count += 1 if action != 0 else 0
                 position = start + step
-                ReplayLayout.write(position, action.usize(), features[position * width:(position + 1) * width])
+                ReplayLayout.write(position, action.usize(), width)
 
-        def pack_replay(actions: view[u32], features: view[f32], width: usize, observed: mutable view[u32]) -> void can[ReplayLayout]:
+        def pack_replay(actions: view[u32], width: usize, observed: mutable view[u32]) -> void can[FeatureSource, ReplayLayout]:
             steps = actions.len / observed.len
             for example in 0..<observed.len |observed|:
-                observed[example] <- pack_rows(actions, features, width, example * steps, (example + 1) * steps).u32()
-
-        # Reuse one feature row across the history. The layout handler owns
-        # masking and copies each row before the active column changes.
-        def pack_event_rows(actions: view[u32], events: view[u32], row: mutable view[f32], start: usize, stop: usize) -> usize can[ReplayLayout]:
-            for step, action in actions[start:stop].enumerate() |count: usize = 0, row| -> count:
-                event = events[start + step].usize()
-                if event != 0:
-                    row[event - 1] <- 1.0
-                    count += 1
-                ReplayLayout.write(start + step, action.usize(), row)
-                if event != 0:
-                    row[event - 1] <- 0.0
+                observed[example] <- pack_rows(actions, width, example * steps, (example + 1) * steps).u32()
 
         def clear_row(row: mutable view[f32]) -> void:
             for column in 0..<row.len |row|:
                 row[column] <- 0.0
-
-        def pack_events(actions: view[u32], events: view[u32], row: mutable view[f32], observed: mutable view[u32]) -> void can[ReplayLayout]:
-            clear_row(row)
-            steps = actions.len / observed.len
-            for example in 0..<observed.len |observed, row|:
-                start = example * steps
-                observed[example] <- pack_event_rows(actions, events, row, start, start + steps).u32()
 
         def validate_events(actions: view[u32], events: view[u32], choices: usize, width: usize) -> void error[ReplayTargetError]:
             raise ReplayTargetError.Shape if events.len != actions.len
@@ -210,7 +211,7 @@ module Grouping:
                 if groups == 0:
                     raise ReplayTargetError.Shape if stride % choices != 0 or stride / choices != width
                 else:
-                    raise ReplayTargetError.Shape if stride != width + groups
+                    raise ReplayTargetError.Shape if stride < width or stride - width != groups
             groups
 
         def replay_groups(actions: usize, examples: usize, choices: usize, catalog: usize, width: usize, output: usize) -> usize error[ReplayTargetError]:
@@ -219,10 +220,11 @@ module Grouping:
                 actions % examples != 0 or actions / examples > 0xFFFFFFFF.usize()
                 catalog % choices != 0 or output == 0
             groups = catalog / choices
+            raise ReplayTargetError.Shape if width > output / actions
             if groups == 0:
                 raise ReplayTargetError.Shape if choices > 16777216 or (output - 1) % actions != 0 or (output - 1) / actions != width + 1
             else:
-                raise ReplayTargetError.Shape if output % actions != 0 or output / actions != width + groups
+                raise ReplayTargetError.Shape if output % actions != 0 or output / actions - width != groups
             groups
 
     public:
@@ -246,16 +248,23 @@ module Grouping:
                     return false if position == offsets[action].usize() or allowed[position] != event
             true
 
+        # Existing native callers supply scratch storage and expect it cleared
+        # on success. Width-based callers need no intermediate row.
         def prediction_outcomes(actions: view[u32], events: view[u32], choices: usize, catalog: view[f32], row: mutable view[f32], output: mutable view[f32]) -> usize error[ReplayTargetError]:
-            groups = try prediction_groups(actions.len, row.len, choices, catalog.len, output.len)
-            try validate_events(actions, events, choices, row.len)
+            count = try prediction_event_codes(actions, events, choices, catalog, row.len, output)
             clear_row(row)
-            if groups == 0:
-                can ReplayLayout with MaskedPrediction(output, choices):
-                    return pack_event_rows(actions, events, row, 0, actions.len)
-            else:
-                can ReplayLayout with ComposedReplay(output, catalog, groups):
-                    return pack_event_rows(actions, events, row, 0, actions.len)
+            count
+
+        def prediction_event_codes(actions: view[u32], events: view[u32], choices: usize, catalog: view[f32], width: usize, output: mutable view[f32]) -> usize error[ReplayTargetError]:
+            groups = try prediction_groups(actions.len, width, choices, catalog.len, output.len)
+            try validate_events(actions, events, choices, width)
+            can FeatureSource with EventFeatures(events):
+                if groups == 0:
+                    can ReplayLayout with MaskedPrediction(output, choices):
+                        return pack_rows(actions, width, 0, actions.len)
+                else:
+                    can ReplayLayout with ComposedReplay(output, catalog, groups):
+                        return pack_rows(actions, width, 0, actions.len)
 
         # Direct device training consumes dense masked rows or interleaved basis rows.
         def expand_prediction_targets(actions: view[u32], features: view[f32], choices: usize, catalog: view[f32], output: mutable view[f32]) -> usize error[ReplayTargetError]:
@@ -263,12 +272,13 @@ module Grouping:
             width = features.len / actions.len
             groups = try prediction_groups(actions.len, width, choices, catalog.len, output.len)
             try validate_replay(actions, features, choices, width)
-            if groups == 0:
-                can ReplayLayout with MaskedPrediction(output, choices):
-                    return pack_rows(actions, features, width, 0, actions.len)
-            else:
-                can ReplayLayout with ComposedReplay(output, catalog, groups):
-                    return pack_rows(actions, features, width, 0, actions.len)
+            can FeatureSource with DenseFeatures(features):
+                if groups == 0:
+                    can ReplayLayout with MaskedPrediction(output, choices):
+                        return pack_rows(actions, width, 0, actions.len)
+                else:
+                    can ReplayLayout with ComposedReplay(output, catalog, groups):
+                        return pack_rows(actions, width, 0, actions.len)
 
         def action_code(selected: i64, choices: usize) -> u32 error[ReplayTargetError]:
             raise ReplayTargetError.Action if selected < 0 or selected.usize() >= choices
@@ -295,24 +305,30 @@ module Grouping:
             width = features.len / actions.len
             groups = try replay_groups(actions.len, observed.len, choices, catalog.len, width, output.len)
             try validate_replay(actions, features, choices, width)
-            if groups == 0:
-                output[0] <- 0.0 / 0.0
-                can ReplayLayout with IndexedReplay(output):
-                    pack_replay(actions, features, width, observed)
-            else:
-                can ReplayLayout with ComposedReplay(output, catalog, groups):
-                    pack_replay(actions, features, width, observed)
+            can FeatureSource with DenseFeatures(features):
+                if groups == 0:
+                    output[0] <- 0.0 / 0.0
+                    can ReplayLayout with IndexedReplay(output):
+                        pack_replay(actions, width, observed)
+                else:
+                    can ReplayLayout with ComposedReplay(output, catalog, groups):
+                        pack_replay(actions, width, observed)
 
         def replay_outcomes(actions: view[u32], events: view[u32], choices: usize, catalog: view[f32], row: mutable view[f32], output: mutable view[f32], observed: mutable view[u32]) -> void error[ReplayTargetError]:
-            groups = try replay_groups(actions.len, observed.len, choices, catalog.len, row.len, output.len)
-            try validate_events(actions, events, choices, row.len)
-            if groups == 0:
-                output[0] <- 0.0 / 0.0
-                can ReplayLayout with IndexedReplay(output):
-                    pack_events(actions, events, row, observed)
-            else:
-                can ReplayLayout with ComposedReplay(output, catalog, groups):
-                    pack_events(actions, events, row, observed)
+            try replay_event_codes(actions, events, choices, catalog, row.len, output, observed)
+            clear_row(row)
+
+        def replay_event_codes(actions: view[u32], events: view[u32], choices: usize, catalog: view[f32], width: usize, output: mutable view[f32], observed: mutable view[u32]) -> void error[ReplayTargetError]:
+            groups = try replay_groups(actions.len, observed.len, choices, catalog.len, width, output.len)
+            try validate_events(actions, events, choices, width)
+            can FeatureSource with EventFeatures(events):
+                if groups == 0:
+                    output[0] <- 0.0 / 0.0
+                    can ReplayLayout with IndexedReplay(output):
+                        pack_replay(actions, width, observed)
+                else:
+                    can ReplayLayout with ComposedReplay(output, catalog, groups):
+                        pack_replay(actions, width, observed)
 
         # Keep device reporting in FP32 until the final normalization.
         # Widen before multiplying to preserve the public FP64 result.

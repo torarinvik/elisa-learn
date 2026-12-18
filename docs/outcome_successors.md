@@ -68,10 +68,10 @@ executed action. Logs from `encode` reuse immutable buffers. Training copies
 caller-supplied buffers backed by mutable storage before checking them.
 
 On GPU, omit `reset_each_block`. Both direct training and replay uploads
-reuse one temporary one-hot row while packing the device buffer. Only the
-final target buffer grows with the history length. Missing events remain
-masked by the action codes. Pack the observations into one
-FP32 buffer of shape (steps, batch, width) as well, so a call does no
+read the event codes directly. A static Elisa handler supplies each one-hot
+value as the target layout writes it, without a temporary feature row.
+Action codes mask missing events. Pack the observations into one FP32
+buffer of shape (steps, batch, width) as well, so a call does no
 per-row Python work at all.
 The decoder projects the selected action's scores to probabilities on its
 allowed events. Its output estimates likelihoods from the log and can

@@ -296,8 +296,8 @@ class SuccessorPredictor:
             if events is None:
                 count = backend.expand_prediction_targets(codes, features, self._actions, self._catalog, targets)
             else:
-                row = array("f", [0]) * self._feature_width
-                count = backend.prediction_outcomes(actions, events, self._actions, self._catalog, row, targets)
+                count = backend.prediction_event_codes(actions, events, self._actions, self._catalog,
+                                                        self._feature_width, targets)
         except backend.ReplayTargetError as error:
             messages = {
                 "Action": "actions contains an index outside the predictor",
