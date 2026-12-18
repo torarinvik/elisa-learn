@@ -214,6 +214,11 @@ class ReplaySchedule(unittest.TestCase):
             expected, counts = _prediction_replay._compact_targets([[1, None], [0, 1]], *args)
             actual, found = _prediction_replay._compact_targets(codes, *args, encoded_actions=True)
             self.assertEqual(actual.tobytes(), expected.tobytes())
+            scratch = array("f", [-1]) * (len(expected) + 3)
+            prefix, _ = _prediction_replay._compact_targets(codes, *args, encoded_actions=True, scratch=scratch)
+            self.assertIs(prefix.obj, scratch)
+            self.assertEqual(prefix.tobytes(), expected.tobytes())
+            self.assertEqual(list(scratch[-3:]), [-1] * 3)
             self.assertEqual(list(found), [1, 2])
             self.assertEqual(found, counts)
             if catalog is None:
@@ -290,6 +295,9 @@ class PredictiveReplay(unittest.TestCase):
         view = memoryview(codes).cast("B").cast("I", (EXAMPLES, 5))
         first = model.keep_replay(frames, view, targets, encoded_actions=True)
         scratch = model._replay_staging
+        shorter = model.keep_replay(*data(3))
+        self.assertIs(model._replay_staging, scratch)
+        self.assertEqual(shorter.device_bytes, reference.keep_replay(*data(3)).device_bytes)
         other = reference.keep_replay(frames, actions, targets)
         codes[:] = array("I", (code % ACTIONS + 1 if code else 0 for code in codes))
         second = model.keep_replay(frames, view, targets, encoded_actions=True)

@@ -168,7 +168,10 @@ def _compact_targets(actions, features, count, steps, width, choices, catalog, *
         executed = _executed_actions(actions, count, steps, choices,
                                      shape_error="actions must hold one executed action or None per example and step")
     coefficients = array("f", chain.from_iterable(catalog)) if catalog is not None else array("f")
-    packed = scratch if scratch is not None and len(scratch) == stored else array("f", [0.0]) * stored
+    if scratch is None or len(scratch) < stored:
+        packed = array("f", [0.0]) * stored
+    else:
+        packed = scratch if len(scratch) == stored else memoryview(scratch)[:stored]
     observed = array("I", [0]) * count
     backend = _cpu_backend()
     try:
@@ -201,7 +204,7 @@ def keep_replay(predictor, observations, actions, next_features, *, encoded_acti
                                         encoded_actions=encoded_actions, scratch=scratch)
     kept = gpu.keep_frames(frames), gpu.keep_frames(packed)
     if len(packed) <= _SCRATCH_VALUES:
-        predictor._replay_staging = packed
+        predictor._replay_staging = packed.obj if isinstance(packed, memoryview) else packed
     return SuccessorReplay(predictor.network.device, (count, steps, inputs, width), choices, catalog, kept, observed)
 
 

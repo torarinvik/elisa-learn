@@ -33,6 +33,7 @@ counts observations per example, and packs the device targets before
 upload. It ignores feature values at missing steps. The two target layouts
 use static handlers selected once per upload. After a successful upload,
 the predictor may retain one host target buffer of up to 64 MiB for reuse.
+Smaller uploads reuse only the required prefix and retain the full capacity.
 Device histories and their observation counts remain independent.
 
 For `N` examples with `T` steps, input width `I` and feature width `F`,
