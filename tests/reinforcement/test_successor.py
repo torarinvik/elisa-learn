@@ -35,6 +35,27 @@ class SuccessorInference(unittest.TestCase):
 
 @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
 class SuccessorTraining(unittest.TestCase):
+    def test_device_encoded_actions_match_lists_and_reject_invalid_late_codes(self):
+        for descriptors in (None, ((0.,), (1.,))):
+            def predictor():
+                return SuccessorPredictor(1, 1, (2,), 2, 1, device=BLOCK_DEVICE, seed=12,
+                                          action_descriptors=descriptors, **TIMING)
+
+            plain, encoded = predictor(), predictor()
+            frames = [(1.,), (.5,), (0.,)]
+            features = [(2.,), (float("nan"),), (-1.,)]
+            codes = memoryview(array("I", [1, 0, 2])).cast("B").cast("I", (3, 1))
+            options = dict(block=2, eta=.01, start=True)
+            expected = plain.train_blocks(frames, [(0,), (None,), (1,)], features, **options)
+            actual = encoded.train_blocks(frames, codes, features, encoded_actions=True, **options)
+            self.assertAlmostEqual(actual, expected, places=6)
+            state = encoded.network.state_dict()
+            self.assertEqual(state, plain.network.state_dict())
+            codes[-1, 0] = 3
+            with self.assertRaisesRegex(ValueError, "outside the predictor"):
+                encoded.train_blocks(frames, codes, features, encoded_actions=True, **options)
+            self.assertEqual(encoded.network.state_dict(), state)
+
     def test_missing_actions_leave_no_direct_gradient_on_every_block_path(self):
         for passes, steps in ((_blocks._LAYER_PASSES, 3), (_blocks._WAVEFRONT_PASSES, 3),
                               (_blocks._SPAN_PASSES, 64)):
@@ -75,6 +96,23 @@ class SuccessorTraining(unittest.TestCase):
 
 
 class CPUSuccessorTraining(unittest.TestCase):
+    def test_device_target_expansion_rejects_invalid_rows_before_writing(self):
+        from elisa_learn import _cpu
+
+        for catalog, stride in ((array("f"), 2), (array("f", [1, 2, 1, 3]), 3)):
+            for codes, features, choices, reason in (
+                    ([1, 3], [1., 2.], 2, "Action"),
+                    ([1, 2], [1., float("nan")], 2, "Feature"),
+                    ([0, 0], [1., 2.], 2, "Empty"),
+                    ([1, 2], [1.], 2, "Shape"),
+                    ([1, 2], [1., 2.], 0, "Shape")):
+                output = array("f", [-7.]) * (stride * 2)
+                with self.assertRaises(_cpu.ReplayTargetError) as caught:
+                    _cpu.expand_prediction_targets(array("I", codes), array("f", features), choices,
+                                                   catalog, output)
+                self.assertEqual(caught.exception.variant, reason)
+                self.assertEqual(list(output), [-7.] * len(output))
+
     def test_native_block_schedule_matches_separately_reset_calls(self):
         frames = [(0.75,), (0.0,), (-0.3,), (0.1,), (0.1,)]
         actions = [(None,), (0,), (None,), (1,), (0,)]

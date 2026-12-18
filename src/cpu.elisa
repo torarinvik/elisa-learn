@@ -52,6 +52,7 @@ export pymodule _cpu:
     fn train_checkpointed_prediction_block = DenseLayer::train_checkpointed_prediction_block
     fn train_forward_prediction_block = DenseLayer::train_forward_prediction_block
     fn train_composed_prediction_block = DenseLayer::train_composed_prediction_block
+    fn expand_prediction_targets = Grouping::expand_prediction_targets
     fn train_indexed_prediction = DenseLayer::train_indexed_prediction
     fn actor_policy = DenseLayer::actor_policy
     fn actor_reward = DenseLayer::actor_reward

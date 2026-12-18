@@ -75,6 +75,13 @@ Both installed and instrumented training runs must match all six
 losses and the final state of a list-based reference. A separate seventh
 update measures peak traced allocation on the warmed predictor.
 
+Four direct GPU target controls measure host preparation for 1,024 steps
+of 32 examples, with five actions and eight features. They compare action
+lists and encoded inputs for both dense masks and interleaved coefficients.
+Each sample includes output allocation and one expansion call. Lists also
+require two encoding calls. Each layout is checked against independent
+per-action patterns. Device transfer and execution are outside these controls.
+
 A temporary copy of the dense kernel times each worker's frame loop,
 including its phase barriers. Each worker writes one duration to a separate
 slot. The caller collects the slots after the nursery joins. The gate credits

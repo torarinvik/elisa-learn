@@ -124,6 +124,13 @@ module Grouping:
         effect ReplayLayout:
             def write(position: usize, action: usize, values: view[f32]) -> void
 
+        handler static MaskedPrediction(output: mutable view[f32], choices: usize) for ReplayLayout:
+            def write(position: usize, action: usize, values: view[f32]) -> void:
+                first = position * choices * values.len
+                for choice in 0..<choices:
+                    for index, value in values.enumerate():
+                        output[first + choice * values.len + index] <- value if choice + 1 == action else 0.0 / 0.0
+
         handler static IndexedReplay(output: mutable view[f32]) for ReplayLayout:
             def write(position: usize, action: usize, values: view[f32]) -> void:
                 first = 1 + position * (values.len + 1)
@@ -149,17 +156,36 @@ module Grouping:
                         found <- true
             raise ReplayTargetError.Empty if not present
 
+        def pack_rows(actions: view[u32], features: view[f32], width: usize, start: usize, stop: usize) -> usize can[ReplayLayout]:
+            for step, action in actions[start:stop].enumerate() |count: usize = 0| -> count:
+                count += 1 if action != 0 else 0
+                position = start + step
+                ReplayLayout.write(position, action.usize(), features[position * width:(position + 1) * width])
+
         def pack_replay(actions: view[u32], features: view[f32], width: usize, observed: mutable view[u32]) -> void can[ReplayLayout]:
             steps = actions.len / observed.len
             for example in 0..<observed.len |observed|:
-                observed[example] <-
-                    start = example * steps
-                    for step, action in actions[start:start + steps].enumerate() |count: u32 = 0| -> count:
-                        count += 1 if action != 0 else 0
-                        position = start + step
-                        ReplayLayout.write(position, action.usize(), features[position * width:(position + 1) * width])
+                observed[example] <- pack_rows(actions, features, width, example * steps, (example + 1) * steps).u32()
 
     public:
+        # Direct device training consumes dense masked rows or interleaved basis rows.
+        def expand_prediction_targets(actions: view[u32], features: view[f32], choices: usize, catalog: view[f32], output: mutable view[f32]) -> usize error[ReplayTargetError]:
+            raise ReplayTargetError.Shape if:
+                actions.len == 0 or choices == 0 or features.len == 0
+                features.len % actions.len != 0 or catalog.len % choices != 0
+            width = features.len / actions.len
+            groups = catalog.len / choices
+            if groups == 0:
+                raise ReplayTargetError.Shape if output.len % choices != 0 or output.len / choices != features.len
+                try validate_replay(actions, features, choices, width)
+                can ReplayLayout with MaskedPrediction(output, choices):
+                    return pack_rows(actions, features, width, 0, actions.len)
+            else:
+                raise ReplayTargetError.Shape if output.len % actions.len != 0 or output.len / actions.len != width + groups
+                try validate_replay(actions, features, choices, width)
+                can ReplayLayout with ComposedReplay(output, catalog, groups):
+                    return pack_rows(actions, features, width, 0, actions.len)
+
         # A failed conversion leaves the caller's scratch buffer incomplete.
         def encode_actions(rows: darray[darray[i64?]], batch: usize, choices: usize, output: mutable view[u32]) -> void error[ReplayTargetError]:
             raise ReplayTargetError.Shape if:

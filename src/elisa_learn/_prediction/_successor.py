@@ -9,7 +9,7 @@ from .._gpu_training._prediction import train_prediction
 from .._gpu_training._prediction_replay import keep_replay, replay_batches, train_replay
 from .._layers import DenseGLE, _cpu_backend, _frozen_rates, _sequence_buffer
 from .._network import MultilayerGLE
-from ._indexed_training import train_indexed
+from ._indexed_training import _executed_actions, train_indexed
 
 
 class SuccessorPredictor:
@@ -151,7 +151,7 @@ class SuccessorPredictor:
         batch to replace episodes so their state cannot cross a boundary.
         On CPU, reset_each_block=True starts each block at rest so adjacent
         blocks can hold independent batches of equal-length episodes.
-        On CPU, encoded_actions=True takes contiguous native uint32 codes
+        On CPU and GPU, encoded_actions=True takes contiguous native uint32 codes
         shaped (steps, batch), with zero for missing and action index plus one otherwise.
         CPU passes repeat the ordered blocks in one call and return the
         mean loss over their observed targets.
@@ -209,18 +209,17 @@ class SuccessorPredictor:
                                  forward=forward, reset_each_block=reset_each_block, passes=passes, precision=precision,
                                  encoded_actions=encoded_actions)
         else:
-            if encoded_actions:
-                raise ValueError("encoded actions require CPU training or keep_replay on GPU")
             if reset_each_block or passes != 1:
                 raise ValueError("reset_each_block and multiple passes require CPU training; use kept replay on GPU")
-            targets, mix, count = self._targets(actions, features, steps, first.batch)
+            targets, count = self._targets(actions, features, steps, first.batch, encoded_actions)
             if precision:
                 return self._train_trusted(frames, targets, count, precision, steps, block, eta, optimizer,
                                            matrix_precision, start)
             loss = train_prediction(self._network, frames, targets, block=block, eta=eta, optimizer=optimizer,
-                                    matrix_precision=matrix_precision, start=start, mix=mix,
+                                    matrix_precision=matrix_precision, start=start, composed=self._coefficients is not None,
                                     features=self._feature_width, **self._timing)
-            loss *= len(targets) / (self._feature_width * count)
+            groups = self._actions if self._coefficients is None else 1
+            loss *= (steps * first.batch * groups) / count
         self._head = None
         return loss
 
@@ -275,49 +274,24 @@ class SuccessorPredictor:
                        for values, default in times)):
             raise ValueError("forward temporal credit requires shared hidden timing and an instantaneous linear readout")
 
-    def _targets(self, actions, features, steps, batch):
-        width = self._feature_width
-        groups = self._actions if self._coefficients is None else 1
-        targets = array("f", [float("nan")]) * (steps * batch * groups * width)
-        packed = memoryview(targets)
-        basis = 0 if self._coefficients is None else len(self._coefficients[0])
-        mix = array("f", [0.0]) * (steps * batch * basis) if basis else None
-        count = 0
-        for position, action, actual in self._observed_targets(actions, features, steps, batch):
-            start = (position * groups + (action if mix is None else 0)) * width
-            packed[start:start + width] = actual
-            if mix is not None:
-                offset = position * basis
-                mix[offset:offset + basis] = array("f", self._coefficients[action])
-            count += 1
-        return targets, mix, count
-
-    def _observed_targets(self, actions, features, steps, batch):
-        """Validate alignment and visit just the rows with known successors."""
-        action_frames = iter(actions)
-        width = self._feature_width
-        count = 0
-        for step in range(steps):
-            frame = next(action_frames, None)
-            chosen = () if frame is None else tuple(frame)
-            if len(chosen) != batch:
-                raise ValueError("actions must have one batch of action indices per step")
-            for row, action in enumerate(chosen):
-                if action is None:
-                    continue
-                action = index(action)
-                if not 0 <= action < self._actions:
-                    raise ValueError("actions contains an index outside the predictor")
-                position = step * batch + row
-                target = features[position * width:(position + 1) * width]
-                if not all(map(isfinite, target)):
-                    raise ValueError("observed successor features must be finite")
-                count += 1
-                yield position, action, target
-        for _ in action_frames:
-            raise ValueError("actions must have one batch of action indices per step")
-        if not count:
-            raise ValueError("a training chunk must contain an observed successor")
+    def _targets(self, actions, features, steps, batch, encoded_actions=False):
+        """Write the final device layout directly, including any basis coefficients."""
+        codes = _executed_actions(actions, steps, batch, self._actions, encoded_actions=encoded_actions)
+        stride = (self._feature_width * self._actions if self._coefficients is None
+                  else self._feature_width + len(self._coefficients[0]))
+        targets = memoryview(bytearray(4 * steps * batch * stride)).cast("f")
+        backend = _cpu_backend()
+        try:
+            count = backend.expand_prediction_targets(codes, features, self._actions, self._catalog, targets)
+        except backend.ReplayTargetError as error:
+            messages = {
+                "Action": "actions contains an index outside the predictor",
+                "Feature": "observed successor features must be finite",
+                "Empty": "a training chunk must contain an observed successor",
+                "Shape": "targets must match the predictor dimensions",
+            }
+            raise ValueError(messages[error.variant]) from error
+        return targets, count
 
 
 def _action_coefficients(descriptors, width=None):

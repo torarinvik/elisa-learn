@@ -328,6 +328,58 @@ def measure_replay_targets(composed, encoded, reuse, budget, extension):
     print(f"  {label} installed wall ns {durations}, {rate:.1f} rows/s, peak traced bytes {peak}")
 
 
+def measure_device_targets(composed, encoded, budget, extension):
+    """Host preparation for direct GPU training, including the final target layout."""
+    from math import isnan
+    from elisa_learn import SuccessorPredictor, _cpu
+
+    steps, batch, width, choices = 1024, 32, 8, 5
+    descriptors = [(float(i), -1.) for i in range(choices)] if composed else None
+    model = SuccessorPredictor(batch, 3, (8,), choices, width, action_descriptors=descriptors,
+                               seed=17, dt=.125, tau_m=.625, tau_r=.375)
+    features = array("f", range(width)) * (steps * batch)
+    codes = array("I", (i % (choices + 1) for step in range(steps) for i in range(step, step + batch)))
+    view = memoryview(codes).cast("B").cast("I", (steps, batch))
+    actions = view if encoded else [[code - 1 if code else None for code in row] for row in view.tolist()]
+
+    def prepare():
+        return model._targets(actions, features, steps, batch, encoded)
+
+    label = f"direct device targets {composed=} {encoded=}"
+    durations = []
+    for _ in range(5):
+        start = perf_counter_ns()
+        prepare()
+        durations.append(perf_counter_ns() - start)
+    tracemalloc.start()
+    try:
+        original, count = prepare()
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    with patch.multiple(_cpu, expand_prediction_targets=extension.expand_prediction_targets,
+                        encode_actions=extension.encode_actions):
+        budget.check(label, "expand_prediction_targets", prepare, 5, expected_calls=1 if encoded else 3)
+        actual, observed = prepare()
+    if observed != count or count != len(codes) - codes.count(0) or original.tobytes() != actual.tobytes():
+        raise RuntimeError(f"incorrect {label} observations or targets")
+    missing = [float("nan")] * width
+    patterns = []
+    for code in range(choices + 1):
+        if composed:
+            row = [*range(width), 1., code - 1., -1.] if code else missing + [0.] * 3
+        else:
+            row = [x for group in range(choices) for x in (range(width) if group + 1 == code else missing)]
+        patterns.append(row)
+    stride = len(patterns[0])
+    if len(actual) != len(codes) * stride or any(
+            not (x == y or isnan(x) and isnan(y)) for i, code in enumerate(codes)
+            for x, y in zip(actual[i * stride:(i + 1) * stride], patterns[code])):
+        raise RuntimeError(f"incorrect {label} device layout")
+    rate = 1e9 * len(codes) / median(durations)
+    print(f"  {label} installed wall ns {durations}, {rate:.1f} rows/s, peak traced bytes {peak}")
+
+
 def measure_successor(budget, extension):
     """Compare list conversion and direct codes through the full CPU training binding."""
     from benchmarks.prediction.checkpointed_reverse import ACTIONS, FEATURES, OBSERVATION_WIDTH, sequence
@@ -430,7 +482,7 @@ def main():
         source = worker_source(source, directory)
         extension, clock = _cpu_budget.build(args.compiler, directory, source, "_cpu",
                                              (*_FIT_ENTRIES, *_EXAMPLE_ENTRIES, *_REPLAY_ENTRIES, "encode_actions", "replay_targets",
-                                              "advance_sequence", "train_indexed_prediction"),
+                                              "expand_prediction_targets", "advance_sequence", "train_indexed_prediction"),
                                              process_interval=True, worker_cpu=True)
         budget = _cpu_budget.Budget(clock, args.cpu_budget, process_interval=True, worker_cpu=True)
         controls(partial(measure, budget=budget, extension=extension))
@@ -446,6 +498,9 @@ def main():
                 for reuse in (False, True):
                     measure_replay_targets(composed, encoded, reuse, budget, extension)
         measure_successor(budget, extension)
+        for composed in (False, True):
+            for encoded in (False, True):
+                measure_device_targets(composed, encoded, budget, extension)
         if not budget.passed:
             raise SystemExit(1)
 

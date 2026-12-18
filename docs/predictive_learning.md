@@ -199,11 +199,15 @@ control checks whether the agent can solve the task from later screens alone.
 
 ## Train long histories with less tape memory
 
-For repeated CPU training, pass `encoded_actions=True` to `train_blocks`
+For repeated CPU or GPU training, pass `encoded_actions=True` to `train_blocks`
 with a contiguous native unsigned 32-bit buffer shaped `(steps, batch)`.
 Use zero for a missing target and the action index plus one otherwise.
 Elisa checks the codes before updating the model. Keep the buffer unchanged
-until the call returns. GPU replay uses the same codes with the axes in
+until the call returns. For direct GPU training, the native host backend
+writes the final masked targets or interleaved feature and coefficient rows
+before upload. Missing observations contribute no loss. Invalid codes and
+nonfinite observed features are rejected before training changes the model.
+GPU replay uses the same codes with the axes in
 `(examples, steps)` order through `keep_replay`.
 
 On CPU, pass `checkpoint_steps` to keep only a window of rates for the
