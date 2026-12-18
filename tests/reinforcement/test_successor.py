@@ -35,6 +35,26 @@ class SuccessorInference(unittest.TestCase):
 
 @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
 class SuccessorTraining(unittest.TestCase):
+    def test_reused_device_targets_replace_masks_and_keep_capacity(self):
+        for descriptors in (None, ((0.,), (1.,))):
+            def predictor():
+                return SuccessorPredictor(1, 1, (2,), 2, 1, device=BLOCK_DEVICE, seed=12,
+                                          action_descriptors=descriptors, **TIMING)
+
+            reused, fresh = predictor(), predictor()
+            storage = None
+            for actions in ([(0,), (1,), (0,)], [(None,), (0,)], [(1,), (None,), (1,)]):
+                frames = [(1.,)] * len(actions)
+                features = [(2.,)] * len(actions)
+                fresh.__dict__.pop("_replay_staging", None)
+                expected = fresh.train_blocks(frames, actions, features, block=2, eta=.01, start=True)
+                actual = reused.train_blocks(frames, actions, features, block=2, eta=.01, start=True)
+                self.assertEqual(actual, expected)
+                if storage is None:
+                    storage = reused._replay_staging
+                self.assertIs(reused._replay_staging, storage)
+            self.assertEqual(reused.network.state_dict(), fresh.network.state_dict())
+
     def test_device_encoded_actions_match_lists_and_reject_invalid_late_codes(self):
         for descriptors in (None, ((0.,), (1.,))):
             def predictor():

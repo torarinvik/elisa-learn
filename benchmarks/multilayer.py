@@ -328,7 +328,7 @@ def measure_replay_targets(composed, encoded, reuse, budget, extension):
     print(f"  {label} installed wall ns {durations}, {rate:.1f} rows/s, peak traced bytes {peak}")
 
 
-def measure_device_targets(composed, encoded, budget, extension):
+def measure_device_targets(composed, encoded, budget, extension, *, reuse=False):
     """Host preparation for direct GPU training, including the final target layout."""
     from math import isnan
     from elisa_learn import SuccessorPredictor, _cpu
@@ -342,10 +342,16 @@ def measure_device_targets(composed, encoded, budget, extension):
     view = memoryview(codes).cast("B").cast("I", (steps, batch))
     actions = view if encoded else [[code - 1 if code else None for code in row] for row in view.tolist()]
 
-    def prepare():
-        return model._targets(actions, features, steps, batch, encoded)
+    from elisa_learn._gpu_training._prediction_replay import release_targets
 
-    label = f"direct device targets {composed=} {encoded=}"
+    def prepare():
+        scratch = model.__dict__.pop("_replay_staging", None)
+        packed, count = model._targets(actions, features, steps, batch, encoded, scratch)
+        if reuse:
+            release_targets(model, scratch, packed)
+        return packed, count
+
+    label = f"direct device targets {composed=} {encoded=} {reuse=}"
     durations = []
     for _ in range(5):
         start = perf_counter_ns()
@@ -357,11 +363,12 @@ def measure_device_targets(composed, encoded, budget, extension):
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
+    expected = original.tobytes()
     with patch.multiple(_cpu, expand_prediction_targets=extension.expand_prediction_targets,
                         encode_actions=extension.encode_actions):
         budget.check(label, "expand_prediction_targets", prepare, 5, expected_calls=1 if encoded else 3)
         actual, observed = prepare()
-    if observed != count or count != len(codes) - codes.count(0) or original.tobytes() != actual.tobytes():
+    if observed != count or count != len(codes) - codes.count(0) or expected != actual.tobytes():
         raise RuntimeError(f"incorrect {label} observations or targets")
     missing = [float("nan")] * width
     patterns = []
@@ -500,7 +507,8 @@ def main():
         measure_successor(budget, extension)
         for composed in (False, True):
             for encoded in (False, True):
-                measure_device_targets(composed, encoded, budget, extension)
+                for reuse in (False, True):
+                    measure_device_targets(composed, encoded, budget, extension, reuse=reuse)
         if not budget.passed:
             raise SystemExit(1)
 

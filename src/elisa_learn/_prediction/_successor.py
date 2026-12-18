@@ -6,7 +6,7 @@ from operator import index
 
 from .._arguments import _matrix, _step_parameters
 from .._gpu_training._prediction import train_prediction
-from .._gpu_training._prediction_replay import keep_replay, replay_batches, train_replay
+from .._gpu_training._prediction_replay import keep_replay, release_targets, replay_batches, target_buffer, train_replay
 from .._layers import DenseGLE, _cpu_backend, _frozen_rates, _sequence_buffer
 from .._network import MultilayerGLE
 from ._indexed_training import _executed_actions, train_indexed
@@ -211,15 +211,18 @@ class SuccessorPredictor:
         else:
             if reset_each_block or passes != 1:
                 raise ValueError("reset_each_block and multiple passes require CPU training; use kept replay on GPU")
-            targets, count = self._targets(actions, features, steps, first.batch, encoded_actions)
+            scratch = self.__dict__.pop("_replay_staging", None)
+            targets, count = self._targets(actions, features, steps, first.batch, encoded_actions, scratch)
             if precision:
-                return self._train_trusted(frames, targets, count, precision, steps, block, eta, optimizer,
+                loss = self._train_trusted(frames, targets, count, precision, steps, block, eta, optimizer,
                                            matrix_precision, start)
-            loss = train_prediction(self._network, frames, targets, block=block, eta=eta, optimizer=optimizer,
-                                    matrix_precision=matrix_precision, start=start, composed=self._coefficients is not None,
-                                    features=self._feature_width, **self._timing)
-            groups = self._actions if self._coefficients is None else 1
-            loss *= (steps * first.batch * groups) / count
+            else:
+                loss = train_prediction(self._network, frames, targets, block=block, eta=eta, optimizer=optimizer,
+                                        matrix_precision=matrix_precision, start=start, composed=self._coefficients is not None,
+                                        features=self._feature_width, **self._timing)
+                groups = self._actions if self._coefficients is None else 1
+                loss *= (steps * first.batch * groups) / count
+            release_targets(self, scratch, targets)
         self._head = None
         return loss
 
@@ -274,12 +277,12 @@ class SuccessorPredictor:
                        for values, default in times)):
             raise ValueError("forward temporal credit requires shared hidden timing and an instantaneous linear readout")
 
-    def _targets(self, actions, features, steps, batch, encoded_actions=False):
+    def _targets(self, actions, features, steps, batch, encoded_actions=False, scratch=None):
         """Write the final device layout directly, including any basis coefficients."""
         codes = _executed_actions(actions, steps, batch, self._actions, encoded_actions=encoded_actions)
         stride = (self._feature_width * self._actions if self._coefficients is None
                   else self._feature_width + len(self._coefficients[0]))
-        targets = memoryview(bytearray(4 * steps * batch * stride)).cast("f")
+        targets = target_buffer(steps * batch * stride, scratch)
         backend = _cpu_backend()
         try:
             count = backend.expand_prediction_targets(codes, features, self._actions, self._catalog, targets)

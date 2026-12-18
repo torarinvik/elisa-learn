@@ -172,6 +172,18 @@ def _trainer(predictor):
     return gpu
 
 
+def target_buffer(stored, scratch):
+    if scratch is None or len(scratch) < stored:
+        return memoryview(bytearray(4 * stored)).cast("f")
+    return scratch if len(scratch) == stored else memoryview(scratch)[:stored]
+
+
+def release_targets(predictor, scratch, packed):
+    """Keep one bounded host buffer after a synchronous upload or training call."""
+    if len(packed) <= _SCRATCH_VALUES:
+        predictor._replay_staging = scratch if scratch is not None and len(scratch) >= len(packed) else packed
+
+
 def _compact_targets(actions, features, count, steps, width, choices, catalog, *, encoded_actions=False,
                      scratch=None):
     stored = count * steps * (width + (1 if catalog is None else len(catalog[0]))) + int(catalog is None)
@@ -182,10 +194,7 @@ def _compact_targets(actions, features, count, steps, width, choices, catalog, *
     executed = _executed_actions(actions, count, steps, choices, encoded_actions=encoded_actions,
                                  shape_error="actions must hold one executed action or None per example and step")
     coefficients = array("f", chain.from_iterable(catalog)) if catalog is not None else array("f")
-    if scratch is None or len(scratch) < stored:
-        packed = memoryview(bytearray(4 * stored)).cast("f")
-    else:
-        packed = scratch if len(scratch) == stored else memoryview(scratch)[:stored]
+    packed = target_buffer(stored, scratch)
     observed = array("I", [0]) * count
     backend = _cpu_backend()
     try:
@@ -217,8 +226,7 @@ def keep_replay(predictor, observations, actions, next_features, *, encoded_acti
     packed, observed = _compact_targets(actions, features, count, steps, width, choices, catalog,
                                         encoded_actions=encoded_actions, scratch=scratch)
     kept = gpu.keep_frames(frames), gpu.keep_frames(packed)
-    if len(packed) <= _SCRATCH_VALUES:
-        predictor._replay_staging = scratch if scratch is not None and len(scratch) >= len(packed) else packed
+    release_targets(predictor, scratch, packed)
     return SuccessorReplay(predictor.network.device, (count, steps, inputs, width), choices, catalog, kept, observed)
 
 
