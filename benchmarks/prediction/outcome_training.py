@@ -1,0 +1,112 @@
+"""CPU accounting for compact outcome training and host preparation of device targets."""
+
+from array import array
+from statistics import median
+from time import perf_counter_ns
+import tracemalloc
+from unittest.mock import patch
+
+from elisa_learn import OutcomeSuccessor, SuccessorEvent, _cpu
+from elisa_learn._gpu_training._prediction_replay import _compact_targets, release_targets
+
+ENTRIES = ("valid_outcomes", "prediction_outcomes", "replay_outcomes")
+
+
+def _measure(label, rows, run, verify=None):
+    durations = []
+    for _ in range(5):
+        start = perf_counter_ns()
+        run()
+        durations.append(perf_counter_ns() - start)
+    if verify is not None:
+        verify()
+    tracemalloc.start()
+    try:
+        run()
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    print(f"  {label} installed wall ns {durations}, {1e9 * rows / median(durations):.1f} rows/s, peak traced bytes {peak}")
+
+
+def measure_outcomes(budget, extension):
+    steps, batch = 1024, 32
+    catalog = tuple(SuccessorEvent((float(i),)) for i in range(8))
+    schema = tuple((catalog[i], catalog[i + 3]) for i in range(5))
+    actions = [[None if i % 6 == 5 else i % 6 for i in range(t, t + batch)] for t in range(steps)]
+    events = [[None if a is None else schema[a][t % 2] for a in row] for t, row in enumerate(actions)]
+    frames = memoryview(array("f", [0.25, 0.5, -0.25]) * (steps * batch)).cast("B").cast("f", (steps, batch, 3))
+
+    def model(composed=False):
+        descriptors = [(float(i), -1.) for i in range(5)] if composed else None
+        return OutcomeSuccessor.from_widths(batch, 3, (8,), schema, action_descriptors=descriptors,
+                                            seed=17, dt=.125, tau_m=.625, tau_r=.375)
+
+    reference = model()
+    log = reference.encode(actions, events)
+    options = dict(block=128, eta=.003, start=True)
+    expected = [reference.train_blocks(frames, actions, events, **options) for _ in range(6)]
+    for encoded in (False, True):
+        label = f"CPU outcome training {encoded=}"
+        args = (frames, log) if encoded else (frames, actions, events)
+        installed = model()
+        installed_losses = [installed.train_blocks(*args, **options)]
+
+        def verify():
+            if installed_losses != expected or installed.predictor.network.state_dict() != reference.predictor.network.state_dict():
+                raise RuntimeError(f"installed {label} diverged from raw training")
+
+        _measure(label, steps * batch, lambda: installed_losses.append(installed.train_blocks(*args, **options)), verify)
+        measured = model()
+        with patch.multiple(_cpu, valid_outcomes=extension.valid_outcomes,
+                            train_indexed_prediction=extension.train_indexed_prediction):
+            losses = [measured.train_blocks(*args, **options)]
+            budget.check(label, "train_indexed_prediction", lambda: losses.append(measured.train_blocks(*args, **options)),
+                         5, expected_calls=2 if encoded else 1)
+        if losses != expected or measured.predictor.network.state_dict() != reference.predictor.network.state_dict():
+            raise RuntimeError(f"{label} diverged from raw training")
+
+    for composed in (False, True):
+        predictor = model(composed)
+        for replay in (False, True):
+            history = predictor.encode(actions, events, example_major=replay)
+            _measure_targets(predictor, history, steps, batch, composed, replay, budget, extension)
+
+
+def _measure_targets(model, log, steps, batch, composed, replay, budget, extension):
+    predictor = model.predictor
+    label = f"outcome host targets {composed=} {replay=}"
+    entry = "replay_outcomes" if replay else "prediction_outcomes"
+
+    def prepare():
+        actions, events, _ = model._transitions(log, None, None if replay else batch)
+        scratch = predictor.__dict__.pop("_replay_staging", None)
+        if replay:
+            grouped = actions.cast("B").cast("I", (steps, batch))
+            packed, counts = _compact_targets(grouped, None, steps, batch, predictor._feature_width,
+                                               predictor._actions, predictor._coefficients,
+                                               encoded_actions=True, scratch=scratch, events=events)
+        else:
+            packed, counts = predictor._targets(actions, None, steps, batch, scratch=scratch, events=events)
+        release_targets(predictor, scratch, packed)
+        return packed, counts
+
+    actions = log.actions.cast("B").cast("I", (steps, batch))
+    codes = log.events.cast("B").cast("I")
+    width = predictor._feature_width
+    features = array("f", (float(column == event) for event in codes for column in range(1, width + 1)))
+    if replay:
+        dense, expected = _compact_targets(actions, features, steps, batch, width, predictor._actions,
+                                            predictor._coefficients, encoded_actions=True)
+    else:
+        dense, expected = predictor._targets(actions, features, steps, batch, encoded_actions=True)
+    snapshot = dense.tobytes()
+    original, counts = prepare()
+    if original.tobytes() != snapshot or counts != expected:
+        raise RuntimeError(f"installed {label} diverged from dense targets")
+    _measure(label, steps * batch, prepare)
+    with patch.multiple(_cpu, **{name: getattr(extension, name) for name in ENTRIES}):
+        budget.check(label, entry, prepare, 5, expected_calls=2)
+        packed, counts = prepare()
+    if packed.tobytes() != snapshot or counts != expected:
+        raise RuntimeError(f"{label} diverged from dense targets")

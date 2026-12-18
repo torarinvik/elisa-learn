@@ -79,6 +79,21 @@ Both installed and instrumented training runs must match all six
 losses and the final state of a list-based reference. A separate seventh
 update measures peak traced allocation on the warmed predictor.
 
+Six outcome controls use 32,768 transitions, five actions, eight distinct
+events and missing observations. Two compare raw event objects and compact
+codes through the public CPU training API on 1,024 steps of 32 examples.
+Both runs must reproduce six losses and the final state of raw training.
+After one warm-up, each measured call includes either Python event matching
+and one native training call, or native schema validation and training.
+
+The other four measure host preparation of direct and replay targets with
+a retained staging buffer. Replay uses 1,024 histories of 32 steps each.
+Both indexed and composed layouts must match dense one-hot targets byte
+for byte and produce identical observation counts. Each sample includes
+two native calls for schema validation and packing. The compact controls
+start with immutable codes prepared once. They exclude device transfer
+and execution. The raw CPU control includes encoding on every update.
+
 Eight direct GPU target controls measure host preparation for 1,024 steps
 of 32 examples, with five actions and eight features. They compare action
 lists and encoded inputs for both dense masks and interleaved coefficients.

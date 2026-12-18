@@ -483,6 +483,7 @@ def main():
         return
 
     from benchmarks import _cpu_budget
+    from benchmarks.prediction import outcome_training
 
     source = Path(__file__).resolve().parents[1] / "src/cpu.elisa"
     with TemporaryDirectory() as directory:
@@ -491,7 +492,8 @@ def main():
         source = worker_source(source, directory)
         extension, clock = _cpu_budget.build(args.compiler, directory, source, "_cpu",
                                              (*_FIT_ENTRIES, *_EXAMPLE_ENTRIES, *_REPLAY_ENTRIES, "encode_actions", "replay_targets",
-                                              "expand_prediction_targets", "advance_sequence", "train_indexed_prediction"),
+                                              "expand_prediction_targets", "advance_sequence", "train_indexed_prediction",
+                                              *outcome_training.ENTRIES),
                                              process_interval=True, worker_cpu=True)
         budget = _cpu_budget.Budget(clock, args.cpu_budget, process_interval=True, worker_cpu=True)
         controls(partial(measure, budget=budget, extension=extension))
@@ -507,6 +509,7 @@ def main():
                 for reuse in (False, True):
                     measure_replay_targets(composed, encoded, reuse, budget, extension)
         measure_successor(budget, extension)
+        outcome_training.measure_outcomes(budget, extension)
         for composed in (False, True):
             for encoded in (False, True):
                 for reuse in (False, True):
