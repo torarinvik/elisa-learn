@@ -68,6 +68,24 @@ class AdamTests(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, name):
                             network._cpu_bindings(0.5)
 
+    def test_partial_adam_restart_validates_retained_moment_before_allocating(self):
+        for retained, cleared in (("velocity", "second_moment"), ("second_moment", "velocity")):
+            with self.subTest(retained=retained):
+                model = MultilayerGLE.from_widths(1, (1, 1))
+                layer, = model.layers
+                partial = getattr(layer, retained)
+                partial.append(1.)
+                empty = getattr(layer, cleared)
+                with self.assertRaisesRegex(ValueError, retained):
+                    model.train([[1.]], [[0.]], dt=.25, tau_m=1., tau_r=1., eta=.01, **ADAM)
+                self.assertIs(getattr(layer, cleared), empty)
+                self.assertFalse(empty)
+                self.assertEqual(list(partial), [1.])
+                self.assertEqual(model._steps, 0)
+                partial.append(0.)
+                model.train([[1.]], [[0.]], dt=.25, tau_m=1., tau_r=1., eta=.01, **ADAM)
+                self.assertEqual(model._adam_steps, 1)
+
     def test_empty_non_fp32_moment_is_not_a_request_to_restart(self):
         from array import array
 

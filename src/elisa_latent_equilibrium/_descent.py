@@ -83,18 +83,26 @@ def _moment_count(layer):
 
 def _start_layer_moments(layer, names):
     """Give a host layer zero moments `names` where it keeps none yet."""
-    if names in (_VELOCITY, _MOMENTS):
+    adam = names == _MOMENTS
+    if adam or names == _VELOCITY:
         first, square = layer.velocity, layer.second_moment
         if type(first) is not array or first.typecode != "f":
             raise ValueError("velocity expects an FP32 array")
-        if names == _MOMENTS and (type(square) is not array or square.typecode != "f"):
+        if adam and (type(square) is not array or square.typecode != "f"):
             raise ValueError("second_moment expects an FP32 array")
         velocity = not first
-        second = names == _MOMENTS and not square
+        second = adam and not square
         if not (velocity or second):
             return
+        size = _moment_count(layer)
+        if adam and velocity != second:
+            # Validate the retained half before publishing its replacement partner.
+            retained = square if velocity else first
+            if len(retained) != size:
+                name = "second_moment" if velocity else "velocity"
+                raise ValueError(f"{name} expects none or {size} FP32 values")
         if type(layer) is DenseGLE:
-            layer._allocate_moments(_moment_count(layer), velocity, second)
+            layer._allocate_moments(size, velocity, second)
             return
     for name in names:
         if not len(getattr(layer, name)):
