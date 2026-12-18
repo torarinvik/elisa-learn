@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from elisa_latent_equilibrium import DenseGLE, GLEPopulation, MultilayerGLE, _arguments
+from elisa_learn import DenseGLE, GLEPopulation, MultilayerGLE, _arguments
 
 
 OPTIONS = dict(dt=.25, tau_m=2., tau_r=1., eta=.05)

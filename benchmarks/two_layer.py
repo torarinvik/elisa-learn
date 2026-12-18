@@ -2,7 +2,7 @@
 from statistics import median
 from timeit import repeat
 
-from elisa_latent_equilibrium import TwoLayerGLE, _cpu, _matrix
+from elisa_learn import TwoLayerGLE, _cpu, _matrix
 
 
 def measure(batch, width, hidden, outputs, calls, eta):

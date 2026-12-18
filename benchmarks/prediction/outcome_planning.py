@@ -11,7 +11,7 @@ from random import Random
 from statistics import mean, median
 from time import perf_counter
 
-from elisa_latent_equilibrium import (ContingentSuccessorPlanner, ObservationOutcome, OutcomeSuccessor,
+from elisa_learn import (ContingentSuccessorPlanner, ObservationOutcome, OutcomeSuccessor,
                                      SuccessorEvent, SuccessorPredictor)
 
 

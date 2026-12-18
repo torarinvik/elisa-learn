@@ -3,8 +3,8 @@ from array import array
 from random import Random
 import unittest
 
-from elisa_latent_equilibrium import DenseGLE, MultilayerGLE, RowTrainer, SignalTrainer
-from elisa_latent_equilibrium.plasticity import AdaptiveCapacity, FeatureGates, resized
+from elisa_learn import DenseGLE, MultilayerGLE, RowTrainer, SignalTrainer
+from elisa_learn.plasticity import AdaptiveCapacity, FeatureGates, resized
 
 
 def network(*widths, batch=4, seed=1, **options):

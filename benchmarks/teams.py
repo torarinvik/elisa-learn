@@ -13,8 +13,8 @@ from tempfile import TemporaryDirectory
 from time import perf_counter_ns, process_time_ns
 from unittest.mock import patch
 
-from elisa_latent_equilibrium import MultilayerGLE, _cpu
-from elisa_latent_equilibrium.experts import ExpertNetwork, TrainingRoute
+from elisa_learn import MultilayerGLE, _cpu
+from elisa_learn.experts import ExpertNetwork, TrainingRoute
 
 
 def noise(length, seed):

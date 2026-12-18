@@ -17,7 +17,7 @@ from time import perf_counter
 
 import torch
 
-from elisa_latent_equilibrium import DenseGLE, GLEPopulation, MultilayerGLE
+from elisa_learn import DenseGLE, GLEPopulation, MultilayerGLE
 from benchmarks.torch_reference import Settings, TorchGLE
 
 DYNAMICS = dict(dt=.25, tau_m=2., tau_r=1., eta=1e-4)

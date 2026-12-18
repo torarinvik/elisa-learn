@@ -2,7 +2,7 @@
 from random import Random
 import unittest
 
-from elisa_latent_equilibrium.estimation import least_squares
+from elisa_learn.estimation import least_squares
 
 
 def product(left, right):

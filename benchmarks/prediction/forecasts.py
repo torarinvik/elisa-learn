@@ -7,11 +7,11 @@ import sys
 from time import perf_counter_ns, process_time_ns
 import tracemalloc
 
-from elisa_latent_equilibrium import _cpu
-from elisa_latent_equilibrium._credit._buffers import zeros
-from elisa_latent_equilibrium.models import WorldModel
-from elisa_latent_equilibrium.models._buffers import columns
-from elisa_latent_equilibrium.objectives import variances
+from elisa_learn import _cpu
+from elisa_learn._credit._buffers import zeros
+from elisa_learn.models import WorldModel
+from elisa_learn.models._buffers import columns
+from elisa_learn.objectives import variances
 
 
 def profile(operation):

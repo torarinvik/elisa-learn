@@ -11,7 +11,7 @@ import subprocess
 import sys
 from time import perf_counter
 
-from elisa_latent_equilibrium import SuccessorPredictor
+from elisa_learn import SuccessorPredictor
 
 OBSERVATION_WIDTH = 3
 ACTIONS = 3

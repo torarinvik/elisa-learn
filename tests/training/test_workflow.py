@@ -9,7 +9,7 @@ from random import Random
 import tempfile
 import unittest
 
-from elisa_latent_equilibrium import (DenseGLE, GLEPopulation, MultilayerGLE, available_devices, cosine_decay,
+from elisa_learn import (DenseGLE, GLEPopulation, MultilayerGLE, available_devices, cosine_decay,
                                       cosine_restarts, exponential_decay, linear_decay, present, reduce_on_plateau,
                                       step_decay, warmup)
 
@@ -45,7 +45,7 @@ class DescriptionTests(unittest.TestCase):
         import ast
         from importlib import import_module
 
-        import elisa_latent_equilibrium as package
+        import elisa_learn as package
         stub = ast.parse(Path(package.__file__).with_name("__init__.pyi").read_text())
         declarations = {node.name for node in stub.body if isinstance(node, (ast.ClassDef, ast.FunctionDef))}
         reexports = {alias.name: "." * node.level + node.module
@@ -61,7 +61,7 @@ class DescriptionTests(unittest.TestCase):
     def test_the_stubs_give_each_method_the_defaults_it_has(self):
         """Every default a stub writes as a literal is the default of the same parameter in the code."""
         import ast
-        import elisa_latent_equilibrium as package
+        import elisa_learn as package
         stubs = [path for path in Path(package.__file__).parent.rglob("*.pyi") if path.name != "_cpu.pyi"]
         owners = (node for path in stubs for node in ast.parse(path.read_text()).body if isinstance(node, ast.ClassDef))
         for owner in owners:
@@ -90,7 +90,7 @@ class DescriptionTests(unittest.TestCase):
         """At shutdown Python finalizes objects in any order, so a native call in `__del__` may reach nothing but the
         object's own library and attributes: another object's native handle may already be freed."""
         import ast
-        import elisa_latent_equilibrium as package
+        import elisa_learn as package
 
         def chain(node):
             names = []
@@ -300,7 +300,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertLess(history[-1], history[0] * .5)
 
     def test_native_epoch_orders_match_python_across_seed_and_draw_boundaries(self):
-        from elisa_latent_equilibrium._workflow import _shuffle_order
+        from elisa_learn._workflow import _shuffle_order
 
         for count in (0, 1, 2, 31, 32, 33, 1025):
             for seed in (0, -7, 2**64 - 1, 2**64, -(2**129 + 13)):
@@ -310,7 +310,7 @@ class WorkflowTests(unittest.TestCase):
                     self.assertEqual(list(_shuffle_order(count, seed)), expected)
 
     def test_native_frame_gather_validates_the_entire_chunk_before_writing(self):
-        from elisa_latent_equilibrium import _cpu
+        from elisa_learn import _cpu
 
         source = array("f", range(6))
         output = array("f", [-1]) * 6

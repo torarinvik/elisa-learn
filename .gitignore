@@ -38,7 +38,7 @@ CMakeCache.txt
 *.air
 *.metallib
 *.spv
-/src/elisa_latent_equilibrium/_cpu.pyi
+/src/elisa_learn/_cpu.pyi
 
 # Python bytecode, test results, and tool caches
 __pycache__/
@@ -52,4 +52,4 @@ __pycache__/
 .coverage.*
 htmlcov/
 
-/src/elisa_latent_equilibrium/_metal_sources/
+/src/elisa_learn/_metal_sources/

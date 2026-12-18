@@ -12,7 +12,7 @@ import subprocess
 import sys
 from time import perf_counter
 
-from elisa_latent_equilibrium import ActorCritic, SuccessorPredictor
+from elisa_learn import ActorCritic, SuccessorPredictor
 
 COMPONENTS = 5
 INPUTS = COMPONENTS + 2

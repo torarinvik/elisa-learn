@@ -4,9 +4,9 @@ import unittest
 from unittest.mock import patch
 from array import array
 
-from elisa_latent_equilibrium import _cpu
-from elisa_latent_equilibrium._credit._buffers import zeros
-from elisa_latent_equilibrium.experts import ExpertNetwork, TrainingRoute
+from elisa_learn import _cpu
+from elisa_learn._credit._buffers import zeros
+from elisa_learn.experts import ExpertNetwork, TrainingRoute
 
 from .test_network import INPUTS, OUTPUTS, ROWS, network, noise, parameters, team
 

@@ -8,7 +8,7 @@ import argparse
 from random import Random
 from statistics import mean, median
 
-from elisa_latent_equilibrium import DenseGLE, MultilayerGLE
+from elisa_learn import DenseGLE, MultilayerGLE
 
 CLASSES, HIDDEN, BATCH, CUE, DT, NOISE = 4, 32, 32, 10, 0.1, 0.2
 

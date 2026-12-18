@@ -11,7 +11,7 @@ from random import Random
 from statistics import median
 from time import perf_counter
 
-from elisa_latent_equilibrium import ActorCritic, MultilayerGLE
+from elisa_learn import ActorCritic, MultilayerGLE
 
 # Each arm's hidden learning rate, as a share of --hidden-rate, and its lambda_hidden.
 ARMS = {"frozen": (0.0, 0.0), "no trace": (1.0, 0.0), "trace": (1.0, 0.9)}

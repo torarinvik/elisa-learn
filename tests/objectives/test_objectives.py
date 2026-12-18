@@ -4,8 +4,8 @@ from math import exp, isnan, log
 from random import Random
 import unittest
 
-from elisa_latent_equilibrium import DenseGLE, MultilayerGLE, SignalTrainer
-from elisa_latent_equilibrium.objectives import (
+from elisa_learn import DenseGLE, MultilayerGLE, SignalTrainer
+from elisa_learn.objectives import (
     ChoiceLikelihood, Consequences, CosineContrast, Decorrelation, DistanceContrast, Invariance, LocalObjective,
     MixtureLikelihood, NormalLikelihood, Objectives, QuantileError, Recognition, Sparsity, SquaredError,
     TripletContrast, VarianceFloor, YesNoLikelihood, measure, probabilities, teach, variances)
@@ -147,7 +147,7 @@ class SlopeTests(unittest.TestCase):
 class CollectionTests(unittest.TestCase):
     def test_native_batch_matches_individual_contributions_in_order(self):
         from unittest.mock import patch
-        from elisa_latent_equilibrium import _cpu
+        from elisa_learn import _cpu
 
         def members():
             return dict(paired=Invariance(25), quiet=Sparsity(0.5), error=SquaredError(0),
@@ -181,7 +181,7 @@ class CollectionTests(unittest.TestCase):
 
     def test_marked_contrast_shares_marks_or_reads_one_row_per_step(self):
         from unittest.mock import patch
-        from elisa_latent_equilibrium import _cpu
+        from elisa_learn import _cpu
 
         rates = shaped(noise(72), 3, 6, 4)
         members = dict(distance=DistanceContrast(0.4), angle=CosineContrast(0.8, margin=0.2),
@@ -242,7 +242,7 @@ class CollectionTests(unittest.TestCase):
         self.assertLess(batch.losses["low"], batch.losses["high"])
 
     def test_quantiles_match_single_option_lessons(self):
-        from elisa_latent_equilibrium import _cpu
+        from elisa_learn import _cpu
 
         rates = noise(144)
         targets = noise(36, 7)
@@ -266,7 +266,7 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(batch.sizes, sizes)
 
     def test_likelihood_batches_match_individual_kernels(self):
-        from elisa_latent_equilibrium import _cpu
+        from elisa_learn import _cpu
 
         answers = array("f", [1, 0, 0, 1, 0, 0]) * 4
         cases = [
@@ -298,7 +298,7 @@ class CollectionTests(unittest.TestCase):
 
     def test_disabled_custom_member_preserves_native_batch_and_report_order(self):
         from unittest.mock import patch
-        from elisa_latent_equilibrium import _cpu
+        from elisa_learn import _cpu
 
         class Custom(SquaredError):
             def add(self, rates, signals, **inputs):
@@ -355,7 +355,7 @@ class CollectionTests(unittest.TestCase):
         self.assertTrue(Objectives(a=SquaredError(), b=SquaredError()).native_batch)
 
     def test_grouped_stream_matches_seeded_shuffle_across_blocks(self):
-        from elisa_latent_equilibrium import _cpu
+        from elisa_learn import _cpu
 
         for seed in (0, -19, 2**97 + 3):
             random = Random(seed)
@@ -385,7 +385,7 @@ class CollectionTests(unittest.TestCase):
                 self.assertEqual(tuple(member._state), random.getstate()[1])
 
     def test_shuffle_seed_matches_python_before_the_first_draw(self):
-        from elisa_latent_equilibrium import _cpu
+        from elisa_learn import _cpu
 
         for seed in (0, 1, -19, 2**32 - 1, 2**32, 2**64 - 1, -2**64, 2**97, -(2**19968 + 7), "stream"):
             expected = array("I", Random(seed).getstate()[1])
@@ -406,7 +406,7 @@ class CollectionTests(unittest.TestCase):
             self.assertEqual(state, before)
 
     def test_bad_shuffle_storage_is_rejected_before_draws(self):
-        from elisa_latent_equilibrium import _cpu
+        from elisa_learn import _cpu
 
         seed = array("I", Random(19).getstate()[1])
         invalid = seed[:]
@@ -442,7 +442,7 @@ class CollectionTests(unittest.TestCase):
 
     def test_repeated_buffers_and_shuffles_match_individual_objectives(self):
         from unittest.mock import patch
-        from elisa_latent_equilibrium import _cpu
+        from elisa_learn import _cpu
 
         def members():
             return dict(a=SquaredError(0.25, precision=noise(8, 6)), b=Decorrelation(group=3, seed=3),

@@ -2,7 +2,7 @@
 in both.
 
 It takes the step of `optimizer="empirical_fisher"` with the trust region
-off, as src/elisa_latent_equilibrium/_gpu_training/_curvature.py writes it
+off, as src/elisa_learn/_gpu_training/_curvature.py writes it
 on the host. Each layer's gradient G is its weights' gradient with the
 bias's as one more column. Every `fold_every` updates, from the first on, G
 folds into running means of G Gᵀ and Gᵀ G, each decaying by `decay` and

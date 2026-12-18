@@ -11,8 +11,8 @@ from weakref import ref
 
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
 
-from elisa_latent_equilibrium import SuccessorPredictor, SuccessorReplay
-from elisa_latent_equilibrium._gpu_training import _prediction_replay
+from elisa_learn import SuccessorPredictor, SuccessorReplay
+from elisa_learn._gpu_training import _prediction_replay
 
 TIMING = {"dt": 0.125, "tau_m": 0.625, "tau_r": 0.375}
 BATCH, EXAMPLES, WIDTH, ACTIONS, FEATURES = 3, 7, 4, 5, 3
@@ -230,7 +230,7 @@ class ReplaySchedule(unittest.TestCase):
             _prediction_replay.ReplayBatches(self.replay, BATCH, numbers, array("Q", [3]))
 
     def test_native_target_validation_precedes_all_writes(self):
-        from elisa_latent_equilibrium import _cpu
+        from elisa_learn import _cpu
 
         for catalog in (array("f"), array("f", [1, 2, 3, 4])):
             size = 6 if catalog else 5
@@ -246,7 +246,7 @@ class ReplaySchedule(unittest.TestCase):
                 self.assertEqual(list(counts), [7])
 
     def test_replay_shape_guards_stop_before_zero_divisors(self):
-        from elisa_latent_equilibrium import _cpu
+        from elisa_learn import _cpu
 
         for actions, choices, counts in (([], 1, [7]), ([1], 0, [7]), ([1], 1, [])):
             observed = array("I", counts)
@@ -283,7 +283,7 @@ class ReplaySchedule(unittest.TestCase):
             _prediction_replay._compact_targets(codes[0:1], *args, encoded_actions=True)
 
     def test_replay_loss_normalization_widens_before_multiplication(self):
-        from elisa_latent_equilibrium import _cpu
+        from elisa_learn import _cpu
 
         raw = array("f", [0.125, 1.1, 3e38, 0.0])
         scales = array("d", [1 / 3, 17 / 5, 16.0, 1.0])
@@ -295,7 +295,7 @@ class ReplaySchedule(unittest.TestCase):
         self.assertEqual(list(output), [loss * scale for loss, scale in zip(raw, scales)])
 
     def test_native_snapshot_rejects_invalid_schedules_without_publishing_scales(self):
-        from elisa_latent_equilibrium import _cpu
+        from elisa_learn import _cpu
 
         scales = array("d", [-1, -1])
         output = array("I", [0]) * 6
@@ -323,7 +323,7 @@ class ReplaySchedule(unittest.TestCase):
         self.assertIs(self.model.replay_batches(self.replay, rows), checked)
 
     def test_native_invalid_late_entries_do_not_write_a_prefix(self):
-        from elisa_latent_equilibrium import _cpu
+        from elisa_learn import _cpu
 
         scales = array("d", [-1, -1])
         for numbers in ([0, 1, 2, 3, 4, 2**32 - 1], [1, 2, 3, 4, 5], [0, 1, 2, 2, 4, 2]):

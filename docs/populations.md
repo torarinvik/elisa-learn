@@ -4,7 +4,7 @@ A *population* is a set of independent networks of one shape, each
 trained on its own data. `GLEPopulation` trains them together:
 
 ```python
-from elisa_latent_equilibrium import GLEPopulation
+from elisa_learn import GLEPopulation
 
 population = GLEPopulation(networks, device="cuda")
 losses = population.train(inputs, targets, **settings)

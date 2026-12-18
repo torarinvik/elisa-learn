@@ -2,7 +2,7 @@
 from random import Random
 import unittest
 
-from elisa_latent_equilibrium import DenseGLE, MultilayerGLE
+from elisa_learn import DenseGLE, MultilayerGLE
 
 
 SETTINGS = dict(dt=.1, tau_m=.4, tau_r=.3)

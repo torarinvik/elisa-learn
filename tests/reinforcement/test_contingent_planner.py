@@ -2,7 +2,7 @@
 
 import unittest
 
-from elisa_latent_equilibrium import ContingentSuccessorPlanner, ObservationOutcome, SuccessorPredictor
+from elisa_learn import ContingentSuccessorPlanner, ObservationOutcome, SuccessorPredictor
 
 BEGIN = (-1.0,)
 INSPECT = 2

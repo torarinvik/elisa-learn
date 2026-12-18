@@ -3,7 +3,7 @@
 from itertools import product
 import unittest
 
-from elisa_latent_equilibrium import SuccessorPlanner, SuccessorPredictor
+from elisa_learn import SuccessorPlanner, SuccessorPredictor
 
 TIMING = dict(dt=0.125, tau_m=0.625, tau_r=0.25)
 

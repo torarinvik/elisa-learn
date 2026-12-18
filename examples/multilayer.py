@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from elisa_latent_equilibrium import DenseGLE, MultilayerGLE
+from elisa_learn import DenseGLE, MultilayerGLE
 
 
 def main(widths: Sequence[int] = (2, 3, 1, 2), steps: int = 12) -> None:

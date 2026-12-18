@@ -6,8 +6,8 @@ import unittest
 from unittest import mock
 
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
-from elisa_latent_equilibrium import MultilayerGLE
-from elisa_latent_equilibrium._gpu_training import _blocks
+from elisa_learn import MultilayerGLE
+from elisa_learn._gpu_training import _blocks
 
 BATCH, WIDTHS, STEPS = 3, (2, 7, 3), 12
 INTEGRATION = dict(dt=.1, tau_m=.4, tau_r=.3)

@@ -4,7 +4,7 @@ from math import log, pi, sqrt
 from random import Random
 import unittest
 
-from elisa_latent_equilibrium.estimation import (CategoricalFilter, ExtendedKalmanFilter, KalmanFilter,
+from elisa_learn.estimation import (CategoricalFilter, ExtendedKalmanFilter, KalmanFilter,
                                                  MixtureEstimator, ParticleFilter, ParticleWalk)
 
 MOVE, SEE = [[1.0, 1.0], [0.0, 1.0]], [[1.0, 0.0]]
@@ -156,7 +156,7 @@ class KalmanTests(unittest.TestCase):
 
     def test_native_smoothing_checks_the_entire_history_before_writing(self):
         from array import array
-        from elisa_latent_equilibrium import _cpu
+        from elisa_learn import _cpu
 
         model = kalman()
         model.predict()
@@ -185,7 +185,7 @@ class KalmanTests(unittest.TestCase):
 
     def test_native_smoothing_matches_in_place_with_multiple_corrections(self):
         from array import array
-        from elisa_latent_equilibrium import _cpu
+        from elisa_learn import _cpu
 
         model = kalman()
         for step in range(12):
@@ -325,7 +325,7 @@ class CategoricalTests(unittest.TestCase):
 
     def test_invalid_transition_dimensions_leave_both_distributions_intact(self):
         from array import array
-        from elisa_latent_equilibrium import _cpu
+        from elisa_learn import _cpu
 
         for size, entries, scratch in ((0, 0, 0), (2, 3, 2), (2, 5, 2), (2, 4, 1)):
             with self.subTest(size=size, entries=entries, scratch=scratch):
@@ -340,7 +340,7 @@ class CategoricalTests(unittest.TestCase):
 
     def test_overlapping_prediction_buffers_are_rejected_before_writing(self):
         from array import array
-        from elisa_latent_equilibrium import _cpu
+        from elisa_learn import _cpu
 
         storage = array("d", [1.0, 0.0, 0.0])
         swap = array("d", [0.0, 1.0, 1.0, 0.0])
@@ -352,7 +352,7 @@ class CategoricalTests(unittest.TestCase):
     def test_elapsed_steps_match_individual_transitions(self):
         from array import array
         from unittest.mock import patch
-        from elisa_latent_equilibrium import _cpu
+        from elisa_learn import _cpu
 
         moves = {"wait": self.STAY, "swap": [[0, 1], [1, 0]]}
         filter_ = CategoricalFilter(moves, self.CHANCES, prior=[0.9, 0.1])

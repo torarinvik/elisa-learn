@@ -6,7 +6,7 @@ from math import isclose
 from random import Random
 from time import perf_counter
 
-from elisa_latent_equilibrium import SuccessorPredictor
+from elisa_learn import SuccessorPredictor
 
 WIDTH, FEATURES, BATCH = 12, 8, 16
 TIMING = dict(dt=0.125, tau_m=0.75, tau_r=0.125)

@@ -3,8 +3,8 @@ from array import array
 from random import Random
 import unittest
 
-from elisa_latent_equilibrium import MultilayerGLE, RowTrainer, SignalTrainer
-from elisa_latent_equilibrium.plasticity import (ContextAdapters, Controls, LearnedPlasticity, NeuronPlasticity,
+from elisa_learn import MultilayerGLE, RowTrainer, SignalTrainer
+from elisa_learn.plasticity import (ContextAdapters, Controls, LearnedPlasticity, NeuronPlasticity,
                                                  PlasticityRegulator, Protection, TraceTimescales)
 
 INSTANT = dict(dt=0.1, tau_m=0.1, tau_r=0.1)

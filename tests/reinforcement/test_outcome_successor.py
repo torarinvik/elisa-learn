@@ -3,7 +3,7 @@
 import unittest
 
 from backends.block_device import BLOCKS_BUILT, BLOCK_DEVICE, NOT_BUILT
-from elisa_latent_equilibrium import ContingentSuccessorPlanner, OutcomeSuccessor, SuccessorEvent
+from elisa_learn import ContingentSuccessorPlanner, OutcomeSuccessor, SuccessorEvent
 
 
 DOWN = SuccessorEvent((0.0,), -1.0, True)

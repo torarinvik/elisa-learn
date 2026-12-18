@@ -4,7 +4,7 @@ from math import sqrt
 from random import Random
 import unittest
 
-from elisa_latent_equilibrium import (DenseGLE, MultilayerGLE, accuracy, final_rates, folds, mean_rates, one_hot,
+from elisa_learn import (DenseGLE, MultilayerGLE, accuracy, final_rates, folds, mean_rates, one_hot,
                                       present, rescale, sequence_batches, spirals, split, standardize, two_moons,
                                       unstandardize)
 from training.test_workflow import BATCH, DEVICE, SETTINGS, WIDTHS, frames, network

@@ -6,8 +6,8 @@ import unittest
 from unittest import mock
 
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
-from elisa_latent_equilibrium import GLEPopulation, MultilayerGLE
-from elisa_latent_equilibrium._gpu_training import _blocks
+from elisa_learn import GLEPopulation, MultilayerGLE
+from elisa_learn._gpu_training import _blocks
 
 # Eighty steps make a whole-sequence block long enough to run as a span; sixteen are too few.
 BATCH, WIDTHS, STEPS, TOO_FEW_STEPS = 4, (3, 48, 32, 5), 80, 16

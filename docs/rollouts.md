@@ -14,7 +14,7 @@ A **rollout** is what happened over some steps in all environments.
 ```python
 from array import array
 from random import Random
-from elisa_latent_equilibrium import MultilayerGLE, PolicyTrainer
+from elisa_learn import MultilayerGLE, PolicyTrainer
 
 ENVIRONMENTS, ACTIONS = 64, 2
 network = MultilayerGLE.from_widths(ENVIRONMENTS, (2, 16, ACTIONS + 1), seed=0)
@@ -68,7 +68,7 @@ learns how reward may turn out, worst to best, and you say which of it
 counts:
 
 ```python
-from elisa_latent_equilibrium import QuantileCritic
+from elisa_learn import QuantileCritic
 
 BATCH = 16
 critic = QuantileCritic(MultilayerGLE.from_widths(BATCH, (1, 20), seed=1), actions=2, optimizer="adam",

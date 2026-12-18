@@ -17,7 +17,7 @@ is a sequence of one or more input frames, as in `run()` and
 `run_blocks()`. Each frame contains the input for one environment.
 
 ```python
-from elisa_latent_equilibrium import ActorCritic, MultilayerGLE
+from elisa_learn import ActorCritic, MultilayerGLE
 
 model = MultilayerGLE.from_widths(1, (2, 8, 1))
 agent = ActorCritic(model, 2, dt=0.05, tau_m=0.1, tau_r=0.05,
@@ -129,7 +129,7 @@ distances, or that add up rewards of another kind, such as curiosity.
 All of them read the same hidden layer:
 
 ```python
-from elisa_latent_equilibrium import Critic
+from elisa_learn import Critic
 
 agent = ActorCritic(model, 2, dt=0.05, tau_m=0.1, tau_r=0.05,
                     actor_learning_rate=0.1, critic_learning_rate=0.05, gamma=0.9,
@@ -161,7 +161,7 @@ Python stays the same however many environments run.
 
 ```python
 from array import array
-from elisa_latent_equilibrium import BatchActorCritic
+from elisa_learn import BatchActorCritic
 
 agent = BatchActorCritic(
     model, 2, 4096, dt=0.125, tau_m=0.125, tau_r=0.125, gamma=1.0,

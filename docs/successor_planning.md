@@ -9,7 +9,7 @@ a predictor trained on a GPU.
 ## Run a search
 
 ```python
-from elisa_latent_equilibrium import SuccessorPlanner
+from elisa_learn import SuccessorPlanner
 
 # predictor has been trained. Its predicted features can be fed back as inputs.
 planner = SuccessorPlanner(predictor, beam_width=4)
@@ -95,7 +95,7 @@ hypothesis index, action ID, and predicted features, the decoder emits
 whose probabilities sum to one.
 
 ```python
-from elisa_latent_equilibrium import ContingentSuccessorPlanner, ObservationOutcome
+from elisa_learn import ContingentSuccessorPlanner, ObservationOutcome
 
 def outcomes(hypothesis, action, forecast):
     # Inspection predicts a probability. The other actions make a final choice.

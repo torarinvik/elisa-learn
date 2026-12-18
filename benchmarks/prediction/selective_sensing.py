@@ -8,7 +8,7 @@ from random import Random
 from statistics import mean, median
 from time import perf_counter
 
-from elisa_latent_equilibrium import ContingentSuccessorPlanner, ObservationOutcome, SuccessorPredictor
+from elisa_learn import ContingentSuccessorPlanner, ObservationOutcome, SuccessorPredictor
 
 MODES = range(4)
 ACTIONS = tuple(range(6))

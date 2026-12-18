@@ -3,7 +3,7 @@ from math import sin
 import unittest
 
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
-from elisa_latent_equilibrium import MultilayerGLE
+from elisa_learn import MultilayerGLE
 
 WHOLE, WIDTHS, STEPS = 4, (2, 5, 3), 6
 INTEGRATION = dict(dt=.1, tau_m=.4, tau_r=.3)

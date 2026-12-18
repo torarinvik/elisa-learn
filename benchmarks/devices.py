@@ -8,7 +8,7 @@ from statistics import median
 from time import perf_counter
 import tracemalloc
 
-from elisa_latent_equilibrium import DenseGLE, MultilayerGLE
+from elisa_learn import DenseGLE, MultilayerGLE
 
 
 def measure(device, batch, widths, steps, profile=False):

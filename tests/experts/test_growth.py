@@ -3,8 +3,8 @@ from array import array
 from random import Random
 import unittest
 
-from elisa_latent_equilibrium import MultilayerGLE
-from elisa_latent_equilibrium.experts import ExpertNetwork, SpecialisingExperts
+from elisa_learn import MultilayerGLE
+from elisa_learn.experts import ExpertNetwork, SpecialisingExperts
 
 
 def network(*widths, batch=64, seed=0):

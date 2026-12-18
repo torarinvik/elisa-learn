@@ -2,7 +2,7 @@
 from math import isclose
 import unittest
 
-from elisa_latent_equilibrium import TwoLayerGLE
+from elisa_learn import TwoLayerGLE
 
 
 def zeros(rows, columns):

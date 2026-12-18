@@ -1,7 +1,7 @@
 """Train an ensemble of differently seeded networks together and average their votes."""
 import argparse
 
-from elisa_latent_equilibrium import (GLEPopulation, accuracy, available_devices, final_rates, one_hot, present,
+from elisa_learn import (GLEPopulation, accuracy, available_devices, final_rates, one_hot, present,
                                       split, standardize, two_moons)
 
 

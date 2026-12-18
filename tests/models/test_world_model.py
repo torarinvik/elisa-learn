@@ -4,9 +4,9 @@ from math import sin
 from random import Random
 import unittest
 
-from elisa_latent_equilibrium import _cpu
-from elisa_latent_equilibrium.estimation import KalmanFilter
-from elisa_latent_equilibrium.models import BeliefPlanner, WorldModel
+from elisa_learn import _cpu
+from elisa_learn.estimation import KalmanFilter
+from elisa_learn.models import BeliefPlanner, WorldModel
 
 BATCH = 16
 

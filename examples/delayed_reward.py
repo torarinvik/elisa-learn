@@ -1,7 +1,7 @@
 """Compare TD(0) and TD(lambda) on the same delayed-reward task and seeds."""
 import argparse
 
-from elisa_latent_equilibrium import ActorCritic, DenseGLE, MultilayerGLE
+from elisa_learn import ActorCritic, DenseGLE, MultilayerGLE
 
 
 def run(seed, trace_decay, episodes, device):

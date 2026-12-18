@@ -5,7 +5,7 @@ from random import Random
 from types import SimpleNamespace
 import unittest
 
-from elisa_latent_equilibrium import ActorCritic, BatchActorCritic, DenseGLE, MultilayerGLE
+from elisa_learn import ActorCritic, BatchActorCritic, DenseGLE, MultilayerGLE
 
 STEP = dict(dt=0.125, tau_m=0.5, tau_r=0.5)
 GAMMA, TRACE = 0.8, 0.5

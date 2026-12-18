@@ -10,7 +10,7 @@ import subprocess
 import sys
 from time import perf_counter
 
-from elisa_latent_equilibrium import ActorCritic, SuccessorPredictor
+from elisa_learn import ActorCritic, SuccessorPredictor
 
 ARMS = ("frozen", "reward_trained", "unconditioned", "conditioned", "conditioned_two_horizons", "effect_policy", "effect_policy_two_horizons")
 # The arms whose hidden layer starts from random weights, without learning to predict first.

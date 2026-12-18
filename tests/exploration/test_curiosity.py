@@ -4,8 +4,8 @@ from math import exp, log
 from random import Random
 import unittest
 
-from elisa_latent_equilibrium.estimation import CategoricalFilter
-from elisa_latent_equilibrium.exploration import (ExplorationRate, IntrinsicReward, LearningProgress,
+from elisa_learn.estimation import CategoricalFilter
+from elisa_learn.exploration import (ExplorationRate, IntrinsicReward, LearningProgress,
                                                   expected_information, gaussian_information, plan_information)
 
 

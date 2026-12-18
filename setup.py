@@ -25,5 +25,5 @@ class BuildElisaExtension(build_ext):
                                "Use a matching prebuilt wheel to install without a compiler.") from error
 
 
-setup(ext_modules=[Extension("elisa_latent_equilibrium._cpu", sources=["src/cpu.elisa"])],
+setup(ext_modules=[Extension("elisa_learn._cpu", sources=["src/cpu.elisa"])],
       cmdclass={"build_ext": BuildElisaExtension})

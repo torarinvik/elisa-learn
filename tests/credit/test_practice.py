@@ -3,9 +3,9 @@ from array import array
 from random import Random
 import unittest
 
-from elisa_latent_equilibrium import DenseGLE, MultilayerGLE, RowTrainer
-from elisa_latent_equilibrium._credit._buffers import frames_view
-from elisa_latent_equilibrium.objectives import (ChoiceLikelihood, MixtureLikelihood, NormalLikelihood, Sparsity,
+from elisa_learn import DenseGLE, MultilayerGLE, RowTrainer
+from elisa_learn._credit._buffers import frames_view
+from elisa_learn.objectives import (ChoiceLikelihood, MixtureLikelihood, NormalLikelihood, Sparsity,
                                                  SquaredError, YesNoLikelihood)
 
 EXAMPLES, INPUTS = 20, 3
@@ -56,7 +56,7 @@ class PracticeTests(unittest.TestCase):
         self.assertEqual(quick.network._adam_steps, slow.network._adam_steps)
 
     def test_native_prediction_counts_one_logical_step_only_on_success(self):
-        from elisa_latent_equilibrium._layers import _cpu_backend
+        from elisa_learn._layers import _cpu_backend
 
         trainer = RowTrainer(network(1), optimizer="adam")
         expected = list(RowTrainer(network(1)).rows(self.inputs))
@@ -78,7 +78,7 @@ class PracticeTests(unittest.TestCase):
         self.assertEqual(trainer.network._adam_steps, 0)
 
     def test_native_loop_continues_adam_and_returns_its_result(self):
-        from elisa_latent_equilibrium._layers import _cpu_backend
+        from elisa_learn._layers import _cpu_backend
 
         direct = RowTrainer(network(1), optimizer="adam")
         custom = RowTrainer(network(1), optimizer="adam")

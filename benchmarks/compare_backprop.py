@@ -64,7 +64,7 @@ from time import perf_counter
 import numpy as np
 import torch
 
-from elisa_latent_equilibrium import DenseGLE, MultilayerGLE
+from elisa_learn import DenseGLE, MultilayerGLE
 from benchmarks.backprop_reference import ProspectiveNetwork
 
 STEP, CLASSES = 0.05, 10

@@ -14,7 +14,7 @@ step. Histories can be padded after their final transition with `None`
 actions. Each requested batch needs at least one observed successor.
 
 ```python
-from elisa_latent_equilibrium import SuccessorPredictor
+from elisa_learn import SuccessorPredictor
 
 predictor = SuccessorPredictor(
     2, 2, (16,), 8, 3, device="cuda", dt=0.125, tau_m=0.75, tau_r=0.125,

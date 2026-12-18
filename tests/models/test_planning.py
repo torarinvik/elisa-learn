@@ -4,7 +4,7 @@ from array import array
 from types import SimpleNamespace
 import unittest
 
-from elisa_latent_equilibrium.models import BeliefPlanner, Imagined
+from elisa_learn.models import BeliefPlanner, Imagined
 
 
 def forecast(positions, spreads, rewards, ended):

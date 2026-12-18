@@ -4,8 +4,8 @@ from random import Random
 import unittest
 from unittest.mock import patch
 
-from elisa_latent_equilibrium import MultilayerGLE, RowTrainer, _cpu
-from elisa_latent_equilibrium.experts import ExpertNetwork
+from elisa_learn import MultilayerGLE, RowTrainer, _cpu
+from elisa_learn.experts import ExpertNetwork
 
 ROWS, INPUTS, OUTPUTS = 12, 3, 2
 

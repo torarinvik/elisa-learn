@@ -6,8 +6,8 @@ from time import perf_counter_ns, process_time_ns
 import tracemalloc
 from unittest.mock import patch
 
-from elisa_latent_equilibrium import _cpu
-from elisa_latent_equilibrium.estimation import CategoricalFilter
+from elisa_learn import _cpu
+from elisa_learn.estimation import CategoricalFilter
 
 
 def measure(states, steps, repeats):

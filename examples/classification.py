@@ -3,7 +3,7 @@ import argparse
 from math import cos, pi, sin
 from random import Random
 
-from elisa_latent_equilibrium import (DenseGLE, MultilayerGLE, accuracy, available_devices, class_scores,
+from elisa_learn import (DenseGLE, MultilayerGLE, accuracy, available_devices, class_scores,
                                       confusion_matrix, cosine_decay, final_rates, one_hot, present, split,
                                       standardize)
 

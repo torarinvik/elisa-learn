@@ -3,7 +3,7 @@
 A learner that only repeats what worked never finds anything better. One
 that looks for surprises may get stuck in front of a screen of static,
 which is always surprising and never teaches anything. Everything in
-`elisa_latent_equilibrium.exploration` is built to pass that test: noise
+`elisa_learn.exploration` is built to pass that test: noise
 that nobody can learn to predict does not stay interesting.
 
 ## Follow progress, not errors
@@ -14,7 +14,7 @@ noise.
 
 ```python
 from random import Random
-from elisa_latent_equilibrium.exploration import LearningProgress
+from elisa_learn.exploration import LearningProgress
 
 random, progress = Random(0), LearningProgress()
 for step in range(200):
@@ -34,8 +34,8 @@ it apart from the task's reward, in a stream with a critic of its own, so
 that it can be turned down or off:
 
 ```python
-from elisa_latent_equilibrium import ActorCritic, Critic, MultilayerGLE
-from elisa_latent_equilibrium.exploration import IntrinsicReward
+from elisa_learn import ActorCritic, Critic, MultilayerGLE
+from elisa_learn.exploration import IntrinsicReward
 
 curious = IntrinsicReward(learning=1.0, novelty=0.1)
 agent = ActorCritic(MultilayerGLE.from_widths(1, (2, 8, 1), seed=0), 2, dt=0.1, tau_m=0.1, tau_r=0.1,
@@ -67,7 +67,7 @@ action is expected to leave you, before you take it. `plan_information()`
 looks several actions ahead.
 
 ```python
-from elisa_latent_equilibrium.exploration import expected_information
+from elisa_learn.exploration import expected_information
 
 belief = [0.5, 0.5]                        # behind the door is a cat or a dog
 knock = [[0.9, 0.1], [0.2, 0.8]]           # silence or a bark, if it is a cat, and if it is a dog
@@ -82,7 +82,7 @@ is best, while still trying the others now and then. Use one to pick
 learning rates, optimizers or time constants:
 
 ```python
-from elisa_latent_equilibrium.exploration import Tuner
+from elisa_learn.exploration import Tuner
 
 tuner = Tuner({"slow": 0.001, "medium": 0.01, "fast": 0.1})
 for _ in range(60):

@@ -3,7 +3,7 @@ from array import array
 from collections import UserList
 from unittest import TestCase
 
-from elisa_latent_equilibrium import DenseGLE, _cpu
+from elisa_learn import DenseGLE, _cpu
 
 
 class NativeInterface(TestCase):

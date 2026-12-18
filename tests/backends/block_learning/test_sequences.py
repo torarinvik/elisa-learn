@@ -7,9 +7,9 @@ import unittest
 from unittest import mock
 
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT, old_state_held
-from elisa_latent_equilibrium import GLEPopulation, MultilayerGLE
-from elisa_latent_equilibrium._gpu_training import _sequences
-from elisa_latent_equilibrium._gpu_training._curvature import Curvature
+from elisa_learn import GLEPopulation, MultilayerGLE
+from elisa_learn._gpu_training import _sequences
+from elisa_learn._gpu_training._curvature import Curvature
 
 SEQUENCES, BATCH, WIDTHS, NETWORKS = 5, 3, (2, 7, 5, 3), 3
 # Long enough for the CUDA and ROCm hosts to take every sequence as spans, and short enough for wavefronts.

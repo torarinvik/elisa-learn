@@ -3,8 +3,8 @@
 from array import array
 from random import Random
 
-from elisa_latent_equilibrium.estimation import ChangeDetector
-from elisa_latent_equilibrium.plasticity import ContextAdapters, Importance, Protection, Rehearsal
+from elisa_learn.estimation import ChangeDetector
+from elisa_learn.plasticity import ContextAdapters, Importance, Protection, Rehearsal
 
 from .harness import Benchmark, explained, learner, lesson, random_function
 

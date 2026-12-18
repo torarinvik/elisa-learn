@@ -11,6 +11,10 @@ Run on CPU or use a Metal, CUDA, or ROCm GPU.
 
 ## Get started
 
+Install the `elisa-learn` distribution and import it as `elisa_learn`.
+When updating older code, change the package name in imports and
+`python -m` commands. The `elisa-learn` command stays the same.
+
 **Can a reward teach a choice made several steps earlier?** Try two
 learners on the same task. Change the delay and watch how an eligibility
 trace changes what the learner remembers about its choice.
@@ -50,7 +54,7 @@ checkpoint on any supported device. [Supported methods](#supported-methods)
 ## Train a model
 
 ```python
-from elisa_latent_equilibrium import DenseGLE, MultilayerGLE
+from elisa_learn import DenseGLE, MultilayerGLE
 
 network = MultilayerGLE([
     DenseGLE(batch=1, inputs=2, outputs=2, weights=[[1, 0], [0, 1]]),
@@ -401,7 +405,7 @@ Metal, CUDA and ROCm, for networks whose layers have no backward weights; a
 [Train many networks together](docs/populations.md)).
 
 ```python
-from elisa_latent_equilibrium import MultilayerGLE
+from elisa_learn import MultilayerGLE
 
 model = MultilayerGLE.from_widths(32, (1, 53, 53, 10), output_activation="softmax", device="metal")
 model.reset_state()
@@ -475,8 +479,8 @@ the outputs, and the `objectives` package turns common aims into signals,
 such as saying how uncertain an answer is or telling things apart:
 
 ```python
-from elisa_latent_equilibrium import MultilayerGLE, SignalTrainer
-from elisa_latent_equilibrium.objectives import Objectives, SquaredError
+from elisa_learn import MultilayerGLE, SignalTrainer
+from elisa_learn.objectives import Objectives, SquaredError
 
 model = MultilayerGLE.from_widths(1, (2, 16, 1), seed=0)
 trainer = SignalTrainer(model, dt=0.1, tau_m=0.1, tau_r=0.1, optimizer="adam")
@@ -506,7 +510,7 @@ options.
 data, in the same kernel launches on a GPU:
 
 ```python
-from elisa_latent_equilibrium import GLEPopulation
+from elisa_learn import GLEPopulation
 
 population = GLEPopulation.from_widths(8, 32, (2, 16, 1), seed=0, device="cuda")
 losses = population.fit(inputs, targets, epochs=20, dt=0.05, tau_m=0.05, tau_r=0.05, eta=0.002)

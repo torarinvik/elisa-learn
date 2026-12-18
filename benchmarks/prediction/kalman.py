@@ -6,8 +6,8 @@ from time import perf_counter_ns, process_time_ns
 import tracemalloc
 from unittest.mock import patch
 
-from elisa_latent_equilibrium import _cpu
-from elisa_latent_equilibrium.estimation import KalmanFilter
+from elisa_learn import _cpu
+from elisa_learn.estimation import KalmanFilter
 
 
 def measure_filtering(model, steps, repeats):

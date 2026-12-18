@@ -5,7 +5,7 @@ import os
 from random import Random
 import unittest
 
-from elisa_latent_equilibrium import DenseGLE, MultilayerGLE
+from elisa_learn import DenseGLE, MultilayerGLE
 from dynamics.test_multilayer import INPUTS, OPTIONS, SIGNALS, WEIGHTS, model
 from dynamics.test_two_layer import initial, project, reference_step
 

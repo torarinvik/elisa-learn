@@ -10,8 +10,8 @@ from statistics import mean
 from time import perf_counter
 from typing import NamedTuple
 
-from elisa_latent_equilibrium import MultilayerGLE, RowTrainer
-from elisa_latent_equilibrium._layers import _BOUND
+from elisa_learn import MultilayerGLE, RowTrainer
+from elisa_learn._layers import _BOUND
 
 
 class Benchmark(NamedTuple):

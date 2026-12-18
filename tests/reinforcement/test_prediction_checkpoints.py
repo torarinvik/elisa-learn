@@ -4,7 +4,7 @@ from array import array
 from random import Random
 import unittest
 
-from elisa_latent_equilibrium import SuccessorPredictor
+from elisa_learn import SuccessorPredictor
 
 TIMING = dict(dt=0.125, tau_m=0.625, tau_r=0.375)
 

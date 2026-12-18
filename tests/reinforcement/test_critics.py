@@ -2,7 +2,7 @@
 from array import array
 import unittest
 
-from elisa_latent_equilibrium import ActorCritic, BatchActorCritic, Critic, DenseGLE, MultilayerGLE
+from elisa_learn import ActorCritic, BatchActorCritic, Critic, DenseGLE, MultilayerGLE
 
 STEP = dict(dt=0.125, tau_m=0.125, tau_r=0.125)
 HORIZONS = {"near": Critic(0.5), "far": Critic(0.99), "curious": Critic(0.9, 0.5, "surprise")}

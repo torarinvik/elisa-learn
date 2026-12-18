@@ -2,8 +2,8 @@
 import unittest
 from array import array
 
-from elisa_latent_equilibrium import _cpu
-from elisa_latent_equilibrium.objectives import Decorrelation
+from elisa_learn import _cpu
+from elisa_learn.objectives import Decorrelation
 
 from .test_objectives import noise, shaped
 

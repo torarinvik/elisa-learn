@@ -2,7 +2,7 @@
 
 A network that learns something new tends to lose what it knew. One that
 is held back too hard learns nothing new. The tools in
-`elisa_latent_equilibrium.plasticity` set how freely which weights may
+`elisa_learn.plasticity` set how freely which weights may
 change. They work with a [`SignalTrainer` or
 `RowTrainer`](signals.md#choose-a-trainer) on the CPU.
 
@@ -17,7 +17,7 @@ change. They work with a [`SignalTrainer` or
 ## Set it by hand
 
 ```python
-from elisa_latent_equilibrium import MultilayerGLE, RowTrainer
+from elisa_learn import MultilayerGLE, RowTrainer
 
 network = MultilayerGLE.from_widths(32, (4, 16, 1), seed=0)
 network.set_plasticity(0, 0.1)                       # layer 0 takes a tenth of every step
@@ -49,7 +49,7 @@ Rehearse if you can keep examples. It costs the least to get right:
 
 ```python
 from array import array
-from elisa_latent_equilibrium.plasticity import Rehearsal
+from elisa_learn.plasticity import Rehearsal
 
 kept = Rehearsal(512, inputs=4, targets=1)
 kept.add(inputs=array("f", [0.1, 0.2, 0.3, 0.4]), targets=array("f", [1.0]))
@@ -61,7 +61,7 @@ some examples of the old task, and `PathImportance` notes while learning
 which weights did the most good, so that it needs no examples afterwards.
 
 ```python
-from elisa_latent_equilibrium.plasticity import Importance, Protection
+from elisa_learn.plasticity import Importance, Protection
 
 trainer = RowTrainer(network, optimizer="adam")
 importance, protection = Importance(trainer), Protection(trainer, strength=100.0)
@@ -86,7 +86,7 @@ few numbers, and learning it leaves the others alone. `FeatureGates`
 learns which inputs are worth reading at all, and shuts out the rest.
 
 ```python
-from elisa_latent_equilibrium.plasticity import ContextAdapters
+from elisa_learn.plasticity import ContextAdapters
 
 adapters = ContextAdapters(trainer, contexts=2)
 inputs, situations = array("f", [0.1]) * (32 * 4), [0, 1] * 16
@@ -109,7 +109,7 @@ each step to take:
 | High, and not falling | `"doubt"`: be careful | It may be noise, or more than the network can hold |
 
 ```python
-from elisa_latent_equilibrium.plasticity import PlasticityRegulator
+from elisa_learn.plasticity import PlasticityRegulator
 
 regulator = PlasticityRegulator(low=0.05)
 for step in range(800):
@@ -154,7 +154,7 @@ traces](signals.md#learn-without-looking-back).
 stopped falling above `good`, and takes out those that do nothing:
 
 ```python
-from elisa_latent_equilibrium.plasticity import AdaptiveCapacity
+from elisa_learn.plasticity import AdaptiveCapacity
 
 small = RowTrainer(MultilayerGLE.from_widths(32, (4, 2, 1), seed=0), optimizer="adam")
 capacity = AdaptiveCapacity(small, good=0.01)
@@ -173,7 +173,7 @@ a network learns, with bounds on everything and a record of what was
 changed:
 
 ```python
-from elisa_latent_equilibrium.plasticity import Controls
+from elisa_learn.plasticity import Controls
 
 controls = Controls(trainer, learning_rate=0.01, protection=protection)
 for name, control in controls.settings().items():

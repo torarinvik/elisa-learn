@@ -3,7 +3,7 @@ from array import array
 from random import Random
 import unittest
 
-from elisa_latent_equilibrium import (ActorCritic, GLEPopulation, MultilayerGLE, RowTrainer, SignalTrainer,
+from elisa_learn import (ActorCritic, GLEPopulation, MultilayerGLE, RowTrainer, SignalTrainer,
                                       SuccessorPredictor)
 from credit.test_signal_trainer import (BATCH, INPUTS, SIGNALS, STEPS, TIMING, WIDTHS, frames, network, noise,
                                         parameters)

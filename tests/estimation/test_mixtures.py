@@ -4,7 +4,7 @@ from array import array
 from math import inf, log
 import unittest
 
-from elisa_latent_equilibrium.estimation import CategoricalFilter, MixtureEstimator
+from elisa_learn.estimation import CategoricalFilter, MixtureEstimator
 
 
 def mixture(count, switch):

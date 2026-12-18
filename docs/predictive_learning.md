@@ -16,7 +16,7 @@ those actions. Use `None` for a row with no eligible target. The example has a
 cue, a final decision, and a successor observation whose fixed feature is 1. The CPU backend uses the exact block reverse in single precision.
 
 ```python
-from elisa_latent_equilibrium import SuccessorPredictor
+from elisa_learn import SuccessorPredictor
 
 predictor = SuccessorPredictor(
     1, 2, (8,), 2, 1, dt=0.125, tau_m=0.5, tau_r=0.125, device="cpu",
@@ -65,7 +65,7 @@ reward. The critic still reads the hidden layer. This lets the policy
 reuse a preference when a different action has the preferred effect.
 
 ```python
-from elisa_latent_equilibrium import ActorCritic
+from elisa_learn import ActorCritic
 
 policy = ActorCritic(
     predictor.network, 2, dt=0.125, tau_m=0.5, tau_r=0.125,

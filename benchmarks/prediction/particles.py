@@ -6,8 +6,8 @@ from random import Random
 from statistics import median
 from time import perf_counter_ns, process_time_ns
 
-from elisa_latent_equilibrium import _cpu
-from elisa_latent_equilibrium.estimation import ParticleFilter, ParticleWalk
+from elisa_learn import _cpu
+from elisa_learn.estimation import ParticleFilter, ParticleWalk
 
 
 def measure(renew, count=1024, steps=512, repeats=5):

@@ -4,7 +4,7 @@ from math import log, pi, tanh
 from random import Random
 import unittest
 
-from elisa_latent_equilibrium.hierarchy import PredictiveHierarchy
+from elisa_learn.hierarchy import PredictiveHierarchy
 
 
 def noise(count, seed=1):

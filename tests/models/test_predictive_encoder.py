@@ -2,9 +2,9 @@
 from random import Random
 import unittest
 
-from elisa_latent_equilibrium import MultilayerGLE
-from elisa_latent_equilibrium.models import GoalController, GoalPolicy, PredictiveEncoder
-from elisa_latent_equilibrium.objectives import Decorrelation, Objectives, VarianceFloor, measure
+from elisa_learn import MultilayerGLE
+from elisa_learn.models import GoalController, GoalPolicy, PredictiveEncoder
+from elisa_learn.objectives import Decorrelation, Objectives, VarianceFloor, measure
 
 INSTANT = dict(dt=0.1, tau_m=0.1, tau_r=0.1)
 BATCH, PLACES = 16, 5

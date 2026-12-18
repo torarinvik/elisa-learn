@@ -4,7 +4,7 @@ import json
 from random import Random
 import unittest
 
-from elisa_latent_equilibrium import SuccessorAdapter, SuccessorPlanner, SuccessorPredictor
+from elisa_learn import SuccessorAdapter, SuccessorPlanner, SuccessorPredictor
 
 TIMING = dict(dt=0.125, tau_m=0.125, tau_r=0.125)
 

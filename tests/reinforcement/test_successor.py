@@ -4,8 +4,8 @@ import unittest
 from unittest.mock import patch
 
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
-from elisa_latent_equilibrium import ActorCritic, SuccessorPredictor
-from elisa_latent_equilibrium._gpu_training import _blocks
+from elisa_learn import ActorCritic, SuccessorPredictor
+from elisa_learn._gpu_training import _blocks
 
 TIMING = dict(dt=0.125, tau_m=0.5, tau_r=0.125)
 

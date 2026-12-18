@@ -7,7 +7,7 @@ import struct
 import tempfile
 import unittest
 
-from elisa_latent_equilibrium import DenseGLE, GLEPopulation, MultilayerGLE
+from elisa_learn import DenseGLE, GLEPopulation, MultilayerGLE
 
 import reference_model
 from training.test_momentum import BATCH, DT, OPTIONS, STEPS, WIDTHS, build, flat, frames, matrix

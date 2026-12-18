@@ -13,7 +13,7 @@ successor, immediate reward, and terminal flag together. Event order defines
 the readout columns, so retain the schema with the weights when saving a run.
 
 ```python
-from elisa_latent_equilibrium import OutcomeSuccessor, SuccessorEvent
+from elisa_learn import OutcomeSuccessor, SuccessorEvent
 
 left = SuccessorEvent((-1.0,))
 right = SuccessorEvent((1.0,))
@@ -75,7 +75,7 @@ accidentally train on a different interpretation of the targets.
 ## Branch a plan on the observed result
 
 ```python
-from elisa_latent_equilibrium import ContingentSuccessorPlanner
+from elisa_learn import ContingentSuccessorPlanner
 
 actor = model.with_batch(1, device="cpu")
 planner = ContingentSuccessorPlanner(

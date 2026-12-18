@@ -2,9 +2,9 @@
 
 import unittest
 
-from elisa_latent_equilibrium import build_fingerprint
-from elisa_latent_equilibrium._quickstart.delayed_reward import Settings, compare
-from elisa_latent_equilibrium._quickstart.playground import _settings
+from elisa_learn import build_fingerprint
+from elisa_learn._quickstart.delayed_reward import Settings, compare
+from elisa_learn._quickstart.playground import _settings
 
 
 class DelayedRewardQuickstart(unittest.TestCase):

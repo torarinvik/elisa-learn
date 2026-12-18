@@ -1,5 +1,5 @@
 """Run from the checkout with python -m examples.two_layer."""
-from elisa_latent_equilibrium import TwoLayerGLE
+from elisa_learn import TwoLayerGLE
 
 
 def main() -> None:

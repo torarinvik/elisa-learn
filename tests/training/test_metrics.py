@@ -2,7 +2,7 @@
 from math import log
 import unittest
 
-from elisa_latent_equilibrium import (DenseGLE, MultilayerGLE, accuracy, balanced_accuracy, class_scores,
+from elisa_learn import (DenseGLE, MultilayerGLE, accuracy, balanced_accuracy, class_scores,
                                       confusion_matrix, cross_entropy, mean_absolute_error, mean_squared_error,
                                       one_hot, predicted_labels, r2_score, roc_auc, top_k_accuracy)
 from training.test_workflow import BATCH, DEVICE, SETTINGS, frames

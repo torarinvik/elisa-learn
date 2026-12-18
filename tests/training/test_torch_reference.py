@@ -11,7 +11,7 @@ from random import Random
 import sys
 import unittest
 
-from elisa_latent_equilibrium import DenseGLE, GLEPopulation, MultilayerGLE
+from elisa_learn import DenseGLE, GLEPopulation, MultilayerGLE
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 

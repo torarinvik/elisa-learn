@@ -6,8 +6,8 @@ import unittest
 from unittest.mock import patch
 
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
-from elisa_latent_equilibrium import SuccessorPredictor
-from elisa_latent_equilibrium._gpu_training import _blocks
+from elisa_learn import SuccessorPredictor
+from elisa_learn._gpu_training import _blocks
 
 
 TIMING = dict(dt=0.125, tau_m=0.625, tau_r=0.375)
@@ -44,7 +44,7 @@ class GPUComposition(unittest.TestCase):
                 for value, reference in zip(current.get(field, ()), expected.get(field, ())):
                     self.assertAlmostEqual(value, reference, delta=tolerance, msg=field)
 
-    @unittest.skipUnless(find_spec("elisa_latent_equilibrium._cpu"), "needs the CPU extension")
+    @unittest.skipUnless(find_spec("elisa_learn._cpu"), "needs the CPU extension")
     def test_cpu_agrees_with_gpu_across_empty_and_partial_blocks(self):
         for features in (1, 3):
             for optimizer in ("sgd", "adam"):

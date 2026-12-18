@@ -2,7 +2,7 @@ import json
 from math import isclose
 import unittest
 
-from elisa_latent_equilibrium import DenseGLE, MultilayerGLE
+from elisa_learn import DenseGLE, MultilayerGLE
 from dynamics.test_two_layer import initial, reference_step
 
 

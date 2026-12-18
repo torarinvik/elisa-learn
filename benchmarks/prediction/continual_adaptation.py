@@ -8,7 +8,7 @@ from random import Random
 from statistics import mean, median
 from time import perf_counter
 
-from elisa_latent_equilibrium import SuccessorAdapter, SuccessorPredictor
+from elisa_learn import SuccessorAdapter, SuccessorPredictor
 
 DIMENSIONS = 5
 PROBE_BUDGET = 30

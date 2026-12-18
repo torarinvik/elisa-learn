@@ -1,7 +1,7 @@
 # Estimate what cannot be seen
 
 A ball rolls behind a box. A sensor drops out. A camera is blurred. The
-tools in `elisa_latent_equilibrium.estimation` keep a **belief** about
+tools in `elisa_learn.estimation` keep a **belief** about
 what is really so: a best guess, and how unsure it is.
 
 ## Follow something you cannot see
@@ -16,7 +16,7 @@ Every estimator works in the same two steps:
 `belief()` returns the guess at any time.
 
 ```python
-from elisa_latent_equilibrium.estimation import KalmanFilter
+from elisa_learn.estimation import KalmanFilter
 
 ball = KalmanFilter([[1.0, 1.0], [0.0, 1.0]], [[1.0, 0.0]], mean=[0.0, 0.0],
                     covariance=[1.0, 1.0], noise=[1e-4, 1e-4], observation_noise=[0.01])
@@ -197,7 +197,7 @@ arrays for inputs and scores.
 
 ```python
 from array import array
-from elisa_latent_equilibrium.estimation import ParticleWalk
+from elisa_learn.estimation import ParticleWalk
 
 walk = ParticleWalk([0.0, 1.0], variance=0.25)
 scores = array("d", [0.0, 0.0])
@@ -224,7 +224,7 @@ See `tests/estimation/particles.elisa` for a two-dimensional model.
 
 ```python
 from random import Random
-from elisa_latent_equilibrium.estimation import ChangeDetector, NoiseEstimate
+from elisa_learn.estimation import ChangeDetector, NoiseEstimate
 
 random = Random(0)
 noise = NoiseEstimate(2)
@@ -271,7 +271,7 @@ and leaves the unsettled directions at nought. It also returns how many
 directions the design settles, its rank:
 
 ```python
-from elisa_latent_equilibrium.estimation import least_squares
+from elisa_learn.estimation import least_squares
 
 solution, rank = least_squares([[1.0, 1.0], [2.0, 2.0]], [[2.0], [4.0]])
 # solution == [[1.0], [1.0]] (up to rounding), rank == 1

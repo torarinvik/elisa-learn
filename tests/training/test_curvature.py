@@ -8,8 +8,8 @@ try:
 except ImportError:
     numpy = None
 
-from elisa_latent_equilibrium._gpu_training._blocks import BlockLearner
-from elisa_latent_equilibrium._gpu_training._curvature import Curvature, DevicePreconditioner, Preconditioner, diagonal_blocks
+from elisa_learn._gpu_training._blocks import BlockLearner
+from elisa_learn._gpu_training._curvature import Curvature, DevicePreconditioner, Preconditioner, diagonal_blocks
 
 # Two layers, as (outputs, inputs): each gradient holds a layer's weights, then its biases.
 SHAPES = [(3, 2), (2, 3)]
@@ -76,13 +76,13 @@ class CurvatureSelectionTests(unittest.TestCase):
 
 class NativeCurvatureTests(unittest.TestCase):
     def test_pivoting_undoes_multiple_row_exchanges(self):
-        from elisa_latent_equilibrium._cpu import invert_curvature
+        from elisa_learn._cpu import invert_curvature
         values = array("f", [1, 0, 1, 0, 0, 0, 1, 1, 0, 0])
         self.assertTrue(invert_curvature(values, array("I", [1, 3]), 0, 0., 1.))
         self.assertEqual(list(values), [1, 0, 0, 1, 1, 0, 0, 0, 1, 0])
 
     def test_wide_recovery_without_a_linked_library_or_numpy(self):
-        from elisa_latent_equilibrium import _cpu
+        from elisa_learn import _cpu
         solver = DevicePreconditioner([Curvature([(35, 1)], .1, .5)])
         with mock.patch.object(_cpu, "prefer_native_curvature", return_value=False), \
                 mock.patch.dict("sys.modules", {"numpy": None}):
@@ -90,14 +90,14 @@ class NativeCurvatureTests(unittest.TestCase):
 
     @unittest.skipUnless(numpy is not None, "requires the optional batched solver")
     def test_wide_numpy_recovery_is_visible(self):
-        from elisa_latent_equilibrium import _cpu
+        from elisa_learn import _cpu
         solver = DevicePreconditioner([Curvature([(35, 1)], .1, .5)])
         with mock.patch.object(_cpu, "prefer_native_curvature", return_value=False):
             with self.assertWarnsRegex(RuntimeWarning, "NumPy"):
                 self.assertIsNone(solver._native_solver)
 
     def test_invalid_layout_or_singular_factor_never_publishes_an_inverse(self):
-        from elisa_latent_equilibrium._cpu import invert_curvature
+        from elisa_learn._cpu import invert_curvature
         for sizes in ([], [2], [0, 2], [2, 3], [2, 1], [2**31, 1]):
             values = array("f", [1, 0, 0, 1] * 2)
             self.assertFalse(invert_curvature(values, array("I", sizes), 0, .1, .5))
@@ -119,7 +119,7 @@ class NativeCurvatureTests(unittest.TestCase):
 
     @unittest.skipUnless(numpy is not None, "NumPy supplies the comparison")
     def test_native_recovery_matches_independent_layer_inverses(self):
-        from elisa_latent_equilibrium._cpu import invert_curvature
+        from elisa_learn._cpu import invert_curvature
         sizes = array("I", [3, 4, 7, 9, 34, 1])
         rng = numpy.random.default_rng(882)
         factors = []

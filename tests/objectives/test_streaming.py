@@ -3,8 +3,8 @@ import unittest
 from copy import deepcopy
 from unittest.mock import patch
 
-from elisa_latent_equilibrium import _cpu
-from elisa_latent_equilibrium.objectives import LocalObjective
+from elisa_learn import _cpu
+from elisa_learn.objectives import LocalObjective
 
 from .test_objectives import noise, shaped
 

@@ -2,7 +2,7 @@
 from array import array
 import unittest
 
-from elisa_latent_equilibrium import _cpu
+from elisa_learn import _cpu
 
 
 class ScheduleTests(unittest.TestCase):
@@ -49,7 +49,7 @@ class ScheduleTests(unittest.TestCase):
             self.assertEqual(args[3:], before)
 
     def test_mixed_depth_moment_edits_publish_together_after_validation(self):
-        from elisa_latent_equilibrium.experts import ExpertNetwork
+        from elisa_learn.experts import ExpertNetwork
         from .test_network import INPUTS, OUTPUTS, network
 
         for names in (("velocity",), ("velocity", "second_moment")):
@@ -96,7 +96,7 @@ class ScheduleTests(unittest.TestCase):
     def test_cleared_moments_only_restart_affected_experts(self):
         from unittest.mock import patch
 
-        from elisa_latent_equilibrium.experts import ExpertNetwork
+        from elisa_learn.experts import ExpertNetwork
         from .test_network import INPUTS, OUTPUTS, network
 
         first = network(INPUTS, 5, 4, OUTPUTS)
@@ -142,7 +142,7 @@ class ScheduleTests(unittest.TestCase):
     def test_router_reuses_only_cleared_gradients_after_a_complete_sequence(self):
         from unittest.mock import patch
 
-        from elisa_latent_equilibrium.experts import TrainingRoute
+        from elisa_learn.experts import TrainingRoute
 
         from .test_network import INPUTS, OUTPUTS, ROWS, noise, team
 
@@ -173,7 +173,7 @@ class ScheduleTests(unittest.TestCase):
     def test_failed_routes_discard_partial_expert_gradients_before_retry(self):
         from unittest.mock import patch
 
-        from elisa_latent_equilibrium.experts import TrainingRoute
+        from elisa_learn.experts import TrainingRoute
 
         from .test_network import INPUTS, OUTPUTS, ROWS, noise, parameters, team
 
@@ -206,7 +206,7 @@ class ScheduleTests(unittest.TestCase):
     def test_native_adam_reserves_only_awake_update_slots(self):
         from unittest.mock import patch
 
-        from elisa_latent_equilibrium.experts import TrainingRoute
+        from elisa_learn.experts import TrainingRoute
         from .test_routes import single_awake_route
 
         model, route = single_awake_route("adam")
@@ -266,7 +266,7 @@ class ScheduleTests(unittest.TestCase):
     def test_sequence_reserves_rates_before_a_wider_expert_can_be_selected(self):
         from unittest.mock import patch
 
-        from elisa_latent_equilibrium.experts import ExpertNetwork, TrainingRoute
+        from elisa_learn.experts import ExpertNetwork, TrainingRoute
         from .test_network import INPUTS, OUTPUTS, network, noise, parameters
 
         experts = [network(INPUTS, width, OUTPUTS, seed=index) for index, width in enumerate((8, 5, 4))]
@@ -292,7 +292,7 @@ class ScheduleTests(unittest.TestCase):
     def test_compact_rate_capacity_uses_widest_distinct_awake_members(self):
         from unittest.mock import patch
 
-        from elisa_latent_equilibrium.experts import ExpertNetwork, TrainingRoute
+        from elisa_learn.experts import ExpertNetwork, TrainingRoute
         from .test_network import INPUTS, OUTPUTS, ROWS, network, noise
 
         experts = [network(INPUTS, width, OUTPUTS) for width in (4, 9, 5, 12)]
@@ -318,7 +318,7 @@ class ScheduleTests(unittest.TestCase):
             self.assertEqual(sum(model.usage), 4 * ROWS)
 
     def test_route_matrix_borrows_are_independent_of_strided_snapshots(self):
-        from elisa_latent_equilibrium.experts._routes import TrainingRoute, _pack
+        from elisa_learn.experts._routes import TrainingRoute, _pack
 
         matrix = memoryview(array("f", range(6))).cast("B").cast("f", (2, 3))
         strided = memoryview(array("f", range(8)))[::2]
@@ -348,7 +348,7 @@ class ScheduleTests(unittest.TestCase):
             _pack(released(), 3, 2)
 
     def test_streamed_routes_pin_flat_arrays_before_optimizer_preparation(self):
-        from elisa_latent_equilibrium.experts import TrainingRoute
+        from elisa_learn.experts import TrainingRoute
         from .test_network import INPUTS, OUTPUTS, ROWS, noise, team
 
         def batches():
@@ -369,7 +369,7 @@ class ScheduleTests(unittest.TestCase):
                 buffer.append(0)
 
     def test_invalid_route_flags_do_not_prepare_adam_or_train_earlier_batches(self):
-        from elisa_latent_equilibrium.experts import TrainingRoute
+        from elisa_learn.experts import TrainingRoute
         from .test_network import INPUTS, OUTPUTS, ROWS, noise, team
 
         def batches(field, value):

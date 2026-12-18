@@ -6,7 +6,7 @@ from random import Random
 from tempfile import TemporaryDirectory
 from typing import Literal, TypedDict
 
-from elisa_latent_equilibrium import DenseGLE, MultilayerGLE
+from elisa_learn import DenseGLE, MultilayerGLE
 
 
 class Dynamics(TypedDict):

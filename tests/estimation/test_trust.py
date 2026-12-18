@@ -3,8 +3,8 @@ from array import array
 from random import Random
 import unittest
 
-from elisa_latent_equilibrium import SuccessorPredictor
-from elisa_latent_equilibrium.estimation import (Calibration, ChangeDetector, NoiseEstimate, UncertaintyReport,
+from elisa_learn import SuccessorPredictor
+from elisa_learn.estimation import (Calibration, ChangeDetector, NoiseEstimate, UncertaintyReport,
                                                  disagreement)
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
 

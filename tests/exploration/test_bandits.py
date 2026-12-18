@@ -4,8 +4,8 @@ from copy import deepcopy
 from random import Random
 import unittest
 
-from elisa_latent_equilibrium import ActorCritic, Critic, MultilayerGLE
-from elisa_latent_equilibrium.exploration import UCB, HorizonChooser, LinearBandit, ThompsonSampling, Tuner
+from elisa_learn import ActorCritic, Critic, MultilayerGLE
+from elisa_learn.exploration import UCB, HorizonChooser, LinearBandit, ThompsonSampling, Tuner
 
 
 def play(bandit, means, rounds, seed=1, noise=0.3):

@@ -2,7 +2,7 @@
 
 One network that has to do everything gets in its own way. Learning one
 task undoes another, and every answer costs as much as the hardest one.
-`elisa_latent_equilibrium.experts` divides the work: a **router** decides
+`elisa_learn.experts` divides the work: a **router** decides
 which **expert** answers, and the others do not run at all.
 
 | You have | Use |
@@ -16,8 +16,8 @@ which **expert** answers, and the others do not run at all.
 ```python
 from array import array
 from random import Random
-from elisa_latent_equilibrium import MultilayerGLE
-from elisa_latent_equilibrium.experts import ExpertNetwork, SpecialisingExperts
+from elisa_learn import MultilayerGLE
+from elisa_learn.experts import ExpertNetwork, SpecialisingExperts
 
 def make(*widths, seed):
     return MultilayerGLE.from_widths(32, widths, seed=seed)
@@ -357,7 +357,7 @@ The final choice remains
 inspectable, but the consumed routes cannot be passed to `backward`.
 
 ```python
-from elisa_latent_equilibrium.experts import TrainingRoute
+from elisa_learn.experts import TrainingRoute
 
 results = team.train_routes([
     TrainingRoute(inputs, signals, update=False, input_signals=True),
@@ -403,8 +403,8 @@ Every expert of an `ExpertTeam` is an
 are the experts.
 
 ```python
-from elisa_latent_equilibrium import ActorCritic
-from elisa_latent_equilibrium.experts import ExpertTeam
+from elisa_learn import ActorCritic
+from elisa_learn.experts import ExpertTeam
 
 def learner(actions, seed):
     return ActorCritic(MultilayerGLE.from_widths(1, (2, 8, 1), seed=seed), actions, dt=0.1, tau_m=0.1, tau_r=0.1,

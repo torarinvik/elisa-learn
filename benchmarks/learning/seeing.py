@@ -3,7 +3,7 @@
 from array import array
 from random import Random
 
-from elisa_latent_equilibrium.objectives import Decorrelation, DistanceContrast, Invariance, VarianceFloor
+from elisa_learn.objectives import Decorrelation, DistanceContrast, Invariance, VarianceFloor
 
 from .harness import Benchmark, learner, lesson
 

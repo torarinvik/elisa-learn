@@ -3,8 +3,8 @@ from array import array
 from random import Random
 import unittest
 
-from elisa_latent_equilibrium import MultilayerGLE, RowTrainer, SignalTrainer
-from elisa_latent_equilibrium.plasticity import Importance, PathImportance, Protection, Rehearsal
+from elisa_learn import MultilayerGLE, RowTrainer, SignalTrainer
+from elisa_learn.plasticity import Importance, PathImportance, Protection, Rehearsal
 
 TIMING = dict(dt=0.1, tau_m=0.5, tau_r=0.3)
 BATCH = 4

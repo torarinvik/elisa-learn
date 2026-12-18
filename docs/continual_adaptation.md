@@ -18,7 +18,7 @@ action that was actually executed.
 ```python
 import json
 
-from elisa_latent_equilibrium import SuccessorAdapter, SuccessorPlanner
+from elisa_learn import SuccessorAdapter, SuccessorPlanner
 
 adapter = SuccessorAdapter(predictor, prior_precision=1.0, observation_variance=0.01)
 planner = SuccessorPlanner(predictor, adapter=adapter)

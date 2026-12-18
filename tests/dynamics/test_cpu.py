@@ -1,11 +1,11 @@
 from array import array
 import unittest
-from elisa_latent_equilibrium import DenseGLE, MultilayerGLE, TwoLayerGLE
+from elisa_learn import DenseGLE, MultilayerGLE, TwoLayerGLE
 
 
 class DenseTrajectory(unittest.TestCase):
     def test_sequence_releases_frame_before_requesting_next(self):
-        from elisa_latent_equilibrium._layers import _sequence_buffer
+        from elisa_learn._layers import _sequence_buffer
 
         def frames():
             scratch = array("f", [1, 2])
@@ -19,7 +19,7 @@ class DenseTrajectory(unittest.TestCase):
             _sequence_buffer([array("f", [1, 2]), [3, 4], [5]], 1, 2, "inputs")
 
     def test_sequence_snapshots_reused_matrix_views_and_checks_each_shape(self):
-        from elisa_latent_equilibrium._layers import _sequence_buffer
+        from elisa_learn._layers import _sequence_buffer
 
         storage = bytearray(array("f", range(8)))
 
@@ -39,7 +39,7 @@ class DenseTrajectory(unittest.TestCase):
 
     def test_frozen_rates_preserves_immutable_slice_and_snapshots_mutable_input(self):
         from unittest.mock import Mock
-        from elisa_latent_equilibrium._layers import _frozen_rates
+        from elisa_learn._layers import _frozen_rates
 
         model = Mock()
         model._layers = [Mock(batch=1, inputs=2, outputs=1)]
@@ -289,7 +289,7 @@ class DenseTrajectory(unittest.TestCase):
 
     def test_disabled_options_preserve_fp32_conversion_and_sign(self):
         from math import copysign
-        from elisa_latent_equilibrium._arguments import _alignment, _finite_fp32, _weight_keep
+        from elisa_learn._arguments import _alignment, _finite_fp32, _weight_keep
 
         class Numeric:
             def __eq__(self, other):

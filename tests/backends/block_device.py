@@ -5,9 +5,9 @@ import sys
 from unittest import mock
 import weakref
 
-import elisa_latent_equilibrium
+import elisa_learn
 
-_PACKAGE = Path(elisa_latent_equilibrium.__file__).parent
+_PACKAGE = Path(elisa_learn.__file__).parent
 _TESTED = os.environ.get("ELISA_TEST_DEVICE", "cpu")
 BLOCK_DEVICE = _TESTED if _TESTED in ("cuda", "rocm") else "metal"
 # What each backend needs built to learn in blocks: its host, and the block kernels its device compiles.

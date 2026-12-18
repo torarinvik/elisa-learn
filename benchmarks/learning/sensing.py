@@ -3,9 +3,9 @@
 from array import array
 from random import Random
 
-from elisa_latent_equilibrium.estimation import KalmanFilter
-from elisa_latent_equilibrium.hierarchy import PredictiveHierarchy
-from elisa_latent_equilibrium.models import WorldModel
+from elisa_learn.estimation import KalmanFilter
+from elisa_learn.hierarchy import PredictiveHierarchy
+from elisa_learn.models import WorldModel
 
 from .harness import Benchmark, explained
 

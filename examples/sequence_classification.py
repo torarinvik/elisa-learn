@@ -20,7 +20,7 @@ from math import cos, pi, sqrt
 import pickle
 from random import Random
 
-from elisa_latent_equilibrium import DenseGLE, MultilayerGLE, accuracy, mean_rates, one_hot, sequence_batches
+from elisa_learn import DenseGLE, MultilayerGLE, accuracy, mean_rates, one_hot, sequence_batches
 
 
 CLASSES = 10

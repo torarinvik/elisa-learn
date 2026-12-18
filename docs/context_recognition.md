@@ -14,7 +14,7 @@ After execution, report the actual action and its successor features
 with the preceding snapshot.
 
 ```python
-from elisa_latent_equilibrium import SuccessorContextFilter, SuccessorPlanner
+from elisa_learn import SuccessorContextFilter, SuccessorPlanner
 
 detector = SuccessorContextFilter(adapter, saved_contexts, switch_probability=0.04)
 planner = SuccessorPlanner(adapter.predictor, adapter=adapter)

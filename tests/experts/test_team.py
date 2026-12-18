@@ -2,8 +2,8 @@
 from random import Random
 import unittest
 
-from elisa_latent_equilibrium import ActorCritic, MultilayerGLE
-from elisa_latent_equilibrium.experts import ExpertTeam
+from elisa_learn import ActorCritic, MultilayerGLE
+from elisa_learn.experts import ExpertTeam
 
 TIMING = dict(dt=0.1, tau_m=0.1, tau_r=0.1)
 SLOW = dict(dt=0.1, tau_m=1.0, tau_r=1.0)

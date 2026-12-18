@@ -4,8 +4,8 @@ import unittest
 from unittest import mock
 
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
-from elisa_latent_equilibrium import MultilayerGLE
-from elisa_latent_equilibrium._gpu_training import _blocks
+from elisa_learn import MultilayerGLE
+from elisa_learn._gpu_training import _blocks
 
 # Every GPU host takes a forward pass in blocks as spans where asked to.
 HAS_SPANS = BLOCK_DEVICE in ("cuda", "rocm", "metal")

@@ -223,7 +223,7 @@ class SequenceBudget(unittest.TestCase):
 
     def test_epoch_gate_rejects_wrong_order_and_restores_backend(self):
         from benchmarks.multilayer import _FIT_ENTRIES, measure_fit
-        from elisa_latent_equilibrium import _cpu
+        from elisa_learn import _cpu
 
         def check(label, entry, run, repeats, *, expected_calls):
             self.assertEqual((entry, repeats, expected_calls), ("train_sequence", 5, 14))
@@ -246,7 +246,7 @@ class SequenceBudget(unittest.TestCase):
 
     def test_sequence_gate_detects_wrong_loss_and_restores_installed_backend(self):
         from benchmarks.multilayer import measure
-        from elisa_latent_equilibrium import _cpu
+        from elisa_learn import _cpu
 
         def check(label, entry, run, repeats):
             self.assertEqual(entry, "train_sequence")

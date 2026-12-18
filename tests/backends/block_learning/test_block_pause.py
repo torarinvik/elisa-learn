@@ -5,7 +5,7 @@ from math import sin
 import unittest
 
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
-from elisa_latent_equilibrium import BlockPause, GLEPopulation, MultilayerGLE
+from elisa_learn import BlockPause, GLEPopulation, MultilayerGLE
 
 BATCH, WIDTHS, STEPS, BLOCK = 3, (2, 7, 3), 12, 5
 INTEGRATION = dict(dt=.1, tau_m=.4, tau_r=.3)
@@ -34,19 +34,19 @@ def weights_of(checkpoint):
 class HostBufferTests(unittest.TestCase):
     def test_gpu_only_validation_warns_and_still_rejects_nonfinite_values(self):
         from unittest.mock import patch
-        from elisa_latent_equilibrium._gpu_training._pause import _finite_checker
+        from elisa_learn._gpu_training._pause import _finite_checker
 
         _finite_checker.cache_clear()
         self.addCleanup(_finite_checker.cache_clear)
-        with patch.dict("sys.modules", {"elisa_latent_equilibrium._cpu": None}):
+        with patch.dict("sys.modules", {"elisa_learn._cpu": None}):
             with self.assertWarnsRegex(RuntimeWarning, "validating FP32 values in Python"):
                 self.assertEqual(BlockPause._values([1.0], 1, "gradient"), array("f", [1.0]))
             with self.assertRaisesRegex(ValueError, "gradient must hold finite numbers"):
                 BlockPause._values([float("inf")], 1, "gradient")
 
     def test_native_validation_preserves_the_buffer_and_rejects_nonfinite_words(self):
-        from elisa_latent_equilibrium import _cpu
-        from elisa_latent_equilibrium._gpu_training._pause import _finite_checker
+        from elisa_learn import _cpu
+        from elisa_learn._gpu_training._pause import _finite_checker
 
         self.assertIs(_finite_checker(), _cpu.finite_fp32_bits)
         values = array("f", [0.0]) * 513

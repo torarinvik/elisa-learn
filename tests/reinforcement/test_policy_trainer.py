@@ -4,8 +4,8 @@ from math import exp, log
 from random import Random
 import unittest
 
-from elisa_latent_equilibrium import DenseGLE, MultilayerGLE, PolicyTrainer
-from elisa_latent_equilibrium._layers import _cpu_backend
+from elisa_learn import DenseGLE, MultilayerGLE, PolicyTrainer
+from elisa_learn._layers import _cpu_backend
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
 
 INSTANT = dict(dt=0.1, tau_m=0.1, tau_r=0.1)

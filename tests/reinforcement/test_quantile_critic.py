@@ -3,7 +3,7 @@ from array import array
 from random import Random
 import unittest
 
-from elisa_latent_equilibrium import MultilayerGLE, QuantileCritic
+from elisa_learn import MultilayerGLE, QuantileCritic
 
 
 def network(*widths, batch=16, seed=1, **options):

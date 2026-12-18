@@ -3,7 +3,7 @@
 from array import array
 from random import Random
 
-from elisa_latent_equilibrium import PolicyTrainer, RowTrainer
+from elisa_learn import PolicyTrainer, RowTrainer
 
 from .harness import Benchmark, network
 

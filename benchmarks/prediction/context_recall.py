@@ -10,7 +10,7 @@ from random import Random
 from statistics import mean, median
 from time import perf_counter
 
-from elisa_latent_equilibrium import SuccessorAdapter, SuccessorContextFilter, SuccessorPredictor
+from elisa_learn import SuccessorAdapter, SuccessorContextFilter, SuccessorPredictor
 
 DEPTH = 4
 MODES = tuple(product((0, 1), repeat=DEPTH))

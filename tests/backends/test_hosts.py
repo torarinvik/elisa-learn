@@ -7,11 +7,11 @@ import sys
 import unittest
 
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
-import elisa_latent_equilibrium
-from elisa_latent_equilibrium import MultilayerGLE
-from elisa_latent_equilibrium._gpu_training import _native
+import elisa_learn
+from elisa_learn import MultilayerGLE
+from elisa_learn._gpu_training import _native
 
-HOST = Path(elisa_latent_equilibrium.__file__).with_name("_metal.dylib")
+HOST = Path(elisa_learn.__file__).with_name("_metal.dylib")
 # A first value so near the end of 32 bits that adding a few values to it wraps.
 NEAR_THE_END = 2**32 - 2
 # What fills the caller's memory before a call, and how many bytes past a message's room a host must leave as they are.

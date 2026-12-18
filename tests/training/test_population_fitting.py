@@ -4,8 +4,8 @@ from random import Random
 import tempfile
 import unittest
 
-import elisa_latent_equilibrium
-from elisa_latent_equilibrium import DenseGLE, GLEPopulation, MultilayerGLE, PopulationFitting
+import elisa_learn
+from elisa_learn import DenseGLE, GLEPopulation, MultilayerGLE, PopulationFitting
 
 
 DEVICE = os.environ.get("ELISA_TEST_DEVICE", "cpu")
@@ -64,7 +64,7 @@ class HandedOn(PopulationFitting):
 
 class PopulationFittingTests(unittest.TestCase):
     def test_the_loop_is_public_and_glepopulation_fits_with_it(self):
-        self.assertIn("PopulationFitting", elisa_latent_equilibrium.__all__)
+        self.assertIn("PopulationFitting", elisa_learn.__all__)
         self.assertTrue(issubclass(GLEPopulation, PopulationFitting))
 
     def test_a_class_of_its_own_fits_as_glepopulation_does(self):

@@ -3,7 +3,7 @@ from array import array
 from random import Random
 import unittest
 
-from elisa_latent_equilibrium import DenseGLE, LoopTrainer, MultilayerGLE, RowTrainer, SignalTrainer, SlowCopy
+from elisa_learn import DenseGLE, LoopTrainer, MultilayerGLE, RowTrainer, SignalTrainer, SlowCopy
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
 
 TIMING = dict(dt=0.1, tau_m=0.5, tau_r=0.3)

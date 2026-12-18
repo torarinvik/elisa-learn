@@ -7,7 +7,7 @@ from random import Random
 from statistics import median
 from time import perf_counter
 
-from elisa_latent_equilibrium import SuccessorPlanner, SuccessorPredictor
+from elisa_learn import SuccessorPlanner, SuccessorPredictor
 
 LAYOUTS = {
     "aisles": (

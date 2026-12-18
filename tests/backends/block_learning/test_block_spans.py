@@ -6,8 +6,8 @@ import unittest
 from unittest import mock
 
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
-from elisa_latent_equilibrium import GLEPopulation, MultilayerGLE
-from elisa_latent_equilibrium._gpu_training import _blocks
+from elisa_learn import GLEPopulation, MultilayerGLE
+from elisa_learn._gpu_training import _blocks
 
 HAS_SPANS = BLOCK_DEVICE in ("cuda", "rocm", "metal")
 # Left to itself, Metal takes the wavefronts wherever the network fits them, since a wavefront takes each pass of a

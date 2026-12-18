@@ -1,7 +1,7 @@
 # Learn how a world works
 
-`elisa_latent_equilibrium.models` learns what comes next, what must have
-been done, and how to get somewhere. `elisa_latent_equilibrium.hierarchy`
+`elisa_learn.models` learns what comes next, what must have
+been done, and how to get somewhere. `elisa_learn.hierarchy`
 learns what lies behind what is seen. For predictions of fixed features
 that share a network with `ActorCritic`, see
 [predictive learning](predictive_learning.md).
@@ -14,7 +14,7 @@ sure it is.
 
 ```python
 from random import Random
-from elisa_latent_equilibrium.models import WorldModel
+from elisa_learn.models import WorldModel
 
 BATCH, STEPS = 16, 8
 LEFT, RIGHT = 0, 1
@@ -65,7 +65,7 @@ evaluated without overwriting earlier predictions.
 ## Plan with what was learned
 
 ```python
-from elisa_latent_equilibrium.models import BeliefPlanner
+from elisa_learn.models import BeliefPlanner
 
 planner = BeliefPlanner([model])
 plan = planner.plan(3, candidates=16, rounds=2)
@@ -107,9 +107,9 @@ keeps what helps to tell the next code, or the action that led to it.
 
 ```python
 from array import array
-from elisa_latent_equilibrium import MultilayerGLE
-from elisa_latent_equilibrium.models import GoalController, GoalPolicy, PredictiveEncoder
-from elisa_latent_equilibrium.objectives import Decorrelation, Objectives, VarianceFloor
+from elisa_learn import MultilayerGLE
+from elisa_learn.models import GoalController, GoalPolicy, PredictiveEncoder
+from elisa_learn.objectives import Decorrelation, Objectives, VarianceFloor
 
 CODE, ACTIONS = 2, 2
 def make(*widths, seed):
@@ -159,7 +159,7 @@ misses smaller. Every sensor has its own precision, learned from how well
 it is predicted, so a blurred one stops counting for much.
 
 ```python
-from elisa_latent_equilibrium.hierarchy import PredictiveHierarchy
+from elisa_learn.hierarchy import PredictiveHierarchy
 
 hierarchy = PredictiveHierarchy({"sensors": 6, "causes": 2}, seed=0)
 for _ in range(200):

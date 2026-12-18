@@ -5,7 +5,7 @@ import os
 from random import Random
 import unittest
 
-from elisa_latent_equilibrium import DenseGLE, MultilayerGLE
+from elisa_learn import DenseGLE, MultilayerGLE
 
 
 DEVICE = os.environ.get("ELISA_TEST_DEVICE", "cpu")

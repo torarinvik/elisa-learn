@@ -5,7 +5,7 @@ from math import exp
 import unittest
 from unittest.mock import patch
 
-from elisa_latent_equilibrium import SuccessorAdapter, SuccessorContextFilter, SuccessorPredictor
+from elisa_learn import SuccessorAdapter, SuccessorContextFilter, SuccessorPredictor
 
 TIMING = dict(dt=0.125, tau_m=0.125, tau_r=0.125)
 

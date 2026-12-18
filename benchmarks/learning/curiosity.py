@@ -3,7 +3,7 @@
 from array import array
 from random import Random
 
-from elisa_latent_equilibrium.exploration import LearningProgress
+from elisa_learn.exploration import LearningProgress
 
 from .harness import Benchmark, explained, learner, lesson, random_function
 

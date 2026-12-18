@@ -4,7 +4,7 @@ from math import exp, log, tanh
 from random import Random
 import unittest
 
-from elisa_latent_equilibrium import ActorCritic, DenseGLE, MultilayerGLE
+from elisa_learn import ActorCritic, DenseGLE, MultilayerGLE
 
 TIMING = dict(dt=0.125, tau_m=0.75, tau_r=0.375)
 IMMEDIATE = dict(dt=0.125, tau_m=0.125, tau_r=0.125)

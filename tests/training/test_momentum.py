@@ -6,7 +6,7 @@ from random import Random
 import tempfile
 import unittest
 
-from elisa_latent_equilibrium import DenseGLE, GLEPopulation, MultilayerGLE
+from elisa_learn import DenseGLE, GLEPopulation, MultilayerGLE
 
 import reference_model
 

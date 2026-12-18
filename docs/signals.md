@@ -11,7 +11,7 @@ one for less, and zero for no change.
 the signals you give back.
 
 ```python
-from elisa_latent_equilibrium import MultilayerGLE, SignalTrainer
+from elisa_learn import MultilayerGLE, SignalTrainer
 
 network = MultilayerGLE.from_widths(1, (2, 16, 1), seed=0)
 trainer = SignalTrainer(network, dt=0.1, tau_m=0.1, tau_r=0.1, optimizer="adam")
@@ -52,7 +52,7 @@ The optimizers are those of `train()`: `momentum=`, `optimizer="adam"` and
 
 ```python
 from array import array
-from elisa_latent_equilibrium import RowTrainer
+from elisa_learn import RowTrainer
 
 rows = RowTrainer(MultilayerGLE.from_widths(32, (2, 16, 1), seed=0), optimizer="adam")
 answers = rows.rows(array("f", [0.5, -1.0, 1.0, 0.0]))   # two rows of two inputs
@@ -64,7 +64,7 @@ When all the examples are at hand, `fit()` learns from them in small steps
 without coming back to Python in between:
 
 ```python
-from elisa_latent_equilibrium.objectives import SquaredError
+from elisa_learn.objectives import SquaredError
 
 examples = array("f", [0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0])   # four rows of two inputs
 targets = array("f", [0.0, 1.0, 1.0, 0.0])                        # one for each row
@@ -111,11 +111,11 @@ do.
 
 ## Ready-made objectives
 
-`elisa_latent_equilibrium.objectives` turns common aims into signals.
+`elisa_learn.objectives` turns common aims into signals.
 `Objectives` adds several up under names of your own:
 
 ```python
-from elisa_latent_equilibrium.objectives import Decorrelation, Objectives, SquaredError, VarianceFloor
+from elisa_learn.objectives import Decorrelation, Objectives, SquaredError, VarianceFloor
 
 network = MultilayerGLE.from_widths(8, (2, 16, 4), seed=0)
 trainer = SignalTrainer(network, dt=0.1, tau_m=0.1, tau_r=0.1)

@@ -7,9 +7,9 @@ import unittest
 from unittest import mock
 
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
-from elisa_latent_equilibrium import GLEPopulation, MultilayerGLE
-from elisa_latent_equilibrium._gpu_training import _curvature
-from elisa_latent_equilibrium._gpu_training._curvature import Curvature
+from elisa_learn import GLEPopulation, MultilayerGLE
+from elisa_learn._gpu_training import _curvature
+from elisa_learn._gpu_training._curvature import Curvature
 
 ON_DEVICE = BLOCK_DEVICE in ("cuda", "rocm", "metal") and importlib.util.find_spec("numpy") is not None
 BATCH, STEPS = 3, 8

@@ -3,7 +3,7 @@ from array import array
 from random import Random
 import unittest
 
-from elisa_latent_equilibrium import ActorCritic, BatchActorCritic, MultilayerGLE, _cpu_backend
+from elisa_learn import ActorCritic, BatchActorCritic, MultilayerGLE, _cpu_backend
 
 ROWS, ACTIONS, WIDTH, SEED = 5, 3, 2, 11
 OPTIONS = dict(dt=0.125, tau_m=0.25, tau_r=0.125, gamma=0.9, actor_learning_rate=0.3,

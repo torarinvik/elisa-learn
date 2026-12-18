@@ -7,9 +7,9 @@ import unittest
 from unittest import mock
 
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT, old_state_held
-from elisa_latent_equilibrium import DeviceExamples, MultilayerGLE
-from elisa_latent_equilibrium._gpu_training import _examples, _sequences
-from elisa_latent_equilibrium._gpu_training._curvature import Curvature
+from elisa_learn import DeviceExamples, MultilayerGLE
+from elisa_learn._gpu_training import _examples, _sequences
+from elisa_learn._gpu_training._curvature import Curvature
 
 EXAMPLES, SEQUENCES, BATCH, WIDTHS = 7, 5, 3, (2, 7, 5, 3)
 # Long enough for the CUDA and ROCm hosts to take every sequence as spans, and short enough for wavefronts.
@@ -123,7 +123,7 @@ class HostExamples(unittest.TestCase):
             self.assertEqual(list(larger.packed().frames), [1, 2])
 
     def test_invalid_example_numbers_and_shapes_leave_all_rows_untouched(self):
-        from elisa_latent_equilibrium import _cpu
+        from elisa_learn import _cpu
 
         source = array("f", range(12))
         numbers = array("I", [2, 0, 1, 2])

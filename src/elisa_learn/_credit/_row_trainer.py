@@ -83,7 +83,7 @@ class RowTrainer(SignalTrainer):
 
         Every step learns from `batch` of the rows in `inputs`, and an epoch
         goes through all of them, in a new order each time. objective is one
-        of elisa_latent_equilibrium.objectives that compares outputs with
+        of elisa_learn.objectives that compares outputs with
         what they should have been, which `targets` gives for every row.
         """
         goal, inputs, targets = objective._goal(), flat(inputs, "inputs"), flat(targets, "targets")

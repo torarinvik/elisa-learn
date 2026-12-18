@@ -75,7 +75,7 @@ and CPython development headers.
 
 ```sh
 make
-PYTHONPATH=src python3 -m elisa_latent_equilibrium playground
+PYTHONPATH=src python3 -m elisa_learn playground
 ```
 
 You can also build a wheel for the active CPython interpreter with

@@ -5,7 +5,7 @@ from random import Random
 from statistics import median
 from time import process_time_ns
 
-from elisa_latent_equilibrium.exploration import LinearBandit, ThompsonSampling, UCB
+from elisa_learn.exploration import LinearBandit, ThompsonSampling, UCB
 
 
 class Replay:

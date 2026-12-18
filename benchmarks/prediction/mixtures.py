@@ -7,8 +7,8 @@ from time import perf_counter_ns, process_time_ns
 import sys
 import tracemalloc
 
-from elisa_latent_equilibrium import _cpu
-from elisa_latent_equilibrium.estimation import MixtureEstimator
+from elisa_learn import _cpu
+from elisa_learn.estimation import MixtureEstimator
 
 
 def measure(count=4, steps=8192, repeats=7, *, block=None):

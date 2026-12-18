@@ -3,7 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from elisa_latent_equilibrium import encode_labels, one_hot, read_csv
+from elisa_learn import encode_labels, one_hot, read_csv
 
 
 def written(directory, text, name="data.csv"):

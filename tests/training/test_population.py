@@ -8,8 +8,8 @@ from random import Random
 import tempfile
 import unittest
 
-from elisa_latent_equilibrium import DenseGLE, GLEPopulation, MultilayerGLE, reduce_on_plateau, warmup
-from elisa_latent_equilibrium._gpu_training._gpu import DeviceFrames
+from elisa_learn import DenseGLE, GLEPopulation, MultilayerGLE, reduce_on_plateau, warmup
+from elisa_learn._gpu_training._gpu import DeviceFrames
 
 
 DEVICE = os.environ.get("ELISA_TEST_DEVICE", "cpu")

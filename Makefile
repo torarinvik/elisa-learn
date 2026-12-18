@@ -6,7 +6,7 @@ PYTHON ?= python3
 CPU_SOURCES := src/cpu.elisa $(wildcard src/*.elisa) $(filter-out src/gpu/%,$(wildcard src/*/*.elisa))
 
 # Python loads extension modules named .pyd on Windows and .so elsewhere.
-CPU_MODULE := src/elisa_latent_equilibrium/_cpu$(if $(filter Windows_NT,$(OS)),.pyd,.so)
+CPU_MODULE := src/elisa_learn/_cpu$(if $(filter Windows_NT,$(OS)),.pyd,.so)
 
 # A Mac's own library takes the large matrix products.
 CPU_LIBRARIES := $(if $(filter Darwin,$(shell uname -s 2>/dev/null)),-link "-framework Accelerate")
@@ -64,7 +64,7 @@ sanitize-cuda: cuda
 	done
 
 .PHONY: metal
-metal: src/elisa_latent_equilibrium/_metal.dylib
+metal: src/elisa_learn/_metal.dylib
 
 METAL_HOST_SOURCES := src/gpu/metal/metal.elisa src/gpu/metal/metal_host.elisa src/gpu/metal/metal_kernels.elisa src/gpu/metal/metal_schedule.elisa src/gpu/metal/metal_commands.elisa src/gpu/metal/metal_matrices.elisa src/gpu/metal/metal_spans.elisa src/gpu/metal/metal_halves.elisa src/gpu/metal/metal_blocks.elisa src/gpu/metal/metal_newton.elisa src/gpu/metal/metal_newton_halves.elisa src/gpu/metal/metal_newton_covers.elisa src/gpu/metal/metal_newton_inverse.elisa src/gpu/metal/metal_newton_lapack.elisa src/gpu/metal/metal_kept.elisa src/gpu/metal/metal_examples.elisa src/gpu/metal/metal_sequences.elisa src/gpu/metal/metal_segments.elisa src/gpu/newton/newton_layout.elisa src/matrices/newton_blocks.elisa src/gpu/blocks/sequence_plan.elisa src/gpu/blocks/block_examples.elisa src/gpu/blocks/span_plan.elisa src/gpu/blocks/half_places.elisa src/gpu/blocks/half_narrowings.elisa src/gpu/blocks/half_layout.elisa src/gpu/blocks/block_host.elisa src/gpu/blocks/block_layout.elisa src/gpu/metal/objc_runtime.elisa src/gpu/host_views.elisa src/gpu/layout.elisa src/noise.elisa src/adam.elisa
 # The Metal kernels of training, which share the work of training with the CUDA and ROCm kernels.
@@ -77,10 +77,10 @@ build/metal_host.o: $(METAL_HOST_SOURCES)
 	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
 
 # The kernels are written in Elisa and compiled to Metal Shading Language, which the device compiles from these files.
-src/elisa_latent_equilibrium/_metal.dylib: build/metal_host.o build/training_kernels.metal build/block_kernels.metal
+src/elisa_learn/_metal.dylib: build/metal_host.o build/training_kernels.metal build/block_kernels.metal
 	$(CC) -dynamiclib -o "$@" "$<" -framework Foundation -framework Metal -framework MetalPerformanceShaders -framework Accelerate
-	mkdir -p src/elisa_latent_equilibrium/_metal_sources
-	cp build/training_kernels.metal build/block_kernels.metal src/elisa_latent_equilibrium/_metal_sources/
+	mkdir -p src/elisa_learn/_metal_sources
+	cp build/training_kernels.metal build/block_kernels.metal src/elisa_learn/_metal_sources/
 
 build/training_kernels.metal: $(METAL_KERNEL_SOURCES)
 	mkdir -p build
@@ -101,21 +101,21 @@ CUDA_LIBRARIES ?= /usr/local/cuda/lib64
 CUDA_KERNEL_TARGET ?= sm_70
 
 .PHONY: cuda
-cuda: src/elisa_latent_equilibrium/_cuda.so src/elisa_latent_equilibrium/_cuda_kernels.ptx src/elisa_latent_equilibrium/_cuda_block_kernels.ptx
+cuda: src/elisa_learn/_cuda.so src/elisa_learn/_cuda_kernels.ptx src/elisa_learn/_cuda_block_kernels.ptx
 
 build/cuda_host.o: src/gpu/cuda.elisa src/gpu/cuda_driver.elisa $(GPU_HOST_SOURCES)
 	mkdir -p build
 	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
 
-src/elisa_latent_equilibrium/_cuda.so: build/cuda_host.o
+src/elisa_learn/_cuda.so: build/cuda_host.o
 	$(CC) -shared -o "$@" "$<" -L"$(CUDA_LIBRARIES)" -Wl,-rpath,"$(CUDA_LIBRARIES)" -lcublas -lcusolver -lcuda
 
 # Kernel indices are unsigned and bounded by the 32-bit state size the host checks,
 # so wrapping arithmetic drops overflow traps the GPU has no use for.
-src/elisa_latent_equilibrium/_cuda_kernels.ptx: $(GPU_KERNEL_SOURCES)
+src/elisa_learn/_cuda_kernels.ptx: $(GPU_KERNEL_SOURCES)
 	"$(ELISAC)" -Wnever-leak=strict -O2 -foverflow=wrap -mcpu=$(CUDA_KERNEL_TARGET) -emit ptx -o "$@" "$<"
 
-src/elisa_latent_equilibrium/_cuda_block_kernels.ptx: $(BLOCK_KERNEL_SOURCES)
+src/elisa_learn/_cuda_block_kernels.ptx: $(BLOCK_KERNEL_SOURCES)
 	"$(ELISAC)" -Wnever-leak=strict -O2 -foverflow=wrap -mcpu=$(CUDA_KERNEL_TARGET) -emit ptx -o "$@" "$<"
 
 # Where ROCm is installed, with HIP and hipBLAS in its lib folder.
@@ -127,19 +127,19 @@ ROCM_KERNEL_TARGET ?= $(firstword $(shell "$(ROCM_PATH)/bin/offload-arch" 2>/dev
 ROCM_LINKER ?= $(firstword $(wildcard $(ROCM_PATH)/llvm/bin/ld.lld) ld.lld)
 
 .PHONY: rocm
-rocm: src/elisa_latent_equilibrium/_rocm.so src/elisa_latent_equilibrium/_rocm_kernels.hsaco src/elisa_latent_equilibrium/_rocm_block_kernels.hsaco
+rocm: src/elisa_learn/_rocm.so src/elisa_learn/_rocm_kernels.hsaco src/elisa_learn/_rocm_block_kernels.hsaco
 
 build/rocm_host.o: src/gpu/rocm.elisa src/gpu/hip_driver.elisa src/gpu/newton/hip_inverse.elisa $(GPU_HOST_SOURCES)
 	mkdir -p build
 	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
 
-src/elisa_latent_equilibrium/_rocm.so: build/rocm_host.o
+src/elisa_learn/_rocm.so: build/rocm_host.o
 	$(CC) -shared -o "$@" "$<" -L"$(ROCM_LIBRARIES)" -Wl,-rpath,"$(ROCM_LIBRARIES)" -lhipblas -lrocsolver -lrocblas -lamdhip64
 
-src/elisa_latent_equilibrium/_rocm_kernels.hsaco: $(GPU_KERNEL_SOURCES)
+src/elisa_learn/_rocm_kernels.hsaco: $(GPU_KERNEL_SOURCES)
 	ELISA_LD_LLD="$(ROCM_LINKER)" "$(ELISAC)" -Wnever-leak=strict -O2 -foverflow=wrap -mcpu=$(ROCM_KERNEL_TARGET) -emit hsaco -o "$@" "$<"
 
-src/elisa_latent_equilibrium/_rocm_block_kernels.hsaco: $(BLOCK_KERNEL_SOURCES)
+src/elisa_learn/_rocm_block_kernels.hsaco: $(BLOCK_KERNEL_SOURCES)
 	ELISA_LD_LLD="$(ROCM_LINKER)" "$(ELISAC)" -Wnever-leak=strict -O2 -foverflow=wrap -mcpu=$(ROCM_KERNEL_TARGET) -emit hsaco -o "$@" "$<"
 
 # Builds the CUDA and ROCm backends for Linux on x86-64 and ARM64 on any machine, to check that they compile where

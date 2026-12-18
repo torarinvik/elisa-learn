@@ -7,8 +7,8 @@ from statistics import median
 from time import perf_counter_ns, process_time_ns
 from types import SimpleNamespace
 
-from elisa_latent_equilibrium import _cpu
-from elisa_latent_equilibrium.models import BeliefPlanner, Imagined
+from elisa_learn import _cpu
+from elisa_learn.models import BeliefPlanner, Imagined
 
 
 def measure(members, caution, curiosity, steps=16, count=128, features=8, repeats=9):

@@ -2,7 +2,7 @@
 import unittest
 
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
-from elisa_latent_equilibrium import MultilayerGLE, device_count
+from elisa_learn import MultilayerGLE, device_count
 
 SETTINGS = dict(dt=.1, tau_m=.4, tau_r=.3, eta=.05)
 INPUTS = [[[.5, -.25, 1.]] * 2] * 3

@@ -13,7 +13,7 @@ from time import perf_counter, perf_counter_ns
 import tracemalloc
 from unittest.mock import patch
 
-from elisa_latent_equilibrium import DenseGLE, MultilayerGLE
+from elisa_learn import DenseGLE, MultilayerGLE
 
 
 def worker_source(source, directory):
@@ -83,7 +83,7 @@ def measure(batch, widths, steps=128, *, supervised=False, vectorized=False, pac
     print(f"{batch=} {widths=} {steps=} eta=0.0001 seed=177 "
           f"{supervised=} {vectorized=} {packed=}")
     if budget is not None:
-        from elisa_latent_equilibrium import _cpu
+        from elisa_learn import _cpu
 
         for optimizer in ("sgd", "adam"):
             options["optimizer"] = optimizer
@@ -143,7 +143,7 @@ def measure(batch, widths, steps=128, *, supervised=False, vectorized=False, pac
     profile.runcall(getattr(model, method), inputs, signals, **options)
     elapsed_by_name = {entry.code.co_name if hasattr(entry.code, "co_name") else entry.code:
                        entry for entry in profile.getstats()}
-    native = elapsed_by_name[f"<built-in method elisa_latent_equilibrium._cpu.{native_method}>"]
+    native = elapsed_by_name[f"<built-in method elisa_learn._cpu.{native_method}>"]
     normalization = elapsed_by_name["_sequence_buffer"]
     total = elapsed_by_name[method].totaltime
     print(f"  profile: {native.callcount} native call in {native.totaltime * 1000:.3f} ms, "
@@ -156,7 +156,7 @@ _FIT_ENTRIES = ("seed_shuffle", "epoch_order", "reorder_blocks", "repeat_frames"
 
 def measure_fit(batch, widths, steps, budget, extension):
     """Include preparation of both sides of every shuffled, repeated epoch."""
-    from elisa_latent_equilibrium import _cpu
+    from elisa_learn import _cpu
 
     random = Random(177)
 
@@ -199,8 +199,8 @@ _EXAMPLE_ENTRIES = ("valid_examples", "gather_examples")
 
 def measure_examples(steps, inputs, outputs, sequences, batch, budget, extension):
     """Time the host path for kept examples, including the index snapshot and both outputs."""
-    from elisa_latent_equilibrium import _cpu
-    from elisa_latent_equilibrium._gpu_training import _examples
+    from elisa_learn import _cpu
+    from elisa_learn._gpu_training import _examples
 
     count = 257
     data = tuple(array("f", range(count * steps * width)) for width in (inputs, outputs))
@@ -242,7 +242,7 @@ _REPLAY_ENTRIES = ("replay_scales", "snapshot_replay")
 
 def measure_replay(batch, blocks, immutable, budget, extension):
     """Check fresh schedules against a kept history without invoking a GPU."""
-    from elisa_latent_equilibrium import SuccessorPredictor, SuccessorReplay, _cpu
+    from elisa_learn import SuccessorPredictor, SuccessorReplay, _cpu
 
     count, steps, inputs, actions, features = 4096, 64, 12, 5, 8
     model = SuccessorPredictor(batch, inputs, (8,), actions, features, seed=177, device="cpu",
@@ -288,8 +288,8 @@ def measure_replay(batch, blocks, immutable, budget, extension):
 
 def measure_replay_targets(composed, encoded, reuse, budget, extension):
     """Measure host target preparation separately from observation snapshots and device upload."""
-    from elisa_latent_equilibrium import _cpu
-    from elisa_latent_equilibrium._gpu_training._prediction_replay import _compact_targets
+    from elisa_learn import _cpu
+    from elisa_learn._gpu_training._prediction_replay import _compact_targets
 
     count, steps, width, choices = 4096, 64, 8, 16
     catalog = tuple((1., i / choices, -1.) for i in range(choices)) if composed else None
@@ -329,7 +329,7 @@ def measure_replay_targets(composed, encoded, reuse, budget, extension):
 def measure_successor(budget, extension):
     """Compare list conversion and direct codes through the full CPU training binding."""
     from benchmarks.prediction.checkpointed_reverse import ACTIONS, FEATURES, OBSERVATION_WIDTH, sequence
-    from elisa_latent_equilibrium import SuccessorPredictor, _cpu
+    from elisa_learn import SuccessorPredictor, _cpu
 
     steps, batch = 4096, 32
     frames, codes, targets = sequence(17, steps, batch)
