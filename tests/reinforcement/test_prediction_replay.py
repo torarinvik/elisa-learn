@@ -104,6 +104,19 @@ class ReplaySchedule(unittest.TestCase):
         self.assertIsNot(self.model.replay_batches(self.replay, mutable), changed)
         self.assertEqual(len(single), 1)
 
+    def test_immutable_cache_requires_exact_length_for_borrowed_schedules(self):
+        packed = array("I", (n for row in BATCHES for n in row))
+        raw = packed.tobytes()
+        mutable = memoryview(packed).cast("B").cast("I", (len(BATCHES), BATCH))
+        for stored, incoming in ((2, 1), (2, 3)):
+            key = memoryview(raw[:stored * BATCH * 4]).cast("I", (stored, BATCH))
+            cached = self.model.replay_batches(self.replay, key)
+            self.assertIs(cached._numbers.obj, key.obj)
+            self.assertIs(self.model.replay_batches(self.replay, mutable[:stored]), cached)
+            checked = self.model.replay_batches(self.replay, mutable[:incoming])
+            self.assertIsNot(checked, cached)
+            self.assertEqual(len(checked), incoming)
+
     def test_stream_snapshots_indices_before_advancing(self):
         class Selection:
             def __index__(self):

@@ -68,7 +68,7 @@ Elisa checks the indices and computes one loss scale per batch in a single
 native call. For a borrowed contiguous schedule, Elisa checks each index
 as it copies it into the schedule's private buffer. Failed checks discard
 that buffer and preserve the previous schedule. Python still packs general
-iterables and copies mixed inputs when comparing against an immutable key.
+iterables.
 For a stream of batches, each row is converted to unsigned indices and
 checked for width before the next row is requested. A producer can reuse
 its row buffer and index objects between yields.
@@ -83,7 +83,7 @@ For repeated training, pass the result of
 belongs to that replay and batch size and holds neither the history nor
 the network alive. The replay caches the last successful schedule. Reusing a
 contiguous mutable buffer still requires a content comparison, but a match
-against an owned writable snapshot avoids another copy. Passing the checked
+against either immutable or writable storage avoids another copy. Passing the checked
 schedule directly skips the comparison too.
 
 Each device submission also has a fixed cost in Python, so list several

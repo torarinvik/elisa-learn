@@ -127,11 +127,12 @@ def replay_batches(predictor, replay, batches):
     last = replay._checked
     previous = last._numbers.obj if last is not None and last._batch == batch else None
     indices = _numbers(batches, None, batch, for_replay=True)
-    # A bytearray compares contiguous buffers directly. For a bytes key,
-    # snapshot the incoming view first to avoid a Python element comparison.
+    # bytes equality with a memoryview compares elements in Python.
+    # Equal lengths turn the buffer-based prefix check into an exact match.
     if type(previous) is bytes and type(indices) is memoryview:
-        indices = bytearray(indices)
-    if previous == indices:
+        if len(previous) == indices.nbytes and previous.startswith(indices):
+            return last
+    elif previous == indices:
         return last
     checked = ReplayBatches.__new__(ReplayBatches)
     checked._initialize(replay, batch, indices)
