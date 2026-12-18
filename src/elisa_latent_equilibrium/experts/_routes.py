@@ -1,9 +1,10 @@
 """Batch expert updates with supplied signals and one native call."""
 
 from array import array
+from bisect import bisect_right
 from dataclasses import dataclass
 from itertools import compress
-from operator import ne
+from operator import ne, not_
 
 from .._credit._buffers import _ZERO, flat, zeros
 from .._descent import _ADAM_STEP_LIMIT, _wanted_moments
@@ -84,6 +85,23 @@ def _compact_binding(networks, moments):
                 else:
                     optional = None
     return True, activations, optional, moments
+
+
+def restore_cleared_moments(team, moments):
+    """Locate emptied buffers in the last published layout, including mixed depths."""
+    buffers = team._moment_buffers
+    # _parts follows the packed layer order and excludes nested teams.
+    places = tuple(team._parts)
+    stop = 0
+    for index in compress(range(len(buffers)), map(not_, buffers)):
+        layer = index // len(moments)
+        if layer < stop:
+            continue
+        owner = bisect_right(places, layer, key=lambda place: team._parts[place][2]) - 1
+        place = places[owner]
+        records, _, start = team._parts[place]
+        stop = start + len(records)
+        team._networks[place]._start_moments(moments)
 
 
 def refresh_route_binding(team, updates):

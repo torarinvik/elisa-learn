@@ -93,6 +93,30 @@ class ScheduleTests(unittest.TestCase):
         self.assertIs(refreshed[5]["weights"], last.weights)
         self.assertIs(refreshed[4], records[4])
 
+    def test_cleared_moments_only_restart_affected_experts(self):
+        from unittest.mock import patch
+
+        from elisa_latent_equilibrium.experts import ExpertNetwork
+        from .test_network import INPUTS, OUTPUTS, network
+
+        first = network(INPUTS, 5, 4, OUTPUTS)
+        middle = network(INPUTS, OUTPUTS)
+        last = network(INPUTS, 4, OUTPUTS)
+        model = ExpertNetwork([first, middle, last], network(INPUTS, 3), keep=2)
+        names = ("velocity", "second_moment")
+        before, _, _ = model._bound(names)
+        del first.layers[1].velocity[:]
+        del first.layers[2].second_moment[:]
+        del last.layers[-1].second_moment[:]
+        with patch.object(middle, "_start_moments", side_effect=AssertionError("untouched expert")):
+            records, _, _ = model._bound(names)
+        self.assertIs(records[3], before[3])
+        for index, name in ((1, "velocity"), (2, "second_moment"), (5, "second_moment")):
+            self.assertTrue(records[index][name])
+            self.assertFalse(any(records[index][name]))
+            self.assertIsNot(records[index][name], before[index][name])
+        self.assertIs(model._bound(names)[0], records)
+
     def test_reallocated_moments_do_not_invalidate_their_own_binding(self):
         from .test_network import team
 

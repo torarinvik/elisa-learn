@@ -11,7 +11,7 @@ from .._credit._buffers import Workspace, flat, zeros
 from .._descent import _ADAM_STEP_LIMIT, _descent, _wanted_moments
 from .._layers import _cpu_backend, _latest_change
 from ..plasticity import resized
-from ._routes import refresh_route_binding, train_routes
+from ._routes import refresh_route_binding, restore_cleared_moments, train_routes
 
 
 class _NestedRoute:
@@ -353,10 +353,12 @@ class ExpertNetwork:
         """Prepare optimizer buffers before collecting the native layer records."""
         # Replacing a buffer changes the layer revision. Clearing one in place
         # leaves the revision unchanged, so check the bound arrays as well.
-        initialize = moments and (self._moment_names != moments or not all(self._moment_buffers))
+        initialize = moments and self._moment_names != moments
         if initialize:
             for network in self._networks.values():
                 network._start_moments(moments)
+        elif moments and not all(self._moment_buffers):
+            restore_cleared_moments(self, moments)
         change = _latest_change[0]
         if self._bound_at is not None and self._bound_at != change:
             change = self._refresh_experts(change, () if initialize else moments)

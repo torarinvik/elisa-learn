@@ -236,6 +236,11 @@ For Adam and momentum with empty gates, `Routing::train_moment_routes`
 also borrows the velocity and second moment. The binding retains the
 gate arrays and checks them on every call. A nonempty gate switches
 the batch back to the independent-layer entry before any updates.
+If a caller clears an optimizer buffer in place, the next training call
+uses the saved layer offsets to find the affected experts and restore
+their missing moments to zero. Other experts retain their optimizer
+state. Replacing a buffer still triggers the regular layer checks.
+
 Elisa accumulates usage in a private counter buffer for all optimizers.
 Reading `usage` materializes a live list once. Subsequent updates preserve
 its identity. For Adam, a change in a counter identifies a participating
