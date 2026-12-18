@@ -71,9 +71,10 @@ module Objectives:
         # A static handler can supply contributions directly for a fixed training plan.
         def accumulate_batches(weights: view[f64], rates: view[f32], width: usize, signals: mutable view[f32], scratch: mutable view[f32], report: BatchReport) -> bool can[Contribution, Memory.Allocate, Abort.Panic]:
             count = report.totals.len
-            return false if count == 0 or width == 0 or rates.len == 0 or rates.len % count != 0
-            return false if signals.len != rates.len or scratch.len != rates.len / count or scratch.len % width != 0
-            return false if report.losses.len != report.sizes.len or report.losses.len % count != 0 or report.losses.len / count != weights.len
+            return false if:
+                count == 0 or width == 0 or rates.len == 0 or rates.len % count != 0
+                signals.len != rates.len or scratch.len != rates.len / count or scratch.len % width != 0
+                report.losses.len != report.sizes.len or report.losses.len % count != 0 or report.losses.len / count != weights.len
             totals: mutable view[f64] = report.totals
             for batch in 0..<count |signals, scratch, totals, valid: mutable bool = true| -> valid:
                 totals[batch] <- |signals, scratch|

@@ -61,9 +61,10 @@ module Quantiles:
 
         # What rows come to: their rewards, and then what the quantiles of the option taken next promise.
         def look_ahead(following: view[f32], taken: view[u32], gains: Gains, targets: mutable view[f32]) -> bool:
-            return false if taken.len == 0 or gains.rewards.len != taken.len or targets.len == 0 or targets.len % taken.len != 0
-            return false if following.len == 0 or following.len % targets.len != 0
-            return false if (gains.ended.len != 0 and gains.ended.len != taken.len) or (gains.elapsed.len != 0 and gains.elapsed.len != taken.len)
+            return false if:
+                taken.len == 0 or gains.rewards.len != taken.len or targets.len == 0 or targets.len % taken.len != 0
+                following.len == 0 or following.len % targets.len != 0
+                (gains.ended.len != 0 and gains.ended.len != taken.len) or (gains.elapsed.len != 0 and gains.elapsed.len != taken.len)
             for row in 0..<taken.len |count: usize = targets.len / taken.len, options: usize = following.len / targets.len|:
                 return false if taken[row].usize() >= options
                 first: usize = (row * options + taken[row].usize()) * count

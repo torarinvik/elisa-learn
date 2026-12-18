@@ -43,13 +43,15 @@ extend DenseLayer:
     private:
         # The public boundary checks the whole history before any parameter moves.
         def indexed_shape_valid(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], targets: IndexedTargets, plan: IndexedPrediction, steps: Dimension, rule: Rule) -> bool:
-            return false if inputs.len % steps != 0 or not models_valid(layers, models) or not predictive_models(models)
-            return false if not prediction_moments_valid(layers, rule)
-            return false if not sequence_shape_valid(layers, inputs[0:inputs.len / steps], layers[layers.count - 1].rates, plan.batch)
+            return false if:
+                inputs.len % steps != 0 or not models_valid(layers, models) or not predictive_models(models)
+                not prediction_moments_valid(layers, rule)
+                not sequence_shape_valid(layers, inputs[0:inputs.len / steps], layers[layers.count - 1].rates, plan.batch)
             outputs: usize = layers[layers.count - 1].bias.len
-            return false if outputs % plan.features != 0
-            return false if targets.catalog.len == 0 and outputs / plan.features != plan.actions
-            return false if targets.catalog.len != 0 and not matches_matrix(targets.catalog.len, plan.actions, outputs / plan.features)
+            return false if:
+                outputs % plan.features != 0
+                targets.catalog.len == 0 and outputs / plan.features != plan.actions
+                targets.catalog.len != 0 and not matches_matrix(targets.catalog.len, plan.actions, outputs / plan.features)
             if targets.events.len == 0:
                 return false if not matches_matrix(targets.features.len, targets.actions.len, plan.features)
             else:

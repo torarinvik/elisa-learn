@@ -38,8 +38,9 @@ extend DenseLayer:
 
         # Steps every row as `step_actor_batch` does, and teaches the hidden layers from the rows' errors in row order.
         def step_hidden_actor_batch(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], observation: ActorObservation, heads: ActorHeads, batch: ActorBatch, feedback: ActorFeedback, rates: ActorRates, hidden: HiddenCredit) -> bool can[Unsafe.PointerCast]:
-            return false if not actor_batch_valid(layers, models, inputs, observation, heads, batch, feedback, rates)
-            return false if not hidden_credit_fits(layers, models, hidden, batch.actions.len)
+            return false if:
+                not actor_batch_valid(layers, models, inputs, observation, heads, batch, feedback, rates)
+                not hidden_credit_fits(layers, models, hidden, batch.actions.len)
             if feedback.pending:
                 reset_ended_rows(layers, models, feedback.terminated, batch.actions.len)
                 forget_ended_rows(hidden, feedback.terminated, batch.actions.len, false)
@@ -61,31 +62,35 @@ extend DenseLayer:
     private:
         # Every shape and reward is checked before any activity or weight moves.
         def actor_batch_valid(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], observation: ActorObservation, heads: ActorHeads, batch: ActorBatch, feedback: ActorFeedback, rates: ActorRates) -> bool:
-            return false if not actor_network_fits(layers, models, inputs, observation, batch.actions.len)
-            return false if not actor_heads_fit(heads, batch, batch.actions.len, layers[observation.layer].rates.len / batch.actions.len + 1, batch.menu.len, rates.gamma.len)
-            return false if rates.critic_lambda.len != rates.gamma.len or rates.critic_rate.len != rates.gamma.len or rates.critic_weight.len != rates.gamma.len
+            return false if:
+                not actor_network_fits(layers, models, inputs, observation, batch.actions.len)
+                not actor_heads_fit(heads, batch, batch.actions.len, layers[observation.layer].rates.len / batch.actions.len + 1, batch.menu.len, rates.gamma.len)
+                rates.critic_lambda.len != rates.gamma.len or rates.critic_rate.len != rates.gamma.len or rates.critic_weight.len != rates.gamma.len
             actor_feedback_fits(batch, feedback, batch.actions.len, batch.menu.len, rates.gamma.len)
 
         def actor_network_fits(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], observation: ActorObservation, rows: usize) -> bool:
-            return false if rows == 0 or layers.count == 0 or observation.layer >= layers.count
-            return false if not models_valid(layers, models) or not actor_times_valid(models, observation.dt)
+            return false if:
+                rows == 0 or layers.count == 0 or observation.layer >= layers.count
+                not models_valid(layers, models) or not actor_times_valid(models, observation.dt)
             frame: usize = layers[0].feedback.len
             return false if frame == 0 or inputs.len == 0 or inputs.len % frame != 0
             sequence_shape_valid(layers, inputs[0:frame], layers[layers.count - 1].rates, rows)
 
         def actor_heads_fit(heads: ActorHeads, batch: ActorBatch, rows: usize, width: usize, choices: usize, critics: usize) -> bool:
-            return false if choices == 0 or critics == 0 or batch.probabilities.len != rows * choices
-            return false if batch.features.len != rows * width or batch.next_features.len != rows * width or batch.errors.len != rows
-            return false if heads.critic.len != critics * width or heads.critic_trace.len != rows * critics * width
-            return false if heads.actor.len != choices * width or heads.actor_trace.len != rows * choices * width
+            return false if:
+                choices == 0 or critics == 0 or batch.probabilities.len != rows * choices
+                batch.features.len != rows * width or batch.next_features.len != rows * width or batch.errors.len != rows
+                heads.critic.len != critics * width or heads.critic_trace.len != rows * critics * width
+                heads.actor.len != choices * width or heads.actor_trace.len != rows * choices * width
             for choice in 0..<choices:
                 return false if batch.menu[choice].usize() != choice
             true
 
         def actor_feedback_fits(batch: ActorBatch, feedback: ActorFeedback, rows: usize, choices: usize, critics: usize) -> bool:
             return feedback.rewards.len == 0 and feedback.terminated.len == 0 if not feedback.pending
-            return false if feedback.rewards.len != rows * critics or feedback.critic_errors.len != rows * critics
-            return false if (feedback.elapsed.len != 0 and feedback.elapsed.len != rows) or (feedback.terminated.len != 0 and feedback.terminated.len != rows)
+            return false if:
+                feedback.rewards.len != rows * critics or feedback.critic_errors.len != rows * critics
+                (feedback.elapsed.len != 0 and feedback.elapsed.len != rows) or (feedback.terminated.len != 0 and feedback.terminated.len != rows)
             for reward in feedback.rewards:
                 return false if not (reward <= 1.7976931348623157e308 and reward >= -1.7976931348623157e308)
             for row in 0..<rows:

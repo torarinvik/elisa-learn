@@ -25,8 +25,9 @@ extend DenseLayer:
 
         # Adds to `gradients` as `reverse_block` does, through every input that was filled in.
         def reverse_loop(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], loop: Loop, rates: view[f32], signals: mutable view[f32], gradients: mutable view[f32], timing: BlockTiming) -> bool:
-            return false if not block_fits(layers, models, inputs, rates, timing) or timing.gates.len != 0 or not loop_fits(layers, inputs, loop)
-            return false if not reverse_fits(layers, inputs, signals, gradients, inputs[0:0], timing)
+            return false if:
+                not block_fits(layers, models, inputs, rates, timing) or timing.gates.len != 0 or not loop_fits(layers, inputs, loop)
+                not reverse_fits(layers, inputs, signals, gradients, inputs[0:0], timing)
             reverse_steps(layers, models, BlockTape{inputs: inputs, rates: rates, gradients: gradients, input_signals: gradients[0:0], gate_signals: gradients[0:0]}, loop, signals, timing)
             true
 

@@ -19,8 +19,9 @@ module HostCurvature:
         # Each layer supplies two square sizes, including the bias.
         # Only publish the network's scratch buffer after success.
         def invert(values: mutable view[f32], sizes: view[u32], block: u32, damping: f64, correction: f64) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            return false if sizes.len == 0 or sizes.len % 2 != 0 or not (correction > 0.0)
-            return false if not fits(values.len, sizes)
+            return false if:
+                sizes.len == 0 or sizes.len % 2 != 0 or not (correction > 0.0)
+                not fits(values.len, sizes)
             for index, size in sizes.enumerate() |values, offset: mutable usize = 0, scale: mutable f64 = 0.0|:
                 rows: usize = size.usize()
                 return false if rows == 0 or rows > 2147483647 or rows > (values.len - offset) / rows

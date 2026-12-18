@@ -16,8 +16,9 @@ extend DenseLayer:
                 # How many steps there is room for.
                 room: usize =
                     frame: usize = neuron_count(layers) * timing.batch
-                    return false if timing.steps != 1 or timing.gates.len != 0 or frame == 0 or rates.len % frame != 0 or step >= rates.len / frame
-                    return false if not block_fits(layers, models, inputs, rates[0:frame], timing)
+                    return false if:
+                        timing.steps != 1 or timing.gates.len != 0 or frame == 0 or rates.len % frame != 0 or step >= rates.len / frame
+                        not block_fits(layers, models, inputs, rates[0:frame], timing)
                     rates.len / frame
                 if timing.fresh:
                     rest(layers, models)

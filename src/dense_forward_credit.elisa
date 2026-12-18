@@ -16,14 +16,16 @@ extend DenseLayer:
 
     private:
         def forward_credit_valid(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], targets: view[f32], actions: view[u32], catalog: view[f32], batch: Dimension, steps: Dimension, rule: Rule) -> bool:
-            return false if not models_valid(layers, models) or not predictive_models(models) or not prediction_moments_valid(layers, rule)
-            return false if inputs.len % steps != 0 or actions.len % batch != 0 or actions.len / batch != steps
-            return false if targets.len == 0 or targets.len % actions.len != 0
+            return false if:
+                not models_valid(layers, models) or not predictive_models(models) or not prediction_moments_valid(layers, rule)
+                inputs.len % steps != 0 or actions.len % batch != 0 or actions.len / batch != steps
+                targets.len == 0 or targets.len % actions.len != 0
             action_count: usize =
                 groups: usize =
                     head: LayerBuffers = layers[1]
-                    return false if not sequence_shape_valid(layers, inputs[0:inputs.len / steps], head.rates, batch)
-                    return false if not forward_credit_timing(model_of(models, layers, 0), model_of(models, layers, 1), head.bias.len, rule)
+                    return false if:
+                        not sequence_shape_valid(layers, inputs[0:inputs.len / steps], head.rates, batch)
+                        not forward_credit_timing(model_of(models, layers, 0), model_of(models, layers, 1), head.bias.len, rule)
                     features: usize = targets.len / actions.len
                     return false if head.bias.len % features != 0
                     head.bias.len / features
@@ -35,8 +37,9 @@ extend DenseLayer:
         def forward_credit_timing(hidden: LayerModel, head: LayerModel, outputs: usize, rule: Rule) -> bool:
             return false if hidden.tau_m.len != 0 or hidden.tau_r.len != 0 or head.activation != Activation::Kind.Linear
             for output in 0..<outputs:
-                return false if time_of(head.tau_m, output, rule.tau_m) != rule.dt
-                return false if time_of(head.tau_r, output, rule.tau_r) != rule.dt
+                return false if:
+                    time_of(head.tau_m, output, rule.tau_m) != rule.dt
+                    time_of(head.tau_r, output, rule.tau_r) != rule.dt
             true
 
         struct ForwardCredit:

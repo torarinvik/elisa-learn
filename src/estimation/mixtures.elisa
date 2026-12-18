@@ -30,11 +30,12 @@ module Mixtures:
             shape =
                 width = output.mean.len
                 steps = batch.steps
-                return false if models.len == 0 or width == 0 or steps == 0 or not (chance >= 0.0 and chance < 1.0)
-                return false if batch.actions.len % steps != 0 or batch.observations.len % steps != 0
-                return false if trust.len != models.len or scores.len != steps or work.evidence.len != models.len or output.variance.len != width
-                return false if work.likelihoods.len / models.len != steps or work.likelihoods.len % models.len != 0
-                return false if work.estimates.mean.len / models.len != width or work.estimates.mean.len % models.len != 0 or work.estimates.variance.len != work.estimates.mean.len
+                return false if:
+                    models.len == 0 or width == 0 or steps == 0 or not (chance >= 0.0 and chance < 1.0)
+                    batch.actions.len % steps != 0 or batch.observations.len % steps != 0
+                    trust.len != models.len or scores.len != steps or work.evidence.len != models.len or output.variance.len != width
+                    work.likelihoods.len / models.len != steps or work.likelihoods.len % models.len != 0
+                    work.estimates.mean.len / models.len != width or work.estimates.mean.len % models.len != 0 or work.estimates.variance.len != work.estimates.mean.len
                 EstimatorShape{actions: batch.actions.len / steps, observations: batch.observations.len / steps, steps: steps, width: width}
             for model in models:
                 return false if not model.accepts(shape)
@@ -67,8 +68,9 @@ impl SequenceEstimator for LinearEstimator:
         self.belief.mean.len == shape.width and Kalman::linear_fits(self.belief, self.model, shape.actions, shape.observations, shape.steps, self.filtered, self.expected)
 
     def estimate(self: mutable Self&, actions: view[f64], observations: view[f64], scores: mutable view[f64], mean: mutable view[f64], variance: mutable view[f64]) -> bool can[Memory.Allocate, Abort.Panic, Kalman::Filtering]:
-        return false if mean.len != self.belief.mean.len or variance.len != mean.len
-        return false if not (Kalman::filter_sequence(self.belief, self.model, actions, observations, self.filtered, self.expected, scores) can[Memory.Allocate, Abort.Panic, Kalman::Filtering])
+        return false if:
+            mean.len != self.belief.mean.len or variance.len != mean.len
+            not (Kalman::filter_sequence(self.belief, self.model, actions, observations, self.filtered, self.expected, scores) can[Memory.Allocate, Abort.Panic, Kalman::Filtering])
         for index, value in self.belief.mean.enumerate():
             mean[index] <- value
             variance[index] <- self.belief.covariance[index * mean.len + index]
@@ -87,8 +89,9 @@ impl SequenceEstimator for WalkEstimator:
         shape.width == 1 and shape.observations == 1 and shape.actions == 0 and Beliefs::walk_fits(self.cloud, self.work, self.increments, self.draws, shape.steps, self.noise, self.renew)
 
     def estimate(self: mutable Self&, actions: view[f64], observations: view[f64], scores: mutable view[f64], mean: mutable view[f64], variance: mutable view[f64]) -> bool can[Memory.Allocate, Abort.Panic, Beliefs::Filtering]:
-        return false if mean.len != 1 or variance.len != 1 or actions.len != 0
-        return false if not (Beliefs::filter_walk(self.cloud, self.work, self.increments, observations, self.draws, self.noise, self.renew, scores) can[Memory.Allocate, Abort.Panic, Beliefs::Filtering])
+        return false if:
+            mean.len != 1 or variance.len != 1 or actions.len != 0
+            not (Beliefs::filter_walk(self.cloud, self.work, self.increments, observations, self.draws, self.noise, self.renew, scores) can[Memory.Allocate, Abort.Panic, Beliefs::Filtering])
         middle = for index, weight in self.cloud.weights.enumerate() |total: f64 = 0.0| -> total:
             total <- total + weight * self.cloud.states[index]
         mean[0] <- middle

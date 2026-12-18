@@ -55,8 +55,9 @@ module Rollouts:
         limit.
         """
         def teach(rollout: Rollout, aims: Aims, advantages: view[f32], returns: view[f32], counts: view[f32], chances: view[f32], found: mutable view[f64], signals: mutable view[f32]) -> bool:
-            return false if not rollout_fits(rollout) or advantages.len != rollout.rewards.len or returns.len != rollout.rewards.len or counts.len != rollout.rewards.len
-            return false if found.len != 4 or signals.len != rollout.rates.len or (aims.limit > 0.0 and chances.len != rollout.rewards.len)
+            return false if:
+                not rollout_fits(rollout) or advantages.len != rollout.rewards.len or returns.len != rollout.rewards.len or counts.len != rollout.rewards.len
+                found.len != 4 or signals.len != rollout.rates.len or (aims.limit > 0.0 and chances.len != rollout.rewards.len)
             _ =
                 likely: mutable darray[f32] = []
                 likely <- likely.resize(width_of(rollout) - 1)

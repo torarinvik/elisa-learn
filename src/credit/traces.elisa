@@ -14,9 +14,10 @@ extend DenseLayer:
         `asked` receives the signals at every layer's rates, laid out as those.
         """
         def trace_block(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], rates: view[f32], signals: view[f32], gradients: mutable view[f32], decays: view[f32], asked: mutable view[f32], timing: BlockTiming) -> bool:
-            return false if not block_fits(layers, models, inputs, rates, timing) or timing.gates.len != 0
-            return false if not reverse_fits(layers, inputs, signals, gradients, inputs[0:0], timing)
-            return false if (decays.len != 1 and decays.len * timing.batch * timing.steps != rates.len) or (asked.len != 0 and asked.len != rates.len)
+            return false if:
+                not block_fits(layers, models, inputs, rates, timing) or timing.gates.len != 0
+                not reverse_fits(layers, inputs, signals, gradients, inputs[0:0], timing)
+                (decays.len != 1 and decays.len * timing.batch * timing.steps != rates.len) or (asked.len != 0 and asked.len != rates.len)
             for position in 0..<layers.count:
                 model: LayerModel = model_of(models, layers, position)
                 return false if model.tau_m.len != 0 or model.tau_r.len != 0
@@ -32,8 +33,9 @@ extend DenseLayer:
         neuron's best, the first unless another explains the signals better.
         """
         def weigh_decays(rates: view[f32], signals: view[f32], batch: usize, candidates: view[f32], products: mutable view[f64], squares: mutable view[f64], kept: f64, decays: mutable view[f32]) -> bool:
-            return false if batch == 0 or decays.len == 0 or rates.len % (batch * decays.len) != 0 or signals.len != rates.len
-            return false if products.len != decays.len * candidates.len or squares.len != products.len or candidates.len == 0
+            return false if:
+                batch == 0 or decays.len == 0 or rates.len % (batch * decays.len) != 0 or signals.len != rates.len
+                products.len != decays.len * candidates.len or squares.len != products.len or candidates.len == 0
             for neuron in 0..<decays.len:
                 for candidate in 0..<candidates.len |rate_mean: f64 = column_mean(rates, neuron, decays.len), signal_mean: f64 = column_mean(signals, neuron, decays.len)|:
                     weigh_decay(rates, signals, DecayTrial{neuron: neuron, neurons: decays.len, batch: batch, rate_mean: rate_mean, signal_mean: signal_mean, decay: candidates[candidate].f64(), kept: kept}, products[neuron * candidates.len + candidate:neuron * candidates.len + candidate + 1], squares[neuron * candidates.len + candidate:neuron * candidates.len + candidate + 1])

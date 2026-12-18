@@ -65,11 +65,13 @@ extend DenseLayer:
                     return menu[chosen.usize()].i64()
 
         def actor_compatible(heads: ActorHeads, transition: ActorTransition, rates: ActorRates) -> bool:
-            return false if not critics_compatible(heads, rates, transition.features.len)
-            return false if transition.rewards.len != rates.gamma.len or transition.errors.len != rates.gamma.len
+            return false if:
+                not critics_compatible(heads, rates, transition.features.len)
+                transition.rewards.len != rates.gamma.len or transition.errors.len != rates.gamma.len
             width: usize = transition.features.len
-            return false if not transition.terminated and transition.next_features.len != width
-            return false if transition.action >= transition.probabilities.len or heads.actor.len != heads.actor_trace.len
+            return false if:
+                not transition.terminated and transition.next_features.len != width
+                transition.action >= transition.probabilities.len or heads.actor.len != heads.actor_trace.len
             if transition.shared:
                 transition.effect_gradient.len == 0 or transition.effect_gradient.len == heads.actor.len
             else:
@@ -99,8 +101,9 @@ extend DenseLayer:
         traces the heads still keep, after those have faded for `elapsed` more steps.
         """
         def learn_from_errors(heads: ActorHeads, rates: ActorRates, errors: view[f64], elapsed: f64, clear: bool) -> bool:
-            return false if errors.len == 0 or errors.len != rates.gamma.len or heads.critic.len % errors.len != 0
-            return false if heads.actor.len != heads.actor_trace.len or not critics_compatible(heads, rates, heads.critic.len / errors.len)
+            return false if:
+                errors.len == 0 or errors.len != rates.gamma.len or heads.critic.len % errors.len != 0
+                heads.actor.len != heads.actor_trace.len or not critics_compatible(heads, rates, heads.critic.len / errors.len)
             for weight in 0..<heads.actor.len |gain: f64 = rates.actor_rate * dot(rates.critic_weight, errors)|:
                 teach(heads.actor, heads.actor_trace, weight, 0.0, discount(rates.gamma[0], elapsed) * rates.actor_lambda, gain, clear)
             for weight in 0..<heads.critic.len |width: usize = heads.critic.len / errors.len|:
@@ -219,10 +222,11 @@ extend DenseLayer:
             threads: usize
 
         def observe_actor(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], observation: ActorObservation, features: mutable view[f64]) -> bool can[Unsafe.PointerCast]:
-            return false if layers.count == 0 or observation.layer >= layers.count
-            return false if features.len != layers[observation.layer].rates.len + 1
-            return false if layers[0].feedback.len == 0
-            return false if not actor_times_valid(models, observation.dt)
+            return false if:
+                layers.count == 0 or observation.layer >= layers.count
+                features.len != layers[observation.layer].rates.len + 1
+                layers[0].feedback.len == 0
+                not actor_times_valid(models, observation.dt)
             advanced: bool =
                 steps: Dimension =
                     width: Dimension = layers[0].feedback.len

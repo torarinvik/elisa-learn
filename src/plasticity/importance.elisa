@@ -9,8 +9,9 @@ extend DenseLayer:
     public:
         # Adds the squares, or with `sizes` the sizes, of every sample's gradient to `importance`, laid out as a gradient. `signals` is overwritten.
         def weigh_parameters(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], rates: view[f32], signals: mutable view[f32], importance: mutable view[f32], sizes: bool, timing: BlockTiming) -> bool:
-            return false if not block_fits(layers, models, inputs, rates, timing) or timing.gates.len != 0
-            return false if not reverse_fits(layers, inputs, signals, importance, inputs[0:0], timing)
+            return false if:
+                not block_fits(layers, models, inputs, rates, timing) or timing.gates.len != 0
+                not reverse_fits(layers, inputs, signals, importance, inputs[0:0], timing)
             _ =
                 scratch: mutable darray[f32] = []
                 scratch <- scratch.resize(2 * timing.batch * timing.steps * widest_layer(layers))

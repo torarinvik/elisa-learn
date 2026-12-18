@@ -45,8 +45,9 @@ extend DenseLayer:
 
         # Advances the network over an observation, as `observe_actor` does, and follows its inputs into every hidden layer.
         def observe_hidden_actor(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], observation: ActorObservation, hidden: HiddenCredit, features: mutable view[f64]) -> bool can[Unsafe.PointerCast]:
-            return false if observation.layer >= layers.count or features.len != layers[observation.layer].rates.len + 1
-            return false if not advance_hidden_rows(layers, models, inputs, observation, hidden, 1)
+            return false if:
+                observation.layer >= layers.count or features.len != layers[observation.layer].rates.len + 1
+                not advance_hidden_rows(layers, models, inputs, observation, hidden, 1)
             record_actor_rows(layers[observation.layer].rates, features, 1)
             true
 
@@ -55,8 +56,9 @@ extend DenseLayer:
         probabilities with respect to that weight. A forced choice has no slope.
         """
         def credit_hidden_choice(layers: darray[LayerBuffers], models: darray[LayerModel], heads: view[f64], choice: HiddenChoice, hidden: HiddenCredit) -> bool:
-            return false if not hidden_credit_fits(layers, models, hidden, choice.actions.len)
-            return false if not hidden_choice_fits(layers[hidden.top], heads, choice)
+            return false if:
+                not hidden_credit_fits(layers, models, hidden, choice.actions.len)
+                not hidden_choice_fits(layers[hidden.top], heads, choice)
             credit_rows(layers, models, heads, choice, hidden)
             true
 
@@ -107,14 +109,16 @@ extend DenseLayer:
         def hidden_credit_fits(layers: darray[LayerBuffers], models: darray[LayerModel], hidden: HiddenCredit, rows: usize) -> bool:
             return false if layers.count == 0 or hidden.top >= layers.count or rows == 0 or not models_valid(layers, models)
             for position in 0..<hidden.top + 1:
-                return false if layers[position].rates.len != rows * layers[position].bias.len
-                return false if not neurons_share_inputs(model_of(models, layers, position))
+                return false if:
+                    layers[position].rates.len != rows * layers[position].bias.len
+                    not neurons_share_inputs(model_of(models, layers, position))
             return false if hidden.membrane.len != rows * hidden_inputs(layers, hidden.top) or hidden.prospective.len != hidden.membrane.len
             hidden.eligibility.len == rows * hidden_parameters(layers, hidden.top)
 
         def hidden_choice_fits(read: LayerBuffers, heads: view[f64], choice: HiddenChoice) -> bool:
-            return false if choice.actions.len == 0 or choice.probabilities.len % choice.actions.len != 0
-            return false if choice.elapsed.len != 0 and choice.elapsed.len != choice.actions.len
+            return false if:
+                choice.actions.len == 0 or choice.probabilities.len % choice.actions.len != 0
+                choice.elapsed.len != 0 and choice.elapsed.len != choice.actions.len
             offered: usize = choice.probabilities.len / choice.actions.len
             for action in choice.actions:
                 return false if action.usize() >= offered
@@ -125,8 +129,9 @@ extend DenseLayer:
         records what each layer read at every step, and follows those inputs.
         """
         def advance_hidden_rows(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], observation: ActorObservation, hidden: HiddenCredit, rows: usize) -> bool:
-            return false if not hidden_credit_fits(layers, models, hidden, rows) or not actor_times_valid(models, observation.dt)
-            return false if inputs.len == 0 or inputs.len % layers[0].feedback.len != 0
+            return false if:
+                not hidden_credit_fits(layers, models, hidden, rows) or not actor_times_valid(models, observation.dt)
+                inputs.len == 0 or inputs.len % layers[0].feedback.len != 0
             _ =
                 timing: BlockTiming = BlockTiming{batch: rows, steps: inputs.len / layers[0].feedback.len, dt: observation.dt, tau_m: observation.tau_m, tau_r: observation.tau_r, elapsed: inputs[0:0], gates: inputs[0:0], threads: 1, fresh: false}
                 recorded: mutable darray[f32] = []

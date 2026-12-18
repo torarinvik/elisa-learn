@@ -119,8 +119,9 @@ module Routing:
 
     private:
         def ready(scores: view[f32], awake: view[u32], choice: Choice) -> bool:
-            return false if choice.kept == 0 or choice.chosen.len != choice.shares.len or not choice_fits(scores.len, awake.len, choice)
-            return false if choice.places.len != choice.chosen.len or choice.starts.len != awake.len + 1
+            return false if:
+                choice.kept == 0 or choice.chosen.len != choice.shares.len or not choice_fits(scores.len, awake.len, choice)
+                choice.places.len != choice.chosen.len or choice.starts.len != awake.len + 1
             enough_awake(awake, choice.kept)
 
         def explore_rows(scores: view[f32], awake: view[u32], choice: Choice, seed: usize, step: usize, tried: mutable view[f32]) -> void:

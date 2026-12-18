@@ -11,10 +11,12 @@ extend DenseLayer:
                         layer = layers[index]
                         _ =
                             layer_outputs = layer.bias.len
-                            return false if layer_outputs == 0 or width == 0
-                            return false if not matches_matrix(layer.weights.len, layer_outputs, width)
-                        return false if not optimizer_layer_valid(layer, adam, require_velocity)
-                        return false if models.count != 0 and not model_valid(models[index], layer, index + 1 == stop)
+                            return false if:
+                                layer_outputs == 0 or width == 0
+                                not matches_matrix(layer.weights.len, layer_outputs, width)
+                        return false if:
+                            not optimizer_layer_valid(layer, adam, require_velocity)
+                            models.count != 0 and not model_valid(models[index], layer, index + 1 == stop)
                         width <- layer.bias.len
                     return false if layers[stop - 1].bias.len != outputs
                 first <- first + depth.usize()

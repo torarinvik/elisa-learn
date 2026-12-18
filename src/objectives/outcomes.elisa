@@ -119,8 +119,9 @@ module Outcomes:
         # reusable probability per component, independent of the batch length.
         def forecast(rates: view[f32], offset: usize, floor: f32, shares: mutable view[f32], means: mutable view[f32], variances_out: mutable view[f32], rewards: mutable view[f32], ended: mutable view[f32]) -> bool:
             rows = rewards.len
-            return false if rows == 0 or ended.len != rows or rates.len % rows != 0
-            return false if means.len == 0 or means.len % rows != 0 or variances_out.len != means.len
+            return false if:
+                rows == 0 or ended.len != rows or rates.len % rows != 0
+                means.len == 0 or means.len % rows != 0 or variances_out.len != means.len
             stride = rates.len / rows
             return false if stride < 2 or offset > stride - 2 or not (floor > 0.0)
             width =

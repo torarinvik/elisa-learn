@@ -22,8 +22,9 @@ extend DenseLayer:
 
     private:
         def optimizer_layer_valid(layer: LayerBuffers, adam: AdamRule, require_velocity: bool) -> bool:
-            return false if not optimizer_shape_valid(layer)
-            return false if (adam.stepping or require_velocity) and layer.velocity.len == 0
+            return false if:
+                not optimizer_shape_valid(layer)
+                (adam.stepping or require_velocity) and layer.velocity.len == 0
             not adam.stepping or layer.second_moment.len != 0
 
         # How a block learns, trusting every feature alike: `none` is any empty view.

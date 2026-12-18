@@ -124,22 +124,25 @@ module Kalman:
         def smooth_into(filtered: Filtered, current: Filtered, expected: Gaussian, transitions: view[f64], means: mutable view[f64], covariances: mutable view[f64]) -> bool:
             size = current.mean.len
             history = Gaussian{mean: means, covariance: covariances}
-            return false if size == 0 or not history_fits(history, expected, transitions, size)
-            return false if current.covariance.len != size * size or filtered.mean.len != means.len - size or filtered.covariance.len != covariances.len - size * size
+            return false if:
+                size == 0 or not history_fits(history, expected, transitions, size)
+                current.covariance.len != size * size or filtered.mean.len != means.len - size or filtered.covariance.len != covariances.len - size * size
             load(current, 0, step_of(history, means.len / size - 1, size))
             can LoadState with FromHistory(filtered):
                 return sweep(history, expected, transitions, size)
 
     private:
         def matrices_fit(model: LinearModel, size: usize, controls: usize, width: usize) -> bool:
-            return false if size == 0 or model.transition.len != model.noise.len
-            return false if model.control.len / size != controls or model.control.len % size != 0
+            return false if:
+                size == 0 or model.transition.len != model.noise.len
+                model.control.len / size != controls or model.control.len % size != 0
             model.observation.len / size == width and model.observation.len % size == 0
 
         def history_fits_sequence(belief: Gaussian, noise: view[f64], observation_noise: view[f64], width: usize, steps: usize, filtered: Gaussian, expected: Gaussian) -> bool:
             size = belief.mean.len
-            return false if width == 0 or size == 0 or observation_noise.len / width != width or observation_noise.len % width != 0
-            return false if noise.len / size != size or noise.len % size != 0 or belief.covariance.len != noise.len
+            return false if:
+                width == 0 or size == 0 or observation_noise.len / width != width or observation_noise.len % width != 0
+                noise.len / size != size or noise.len % size != 0 or belief.covariance.len != noise.len
             filtered.mean.len / size == steps and filtered.mean.len % size == 0 and expected.mean.len == filtered.mean.len and filtered.covariance.len / size == filtered.mean.len and filtered.covariance.len % size == 0 and expected.covariance.len == filtered.covariance.len
 
         def has_measurement(values: view[f64]) -> bool:
@@ -202,8 +205,9 @@ module Kalman:
 
         def history_fits(history: Gaussian, expected: Gaussian, transitions: view[f64], size: usize) -> bool:
             requires size > 0
-            return false if history.mean.len == 0 or history.mean.len % size != 0
-            return false if history.covariance.len / size != history.mean.len or history.covariance.len % size != 0 or expected.mean.len != history.mean.len or expected.covariance.len != history.covariance.len or transitions.len != history.covariance.len
+            return false if:
+                history.mean.len == 0 or history.mean.len % size != 0
+                history.covariance.len / size != history.mean.len or history.covariance.len % size != 0 or expected.mean.len != history.mean.len or expected.covariance.len != history.covariance.len or transitions.len != history.covariance.len
             true
 
         def sweep(history: Gaussian, expected: Gaussian, transitions: view[f64], size: usize) -> bool can[LoadState]:

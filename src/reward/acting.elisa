@@ -27,8 +27,9 @@ extend Rollouts:
         episode ended and where every step took one.
         """
         def act(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], record: Record, observations: view[f32], rewards: view[f32], ended: view[u8], elapsed: view[f32], step: usize, draw: usize, timing: DenseLayer::BlockTiming) -> bool:
-            return false if not record_fits(record, observations, step, timing.batch)
-            return false if not DenseLayer::run_frame(layers, models, observations, record.rates, step, timing)
+            return false if:
+                not record_fits(record, observations, step, timing.batch)
+                not DenseLayer::run_frame(layers, models, observations, record.rates, step, timing)
             shown: view[f32] =
                 size: usize = timing.batch * layers[layers.count - 1].bias.len
                 first: usize = record.rates.len - (record.actions.len / timing.batch - step) * size
@@ -37,16 +38,18 @@ extend Rollouts:
 
         # The same where the network has already run and shown `rates`.
         def note(record: Record, rates: view[f32], observations: view[f32], rewards: view[f32], ended: view[u8], elapsed: view[f32], step: usize, draw: usize, rows: usize) -> bool:
-            return false if not record_fits(record, observations, step, rows)
-            return false if step > 0 and not take_in(record, rewards, ended, elapsed, (step - 1) * rows, rows)
+            return false if:
+                not record_fits(record, observations, step, rows)
+                step > 0 and not take_in(record, rewards, ended, elapsed, (step - 1) * rows, rows)
             Matrices::copy_row(observations, record.observations[step * observations.len:(step + 1) * observations.len])
             choose(rates, rows, record.seed, draw, record.actions[step * rows:(step + 1) * rows], record.chances[step * rows:(step + 1) * rows])
 
     private:
         def record_fits(record: Record, observations: view[f32], step: usize, rows: usize) -> bool:
             room: usize = record.actions.len
-            return false if rows == 0 or room % rows != 0 or step >= room / rows
-            return false if record.chances.len != room or record.rewards.len != room or record.ended.len != room or record.elapsed.len != room
+            return false if:
+                rows == 0 or room % rows != 0 or step >= room / rows
+                record.chances.len != room or record.rewards.len != room or record.ended.len != room or record.elapsed.len != room
             record.observations.len == room / rows * observations.len
 
         # Records what came of the choices whose rows start at `first`.

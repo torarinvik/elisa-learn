@@ -116,7 +116,8 @@ extend Routing:
         handler static Mix(choice: Choice, rows: RoutedRows, worth: mutable view[f32]) for Experts::SupplySignals:
             def request(answers: view[f32], signals: mutable view[f32]) -> bool:
                 Matrices::fill(rows.answers, 0.0)
-                return false if not put_back(answers, choice.places, choice.kept, choice.shares, rows.answers)
-                return false if not credit_expert(rows.signals, answers, choice.places, choice.shares, choice.kept, signals, worth)
+                return false if:
+                    not put_back(answers, choice.places, choice.kept, choice.shares, rows.answers)
+                    not credit_expert(rows.signals, answers, choice.places, choice.shares, choice.kept, signals, worth)
                 Matrices::fill(rows.credit, 0.0)
                 choice.kept == 1 or credit_shares(choice, worth, rows.credit, choice.starts.len - 1)

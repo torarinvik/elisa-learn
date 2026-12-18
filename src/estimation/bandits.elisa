@@ -66,10 +66,11 @@ module Bandits:
         def linear(state: Statistics, trials: Trials, ties: mutable view[u32], choices: mutable view[u32], lines: view[Kalman::Gaussian], contexts: Contexts) -> bool:
             return false if lines.len == 0 or lines.len != state.counts.len
             width = lines[0].mean.len
-            return false if width == 0 or contexts.rows.len % width != 0 or contexts.rows.len / width != choices.len
-            return false if not all_finite(contexts.rows) or not finite(contexts.confidence)
-            return false if not finite(contexts.drift) or not finite(contexts.variance)
-            return false if contexts.workspace.len < 3 * width + 3
+            return false if:
+                width == 0 or contexts.rows.len % width != 0 or contexts.rows.len / width != choices.len
+                not all_finite(contexts.rows) or not finite(contexts.confidence)
+                not finite(contexts.drift) or not finite(contexts.variance)
+                contexts.workspace.len < 3 * width + 3
             for line in lines:
                 return false if line.mean.len != width or line.covariance.len != width * width
             can Ranking as Selection:
@@ -127,9 +128,10 @@ module Bandits:
 
         def play(state: Statistics, trials: Trials, ties: mutable view[u32], choices: mutable view[u32]) -> bool can[Ranking, Learning]:
             arms = state.counts.len
-            return false if arms == 0 or arms > 4294967295 or ties.len != arms
-            return false if state.sums.len != arms or state.squares.len != arms or state.costs.len != arms
-            return false if not valid(trials, arms, choices.len)
+            return false if:
+                arms == 0 or arms > 4294967295 or ties.len != arms
+                state.sums.len != arms or state.squares.len != arms or state.costs.len != arms
+                not valid(trials, arms, choices.len)
             for step, draw in trials.draws.enumerate() |choices| -> true:
                 offset = step * arms
                 arm =
@@ -163,12 +165,14 @@ module Bandits:
 
         def valid(trials: Trials, arms: usize, steps: usize) -> bool:
             _ =
-                return false if trials.rewards.len % arms != 0 or trials.rewards.len / arms != steps or trials.draws.len != steps
-                return false if trials.costs.len != 0 and trials.costs.len != trials.rewards.len
-                return false if trials.available.len != 0 and trials.available.len != trials.rewards.len
-            return false if not (trials.limit > -1.0 / 0.0)
-            return false if not all_finite(trials.rewards) or not all_finite(trials.costs)
-            return false if not (trials.discount > 0.0 and trials.discount <= 1.0)
+                return false if:
+                    trials.rewards.len % arms != 0 or trials.rewards.len / arms != steps or trials.draws.len != steps
+                    trials.costs.len != 0 and trials.costs.len != trials.rewards.len
+                    trials.available.len != 0 and trials.available.len != trials.rewards.len
+            return false if:
+                not (trials.limit > -1.0 / 0.0)
+                not all_finite(trials.rewards) or not all_finite(trials.costs)
+                not (trials.discount > 0.0 and trials.discount <= 1.0)
             for step, draw in trials.draws.enumerate():
                 return false if not (draw >= 0.0 and draw < 1.0)
                 if trials.available.len != 0:

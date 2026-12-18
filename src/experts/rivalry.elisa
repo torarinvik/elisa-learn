@@ -18,8 +18,9 @@ module Rivalry:
         place of every answer. A target that is not a number is missing.
         """
         def miss(answers: view[f32], targets: view[f32], places: view[u32], kept: usize, signals: mutable view[f32], misses: mutable view[f32]) -> bool:
-            return false if places.len == 0 or kept == 0 or answers.len % places.len != 0 or signals.len != answers.len or misses.len == 0
-            return false if targets.len * places.len * kept != misses.len * answers.len
+            return false if:
+                places.len == 0 or kept == 0 or answers.len % places.len != 0 or signals.len != answers.len or misses.len == 0
+                targets.len * places.len * kept != misses.len * answers.len
             for position in 0..<places.len |width: usize = answers.len / places.len|:
                 place: usize = places[position].usize()
                 return false if place >= misses.len
@@ -104,9 +105,10 @@ module Rivalry:
                 take_row(choice, row * choice.kept, misses, takings)
 
         def takings_fit(choice: Routing::Choice, misses: view[f32], signals: view[f32], takings: Takings) -> bool:
-            return false if choice.kept == 0 or misses.len == 0 or misses.len % choice.kept != 0
-            return false if misses.len != choice.chosen.len or misses.len != choice.shares.len
-            return false if takings.misses.len != takings.rows.len or signals.len != misses.len / choice.kept * takings.rows.len
+            return false if:
+                choice.kept == 0 or misses.len == 0 or misses.len % choice.kept != 0
+                misses.len != choice.chosen.len or misses.len != choice.shares.len
+                takings.misses.len != takings.rows.len or signals.len != misses.len / choice.kept * takings.rows.len
             for expert in choice.chosen:
                 return false if expert.usize() >= takings.rows.len
             true

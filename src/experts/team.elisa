@@ -34,8 +34,9 @@ extend DenseLayer:
         overwritten, and the rates are those that `run_team` left.
         """
         def reverse_team(layers: darray[LayerBuffers], models: darray[LayerModel], team: Team, inputs: view[f32], rates: view[f32], signals: mutable view[f32], share: f32, gradients: mutable view[f32], input_signals: mutable view[f32]) -> bool:
-            return false if not batch_fits(layers, models, team, inputs.len, signals.len) or parameter_count(layers) != gradients.len
-            return false if not backward_fits(inputs.len, input_signals.len, share)
+            return false if:
+                not batch_fits(layers, models, team, inputs.len, signals.len) or parameter_count(layers) != gradients.len
+                not backward_fits(inputs.len, input_signals.len, share)
             reverse_team_validated(layers, models, team, inputs, rates, signals, share, gradients, input_signals)
 
         # Moves the weights of every network that answered along their gradients, and clears those. `steps` counts the Adam steps each took before.
@@ -44,8 +45,9 @@ extend DenseLayer:
 
         # The binding can omit idle layers while retaining the full gradient layout.
         def reverse_sparse_team(layers: darray[LayerBuffers], models: darray[LayerModel], team: Team, inputs: view[f32], rates: view[f32], signals: mutable view[f32], share: f32, gradients: mutable view[f32], input_signals: mutable view[f32], offsets: view[u64]) -> bool:
-            return false if not batch_fits(layers, models, team, inputs.len, signals.len) or not backward_fits(inputs.len, input_signals.len, share)
-            return false if not offsets_fit(layers, team, offsets, gradients.len)
+            return false if:
+                not batch_fits(layers, models, team, inputs.len, signals.len) or not backward_fits(inputs.len, input_signals.len, share)
+                not offsets_fit(layers, team, offsets, gradients.len)
             can VisitMember with SparseReverse(inputs, rates, signals, share, gradients, input_signals, offsets):
                 return visit_team(layers, models, team)
 
@@ -81,8 +83,9 @@ extend DenseLayer:
             schedule_credit(depths, starts, reset, true, schedule, active, nested)
 
         def step_scheduled_team(layers: darray[LayerBuffers], team: Team, gradients: mutable view[f32], steps: view[u32], eta: f32, weight_keep: f32, momentum: f32, nesterov: bool, adam: AdamRule, pending: view[u32]) -> bool:
-            return false if pending.len != 0 and pending.len != team.depths.len
-            return false if not team_fits(layers, [], team) or parameter_count(layers) != gradients.len or steps.len != team.depths.len
+            return false if:
+                pending.len != 0 and pending.len != team.depths.len
+                not team_fits(layers, [], team) or parameter_count(layers) != gradients.len or steps.len != team.depths.len
             can VisitMember with StepTeam(gradients, steps, eta, weight_keep, momentum, nesterov, adam, pending):
                 return visit_team(layers, [], team)
 
@@ -178,8 +181,9 @@ extend DenseLayer:
 
         @inline(always)
         def team_fits(layers: darray[LayerBuffers], models: darray[LayerModel], team: Team, outputs: usize = 0, fused: bool = false) -> bool:
-            return false if team.starts.len != team.depths.len + 1 or (models.count != 0 and models.count != layers.count)
-            return false if team.starts[0] != 0 or team.starts[team.depths.len] == 0
+            return false if:
+                team.starts.len != team.depths.len + 1 or (models.count != 0 and models.count != layers.count)
+                team.starts[0] != 0 or team.starts[team.depths.len] == 0
             for index, depth in team.depths.enumerate() |count: usize = 0| -> count == layers.count:
                 return false if team.starts[index] > team.starts[index + 1] or depth.usize() > layers.count - count
                 count <- count + depth.usize()
@@ -189,8 +193,9 @@ extend DenseLayer:
                     return false if layers[count - 1].bias.len != outputs
 
         def offsets_fit(layers: darray[LayerBuffers], team: Team, offsets: view[u64], size: usize) -> bool:
-            return false if offsets.len != team.depths.len + 1
-            return false if offsets[0] != 0 or offsets[team.depths.len] != size.u64()
+            return false if:
+                offsets.len != team.depths.len + 1
+                offsets[0] != 0 or offsets[team.depths.len] != size.u64()
             for index, depth in team.depths.enumerate() |first: mutable usize = 0, fits: mutable bool = true| -> fits:
                 return false if not fits or offsets[index + 1] < offsets[index]
                 continue if depth == 0
