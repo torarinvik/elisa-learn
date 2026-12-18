@@ -18,6 +18,25 @@ class DenseTrajectory(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"inputs\[2\]"):
             _sequence_buffer([array("f", [1, 2]), [3, 4], [5]], 1, 2, "inputs")
 
+    def test_sequence_snapshots_reused_matrix_views_and_checks_each_shape(self):
+        from elisa_latent_equilibrium._layers import _sequence_buffer
+
+        storage = bytearray(array("f", range(8)))
+
+        def frames():
+            yield memoryview(storage).cast("f", (2, 4)).toreadonly()
+            storage[:] = array("f", reversed(range(8))).tobytes()
+            yield memoryview(storage).cast("f")
+            storage.clear()
+
+        packed = _sequence_buffer(frames(), 2, 4, "inputs")
+        self.assertEqual(packed, array("f", [*range(8), *reversed(range(8))]))
+        self.assertFalse(storage)
+        data = memoryview(array("f", range(16)))
+        self.assertEqual(_sequence_buffer([data[::2]], 2, 4, "inputs"), array("f", range(0, 16, 2)))
+        with self.assertRaisesRegex(ValueError, r"inputs\[1\]"):
+            _sequence_buffer([data[:8], data[:8].cast("B").cast("f", (4, 2))], 2, 4, "inputs")
+
     def test_frozen_rates_preserves_immutable_slice_and_snapshots_mutable_input(self):
         from unittest.mock import Mock
         from elisa_latent_equilibrium._layers import _frozen_rates

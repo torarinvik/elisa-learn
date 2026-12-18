@@ -264,18 +264,24 @@ def _sequence_buffer(values, rows, columns, name, *, borrow=False):
 
     packed = array("f")
     frame_size = rows * columns
+    shapes = ((frame_size,), (rows, columns))
+    extend = packed.extend
     for frame in values:
         if type(frame) is array and frame.typecode == "f" and len(frame) == frame_size:
-            packed.extend(frame)
+            extend(frame)
+            continue
+        if (type(frame) is memoryview and frame.format == "f" and frame.c_contiguous
+                and frame.shape in shapes):
+            matrix = frame
         else:
             position = len(packed) // frame_size if frame_size else 0
             matrix = _matrix(frame, rows, columns, f"{name}[{position}]", borrow=True)
-            if isinstance(matrix, memoryview):
-                packed.frombytes(matrix.cast("B"))
-            else:
-                packed.extend(matrix)
-            # The iterator may resize its scratch buffer before yielding again.
-            del matrix, frame
+        if isinstance(matrix, memoryview):
+            packed.frombytes(matrix.cast("B"))
+        else:
+            extend(matrix)
+        # Snapshot and release before the iterator reuses or resizes its buffer.
+        del matrix, frame
     return packed
 
 
