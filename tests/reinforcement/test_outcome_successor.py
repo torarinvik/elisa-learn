@@ -34,25 +34,36 @@ class OutcomeLearning(unittest.TestCase):
         self.assertEqual(list(log.actions), [1, 0])
         self.assertEqual(list(log.events), [1, 0])
 
-    def test_expansion_validates_before_writing_and_clears_masked_rows(self):
+    def test_direct_event_targets_validate_before_writing(self):
         from elisa_learn import _cpu
 
-        values = array("f", [-1]) * 6
+        values = array("f", [-1]) * 12
+        row = array("f", [-1]) * 3
         for action, event in ((0, 1), (1, 0), (3, 2), (1, 4)):
-            self.assertFalse(_cpu.expand_outcomes(array("I", [1, action]), array("I", [2, event]), 2, values))
-            self.assertEqual(list(values), [-1] * 6)
-        self.assertTrue(_cpu.expand_outcomes(array("I", [1, 0]), array("I", [2, 0]), 2, values))
-        self.assertEqual(list(values), [0, 1, 0, 0, 0, 0])
+            with self.assertRaises(_cpu.ReplayTargetError):
+                _cpu.prediction_outcomes(array("I", [1, action]), array("I", [2, event]), 2,
+                                         array("f"), row, values)
+            self.assertEqual(list(values), [-1] * 12)
+            self.assertEqual(list(row), [-1] * 3)
 
-    def test_event_replay_matches_dense_bytes_with_dirty_scratch(self):
+    def test_direct_and_replay_events_match_dense_bytes_with_dirty_scratch(self):
         from elisa_learn import _cpu
 
         actions = array("I", [1, 0, 2, 2, 1, 1])
         events = array("I", [1, 0, 3, 2, 2, 1])
-        features = array("f", [0]) * 18
-        self.assertTrue(_cpu.expand_outcomes(actions, events, 2, features))
+        features = array("f", (float(event == column) for event in events for column in range(1, 4)))
         for coefficients in ([], [1, 2, 3, 4]):
             catalog = array("f", coefficients)
+            size = 30 if coefficients else 36
+            dense = array("f", [-1]) * size
+            packed = array("f", [-1]) * size
+            row = array("f", [-1]) * 3
+            expected = _cpu.expand_prediction_targets(actions, features, 2, catalog, dense)
+            actual = _cpu.prediction_outcomes(actions, events, 2, catalog, row, packed)
+            self.assertEqual(actual, expected)
+            self.assertEqual(actual, 5)
+            self.assertEqual(dense.tobytes(), packed.tobytes())
+
             size = 30 if coefficients else 25
             dense = array("f", [-1]) * size
             packed = array("f", [-1]) * size

@@ -53,7 +53,7 @@ export pymodule _cpu:
     fn train_forward_prediction_block = DenseLayer::train_forward_prediction_block
     fn train_composed_prediction_block = DenseLayer::train_composed_prediction_block
     fn valid_outcomes = Grouping::valid_outcomes
-    fn expand_outcomes = Grouping::expand_outcomes
+    fn prediction_outcomes = Grouping::prediction_outcomes
     fn expand_prediction_targets = Grouping::expand_prediction_targets
     fn train_indexed_prediction = DenseLayer::train_indexed_prediction
     fn actor_policy = DenseLayer::actor_policy

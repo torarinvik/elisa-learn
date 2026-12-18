@@ -180,25 +180,10 @@ class OutcomeSuccessor:
                      reset_each_block: bool = False, passes: SupportsIndex = 1) -> float:
         """Fit outcomes from executed transitions in step-major order."""
         executed, codes, _ = self._transitions(actions, events, self._predictor.network._layers[0].batch)
-        options = dict(block=block, eta=eta, optimizer=optimizer, matrix_precision=matrix_precision, start=start,
-                       checkpoint_steps=checkpoint_steps, temporal_credit=temporal_credit,
-                       reset_each_block=reset_each_block, passes=passes)
-        if self._predictor.network.device == "cpu":
-            return self._predictor._train_blocks(observations, executed, (), codes, **options)
-        executed, targets = self._device_inputs(executed, codes, self._predictor.network._layers[0].batch)
-        return self._predictor.train_blocks(observations, executed, targets, encoded_actions=True, **options)
-
-    def _device_inputs(self, actions, events, rows):
-        """Expand compact transitions in host Elisa before device target packing."""
-        if not actions or len(actions) % rows or len(actions) != len(events):
-            raise ValueError("actions and events must align with the batch or history shape")
-        width = len(self._positions)
-        features = memoryview(bytearray(4 * len(actions) * width)).cast("f")
-        if not _cpu_backend().expand_outcomes(actions, events, len(self._events), features):
-            raise ValueError("action and event indices must match the predictor's event schema")
-        shape = len(actions) // rows, rows
-        return (memoryview(actions).cast("B").cast("I", shape),
-                features.cast("B").cast("f", (*shape, width)))
+        return self._predictor._train_blocks(
+            observations, executed, (), codes, block=block, eta=eta, optimizer=optimizer,
+            matrix_precision=matrix_precision, start=start, checkpoint_steps=checkpoint_steps,
+            temporal_credit=temporal_credit, reset_each_block=reset_each_block, passes=passes)
 
     def keep_replay(self, observations, actions: Iterable[Iterable[SupportsIndex | None]] | EncodedOutcomes,
                     events: Iterable[Iterable[SuccessorEvent | None]] | None = None) -> OutcomeReplay:

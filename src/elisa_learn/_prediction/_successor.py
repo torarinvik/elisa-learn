@@ -212,7 +212,7 @@ class SuccessorPredictor:
             if reset_each_block or passes != 1:
                 raise ValueError("reset_each_block and multiple passes require CPU training; use kept replay on GPU")
             scratch = self.__dict__.pop("_replay_staging", None)
-            targets, count = self._targets(actions, features, steps, first.batch, encoded_actions, scratch)
+            targets, count = self._targets(actions, features, steps, first.batch, encoded_actions, scratch, events)
             if precision:
                 loss = self._train_trusted(frames, targets, count, precision, steps, block, eta, optimizer,
                                            matrix_precision, start)
@@ -277,15 +277,22 @@ class SuccessorPredictor:
                        for values, default in times)):
             raise ValueError("forward temporal credit requires shared hidden timing and an instantaneous linear readout")
 
-    def _targets(self, actions, features, steps, batch, encoded_actions=False, scratch=None):
+    def _targets(self, actions, features, steps, batch, encoded_actions=False, scratch=None, events=None):
         """Write the final device layout directly, including any basis coefficients."""
-        codes = _executed_actions(actions, steps, batch, self._actions, encoded_actions=encoded_actions)
+        if events is None:
+            codes = _executed_actions(actions, steps, batch, self._actions, encoded_actions=encoded_actions)
+        elif len(actions) != len(events):
+            raise ValueError("actions and events must have the same shape")
         stride = (self._feature_width * self._actions if self._coefficients is None
                   else self._feature_width + len(self._coefficients[0]))
         targets = target_buffer(steps * batch * stride, scratch)
         backend = _cpu_backend()
         try:
-            count = backend.expand_prediction_targets(codes, features, self._actions, self._catalog, targets)
+            if events is None:
+                count = backend.expand_prediction_targets(codes, features, self._actions, self._catalog, targets)
+            else:
+                row = array("f", [0]) * self._feature_width
+                count = backend.prediction_outcomes(actions, events, self._actions, self._catalog, row, targets)
         except backend.ReplayTargetError as error:
             messages = {
                 "Action": "actions contains an index outside the predictor",
