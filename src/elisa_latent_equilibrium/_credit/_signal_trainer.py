@@ -85,6 +85,7 @@ class SignalTrainer:
         self._kept = Workspace()
         # The change after which step() last made sure that every layer keeps the moments it needs.
         self._moments_at = None
+        self._moment_buffers = ()
         self._neurons = sum(layer.outputs for layer in self.network._layers)
         self._remembers = self._has_memory()
         self._gate_signals, self._asked = array("f"), array("f")
@@ -328,8 +329,14 @@ class SignalTrainer:
         """How a step moves the weights, for a network that keeps the moments it needs: eta, what decay leaves of a
         weight, the momentum, Nesterov's flag and Adam's settings."""
         eta, (momentum, nesterov, adam) = _finite_fp32(eta, "eta"), self._rule
-        if self._moments_at != _latest_change[0]:
-            self.network._start_moments(_wanted_moments(momentum, adam))
+        # Clearing an array in place leaves the layer revision unchanged.
+        # Retain the required CPU buffers so an empty one restarts from zero.
+        if self._moments_at != _latest_change[0] or not all(self._moment_buffers):
+            names = _wanted_moments(momentum, adam)
+            if names:
+                self.network._start_moments(names)
+                if self.network.device == "cpu":
+                    self._moment_buffers = tuple(getattr(layer, name) for layer in self.network._layers for name in names)
             self._moments_at = _latest_change[0]
         if adam["stepping"]:
             adam["first_step"] = min(self.network._adam_steps, _ADAM_STEP_LIMIT)

@@ -95,6 +95,24 @@ class ReverseTests(unittest.TestCase):
             buffer[position] = before
             self.assertAlmostEqual(slopes[position], (up - down) / (2 * nudge), delta=2e-2)
 
+    def test_cleared_optimizer_buffer_restarts_only_that_moment(self):
+        for options, name in (({"momentum": 0.7}, "velocity"), ({"optimizer": "adam"}, "velocity"),
+                              ({"optimizer": "adam"}, "second_moment")):
+            with self.subTest(options=options, name=name):
+                actual, expected = (SignalTrainer(network(), **TIMING, **options) for _ in range(2))
+                for trainer in (expected, actual):
+                    trainer.forward(INPUTS)
+                    trainer.learn(0.001, SIGNALS)
+                cleared = getattr(actual.network.layers[-1], name)
+                reference = getattr(expected.network.layers[-1], name)
+                self.assertTrue(any(cleared))
+                del cleared[:]
+                reference[:] = array("f", [0]) * len(reference)
+                for trainer in (actual, expected):
+                    trainer.forward(INPUTS)
+                    trainer.learn(0.001, SIGNALS)
+                self.assertEqual(actual.network.state_dict(), expected.network.state_dict())
+
     def test_the_gradient_is_the_slope_of_the_signalled_rates(self):
         for times, elapsed in ((False, None), (True, None), (False, [0.1, 0.4, 0.2, 0.7, 0.1, 0.3])):
             for activations in (("tanh", "logistic", "linear"), ("softplus", "elu", "tanh")):
