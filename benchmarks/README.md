@@ -38,7 +38,7 @@ significant for these short calls.
 Add `--sequences` to measure `ExpertNetwork.train_routes` over three
 consecutive calls on the same network. Each call performs 28 updates and
 must enter `train_sgd_routes` exactly once by default. With `--optimizer adam`,
-the expected entry is `train_activation_routes`. The comparison also covers
+the expected entry is `train_moment_routes`. The comparison also covers
 Adam step counts and both moments for every expert and the router. Before
 the first update, empty and zero-filled moments are equivalent.
 All three samples count,

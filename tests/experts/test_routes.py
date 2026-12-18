@@ -163,7 +163,7 @@ class NativeRouteTests(unittest.TestCase):
             args[7]["steps"][0] += 9
             return False
 
-        with patch.object(_cpu, "train_activation_routes", side_effect=reject):
+        with patch.object(_cpu, "train_moment_routes", side_effect=reject):
             with self.assertRaisesRegex(ValueError, "native route training rejected"):
                 model.train_routes([route], eta=0.001)
         self.assertEqual(network._adam_steps, 2**31)
@@ -338,13 +338,19 @@ class NativeRouteTests(unittest.TestCase):
         self.assertEqual(list(model._offsets), offsets[:2] + [size + extra for size in offsets[2:]])
         self.assertEqual(len(model._gradients), offsets[-1] + extra)
 
-    def test_sgd_binding_observes_in_place_plasticity_changes(self):
-        model = team(keep=1)
+    def test_compact_bindings_observe_in_place_plasticity_changes(self):
+        for entry, options in (("train_sgd_routes", {}), ("train_moment_routes", {"optimizer": "adam"}),
+                               ("train_moment_routes", {"momentum": 0.5})):
+            with self.subTest(options=options):
+                self.check_plasticity(entry, options)
+
+    def check_plasticity(self, entry, options):
+        model = team(keep=1, **options)
         model.sleep(1)
         model.sleep(2)
         route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
         layer = model.experts[0].network.layers[0]
-        with patch.object(_cpu, "train_sgd_routes", wraps=_cpu.train_sgd_routes) as plain:
+        with patch.object(_cpu, entry, wraps=getattr(_cpu, entry)) as plain:
             model.train_routes([route], eta=0.001)
             self.assertEqual(plain.call_count, 1)
             before = layer.weights[:]

@@ -56,10 +56,9 @@ def _pack(routes, inputs, outputs):
     return rows, packed, below_size, updates
 
 
-def _compact_binding(networks, layers, track_buffers):
+def _compact_binding(networks, moments):
     activations = []
-    optional = [] if track_buffers else None
-    records = iter(layers)
+    optional = []
     for network in networks:
         for layer in network._layers:
             if (type(layer) is not DenseGLE or layer.tau_m is not None or layer.tau_r is not None or layer.backward_weights is not None
@@ -70,13 +69,15 @@ def _compact_binding(networks, layers, track_buffers):
             # Keep owners so a later in-place resize cannot bypass the
             # emptiness check before dispatch.
             if optional is not None:
-                record = next(records)
-                plasticity = record["plasticity"]
+                plasticity = layer.plasticity
                 if type(plasticity) is array and plasticity.typecode == "f":
-                    optional.extend((record["velocity"], record["second_moment"], plasticity))
+                    if moments:
+                        optional.append(plasticity)
+                    else:
+                        optional.extend((layer.velocity, layer.second_moment, plasticity))
                 else:
                     optional = None
-    return True, activations, optional
+    return True, activations, optional, moments
 
 
 def refresh_route_binding(team, updates):
@@ -84,34 +85,32 @@ def refresh_route_binding(team, updates):
     binding = team._route_binding
     if binding is None or not binding[0] or len(updates) == len(team._networks):
         return None
-    _, activations, optional = binding
-    # Reconsider plain SGD when a previously untracked buffer is replaced.
-    if optional is None and not team._moment_names:
+    _, activations, optional, moments = binding
+    # Reconsider compact training when a previously untracked buffer is replaced.
+    if optional is None:
         return None
     activations = activations.copy()
-    if optional is not None:
-        optional = optional.copy()
+    optional = optional.copy()
+    stride = 1 if moments else 3
     for place, start, records, _ in updates:
-        replacement = _compact_binding((team._networks[place],), records, optional is not None)
+        replacement = _compact_binding((team._networks[place],), moments)
         if replacement is None:
             return None
-        _, kinds, buffers = replacement
+        _, kinds, buffers, _ = replacement
         stop = start + len(records)
         activations[start:stop] = kinds
         if buffers is None:
-            optional = None
-        else:
-            # Each layer contributes velocity, second moment and plasticity.
-            optional[3 * start:3 * stop] = buffers
-    return True, activations, optional
+            return None
+        optional[stride * start:stride * stop] = buffers
+    return True, activations, optional, moments
 
 
-def _route_binding(team, layers, moments):
-    if team._route_binding is None:
-        binding = _compact_binding(team._networks.values(), layers, not moments)
+def _route_binding(team, moments):
+    if team._route_binding is None or team._route_binding[3] != moments:
+        binding = _compact_binding(team._networks.values(), moments)
         if binding is None:
             _, models, _ = team._bound()
-            binding = False, models, None
+            binding = False, models, None, moments
         team._route_binding = binding
     return team._route_binding
 
@@ -136,7 +135,7 @@ def train_routes(team, routes, eta):
             steps = network._adam_steps
             taken[index] = steps if steps < _ADAM_STEP_LIMIT else _ADAM_STEP_LIMIT
     layers, _, layout = team._bound(moments, defer_models=True)
-    compact, configuration, optional = _route_binding(team, layers, moments)
+    compact, configuration, optional, _ = _route_binding(team, moments)
     router_layers, router_models = router.network._cpu_bindings(1.0)
     take = team._kept.take
     grouped = {"inputs": take("inputs", places * team._inputs), "answers": take("answers", places * team._outputs),
@@ -164,8 +163,8 @@ def train_routes(team, routes, eta):
     team._fit_choice(places)
     backend = _cpu_backend()
     train = backend.train_activation_routes if compact else backend.train_routes
-    if optional is not None and not moments and not any(optional):
-        train = backend.train_sgd_routes
+    if optional is not None and not any(optional):
+        train = backend.train_moment_routes if moments else backend.train_sgd_routes
     if not train(layers, configuration, router_layers, router_models, packed, team._choice,
                  grouped, experts, work, update, team._seed, team._step):
         raise ValueError("native route training rejected the network layout or buffers")

@@ -209,6 +209,10 @@ For plain SGD with empty optimizer and plasticity buffers, the binding
 uses `Routing::train_sgd_routes`, which takes only weights, biases and
 learning-rate scales per expert layer. It checks emptiness again on
 each call so in-place changes to plasticity gates take effect.
+For Adam and momentum with empty gates, `Routing::train_moment_routes`
+also borrows the velocity and second moment. The binding retains the
+gate arrays and checks them on every call. A nonempty gate switches
+the batch back to the independent-layer entry before any updates.
 For non-Adam sequences Elisa accumulates usage in a private counter buffer.
 Reading `usage` materializes a live list once. Subsequent updates preserve
 its identity. Adam uses per-call counts to advance the participating

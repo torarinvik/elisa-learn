@@ -41,7 +41,7 @@ def check_samples(count, samples, budget, crossings):
           f"5% {peak <= 5}, 1% {peak <= 1}, selected {budget.limit}% {peak <= budget.limit}")
 
 
-SEQUENCE_ENTRIES = {"sgd": "train_sgd_routes", "adam": "train_activation_routes"}
+SEQUENCE_ENTRIES = {"sgd": "train_sgd_routes", "adam": "train_moment_routes"}
 
 
 # These generated statements start successive stages of route preparation.
