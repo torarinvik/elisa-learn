@@ -212,6 +212,14 @@ def _numbers(batches, examples, batch, *, for_replay=False):
                 return view.cast("B")
             packed = array("I")
             packed.frombytes(view.cast("B"))
+        elif view.c_contiguous and view.itemsize == 8 and view.nbytes:
+            numbers = view.cast("B").cast("Q")
+            storage = bytearray(4 * len(numbers)) if for_replay else array("I", [0]) * len(numbers)
+            destination = memoryview(storage).cast("I") if for_replay else storage
+            limit = _UINT_MAX + 1 if examples is None else max(0, min(examples, _UINT_MAX + 1))
+            if not _cpu_backend().narrow_example_indices(numbers, limit, destination):
+                raise ValueError(_outside(examples))
+            return storage
         else:
             try:
                 packed = array("I", chain.from_iterable(view.tolist()))

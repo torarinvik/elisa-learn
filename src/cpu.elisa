@@ -264,6 +264,7 @@ export pymodule _cpu:
     fn replay_losses = Grouping::replay_losses
     fn replay_scales = Grouping::replay_scales
     fn valid_examples = Grouping::valid_examples
+    fn narrow_example_indices = Grouping::narrow_example_indices
     fn gather_examples = Grouping::gather_examples
     fn epoch_order = Grouping::epoch_order
     fn reorder_blocks = Grouping::reorder_blocks

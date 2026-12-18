@@ -246,11 +246,11 @@ def measure_examples(steps, inputs, outputs, sequences, batch, budget, extension
     print(f"  {label} installed wall ns {durations}, {rate:.1f} rows/s, peak traced bytes {peak}")
 
 
-_REPLAY_ENTRIES = ("replay_scales", "snapshot_replay")
+_REPLAY_ENTRIES = ("replay_scales", "snapshot_replay", "narrow_example_indices")
 _ACTION_ENTRIES = ("concrete_rows", "encode_actions", "stream_actions")
 
 
-def measure_replay(batch, blocks, immutable, budget, extension):
+def measure_replay(batch, blocks, immutable, budget, extension, *, wide=False):
     """Check fresh schedules against a kept history without invoking a GPU."""
     from elisa_learn import SuccessorPredictor, SuccessorReplay, _cpu
 
@@ -262,9 +262,10 @@ def measure_replay(batch, blocks, immutable, budget, extension):
     replay = SuccessorReplay("cpu", (count, steps, inputs, features), actions, None, (), observed)
     schedules = []
     for _ in range(2):
-        values = array("I", (random.randrange(count) for _ in range(batch * blocks)))
+        format_code = "q" if wide else "I"
+        values = array(format_code, (random.randrange(count) for _ in range(batch * blocks)))
         data = memoryview(values.tobytes()) if immutable else memoryview(values).cast("B")
-        schedules.append(data.cast("I", (blocks, batch)))
+        schedules.append(data.cast(format_code, (blocks, batch)))
 
     def prepare():
         for _ in range(8):
@@ -272,7 +273,7 @@ def measure_replay(batch, blocks, immutable, budget, extension):
                 result = model.replay_batches(replay, schedule)
         return result
 
-    label = f"replay schedule {batch=} {blocks=} {immutable=}"
+    label = f"replay schedule {batch=} {blocks=} {immutable=}" + (" signed64" if wide else "")
     durations = []
     for _ in range(5):
         start = perf_counter_ns()
@@ -285,12 +286,14 @@ def measure_replay(batch, blocks, immutable, budget, extension):
     finally:
         tracemalloc.stop()
     with patch.multiple(_cpu, **{name: getattr(extension, name) for name in _REPLAY_ENTRIES}):
-        budget.check(label, "replay_scales" if immutable else "snapshot_replay", prepare, 5, expected_calls=16)
+        entry = "replay_scales" if immutable or wide else "snapshot_replay"
+        budget.check(label, entry, prepare, 5, expected_calls=32 if wide else 16)
         for schedule in schedules:
             result = model.replay_batches(replay, schedule)
-            if result._numbers.tobytes() != schedule.tobytes():
+            rows = schedule.tolist()
+            if list(result._numbers) != [number for row in rows for number in row]:
                 raise RuntimeError(f"incorrect {label} index snapshot")
-            expected = [sum(observed[i] for i in row) for row in schedule.tolist()]
+            expected = [sum(observed[i] for i in row) for row in rows]
             coordinates = batch * steps * features * actions
             if list(result._scales) != [coordinates / (n * features) for n in expected]:
                 raise RuntimeError(f"incorrect {label} counts or normalization")
@@ -558,6 +561,7 @@ def main():
         for immutable in (False, True):
             measure_replay(16, 4096, immutable, budget, extension)
             measure_replay(128, 1024, immutable, budget, extension)
+        measure_replay(16, 4096, True, budget, extension, wide=True)
         for composed in (False, True):
             for encoded in (False, True):
                 for reuse in (False, True):

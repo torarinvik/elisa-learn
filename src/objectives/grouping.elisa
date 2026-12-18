@@ -115,6 +115,15 @@ module Grouping:
                 gather(source, width, output)
             true
 
+        # The destination is unpublished. A negative signed index, read as
+        # an unsigned word, exceeds the same bound as an oversized index.
+        def narrow_example_indices(numbers: view[u64], limit: u64, output: mutable view[u32]) -> bool:
+            return false if numbers.len != output.len or limit > 4294967296
+            for index, number in numbers.enumerate() |output|:
+                return false if number >= limit
+                output[index] <- number.u32()
+            true
+
         def valid_examples(numbers: view[u32], examples: usize) -> bool:
             for number in numbers:
                 return false if number.usize() >= examples

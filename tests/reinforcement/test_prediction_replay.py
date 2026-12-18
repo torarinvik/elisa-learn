@@ -237,6 +237,29 @@ class ReplaySchedule(unittest.TestCase):
         checked = self.model.replay_batches(replay, rows)
         self.assertEqual(list(checked._scales), [5 * BATCH * (FEATURES + 2) / (4 * FEATURES)])
 
+    def test_wide_contiguous_schedules_use_native_index_staging(self):
+        from elisa_learn import _cpu
+        from elisa_learn._gpu_training._examples import _numbers
+
+        reference = self.model.replay_batches(self.replay, BATCHES)
+        for kind in ("q", "Q", "l", "L"):
+            storage = array(kind, [99, *(n for row in BATCHES for n in row), 99])
+            if storage.itemsize != 8:
+                continue
+            rows = memoryview(storage)[1:-1].cast("B").cast(kind, (len(BATCHES), BATCH)).toreadonly()
+            with patch.object(_cpu, "narrow_example_indices", wraps=_cpu.narrow_example_indices) as narrow:
+                self.assertIs(self.model.replay_batches(self.replay, rows), reference)
+                self.assertEqual(list(_numbers(rows, EXAMPLES, BATCH)), [n for row in BATCHES for n in row])
+                self.assertEqual(narrow.call_count, 2)
+            for value in ((-1, EXAMPLES, 2**32) if kind.islower() else (EXAMPLES, 2**32, 2**64 - 1)):
+                storage[-2] = value
+                with self.assertRaisesRegex(ValueError, "batches must name examples"):
+                    self.model.replay_batches(self.replay, rows)
+                with self.assertRaisesRegex(ValueError, "batches must name examples"):
+                    _numbers(rows, EXAMPLES, BATCH)
+                self.assertIs(self.replay._checked, reference)
+            self.assertEqual(list(reference._numbers), [n for row in BATCHES for n in row])
+
     def test_direct_schedule_checks_supplied_counts(self):
         numbers = array("I", BATCHES[0])
         checked = _prediction_replay.ReplayBatches(self.replay, BATCH, numbers, array("Q", [4]))

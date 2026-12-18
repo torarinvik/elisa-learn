@@ -51,7 +51,11 @@ per sample. Each call snapshots mutable input or shares a complete immutable
 buffer, checks the indices, counts observed successors and computes the
 per-batch loss scales. Each sample requires 16 native calls. The controls
 check scales against independent sums. They measure preparation
-of fresh schedules, excluding device submission and GPU training.
+of fresh schedules, excluding device submission and GPU training. A fifth
+control starts from signed 64-bit index buffers. Elisa narrows the words
+into owned 32-bit storage and validates the schedule in two calls per
+preparation. The same narrowing path accepts native-endian unsigned
+64-bit buffers.
 
 To isolate timer cost, run
 `python3 -m benchmarks.multilayer --cpu-budget 5 --compare-replay-clocks`.
