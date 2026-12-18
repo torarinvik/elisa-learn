@@ -44,6 +44,16 @@ def check_samples(count, samples, budget, crossings):
 SEQUENCE_ENTRIES = {"sgd": "train_sgd_routes", "adam": "train_activation_routes"}
 
 
+# These generated statements start successive stages of route preparation.
+_ROUTE_MARKERS = (
+    'elisa_pymodule_current_parameter = "layers";',
+    'elisa_pymodule_current_parameter = "activations";',
+    'elisa_pymodule_current_parameter = "router_layers";',
+    'elisa_pymodule_current_parameter = "routes";',
+    'if (elisa_pymodule_records_disjoint(',
+)
+
+
 def make_team(count, optimizer="sgd"):
     experts = [MultilayerGLE.from_widths(4, (3, 4, 2), seed=5 + i) for i in range(count)]
     router = MultilayerGLE.from_widths(4, (3, 5, count), seed=55)
@@ -152,9 +162,13 @@ def measure_sequences(count, accumulate, budget=None, *, binding=None, edit_expe
         if budget:
             samples.append((elapsed, budget.elapsed() - previous, budget.calls() - calls))
             if binding is not None:
-                from benchmarks._cpu_budget import binding_breakdown
+                from benchmarks._cpu_budget import binding_breakdown, preparation_intervals
 
                 costs = binding_breakdown(elapsed, samples[-1][1], binding.learn_preparation(), binding.learn_cleanup())
+                offsets = [binding.learn_offset(i) for i in range(len(_ROUTE_MARKERS))]
+                phases = preparation_intervals(costs[0], offsets)
+                print(f"{count} experts sequence {index + 1} preparation ns "
+                      f"(setup, layers, activations, router models and layers, routes, overlap and final setup) {phases}")
                 print(f"{count} experts sequence {index + 1} (binding preparation ns, cleanup ns, residual ns) {costs}")
             entry = SEQUENCE_ENTRIES[optimizer]
             if budget.entry() != entry.encode():
@@ -205,8 +219,11 @@ def main():
     source = Path(__file__).resolve().parents[1] / "src/cpu.elisa"
     with TemporaryDirectory() as directory:
         extension, clock = _cpu_budget.build(options.compiler, directory, source, "_cpu", entries,
-                                             profile_binding=options.profile_binding)
+                                             profile_binding=options.profile_binding,
+                                             preparation_markers=_ROUTE_MARKERS if options.profile_binding else ())
         if options.profile_binding:
+            clock.learn_offset.argtypes = [ctypes.c_uint]
+            clock.learn_offset.restype = ctypes.c_uint64
             clock.learn_preparation.restype = clock.learn_cleanup.restype = ctypes.c_uint64
         budget = _cpu_budget.Budget(clock, options.cpu_budget)
         with patch.multiple(_cpu, **{name: getattr(extension, name) for name in entries}):

@@ -57,7 +57,12 @@ the same edits independently. Omit the flag for the fixed-network control.
 Add `--profile-binding` to a sequence CPU-budget run to split each
 sample's outside-Elisa time into three costs. Preparation covers the
 generated wrapper up to the kernel call, including conversion and overlap
-checks. Cleanup covers buffer release and result conversion. The remaining
+checks. A second breakdown partitions preparation into initial argument
+handling, expert layers, activations, router layers and models, routes,
+and the overlap checks through final call setup. These six times sum to
+preparation and must not be added to it again. The profiler rejects
+missing, repeated or reordered conversion markers in the generated code.
+Cleanup covers buffer release and result conversion. The remaining
 process time includes Python orchestration, clock overhead and any work
 on other threads. This residual does not isolate interpreter time. The
 two binding intervals use calling-thread CPU time and count in full

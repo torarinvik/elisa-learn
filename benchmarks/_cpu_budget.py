@@ -33,9 +33,33 @@ uint64_t learn_cleanup(void) { return cleanup; }
 """
 
 
-def instrument(source, module, entries, *, profile_binding=False):
+def _mark_preparation(lines, start, stop, markers):
+    """Record offsets within the wrapper without crediting any of them to Elisa."""
+    previous = start
+    for number, marker in enumerate(markers):
+        matches = [i for i in range(start + 1, stop) if marker in lines[i]]
+        if len(matches) != 1 or matches[0] <= previous:
+            raise ValueError(f"missing, repeated or out-of-order preparation marker: {marker}")
+        previous = matches[0]
+        lines[previous] = f"    learn_offsets[{number}] = thread_ns() - preparation;\n" + lines[previous]
+    return (f"static _Thread_local uint64_t learn_offsets[{len(markers)}];\n"
+            f"uint64_t learn_offset(unsigned i) {{ return i < {len(markers)} ? learn_offsets[i] : UINT64_MAX; }}\n")
+
+
+def preparation_intervals(preparation, offsets):
+    """Partition preparation exactly, rejecting missing or inconsistent timings."""
+    points = [0, *offsets, preparation]
+    if any(end < start for start, end in zip(points, points[1:])):
+        raise RuntimeError("inconsistent preparation clocks")
+    return tuple(end - start for start, end in zip(points, points[1:]))
+
+
+def instrument(source, module, entries, *, profile_binding=False, preparation_markers=()):
     """Require one complete generated call for every selected entry."""
     lines = source.splitlines(keepends=True)
+    if preparation_markers and not profile_binding:
+        raise ValueError("preparation markers require binding profiling")
+    clocks = _BINDING_CLOCK if profile_binding else ""
     if profile_binding and len(entries) != 1:
         raise ValueError("binding profiling requires one entry")
     for entry in entries:
@@ -61,8 +85,12 @@ def instrument(source, module, entries, *, profile_binding=False):
             start = lines.index(header)
             if "}\n" in lines[start:i]:
                 raise ValueError(f"native call outside the binding for {entry}")
+            if preparation_markers:
+                clocks += _mark_preparation(lines, start, i, preparation_markers)
+            reset = ("    for (unsigned i = 0; i < " + str(len(preparation_markers))
+                     + "; ++i) learn_offsets[i] = UINT64_MAX;\n") if preparation_markers else ""
             lines[start] = (f"static PyObject *{name}_body{args};\n"
-                            + header
+                            + header + reset
                             + "    preparation = thread_ns();\n"
                             + f"    PyObject *result = {name}_body(self, args, kwargs);\n"
                             + "    cleanup = thread_ns() - cleanup;\n"
@@ -72,7 +100,7 @@ def instrument(source, module, entries, *, profile_binding=False):
         lines[i] = ("    uint64_t started = thread_ns();\n" + lines[i]
                     + f'    elapsed += {finish} - started; ++calls; last_entry = "{entry}";\n'
                     + ("    preparation = started - preparation;\n" if profile_binding else ""))
-    return "#include <stdlib.h>\n" + _CLOCK + (_BINDING_CLOCK if profile_binding else "") + "".join(lines)
+    return "#include <stdlib.h>\n" + _CLOCK + clocks + "".join(lines)
 
 
 def binding_breakdown(total, native, preparation, cleanup):
@@ -83,7 +111,7 @@ def binding_breakdown(total, native, preparation, cleanup):
     return preparation, cleanup, residual
 
 
-def build(compiler, directory, source, module, entries, *, strict=False, profile_binding=False):
+def build(compiler, directory, source, module, entries, *, strict=False, profile_binding=False, preparation_markers=()):
     """Use the shipping optimization level and load only this temporary build."""
     directory = Path(directory)
     obj, wrapper = directory / "kernel.o", directory / "binding.c"
@@ -94,7 +122,8 @@ def build(compiler, directory, source, module, entries, *, strict=False, profile
         subprocess.run([compiler, *flags, "-emit", mode, "-o", output, source],
                        env=dict(os.environ, ELISA_STAGE1_PIC="1", PYTHON_BIN=sys.executable),
                        check=True, timeout=180)
-    wrapper.write_text(instrument(wrapper.read_text(), module, entries, profile_binding=profile_binding))
+    wrapper.write_text(instrument(wrapper.read_text(), module, entries, profile_binding=profile_binding,
+                                  preparation_markers=preparation_markers))
     binary = directory / (module + sysconfig.get_config_var("EXT_SUFFIX"))
     link = ["-shared"]
     if sys.platform == "darwin":

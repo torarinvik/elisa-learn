@@ -9,6 +9,7 @@ from benchmarks._cpu_budget import (
     binding_breakdown,
     instrument,
     outside_percent,
+    preparation_intervals,
 )
 
 
@@ -49,6 +50,27 @@ class ObjectiveBudget(unittest.TestCase):
                 instrument(invalid, "example", ["apply"], profile_binding=True)
         with self.assertRaises(ValueError):
             instrument(source, "example", ["apply", "other"], profile_binding=True)
+
+    def test_preparation_markers_must_be_unique_and_ordered_inside_the_binding(self):
+        header = "static PyObject *elisa_py_apply(PyObject *self, PyObject *args, PyObject *kwargs) {\n"
+        call = "    bool native_result = elisa_pymodule_example_apply(value);\n"
+        source = header + "    layers();\n    check_buffers();\n" + call + "}\n"
+        markers = ("layers();", "check_buffers();")
+        timed = instrument(source, "example", ["apply"], profile_binding=True, preparation_markers=markers)
+        self.assertLess(timed.index("learn_offsets[0] = thread_ns()"), timed.index("layers();"))
+        self.assertLess(timed.index("layers();"), timed.index("learn_offsets[1] = thread_ns()"))
+        self.assertLess(timed.index("check_buffers();"), timed.index("started = thread_ns()"))
+        for invalid in (markers[::-1], ("missing",), markers * 2):
+            with self.assertRaises(ValueError):
+                instrument(source, "example", ["apply"], profile_binding=True, preparation_markers=invalid)
+        with self.assertRaises(ValueError):
+            instrument(source, "example", ["apply"], preparation_markers=markers)
+
+    def test_preparation_intervals_partition_the_original_charge(self):
+        self.assertEqual(preparation_intervals(65, [8, 40, 40]), (8, 32, 0, 25))
+        for offsets in ([-1], [40, 39], [66], [2**64 - 1]):
+            with self.assertRaises(RuntimeError):
+                preparation_intervals(65, offsets)
 
     def test_binding_time_stays_outside_elisa(self):
         costs = binding_breakdown(1000, 900, 60, 30)
