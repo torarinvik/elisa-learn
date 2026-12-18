@@ -1,8 +1,10 @@
 """Chains of dense latent-equilibrium layers."""
 
 from array import array
+from dataclasses import dataclass
 from operator import index
 from types import SimpleNamespace
+from typing import Optional
 
 from ._arguments import (_alignment, _buffer, _check_time_constants, _eta_scale, _finite_fp32, _step_parameters,
                          _thread_count, _weight_keep)
@@ -38,8 +40,23 @@ def _recheck_buffers(layer, position):
     return weights, bias, soma, error_state, rates, errors, feedback
 
 
+@dataclass(eq=False, repr=False)
+class _CpuBinding:
+    """Validated layer owners and their native arguments at one step duration."""
+
+    __slots__ = ("change", "dt", "layers", "arguments")
+
+    change: int
+    dt: float
+    layers: tuple[DenseGLE, ...]
+    arguments: tuple[list[dict], Optional[list[dict]]]
+
+
 class MultilayerGLE(NetworkWorkflow, BlockMethods):
     """A chain of dense layers with staggered, one-step feedback at each connection."""
+
+    _bound: Optional[_CpuBinding] = None
+    _initial_layout = None
 
     def __init__(self, layers, *, device="cpu"):
         self._layers = tuple(layers)
@@ -101,7 +118,8 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
     def _cpu_records(self):
         # Unchanged layers still have the constructor's dimensions, independent
         # storage and FP32 moment types. In-place resizing needs a fresh check.
-        initial = self.__dict__.pop("_initial_layout", None)
+        initial = self._initial_layout
+        self._initial_layout = None
         if initial is not None and initial[0] is self._layers:
             records = []
             for position, layer in enumerate(self._layers):
@@ -216,25 +234,25 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         pending, while an empty list represents a validated plain network.
         """
         layers, change = self._layers, _latest_change[0]
-        cached = self.__dict__.get("_bound")
-        if cached is not None and cached["layers"] is layers:
-            previous = cached["change"]
+        cached = self._bound
+        if cached is not None and cached.layers is layers:
+            previous = cached.change
             if previous == change or all(layer._revision <= previous for layer in layers):
-                if cached["dt"] != dt:
+                if cached.dt != dt:
                     return self._retime_bindings(cached, change, dt, defer_models)
-                if not defer_models and cached["bound"][1] is None:
-                    cached["bound"] = cached["bound"][0], self._models(dt)
-                cached["change"] = change
-                return cached["bound"]
+                if not defer_models and cached.arguments[1] is None:
+                    cached.arguments = cached.arguments[0], self._models(dt)
+                cached.change = change
+                return cached.arguments
         records = self._cpu_records()
         bound = records, None if defer_models else self._models(dt)
-        self._bound = dict(change=change, dt=dt, layers=layers, bound=bound)
+        self._bound = _CpuBinding(change, dt, layers, bound)
         return bound
 
     def _retime_bindings(self, cached, change, dt, defer_models):
         # Dense records contain no step duration. Recheck resizable buffers
         # and time constants before publishing a new validated duration.
-        records, models = cached["bound"]
+        records, models = cached.arguments
         for position, layer in enumerate(self._layers):
             if type(layer) is not DenseGLE:
                 records, models = self._cpu_records(), None
@@ -247,7 +265,7 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         elif models is None:
             models = self._models(dt)
         bound = records, models
-        self._bound = dict(change=change, dt=dt, layers=self._layers, bound=bound)
+        self._bound = _CpuBinding(change, dt, self._layers, bound)
         return bound
 
     def _run(self, inputs, values, values_name, dt, tau_m, tau_r, eta, record_layer, *, vectorized=False,
