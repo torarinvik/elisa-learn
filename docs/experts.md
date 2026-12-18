@@ -284,7 +284,11 @@ number of routes.
 Before the first update, the trainer checks that all routes have the same
 input and answer lengths, signals match answers, and nonempty input
 gradients match inputs and fit the shared workspace. A failure during
-execution does not roll back previous writes.
+execution does not roll back previous writes. If native training rejects
+a sequence or raises an exception, Python discards both router and expert
+gradient buffers. The next call starts with fresh gradients. Restore a
+checkpoint before retrying if the failed sequence may have changed
+weights or optimizer state.
 
 Split and fused passes reject partial rows and mismatched output widths
 before running any member. Backward passes also reject a zero or nonfinite share or

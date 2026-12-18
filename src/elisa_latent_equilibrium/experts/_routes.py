@@ -195,9 +195,16 @@ def train_routes(team, routes, eta):
     # The final step_block clears accumulated gradients. A rejected or
     # interrupted sequence may leave partial gradients, so retire them first.
     team._router_gradients = None
-    if not train(layers, configuration, router_layers, router_models, packed, team._choice,
-                 grouped, experts, work, update, team._seed, team._step):
-        raise ValueError("native route training rejected the network layout or buffers")
+    try:
+        if not train(layers, configuration, router_layers, router_models, packed, team._choice,
+                     grouped, experts, work, update, team._seed, team._step):
+            raise ValueError("native route training rejected the network layout or buffers")
+    except BaseException:
+        # Even idle slots can hold gradients from an earlier route in the
+        # interrupted group. Rebuild the full workspace at the next binding.
+        team._bound_at = None
+        team._gradients = empty
+        raise
     team._router_gradients = gradients
     team._step += len(packed)
     router.network._steps += len(packed)

@@ -170,6 +170,39 @@ class ScheduleTests(unittest.TestCase):
             self.assertEqual(model.train_routes([route], eta=0.001), reference.train_routes([route], eta=0.001))
             self.assertIsNot(model._router_gradients, first)
 
+    def test_failed_routes_discard_partial_expert_gradients_before_retry(self):
+        from unittest.mock import patch
+
+        from elisa_latent_equilibrium.experts import TrainingRoute
+
+        from .test_network import INPUTS, OUTPUTS, ROWS, noise, parameters, team
+
+        route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
+        for optimizer, entry in (("sgd", "train_sgd_routes"), ("adam", "train_moment_routes")):
+            for interrupted in (False, True):
+                with self.subTest(optimizer=optimizer, interrupted=interrupted):
+                    model, reference = team(keep=1, optimizer=optimizer), team(keep=1, optimizer=optimizer)
+                    for trainer in (model, reference):
+                        trainer.sleep(1)
+                        trainer.sleep(2)
+                        trainer.train_routes([route], eta=0.001)
+
+                    def partial(*args):
+                        gradients = args[7]["gradients"]
+                        gradients[0] = 42
+                        gradients[-1] = 13
+                        if interrupted:
+                            raise KeyboardInterrupt
+                        return False
+
+                    with patch.object(_cpu, entry, side_effect=partial):
+                        with self.assertRaises(KeyboardInterrupt if interrupted else ValueError):
+                            model.train_routes([route], eta=0.001)
+                    self.assertEqual(model.train_routes([route], eta=0.001),
+                                     reference.train_routes([route], eta=0.001))
+                    self.assertEqual(parameters(model), parameters(reference))
+                    self.assertFalse(any(model._gradients))
+
     def test_route_matrix_borrows_are_independent_of_strided_snapshots(self):
         from elisa_latent_equilibrium.experts._routes import TrainingRoute, _pack
 
