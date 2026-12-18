@@ -89,7 +89,9 @@ belongs to that replay and batch size and holds neither the history nor
 the network alive. The replay caches the last successful schedule. Reusing a
 contiguous mutable buffer still requires a content comparison, but a match
 against either immutable or writable storage avoids another copy. Passing the checked
-schedule directly skips the comparison too.
+schedule directly skips the comparison too. The history stores the signal width
+and number of coordinates per sequence once. A checked schedule allocates
+its cache of device submissions only when training first needs it.
 
 Each device submission also has a fixed cost in Python, so list several
 passes in one checked schedule instead of calling once per pass.

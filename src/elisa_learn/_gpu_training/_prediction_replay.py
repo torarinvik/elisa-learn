@@ -32,14 +32,12 @@ class SuccessorReplay:
         self._kept, self._observed = kept, observed
         self._checked = None
         self._schedule_buffers = {}
+        features = shape[-1]
+        self._signal_width = actions * features if catalog is None else features + len(catalog[0])
+        self._sequence_coordinates = shape[1] * self._signal_width
 
     def __len__(self):
         return self.shape[0]
-
-    @property
-    def _signal_width(self):
-        features = self.shape[-1]
-        return self._actions * features if self._catalog is None else features + len(self._catalog[0])
 
     @property
     def device_bytes(self):
@@ -80,8 +78,8 @@ class ReplayBatches:
         numbers = numbers.cast("I") if borrowed else memoryview(numbers).cast("I")
         if batch < 1 or not numbers or len(numbers) % batch:
             raise ValueError("replay must contain whole batches")
-        _, steps, _, features = replay.shape
-        coordinates = steps * batch * replay._signal_width
+        features = replay.shape[-1]
+        coordinates = batch * replay._sequence_coordinates
         blocks = len(numbers) // batch
         snapshot, scales = replay._schedule_buffers.pop("spare", (None, None))
         if scales is None or len(scales) != blocks:
@@ -104,7 +102,7 @@ class ReplayBatches:
         self._scales, self._shared = scales, None
         if numbers.nbytes + scales.itemsize * blocks <= 4 * _SCRATCH_VALUES:
             self._storage = _ScheduleStorage(self._replay, snapshot if borrowed else None, scales)
-        self._gathered = {}
+        self._gathered = None
 
     def _call(self, model, eta, matrix_precision, make):
         """The plan, timing and signal width of a call, made again only for another network, rate or precision."""
@@ -117,6 +115,8 @@ class ReplayBatches:
         """Each submission's first batch, gathered examples, shares and what it lends the device, when a
         submission holds `limit` batches."""
         limit = min(limit, len(self._scales))
+        if self._gathered is None:
+            self._gathered = {}
         chunks = self._gathered.get(limit)
         if chunks is None:
             # ctypes needs a writable address. Only immutable snapshots need
