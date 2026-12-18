@@ -207,13 +207,17 @@ class NetworkWorkflow:
         """Take the parameters and state of a checkpoint of a network shaped like this one.
 
         The network stays on its device. Layers read from `layers` before
-        the call belong to the replaced state.
+        the call belong to the replaced state. A successful CPU restore
+        drops the network's cached references to those layers.
         """
         restored = type(self).from_state_dict(checkpoint, device=self.device)
         if _shape(restored) != _shape(self):
             raise ValueError("the checkpoint's layers differ from this network's in size or activation")
-        self._layers, self._gpu, self._steps = restored._layers, restored._gpu, restored._steps
-        self._adam_steps = restored._adam_steps
+        if self._gpu is None:
+            self._replace_cpu_layers(restored)
+        else:
+            self._layers, self._gpu = restored._layers, restored._gpu
+        self._steps, self._adam_steps = restored._steps, restored._adam_steps
 
     def set_eta_scale(self, layer, scale):
         """Multiply layer `layer`'s learning rate and weight decay by `scale` from now on; 0 freezes it."""

@@ -331,9 +331,17 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
             "f", (steps, batch, recorded_width))
         return (loss, captured) if supervised else captured
 
+    def _replace_cpu_layers(self, other):
+        # Both caches own the previous layers. Only the incoming constructor
+        # checks can be reused, subject to the usual revision and size checks.
+        self._layers = other._layers
+        self._initial_layout = other._initial_layout
+        self._bound = None
+
     def _take_over(self, other):
         """Become the CPU network `other`, whose layers may have other widths."""
-        self._layers, self._steps, self._adam_steps = other._layers, other._steps, other._adam_steps
+        self._replace_cpu_layers(other)
+        self._steps, self._adam_steps = other._steps, other._adam_steps
         # A team tracks changes by layer revision. The incoming layers may
         # predate its last binding, so publish the replacement explicitly.
         self._layers[0]._bindings_changed()

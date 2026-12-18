@@ -4,6 +4,35 @@ from elisa_latent_equilibrium import DenseGLE, MultilayerGLE, TwoLayerGLE
 
 
 class DenseTrajectory(unittest.TestCase):
+    def test_replacement_releases_previous_cpu_buffers_before_rebinding(self):
+        from weakref import ref
+
+        for bound in (False, True):
+            for restore in (False, True):
+                with self.subTest(bound=bound, restore=restore):
+                    network = MultilayerGLE.from_widths(2, (3, 4, 2))
+                    network._start_moments(("velocity", "second_moment"))
+                    if bound:
+                        network._cpu_bindings(1.0)
+                    previous = [ref(getattr(network.layers[0], field))
+                                for field in ("weights", "velocity", "second_moment")]
+                    if restore:
+                        network.load_state_dict(network.state_dict())
+                    else:
+                        network._take_over(MultilayerGLE.from_widths(2, (3, 5, 2)))
+                    self.assertTrue(all(owner() is None for owner in previous))
+                    network.layers[1].weights.pop()
+                    with self.assertRaisesRegex(ValueError, r"layers\[1\].weights expects"):
+                        network._cpu_bindings(1.0)
+
+    def test_rejected_restore_keeps_current_binding(self):
+        network = MultilayerGLE.from_widths(2, (3, 4, 2))
+        binding = network._cpu_bindings(1.0)
+        replacement = MultilayerGLE.from_widths(2, (3, 5, 2))
+        with self.assertRaisesRegex(ValueError, "differ"):
+            network.load_state_dict(replacement.state_dict())
+        self.assertIs(network._cpu_bindings(1.0), binding)
+
     def test_velocity_allocation_preserves_layout_and_existing_second_moment(self):
         for bind_first in (False, True):
             with self.subTest(bind_first=bind_first):
