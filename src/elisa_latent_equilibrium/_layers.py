@@ -65,7 +65,7 @@ class DenseGLE(InitializedLayer):
     all of them take whole steps.
     """
 
-    __slots__ = ("_revision",)
+    __slots__ = ("_revision", "_layout_revision")
 
     def __init__(self, batch, inputs, outputs, weights, *, bias=None, activation="linear",
                  tau_m=None, tau_r=None, backward_weights=None, aligned_weights=None, eta_scale=1.0,
@@ -107,6 +107,17 @@ class DenseGLE(InitializedLayer):
         self._changed()
 
     def _changed(self):
+        self._bindings_changed()
+        object.__setattr__(self, "_layout_revision", self._revision)
+
+    def _allocate_adam_moments(self, size):
+        # Fresh arrays cannot alias state. Invalidate native records while
+        # retaining the constructor's checks on dimensions and state storage.
+        zeros = array("f", [0]) * size
+        self.__dict__.update(velocity=zeros, second_moment=zeros[:])
+        self._bindings_changed()
+
+    def _bindings_changed(self):
         change = next(_CHANGES)
         object.__setattr__(self, "_revision", change)
         _latest_change[0] = change

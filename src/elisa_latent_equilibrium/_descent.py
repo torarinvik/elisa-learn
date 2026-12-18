@@ -7,6 +7,7 @@ and a second moment beside them.
 from array import array
 
 from ._arguments import _buffer, _finite_fp32, _momentum
+from ._layers import DenseGLE
 
 # The moments a layer keeps, in the order checkpoints list them.
 _MOMENTS = ("velocity", "second_moment")
@@ -81,6 +82,9 @@ def _moment_count(layer):
 
 def _start_layer_moments(layer, names):
     """Give a host layer zero moments `names` where it keeps none yet."""
+    if names == _MOMENTS and type(layer) is DenseGLE and not len(layer.velocity) and not len(layer.second_moment):
+        layer._allocate_adam_moments(_moment_count(layer))
+        return
     for name in names:
         if not len(getattr(layer, name)):
             setattr(layer, name, array("f", [0]) * _moment_count(layer))

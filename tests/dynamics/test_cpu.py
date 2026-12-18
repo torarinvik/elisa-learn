@@ -4,6 +4,35 @@ from elisa_latent_equilibrium import DenseGLE, MultilayerGLE, TwoLayerGLE
 
 
 class DenseTrajectory(unittest.TestCase):
+    def test_adam_allocation_preserves_layout_checks_and_refreshes_records(self):
+        names = ("velocity", "second_moment")
+        for bind_first in (False, True):
+            with self.subTest(bind_first=bind_first):
+                network = MultilayerGLE.from_widths(2, (3, 3, 3))
+                if bind_first:
+                    network._cpu_bindings(1.0)
+                layer = network.layers[0]
+                revision = layer._layout_revision
+                network._start_moments(names)
+                self.assertEqual(layer._layout_revision, revision)
+                record = network._cpu_bindings(1.0)[0][0]
+                self.assertIs(record["velocity"], layer.velocity)
+                self.assertIs(record["second_moment"], layer.second_moment)
+                layer.velocity[0] = 1.0
+                self.assertEqual(layer.second_moment[0], 0.0)
+
+        network = MultilayerGLE.from_widths(2, (3, 3, 3))
+        network.layers[1].rates = network.layers[0].soma
+        network._start_moments(names)
+        with self.assertRaisesRegex(ValueError, "independent storage"):
+            network._cpu_bindings(1.0)
+
+        network = MultilayerGLE.from_widths(2, (3, 3, 3))
+        network._start_moments(names)
+        network.layers[1].second_moment.pop()
+        with self.assertRaisesRegex(ValueError, "second_moment expects"):
+            network._cpu_bindings(1.0)
+
     def test_first_binding_rechecks_edits_since_construction(self):
         for field in ("weights", "bias", "rates", "soma", "errors", "error_state", "feedback"):
             with self.subTest(field=field):

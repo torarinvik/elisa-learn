@@ -91,7 +91,7 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         if initial is not None and initial[0] is self._layers:
             records = []
             for position, layer in enumerate(self._layers):
-                if type(layer) is not DenseGLE or layer._revision > initial[1]:
+                if type(layer) is not DenseGLE or layer._layout_revision > initial[1]:
                     break
                 state = _recheck_buffers(layer, position)
                 records.append(_record(layer, state))
