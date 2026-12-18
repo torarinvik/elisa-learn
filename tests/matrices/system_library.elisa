@@ -1,4 +1,9 @@
+include "std:elisacore_runtime_concurrency.elisa"
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
 include "../../src/matrices/system_library.elisa"
+include "../../src/matrices/products.elisa"
+include "../../src/matrices/matrices.elisa"
 
 def exercise(values: view[f32], totals: mutable view[f32]) -> i32 can[Unsafe.PointerCast, Abort.Panic]:
     left = SystemLibrary::Factor{values: values[:], stride: 4, turned: false}
@@ -32,7 +37,22 @@ def exercise(values: view[f32], totals: mutable view[f32]) -> i32 can[Unsafe.Poi
     else:
         return 15
 
+def empty_dimensions() -> i32:
+    gradient: mutable f32[2] = [1.0, 2.0]
+    _ =
+        bias: f32[2] = [2.0, 3.0]
+        empty: view[f32] = bias[0:0]
+        drives: mutable f32[4] = []
+        Matrices::project_rows(empty, empty, bias[:], drives[:])
+        return 18 if drives[0] != 2.0 or drives[1] != 3.0 or drives[2] != 2.0 or drives[3] != 3.0
+        Matrices::gather_gradient(empty, empty, 2, gradient[:])
+        return 19 if gradient[0] != 1.0 or gradient[1] != 2.0
+        Matrices::gather_gradient(empty, drives[:], 2, gradient[:])
+    0 if gradient[0] == 5.0 and gradient[1] == 8.0 else 20
+
 def main() -> i32 can[Unsafe.PointerCast, Abort.Panic]:
-    values: f32[7] = [1.0, 2.0, 3.0, 0.0, 4.0, 5.0, 6.0]
-    totals: mutable f32[5] = [1.0, 1.0, 9.0, 1.0, 1.0]
-    exercise(values[:], totals[:]) can[Unsafe.PointerCast, Abort.Panic]
+    status: i32 =
+        values: f32[7] = [1.0, 2.0, 3.0, 0.0, 4.0, 5.0, 6.0]
+        totals: mutable f32[5] = [1.0, 1.0, 9.0, 1.0, 1.0]
+        exercise(values[:], totals[:]) can[Unsafe.PointerCast, Abort.Panic]
+    empty_dimensions() if status == 0 else status

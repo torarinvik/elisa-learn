@@ -35,6 +35,10 @@ extend Matrices:
             requires bias.len > 0 and weights.len % bias.len == 0
             outputs: usize = bias.len
             width: usize = weights.len / outputs
+            # With no features only the destination records the number of frames.
+            if width == 0:
+                repeat_row(bias, drives)
+                return
             rows: usize = inputs.len / width
             size: SystemLibrary::ProductSize = SystemLibrary::ProductSize{rows: rows, columns: outputs, terms: width}
             left = SystemLibrary::Factor{values: inputs, stride: width, turned: false}
@@ -64,8 +68,10 @@ extend Matrices:
         def gather_gradient(inputs: view[f32], credits: view[f32], outputs: usize, gradient: mutable view[f32], threads: usize = 1) -> void:
             requires outputs > 0
             rows: usize = credits.len / outputs
+            return if rows == 0
             width: usize = inputs.len / rows
-            gather_weights(inputs, credits, outputs, gradient[0:outputs * width], threads)
+            if width > 0:
+                gather_weights(inputs, credits, outputs, gradient[0:outputs * width], threads)
             for row in 0..<rows:
                 add_row(credits[row * outputs:(row + 1) * outputs], gradient[outputs * width:outputs * width + outputs])
 
