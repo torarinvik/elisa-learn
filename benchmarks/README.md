@@ -32,6 +32,13 @@ checkpoint with the installed CPU extension. Unpacked controls include
 conversion of individual frames. The packed control starts with immutable
 FP32 inputs.
 
+Two additional controls time five consecutive calls to `fit` on packed
+sequences. Each call trains for two epochs on one CPU thread. Every epoch
+seeds and generates a permutation, gathers the inputs and targets in pairs
+of frames, repeats each frame three times and trains in one chunk. The gate
+checks all 14 native crossings per call, the losses and the final checkpoint.
+The first call includes initial binding and has a separate allocation control.
+
 A temporary copy of the dense kernel times each worker's frame loop,
 including its phase barriers. Each worker writes one duration to a separate
 slot. The caller collects the slots after the nursery joins. The gate credits

@@ -207,7 +207,7 @@ class Budget:
         self.limit = limit
         self.passed = True
 
-    def check(self, name, entry, run, repeats):
+    def check(self, name, entry, run, repeats, *, expected_calls=1):
         samples = []
         raw, intervals, workers = [], [], []
         for _ in range(repeats):
@@ -221,13 +221,13 @@ class Budget:
             total = process_time_ns() - start
             native = self.elapsed() - previous
             crossings = self.calls() - count
-            caller = outside_percent(total, native, crossings)
+            caller = outside_percent(total, native, crossings, expected=expected_calls)
             if self.entry() != entry.encode("ascii"):
                 raise RuntimeError(f"{name} expected {entry}")
             raw.append((total, native))
             if self.process_elapsed is not None:
                 interval = self.process_elapsed() - before
-                intervals.append((interval, outside_percent(total, interval, crossings)))
+                intervals.append((interval, outside_percent(total, interval, crossings, expected=expected_calls)))
             if self.worker_elapsed is not None:
                 extra = self.worker_elapsed() - prior_cpu
                 tasks = self.worker_tasks() - prior_tasks
@@ -235,7 +235,7 @@ class Budget:
                     raise RuntimeError(f"inconsistent worker CPU accounting {tasks=} {native=} {extra=} {interval=} {total=}")
                 workers.append((tasks, extra, caller))
                 native += extra
-            samples.append(outside_percent(total, native, crossings))
+            samples.append(outside_percent(total, native, crossings, expected=expected_calls))
         if workers:
             print(f"  {name} (worker tasks, extra native ns, calling-thread residual %) {workers}")
         if intervals:
@@ -245,5 +245,6 @@ class Budget:
         print(f"  {name} {entry} (process ns, calling-thread native ns) {raw}")
         peak = max(samples)
         self.passed &= peak <= self.limit
-        print(f"  {name} outside Elisa {min(samples):.3f}–{peak:.3f}%, {repeats} samples, one crossing each, "
+        crossings_label = "one crossing" if expected_calls == 1 else f"{expected_calls} crossings"
+        print(f"  {name} outside Elisa {min(samples):.3f}–{peak:.3f}%, {repeats} samples, {crossings_label} each, "
               f"5% {peak <= 5}, 1% {peak <= 1}, selected {self.limit}% {peak <= self.limit}")
