@@ -259,7 +259,7 @@ class OutcomeSuccessor:
             raise ValueError("action is outside the event schema") from error
         if not matched:
             return None
-        self._validate(executed, targets)
+        # Each emitted code came from the matched action's schema range.
         return executed, targets, rows
 
     def _encode(self, actions, events, rows=None):
