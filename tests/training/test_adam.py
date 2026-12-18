@@ -68,6 +68,51 @@ class AdamTests(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, name):
                             network._cpu_bindings(0.5)
 
+    def test_empty_non_fp32_moment_is_not_a_request_to_restart(self):
+        from array import array
+
+        for optimizer, name in (("momentum", "velocity"), ("adam", "velocity"), ("adam", "second_moment")):
+            with self.subTest(optimizer=optimizer, name=name):
+                model = MultilayerGLE.from_widths(1, (1, 1))
+                layer, = model.layers
+                invalid = array("d")
+                setattr(layer, name, invalid)
+                options = dict(momentum=.9) if optimizer == "momentum" else ADAM
+                with self.assertRaisesRegex(ValueError, name):
+                    model.train([[1.]], [[0.]], dt=.25, tau_m=1., tau_r=1., eta=.01, **options)
+                self.assertIs(getattr(layer, name), invalid)
+                self.assertFalse(layer.velocity)
+                self.assertFalse(layer.second_moment)
+                self.assertEqual(model._steps, 0)
+
+    def test_cached_sequences_recheck_sizes_and_time_constants_and_isolate_rates(self):
+        layer = DenseGLE(1, 1, 1, [[1.]], tau_m=[1.], tau_r=[1.], learns_time_constants=True)
+        model = MultilayerGLE([layer])
+        options = dict(dt=.25, tau_m=1., tau_r=1., eta=.01, optimizer="adam")
+        model.train([[1.]], [[0.]], **options)
+        records, models = model._bound.arguments
+        model.run([[1.]], [[0.]], **options)
+        self.assertIs(model._bound.arguments[0], records)
+        self.assertIs(model._bound.arguments[1], models)
+
+        def edited_frames():
+            layer.tau_m[0] = .125
+            yield [1.]
+
+        with self.assertRaisesRegex(ValueError, "tau_m"):
+            model.train(edited_frames(), [[0.]], **options)
+        layer.tau_m[0] = 1.
+        layer.second_moment.pop()
+        with self.assertRaisesRegex(ValueError, "second_moment"):
+            model.train([[1.]], [[0.]], **options)
+        self.assertEqual(model._adam_steps, 2)
+        layer.second_moment.append(0.)
+        model.train([[1.]], [[0.]], eta_tau=.01, **options)
+        saved = model.state_dict()
+        reference = MultilayerGLE.from_state_dict(saved)
+        self.assertEqual(model.train([[1.]], [[0.]], **options), reference.train([[1.]], [[0.]], **options))
+        self.assertEqual(model.state_dict(), reference.state_dict())
+
     def test_adam_matches_the_reference(self):
         network, reference = build(71)
         for step, (frame, target) in enumerate(zip(frames(72, WIDTHS[0]), frames(73, WIDTHS[-1], .5))):

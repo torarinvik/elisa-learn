@@ -348,7 +348,7 @@ Nested networks still use the
 interactive interface. Each result contains independent answers and the
 requested input signals (otherwise `None`). Clearing a required CPU moment
 buffer on the router or an expert restarts that buffer from zero at the
-next training call. Other moments and Adam step counts are preserved.
+next training call. Keep the buffer an FP32 array even when empty. Other moments and Adam step counts are preserved.
 The final choice remains
 inspectable, but the consumed routes cannot be passed to `backward`.
 

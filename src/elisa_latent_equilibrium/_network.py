@@ -225,11 +225,12 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         return ([] if all(layer.is_plain for layer in self._layers)
                 else [layer._model(dt, eta_tau) for layer in self._layers])
 
-    def _cpu_bindings(self, dt, *, defer_models=False):
-        """The layer records and models a native call borrows, checked again only when a buffer or setting changes.
+    def _cpu_bindings(self, dt, *, defer_models=False, recheck=False):
+        """The layer records and models a native call borrows, refreshed on buffer or setting changes.
 
         A change elsewhere only requires checking each layer's revision.
         Native calls still validate shapes for buffers resized in place.
+        Sequence calls also recheck sizes and time constants for diagnostics.
         Activation-only trainers can defer model dictionaries. None means
         pending, while an empty list represents a validated plain network.
         """
@@ -238,7 +239,7 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         if cached is not None and cached.layers is layers:
             previous = cached.change
             if previous == change or all(layer._revision <= previous for layer in layers):
-                if cached.dt != dt:
+                if recheck or cached.dt != dt:
                     return self._retime_bindings(cached, change, dt, defer_models)
                 if not defer_models and cached.arguments[1] is None:
                     cached.arguments = cached.arguments[0], self._models(dt)
@@ -264,6 +265,9 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
             models = None
         elif models is None:
             models = self._models(dt)
+        if cached.dt == dt and records is cached.arguments[0] and models is cached.arguments[1]:
+            cached.change = change
+            return cached.arguments
         bound = records, models
         self._bound = _CpuBinding(change, dt, self._layers, bound)
         return bound
@@ -282,7 +286,6 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         if self._gpu is not None:
             for layer in self._layers:
                 _check_time_constants(layer, integration[0])
-        states = self._validated_state() if self._gpu is None else None
         layer_count = len(self._layers)
         recorded_index = layer_count
         if record_layer is not None:
@@ -299,6 +302,8 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         if len(incoming) != steps * batch * last.outputs:
             raise ValueError(f"inputs and {values_name} must contain the same number of frames")
         if steps == 0:
+            if self._gpu is None:
+                self._validated_state()
             if supervised:
                 raise ValueError("targets must contain at least one frame")
             return None if record_layer is None else memoryview(array("f")).toreadonly()
@@ -311,15 +316,20 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
                                  supervised, integration, alignment, (momentum, nesterov, adam), eta_tau)
         else:
             _cpu = _cpu_backend()
-            records = [_record(layer, state) for layer, state in zip(self._layers, states)]
-            arguments = (records, self._models(integration[0], eta_tau), frames, incoming, trajectory, recorded_index,
+            workers = _thread_count(threads)
+            # Binding follows input iteration, which can edit layer buffers.
+            # Learned time rates belong to a call, never to the shared binding.
+            records, models = self._cpu_bindings(integration[0], defer_models=bool(eta_tau), recheck=True)
+            if eta_tau:
+                models = self._models(integration[0], eta_tau)
+            arguments = (records, models, frames, incoming, trajectory, recorded_index,
                          batch, steps, *integration, momentum, nesterov, adam, alignment)
             if supervised:
-                loss = _cpu.train_sequence(*arguments, vectorized, _thread_count(threads))
+                loss = _cpu.train_sequence(*arguments, vectorized, workers)
                 valid = loss != -1.0
             else:
                 loss = None
-                valid = _cpu.advance_sequence(*arguments, _thread_count(threads))
+                valid = _cpu.advance_sequence(*arguments, workers)
             if not valid:
                 raise ValueError("state and sequence buffers must match layer dimensions")
         self._steps += steps
@@ -349,6 +359,8 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
 
     def _start_moments(self, names):
         """Give every layer zero moments `names` where the network keeps none yet."""
+        if not names:
+            return
         if self._gpu is None:
             for layer in self._layers:
                 _start_layer_moments(layer, names)
