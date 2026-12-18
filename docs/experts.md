@@ -195,7 +195,25 @@ selected layers. Choice and scratch contents may change on failure.
 
 For a sequence of equally sized batches, include `src/experts/training.elisa`
 and call `Routing::train_routes` (also exposed as `_cpu.train_routes`).
-When expert layers only specify activations, `Routing::train_activation_routes`
+
+Native callers can install a static `Routing::RouteControl` handler and
+call `Routing::train_routes_controlled` with the same arguments.
+`proceed(completed_routes, completed_updates)` runs before each accumulation
+group, starting at zero. Returning false pauses before the next router
+forward pass. The handler can save both counts for a checkpoint. No
+callback interrupts a partial accumulation or follows the last update.
+
+- `RouteStatus.Paused` leaves completed updates in place. Resume with the
+  unprocessed suffix, the same seed, and the starting step advanced by
+  the completed route count. Preserve layer state, optimizer buffers,
+  usage and expert clocks. For a trained Adam router (multiple choices),
+  advance its bias correction clock by the completed update count.
+- `RouteStatus.Complete` means the last update finished.
+- `RouteStatus.Rejected` indicates invalid training data or a failed
+  operation. Changes are not rolled back. Do not treat it as a pause.
+
+The ordinary entry uses the static `AllRoutes` handler and keeps its
+boolean result. When expert layers only specify activations, `Routing::train_activation_routes`
 accepts one `Activation::Kind` per layer in place of the model records.
 It checks the count before training. Python reads activation codes directly
 from dense layers and defers full model records until interactive execution

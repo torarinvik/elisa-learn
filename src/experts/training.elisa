@@ -102,28 +102,45 @@ extend Routing:
             models = DenseLayer::activation_models(layers, activations)
             train_routes(layers, models, router_layers, router_models, routes, choice, grouped, experts, router, update, seed, step)
 
+        enum RouteStatus:
+            Complete
+            Paused
+            Rejected
+
+        effect RouteControl:
+            def proceed(completed_routes: usize, completed_updates: usize) -> bool
+
+        handler static AllRoutes() for RouteControl:
+            def proceed(completed_routes: usize, completed_updates: usize) -> bool:
+                true
+
         # An update closes an accumulation group. Only the final choice remains live.
         def train_routes(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], router_layers: darray[DenseLayer::LayerBuffers], router_models: darray[DenseLayer::LayerModel], routes: darray[TrainingRoute], choice: Choice, grouped: GroupedRows, experts: ExpertWork, router: RouterWork, update: TeamUpdate, seed: usize, step: usize) -> bool can[Memory.Allocate, Abort.Panic]:
-            return false if routes.count == 0 or not routes[routes.count - 1].update or router.normalization == 0 or router.timing.batch == 0 or router.timing.steps != 1 or router.timing.gates.len != 0
-            return false if router_layers.count == 0 or router_layers[router_layers.count - 1].bias.len != experts.awake.len
-            return false if router.credit.len != router.timing.batch * experts.awake.len or router.rates.len < router.credit.len
-            return false if experts.usage.len != experts.awake.len or experts.steps.len != experts.awake.len or experts.depths.len != experts.awake.len
-            return false if experts.pending.len != experts.awake.len or experts.active.len < experts.awake.len or experts.nested.len < experts.awake.len
-            return false if choice.kept > 1 and not DenseLayer::optimizer_buffers_valid(router_layers, update.adam, update.momentum != 0.0)
+            can RouteControl with AllRoutes():
+                return train_routes_controlled(layers, models, router_layers, router_models, routes, choice, grouped, experts, router, update, seed, step) == RouteStatus.Complete
+
+        # Never pause with an outstanding gradient accumulation group.
+        def train_routes_controlled(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], router_layers: darray[DenseLayer::LayerBuffers], router_models: darray[DenseLayer::LayerModel], routes: darray[TrainingRoute], choice: Choice, grouped: GroupedRows, experts: ExpertWork, router: RouterWork, update: TeamUpdate, seed: usize, step: usize) -> RouteStatus can[RouteControl, Memory.Allocate, Abort.Panic]:
+            return RouteStatus.Rejected if routes.count == 0 or not routes[routes.count - 1].update or router.normalization == 0 or router.timing.batch == 0 or router.timing.steps != 1 or router.timing.gates.len != 0
+            return RouteStatus.Rejected if router_layers.count == 0 or router_layers[router_layers.count - 1].bias.len != experts.awake.len
+            return RouteStatus.Rejected if router.credit.len != router.timing.batch * experts.awake.len or router.rates.len < router.credit.len
+            return RouteStatus.Rejected if experts.usage.len != experts.awake.len or experts.steps.len != experts.awake.len or experts.depths.len != experts.awake.len
+            return RouteStatus.Rejected if experts.pending.len != experts.awake.len or experts.active.len < experts.awake.len or experts.nested.len < experts.awake.len
+            return RouteStatus.Rejected if choice.kept > 1 and not DenseLayer::optimizer_buffers_valid(router_layers, update.adam, update.momentum != 0.0)
             # Choices within a row are distinct. Reserve one increment per row
             # for every awake member before the first route can change weights.
             _ =
                 limit: u64 =
                     maximum: u64 = 18446744073709551615
-                    return false if router.timing.batch.u64() > maximum / routes.count.u64()
+                    return RouteStatus.Rejected if router.timing.batch.u64() > maximum / routes.count.u64()
                     maximum - router.timing.batch.u64() * routes.count.u64()
-                return false if any index in 0..<experts.awake.len where experts.awake[index] != 0 and experts.usage[index] > limit
+                return RouteStatus.Rejected if any index in 0..<experts.awake.len where experts.awake[index] != 0 and experts.usage[index] > limit
             # Reserve enough counter space even if one expert participates in every update.
             if update.adam.stepping:
                 updates =
                     for route in routes |total: usize = 0| -> total:
                         total <- total + 1 if route.update
-                return false if any taken in experts.steps where updates > 4294967295 - taken.usize()
+                return RouteStatus.Rejected if any taken in experts.steps where updates > 4294967295 - taken.usize()
             # Reject malformed later batches before an earlier update can change the weights.
             _ =
                 inputs = routes[0].inputs.len
@@ -131,14 +148,15 @@ extend Routing:
                 answers = routes[0].answers.len
                 _ =
                     batch = router.timing.batch
-                    return false if inputs % batch != 0 or answers % batch != 0
-                    return false if not DenseLayer::training_members_valid(layers, models, experts.depths, inputs / batch, answers / batch, update.adam, update.momentum != 0.0)
-                return false if any route in routes where route.inputs.len != inputs or route.answers.len != answers or route.signals.len != answers or (route.below.len != 0 and route.below.len != below)
+                    return RouteStatus.Rejected if inputs % batch != 0 or answers % batch != 0
+                    return RouteStatus.Rejected if not DenseLayer::training_members_valid(layers, models, experts.depths, inputs / batch, answers / batch, update.adam, update.momentum != 0.0)
+                return RouteStatus.Rejected if any route in routes where route.inputs.len != inputs or route.answers.len != answers or route.signals.len != answers or (route.below.len != 0 and route.below.len != below)
             _ =
                 team = DenseLayer::Team{depths: experts.depths, starts: choice.starts, threads: router.timing.threads}
                 block: mutable DenseLayer::Fused = DenseLayer::Fused{layers: layers, models: models, team: team, rates: experts.rates, gradients: experts.gradients}
-                for index, route in routes.enumerate() |reset: bool = true, first_step: u32 = DenseLayer::bias_step(update.adam.first_step)|:
-                    return false if not DenseLayer::run_block(router_layers, router_models, route.inputs, router.rates, router.timing)
+                for index, route in routes.enumerate() |reset: bool = true, completed: usize = 0, first_step: u32 = DenseLayer::bias_step(update.adam.first_step)|:
+                    return RouteStatus.Paused if reset and not RouteControl.proceed(index, completed)
+                    return RouteStatus.Rejected if not DenseLayer::run_block(router_layers, router_models, route.inputs, router.rates, router.timing)
                     _ =
                         scores = router.rates[router.rates.len - router.credit.len:router.rates.len]
                         rows = RoutedRows{inputs: route.inputs, answers: route.answers, signals: route.signals, below: route.below, scores: scores, credit: router.credit}
@@ -148,19 +166,19 @@ extend Routing:
                             TrainingFailure.InvalidForward: false
                             TrainingFailure.InvalidSignals: false
                             TrainingFailure.InvalidBackward: false
-                        return false if not success
+                        return RouteStatus.Rejected if not success
                     if choice.kept > 1:
                         asked = router.below[0:route.below.len]
                         _ =
                             factor = router.normalization.f32() / router.timing.batch.f32()
                             Amounts::scale(router.credit, factor)
                             no_gates: mutable darray[f32] = []
-                            return false if not DenseLayer::reverse_block(router_layers, router_models, route.inputs, router.rates, router.credit, router.gradients, asked, no_gates[:], router.timing)
+                            return RouteStatus.Rejected if not DenseLayer::reverse_block(router_layers, router_models, route.inputs, router.rates, router.credit, router.gradients, asked, no_gates[:], router.timing)
                             Amounts::scale(asked, 1.0 / factor)
                         assert(asked.len == route.below.len)
                         Matrices::add_scaled(route.below, asked, 1.0)
                     active = DenseLayer::remember_team(experts.depths, choice.starts, reset, experts.pending, experts.active, experts.nested).active
-                    return false if active == 0
+                    return RouteStatus.Rejected if active == 0
                     _ =
                         usage: mutable view[u64] = experts.usage
                         for member in experts.active[0:active]:
@@ -168,16 +186,17 @@ extend Routing:
                             usage[position] <- usage[position] + (choice.starts[position + 1] - choice.starts[position]).u64()
                     reset <- route.update
                     continue if not route.update
+                    completed <- completed + 1
                     if choice.kept > 1:
-                        return false if not DenseLayer::step_block(router_layers, router.gradients, router.normalization, update.eta, update.weight_keep, update.momentum, update.nesterov, DenseLayer::AdamRule{..update.adam, first_step: first_step})
+                        return RouteStatus.Rejected if not DenseLayer::step_block(router_layers, router.gradients, router.normalization, update.eta, update.weight_keep, update.momentum, update.nesterov, DenseLayer::AdamRule{..update.adam, first_step: first_step})
                         if update.adam.stepping:
                             first_step <- DenseLayer::bias_step(first_step + 1)
-                    return false if not DenseLayer::step_scheduled_team(layers, team, experts.gradients, experts.steps, update.eta, update.weight_keep, update.momentum, update.nesterov, update.adam, experts.pending)
+                    return RouteStatus.Rejected if not DenseLayer::step_scheduled_team(layers, team, experts.gradients, experts.steps, update.eta, update.weight_keep, update.momentum, update.nesterov, update.adam, experts.pending)
                     if update.adam.stepping:
                         steps: mutable view[u32] = experts.steps
                         for member in experts.active[0:active]:
                             steps[member.usize()] <- steps[member.usize()] + 1
-            true
+            RouteStatus.Complete
 
     private:
         def sgd_layer(layer: SGDLayer) -> IndependentLayer:
