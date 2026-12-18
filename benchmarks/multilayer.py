@@ -194,6 +194,49 @@ def measure_fit(batch, widths, steps, budget, extension):
           f"first fit peak traced bytes {peak}")
 
 
+_EXAMPLE_ENTRIES = ("valid_examples", "gather_examples")
+
+
+def measure_examples(steps, inputs, outputs, sequences, batch, budget, extension):
+    """Time the host path for kept examples, including the index snapshot and both outputs."""
+    from elisa_latent_equilibrium import _cpu
+    from elisa_latent_equilibrium._gpu_training import _examples
+
+    count = 257
+    data = tuple(array("f", range(count * steps * width)) for width in (inputs, outputs))
+    calls = 32
+    indices = array("I", ((i * 11) % count for i in range(calls * sequences * batch)))
+    schedules = [memoryview(indices)[i:i + sequences * batch].cast("B").cast("I", (sequences, batch))
+                 for i in range(0, len(indices), sequences * batch)]
+
+    def gather():
+        examples = _examples.DeviceExamples(data, None, "cpu", (count, steps, inputs, outputs))
+        for batches in schedules:
+            numbers = _examples._numbers(batches, count, batch)
+            with _examples._Gathered(examples, numbers, batch) as source:
+                (frames, targets), _ = source.given()
+        return frames, targets
+
+    label = f"host gather {steps=} {inputs=} {outputs=} {sequences=} {batch=}"
+    durations = []
+    for _ in range(5):
+        start = perf_counter_ns()
+        gather()
+        durations.append(perf_counter_ns() - start)
+    tracemalloc.start()
+    try:
+        expected = gather()
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    with patch.multiple(_cpu, **{name: getattr(extension, name) for name in _EXAMPLE_ENTRIES}):
+        budget.check(label, "gather_examples", gather, 5, expected_calls=3 * calls)
+        if gather() != expected:
+            raise RuntimeError(f"instrumentation changed {label} frames or targets")
+    rate = 1e9 * calls * sequences * steps * batch / median(durations)
+    print(f"  {label} installed wall ns {durations}, {rate:.1f} rows/s, peak traced bytes {peak}")
+
+
 def controls(measure):
     measure(2, (2, 3, 1))
     measure(32, (64, 96, 16))
@@ -220,11 +263,14 @@ def main():
     with TemporaryDirectory() as directory:
         source = worker_source(source, directory)
         extension, clock = _cpu_budget.build(args.compiler, directory, source, "_cpu",
-                                             (*_FIT_ENTRIES, "advance_sequence"), process_interval=True, worker_cpu=True)
+                                             (*_FIT_ENTRIES, *_EXAMPLE_ENTRIES, "advance_sequence"),
+                                             process_interval=True, worker_cpu=True)
         budget = _cpu_budget.Budget(clock, args.cpu_budget, process_interval=True, worker_cpu=True)
         controls(partial(measure, budget=budget, extension=extension))
         measure_fit(2, (2, 3, 1), 4096, budget, extension)
         measure_fit(8, (16, 24, 4), 1024, budget, extension)
+        measure_examples(32, 4, 2, 64, 32, budget, extension)
+        measure_examples(64, 64, 16, 16, 16, budget, extension)
         if not budget.passed:
             raise SystemExit(1)
 

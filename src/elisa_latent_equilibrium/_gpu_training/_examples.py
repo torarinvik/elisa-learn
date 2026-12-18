@@ -12,6 +12,7 @@ from array import array
 from ctypes import c_uint
 from itertools import chain
 
+from .._layers import _cpu_backend
 from ._blocks import _check_learns_blocks
 from ._sequences import Packed, train_source
 
@@ -29,11 +30,13 @@ class DeviceExamples:
     gathers sequences from where the device takes no part in a call. `shape` is
     (examples, steps, inputs, outputs) and `device` the device of the
     network that kept them. Any network of the same widths on that device
-    trains on them.
+    trains on them. When gathering on the host, the examples retain one
+    reusable pair of frame and target buffers for the last batch shape.
     """
 
     def __init__(self, host, kept, device, shape):
         self._host, self._kept, self.device, self.shape = host, kept, device, shape
+        self._scratch = {}
 
     def __len__(self):
         return self.shape[0]
@@ -48,6 +51,20 @@ class _Gathered:
     def __init__(self, examples, numbers, batch):
         self.examples, self.numbers, self.batch = examples, numbers, batch
         self.count = len(numbers) // batch
+        self._buffers = None
+
+    def __enter__(self):
+        # Remove the pair for this synchronous training call. A nested or
+        # concurrent call on the same examples must obtain independent storage.
+        if self._buffers is not None:
+            raise RuntimeError("this gather is already active")
+        self._buffers = self.examples._scratch.pop("host", (None, None))
+        return self
+
+    def __exit__(self, error, value, traceback):
+        buffers, self._buffers = self._buffers, None
+        if error is None and buffers[0] is not None:
+            self.examples._scratch["host"] = buffers
 
     def given(self):
         """No host frames or targets, and the kept examples with the numbers of each sequence's: the device
@@ -60,14 +77,18 @@ class _Gathered:
 
     def rest(self, first):
         """The sequences from sequence `first` on."""
-        return _Gathered(self.examples, self.numbers[first * self.batch:], self.batch)
+        return self if first == 0 else _Gathered(self.examples, self.numbers[first * self.batch:], self.batch)
 
     def packed(self):
         """The sequences gathered on the host and packed as a call copies them to the device."""
         steps, inputs, outputs = self.examples.shape[1:]
         frames, targets = self.examples._host
-        return Packed(_host_gathered(frames, self.numbers, (steps, self.batch, inputs)),
-                      _host_gathered(targets, self.numbers, (steps, self.batch, outputs)), 1, self.count)
+        previous, wanted = self._buffers or (None, None)
+        packed = _host_gathered(frames, self.numbers, (steps, self.batch, inputs), previous)
+        labels = _host_gathered(targets, self.numbers, (steps, self.batch, outputs), wanted)
+        if self._buffers is not None:
+            self._buffers = packed, labels
+        return Packed(packed, labels, 1, self.count)
 
 
 def keep_examples(model, inputs, targets):
@@ -99,7 +120,8 @@ def train_examples(model, examples, batches, **options):
         raise ValueError(f"examples have {examples.shape[2]} inputs and {examples.shape[3]} outputs, the network "
                          f"{first.inputs} and {last.outputs}")
     numbers = _numbers(batches, len(examples), first.batch)
-    return train_source(model, _Gathered(examples, numbers, first.batch), examples.shape[1], **options)
+    with _Gathered(examples, numbers, first.batch) as source:
+        return train_source(model, source, examples.shape[1], **options)
 
 
 def _examples_of(values, width, name):
@@ -160,7 +182,7 @@ def _numbers(batches, examples, batch):
         raise ValueError(_outside(examples)) from None
     if not packed:
         raise ValueError("batches must name the examples of at least one sequence")
-    if examples is not None and max(packed) >= examples:
+    if examples is not None and not _cpu_backend().valid_examples(packed, examples):
         raise ValueError(_outside(examples))
     return packed
 
@@ -169,15 +191,13 @@ def _outside(examples):
     return "batches must name examples from 0" + ("" if examples is None else f" to {examples - 1}")
 
 
-def _host_gathered(values, numbers, shape):
+def _host_gathered(values, numbers, shape, gathered=None):
     """The sequences `numbers` names, gathered on the host from examples laid out example by example and step by
     step, as a call lays out sequences: sequence by sequence, step by step, and sample by sample in a step."""
     steps, batch, width = shape
-    source, gathered = memoryview(values), array("f", bytes(4 * len(numbers) * steps * width))
-    target = memoryview(gathered)
-    for place, example in enumerate(numbers):
-        sequence, sample = divmod(place, batch)
-        for step in range(steps):
-            at, start = ((sequence * steps + step) * batch + sample) * width, (example * steps + step) * width
-            target[at:at + width] = source[start:start + width]
+    size = len(numbers) * steps * width
+    if gathered is None or len(gathered) != size:
+        gathered = array("f", [0]) * size
+    if not _cpu_backend().gather_examples(values, numbers, steps, batch, width, gathered):
+        raise ValueError("example numbers and source storage must match the requested batch shape")
     return gathered

@@ -39,6 +39,13 @@ of frames, repeats each frame three times and trains in one chunk. The gate
 checks all 14 native crossings per call, the losses and the final checkpoint.
 The first call includes initial binding and has a separate allocation control.
 
+Two host gathering controls start each sample with kept FP32 examples and
+32 different packed index schedules. They include allocation of the first
+output pair, snapshotting and checking each schedule, and gathering both
+frames and targets. The expected 96 crossings cover three calls per
+schedule. These controls measure the host preparation path only. They
+do not exercise device transfers or GPU execution.
+
 A temporary copy of the dense kernel times each worker's frame loop,
 including its phase barriers. Each worker writes one duration to a separate
 slot. The caller collects the slots after the nursery joins. The gate credits

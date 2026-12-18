@@ -105,9 +105,32 @@ module Grouping:
                 gather(source, width, output)
             true
 
+        def valid_examples(numbers: view[u32], examples: usize) -> bool:
+            for number in numbers:
+                return false if number.usize() >= examples
+            true
+
+        # Examples are stored by sample, but training visits all samples at each step.
+        def gather_examples(source: view[f32], numbers: view[u32], steps: usize, batch: usize, width: usize, output: mutable view[f32]) -> bool:
+            return false if steps == 0 or batch == 0 or width == 0
+            return false if numbers.len == 0 or numbers.len % batch != 0
+            return false if source.len % width != 0 or source.len / width % steps != 0
+            return false if output.len % width != 0 or output.len / width % steps != 0
+            return false if output.len / width / steps != numbers.len
+            return false if not valid_examples(numbers, source.len / width / steps)
+            can BlockIndex with Examples(numbers, steps, batch):
+                gather(source, width, output)
+            true
+
     private:
         effect BlockIndex:
             def at(position: usize) -> usize
+
+        handler static Examples(numbers: view[u32], steps: usize, batch: usize) for BlockIndex:
+            def at(position: usize) -> usize:
+                frame = position / batch
+                sample = frame / steps * batch + position % batch
+                numbers[sample].usize() * steps + frame % steps
 
         handler static Ordered(order: view[u64]) for BlockIndex:
             def at(position: usize) -> usize:

@@ -56,6 +56,73 @@ def trained(steps, kept, one_call, **options):
     return list(losses), parameters(model)
 
 
+class HostExamples(unittest.TestCase):
+    def test_gathered_frames_and_targets_match_reference_including_repeated_indices(self):
+        steps = 5
+        inputs = examples_of(steps, WIDTHS[0], .7)
+        targets = examples_of(steps, WIDTHS[-1], -.4)
+        host = (_examples._examples_of(inputs, WIDTHS[0], "inputs")[0],
+                _examples._examples_of(targets, WIDTHS[-1], "targets")[0])
+        examples = DeviceExamples(host, None, "cpu", (EXAMPLES, steps, WIDTHS[0], WIDTHS[-1]))
+        batches = [[6, 0, 6], [0, 3, 1], [4, 4, 4]]
+        numbers = _examples._numbers(batches, EXAMPLES, BATCH)
+        for first in (0, 1):
+            source = _examples._Gathered(examples, numbers, BATCH).rest(first)
+            (frames, wanted), device = source.given()
+            self.assertIsNone(device)
+            for values, actual in ((inputs, frames), (targets, wanted)):
+                expected = array("f", (item for sequence in gathered(values, batches[first:])
+                                       for step in sequence for row in step for item in row))
+                self.assertEqual(actual.tobytes(), expected.tobytes())
+
+    def test_only_successful_synchronous_calls_share_scratch_storage(self):
+        examples = DeviceExamples((array("f", [1, 2]), array("f", [3, 4])), None, "cpu", (2, 1, 1, 1))
+
+        def request(*indices):
+            return _examples._Gathered(examples, array("I", indices), 1)
+
+        with request(1) as outer:
+            first = outer.packed()
+            with self.assertRaisesRegex(RuntimeError, "already active"):
+                with outer:
+                    self.fail("a single request cannot own two active calls")
+            with request(0) as inner:
+                nested = inner.packed()
+                self.assertIsNot(nested.frames, first.frames)
+                self.assertIsNot(nested.wanted, first.wanted)
+                self.assertEqual((first.frames[0], first.wanted[0]), (2, 4))
+        with self.assertRaisesRegex(RuntimeError, "interrupted"):
+            with request(0) as next_call:
+                second = next_call.packed()
+                self.assertIs(second.frames, first.frames)
+                self.assertIs(second.wanted, first.wanted)
+                self.assertEqual((second.frames[0], second.wanted[0]), (1, 3))
+                raise RuntimeError("interrupted")
+        with request(0) as retry:
+            again = retry.packed()
+            self.assertIsNot(again.frames, first.frames)
+            self.assertIsNot(again.wanted, first.wanted)
+        with request(0, 1) as larger:
+            self.assertEqual(list(larger.packed().frames), [1, 2])
+
+    def test_invalid_example_numbers_and_shapes_leave_all_rows_untouched(self):
+        from elisa_latent_equilibrium import _cpu
+
+        source = array("f", range(12))
+        numbers = array("I", [2, 0, 1, 2])
+        output = array("f", [-1]) * 16
+        for steps, batch, width in ((0, 2, 2), (2, 0, 2), (2, 2, 0), (2, 3, 2), (2, 2, 3)):
+            self.assertFalse(_cpu.gather_examples(source, numbers, steps, batch, width, output))
+        self.assertFalse(_cpu.gather_examples(source[:-1], numbers, 2, 2, 2, output))
+        for invalid in (3, 2**32 - 1):
+            numbers[-1] = invalid
+            batches = memoryview(numbers).cast("B").cast("I", (2, 2))
+            with self.assertRaisesRegex(ValueError, "from 0 to 2"):
+                _examples._numbers(batches, 3, 2)
+            self.assertFalse(_cpu.gather_examples(source, numbers, 2, 2, 2, output))
+        self.assertEqual(list(output), [-1] * 16)
+
+
 @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
 class KeptExamples(unittest.TestCase):
     def check_rule(self, **options):
