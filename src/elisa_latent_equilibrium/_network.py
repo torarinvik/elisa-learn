@@ -151,7 +151,8 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         """Train on paired sequences of batch matrices, taking one step per pair.
 
         With record_layer set, return a read-only FP32 snapshot with shape
-        (steps, batch, selected width). An empty chunk returns an empty view.
+        (steps, batch, selected width). An empty chunk returns an empty view
+        without initializing optimizer buffers.
         Negative indices select layers from the end of the chain. On the CPU,
         threads caps how many threads wide layers spread over; the result
         does not depend on it. eta_backward is the learning rate of the
@@ -282,7 +283,6 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         integration.append(_weight_keep(integration[3], weight_decay))
         momentum, nesterov, adam = _descent(*descent, self._adam_steps)
         alignment = _alignment(*alignment, self._steps)
-        self._start_moments(_wanted_moments(momentum, adam))
         if self._gpu is not None:
             for layer in self._layers:
                 _check_time_constants(layer, integration[0])
@@ -311,12 +311,16 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         recorded_width = 0 if record_layer is None else self._layers[recorded_index].outputs
         stride = batch * recorded_width
         trajectory = array("f", [0]) * (steps * stride)
+        # Empty chunks and rejected sequence shapes must leave moments untouched.
+        moments = _wanted_moments(momentum, adam)
         if self._gpu is not None:
+            self._start_moments(moments)
             loss = self._gpu.run(frames, incoming, trajectory, recorded_index, batch, steps,
                                  supervised, integration, alignment, (momentum, nesterov, adam), eta_tau)
         else:
             _cpu = _cpu_backend()
             workers = _thread_count(threads)
+            self._start_moments(moments)
             # Binding follows input iteration, which can edit layer buffers.
             # Learned time rates belong to a call, never to the shared binding.
             records, models = self._cpu_bindings(integration[0], defer_models=bool(eta_tau), recheck=True)

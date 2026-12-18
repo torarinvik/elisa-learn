@@ -68,6 +68,26 @@ class AdamTests(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, name):
                             network._cpu_bindings(0.5)
 
+    def test_rejected_sequences_leave_optimizer_buffers_unallocated(self):
+        cases = (
+            ([[1.]], [], {}, ValueError),
+            ([], [], {}, ValueError),
+            ([[1.]], [[0.]], {"record_layer": 2}, IndexError),
+            ([[1.]], [[0.]], {"threads": 0}, ValueError),
+        )
+        for optimizer in (ADAM, {"momentum": .9}):
+            for inputs, targets, options, error in cases:
+                with self.subTest(optimizer=optimizer, inputs=inputs, options=options):
+                    model = MultilayerGLE.from_widths(1, (1, 2, 1))
+                    before = model.state_dict()
+                    with self.assertRaises(error):
+                        model.train(inputs, targets, **OPTIONS, **optimizer, **options)
+                    self.assertEqual(model.state_dict(), before)
+                    model.run([], [], **OPTIONS, **optimizer)
+                    self.assertEqual(model.state_dict(), before)
+                    model.train([[1.]], [[0.]], **OPTIONS, **optimizer)
+                    self.assertEqual(model._steps, 1)
+
     def test_partial_adam_restart_validates_retained_moment_before_allocating(self):
         for retained, cleared in (("velocity", "second_moment"), ("second_moment", "velocity")):
             with self.subTest(retained=retained):
