@@ -249,9 +249,9 @@ def keep_replay(predictor, observations, actions, next_features, *, encoded_acti
     inputs = predictor.network._layers[0].inputs
     width = predictor._feature_width
     choices, catalog = predictor._actions, predictor._coefficients
-    frames, (count, steps) = _examples_of(observations, inputs, "observations", borrow_immutable=True)
+    frames, (count, steps) = _examples_of(observations, inputs, "observations", immutable_snapshot=True)
     if events is None:
-        features, shape = _examples_of(next_features, width, "next_features", borrow_immutable=True)
+        features, shape = _examples_of(next_features, width, "next_features", immutable_snapshot=True)
         if shape != (count, steps):
             raise ValueError("observations and next_features must hold the same examples and steps")
     else:

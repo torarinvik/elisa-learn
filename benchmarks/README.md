@@ -58,7 +58,8 @@ one call per preparation. The same narrowing path accepts native-endian unsigned
 64-bit buffers.
 
 The FP32 replay history control calls `keep_replay` with contiguous
-immutable and mutable-backed histories. It includes shape checks,
+immutable and mutable-backed histories and with strided mutable views.
+It includes shape checks,
 target staging and preparation of the pointers passed to the backend.
 A host fixture replaces device upload so the control can run without
 a GPU.

@@ -357,9 +357,11 @@ def measure_replay_histories(budget, extension):
         keep_frames = staticmethod(_view)
 
     with patch.object(_prediction_replay, "_trainer", return_value=HostPointers()):
-        for immutable in (False, True):
+        for immutable, strided in ((False, False), (True, False), (False, True)):
             owner = raw if immutable else bytearray(raw)
             frames = memoryview(owner).cast("f", (count, steps, width)).toreadonly()
+            if strided:
+                frames = frames[::-1]
 
             def prepare():
                 return model.keep_replay(frames, actions, frames, encoded_actions=True)
@@ -370,7 +372,8 @@ def measure_replay_histories(budget, extension):
             if reference._kept[0][0].len != count * steps * width:
                 raise RuntimeError("incorrect replay observation view length")
             with patch.object(_cpu, "replay_targets", extension.replay_targets):
-                budget.check(f"full FP32 replay host preparation {immutable=}", "replay_targets", prepare, 5)
+                label = f"full FP32 replay host preparation {immutable=}" + (" strided" if strided else "")
+                budget.check(label, "replay_targets", prepare, 5)
 
 
 def measure_device_targets(composed, encoded, budget, extension, *, reuse=False):

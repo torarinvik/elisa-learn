@@ -26,7 +26,9 @@ batch_losses = predictor.train_replay(replay, [(0, 1), (1, 0), (0, 0)], eta=0.00
 
 Contiguous FP32 histories backed by immutable bytes can be borrowed for
 host preparation. Mutable histories, including read-only views over
-mutable storage, are snapshotted before action conversion.
+mutable storage, are snapshotted before action conversion. Buffer
+snapshots are compact FP32 bytes. Strided views are copied once in
+logical example-major order.
 
 For an existing numeric action log, pass `encoded_actions=True` to
 `keep_replay` and supply a contiguous native unsigned 32-bit buffer of

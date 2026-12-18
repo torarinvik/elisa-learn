@@ -394,6 +394,31 @@ class ReplaySchedule(unittest.TestCase):
         self.assertEqual(replay._kept, expected._kept)
         self.assertEqual(replay._kept[0], original)
 
+    def test_strided_replay_snapshots_keep_logical_order(self):
+        physical = array("f", range(3 * 2 * WIDTH))
+        frames = memoryview(physical).cast("B").cast("f", (3, 2, WIDTH))[::-1]
+        targets = memoryview(array("f", range(3 * 2 * FEATURES))).cast("B").cast("f", (3, 2, FEATURES))[::-1]
+        original = frames.tobytes()
+        uploaded = []
+
+        def keep(values):
+            uploaded.append(values)
+            return values.tobytes()
+
+        with (patch.object(_prediction_replay, "_trainer", return_value=SimpleNamespace(keep_frames=keep)),
+              patch.object(_prediction_replay, "_compact_targets",
+                           wraps=_prediction_replay._compact_targets) as prepare):
+            replay = self.model.keep_replay(frames, [[0, 1]] * 3, targets)
+        self.assertEqual(replay._kept[0], original)
+        self.assertEqual(list(replay._observed), [2, 2, 2])
+        self.assertIs(type(uploaded[0]), memoryview)
+        self.assertIs(type(uploaded[0].obj), bytes)
+        feature_snapshot = prepare.call_args.args[1]
+        self.assertEqual(feature_snapshot.tobytes(), targets.tobytes())
+        self.assertIs(type(feature_snapshot.obj), bytes)
+        physical[-1] = -99.
+        self.assertEqual(uploaded[0].tobytes(), original)
+
     def test_replay_rejects_partial_coefficient_rows(self):
         with self.assertRaisesRegex(ValueError, "one row per action"):
             _prediction_replay._compact_targets([[0]], array("f", [1]), 1, 1, 1, 2, array("f", [1, 2, 3]))
