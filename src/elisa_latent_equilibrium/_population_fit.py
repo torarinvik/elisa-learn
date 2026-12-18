@@ -1,10 +1,9 @@
 """Epoch loops for a population: every network trains on its own sequence, pass after pass."""
 from math import isfinite
 from operator import index
-from random import Random
 from time import perf_counter
 
-from ._workflow import FitHistory, _chunk, _min_delta, _reordered, _repeat, _sets_best
+from ._workflow import FitHistory, _chunk, _min_delta, _reordered, _repeat, _sets_best, _shuffle_order
 
 
 def _spread(epoch, epochs, history):
@@ -136,8 +135,7 @@ class PopulationFitting:
     def _shuffled(self, sources, wanted, blocks, hold, seed):
         """Every network's inputs and targets in one new order, `hold` frames at a time."""
         batch, width, outputs = *self._shape[0][:2], self._shape[-1][2]
-        order = list(range(blocks))
-        Random(seed).shuffle(order)
+        order = _shuffle_order(blocks, seed)
         return ([_reordered(source, order, hold, batch * width) for source in sources],
                 [_reordered(target, order, hold, batch * outputs) for target in wanted])
 

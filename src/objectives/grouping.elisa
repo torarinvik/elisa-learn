@@ -78,3 +78,49 @@ module Grouping:
                         order[last] <- order[chosen]
                         saved
             true
+
+        # Epoch orders use wide indices even when a training set exceeds u32.
+        def epoch_order(state: mutable view[u32], order: mutable view[u64]) -> bool:
+            return false if not valid_shuffle(state)
+            for position in 0..<order.len:
+                order[position] <- position.u64()
+            shuffle(state, order)
+
+        def reorder_blocks(source: view[f32], order: view[u64], width: usize, output: mutable view[f32]) -> bool:
+            return false if width == 0 or source.len % width != 0
+            return false if output.len != source.len or order.len != source.len / width
+            for position in order:
+                return false if position >= order.len.u64()
+            can BlockIndex with Ordered(order):
+                gather(source, width, output)
+            true
+
+        # A chunk may begin or end in the middle of a repeated frame.
+        def repeat_frames(source: view[f32], first: usize, last: usize, copies: usize, width: usize, output: mutable view[f32]) -> bool:
+            return false if copies == 0 or width == 0 or first > last
+            return false if source.len % width != 0 or output.len % width != 0
+            return false if output.len / width != last - first
+            return false if first < last and (last - 1) / copies >= source.len / width
+            can BlockIndex with Repeated(first, copies):
+                gather(source, width, output)
+            true
+
+    private:
+        effect BlockIndex:
+            def at(position: usize) -> usize
+
+        handler static Ordered(order: view[u64]) for BlockIndex:
+            def at(position: usize) -> usize:
+                order[position].usize()
+
+        handler static Repeated(first: usize, copies: usize) for BlockIndex:
+            def at(position: usize) -> usize:
+                (first + position) / copies
+
+        def gather(source: view[f32], width: usize, output: mutable view[f32]) -> void can[BlockIndex]:
+            requires width > 0
+            for position in 0..<output.len / width |output|:
+                start = BlockIndex.at(position) * width
+                target = position * width
+                for offset in 0..<width |output|:
+                    output[target + offset] <- source[start + offset]

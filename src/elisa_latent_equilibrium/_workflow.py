@@ -1,14 +1,15 @@
 """Saving, copying, inference and epoch loops for a network, on any device."""
 from array import array
+from io import BytesIO
 import json
 from math import inf, isfinite
 from operator import index
 import os
 from pathlib import Path
-from random import Random
 from time import perf_counter
 
 from ._arguments import _eta_scale, _plasticity
+from ._layers import _cpu_backend, _shuffle_state
 
 
 def _frames(values, batch, width, name):
@@ -27,10 +28,15 @@ def _chunk(packed, first, last, batch, width, repeat=1):
     frame = batch * width
     if repeat == 1:
         return memoryview(packed)[first * frame:last * frame].cast("B").cast("f", (last - first, batch, width))
-    size = frame * array("f").itemsize
-    raw = memoryview(packed).cast("B")
-    expanded = b"".join(raw[step // repeat * size:(step // repeat + 1) * size] for step in range(first, last))
-    return memoryview(expanded).cast("f", (last - first, batch, width))
+    # Release the writable export before publishing the immutable snapshot.
+    # CPython can then share the same storage with the next training call.
+    expanded = BytesIO()
+    expanded.seek((last - first) * frame * array("f").itemsize - 1)
+    expanded.write(b"\0")
+    with expanded.getbuffer().cast("f") as output:
+        if not _cpu_backend().repeat_frames(packed, first, last, repeat, frame, output):
+            raise ValueError("repeated chunk lies outside the source sequence")
+    return memoryview(expanded.getvalue()).cast("f", (last - first, batch, width))
 
 
 def _repeat(repeat):
@@ -41,13 +47,19 @@ def _repeat(repeat):
     return repeat
 
 
+def _shuffle_order(blocks, seed):
+    """One native permutation shared by all inputs and targets in this pass."""
+    order = array("Q", [0]) * blocks
+    if not _cpu_backend().epoch_order(_shuffle_state(seed), order):
+        raise RuntimeError("invalid shuffle state layout")
+    return order
+
+
 def _reordered(packed, order, hold, frame):
-    """The frames of a flat sequence, `hold` at a time, in the order of the block numbers in `order`."""
-    block = hold * frame * array("f").itemsize
-    view = memoryview(packed).cast("B")
-    result = array("f")
-    for position in order:
-        result.frombytes(view[position * block:(position + 1) * block])
+    """Gather blocks of consecutive frames in epoch order."""
+    result = array("f", [0]) * len(packed)
+    if not _cpu_backend().reorder_blocks(packed, order, hold * frame, result):
+        raise ValueError("shuffle order must match the packed blocks")
     return result
 
 
@@ -371,8 +383,7 @@ class NetworkWorkflow:
                 self.reset_state()
             epoch_inputs, epoch_targets = packed_inputs, packed_targets
             if shuffle:
-                order = list(range(steps // hold))
-                Random(index(seed) + epoch).shuffle(order)
+                order = _shuffle_order(steps // hold, index(seed) + epoch)
                 epoch_inputs = _reordered(packed_inputs, order, hold, batch * input_width)
                 epoch_targets = _reordered(packed_targets, order, hold, batch * output_width)
             history.append(self._train_pass(epoch_inputs, epoch_targets, steps * repeat, length, repeat,

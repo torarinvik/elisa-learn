@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import sys
 from array import array
 from random import Random
 
 from .._arguments import _finite_fp32
-from .._layers import _cpu_backend
+from .._layers import _cpu_backend, _shuffle_state
 from ._objective import Objective, PairedObjective
 from ._outcomes import _positive
 
@@ -42,18 +41,7 @@ class Decorrelation(Objective):
         if group is not None and self.group < 2:
             raise ValueError("a group has at least two neurons")
         if type(seed) is int:
-            magnitude = abs(seed)
-            bits = magnitude.bit_length()
-            self._state = array("I", [0]) * 625
-            if bits <= 64:
-                seeded = _cpu_backend().seed_shuffle(magnitude, self._state)
-            else:
-                key = array("I", magnitude.to_bytes(4 * ((bits + 31) // 32), "little"))
-                if sys.byteorder != "little":
-                    key.byteswap()
-                seeded = _cpu_backend().seed_shuffle_words(key, self._state)
-            if not seeded:
-                raise RuntimeError("invalid shuffle state layout")
+            self._state = _shuffle_state(seed)
         else:
             # Preserve Python's other seed formats, including integer subclasses.
             self._state = array("I", Random(seed).getstate()[1])

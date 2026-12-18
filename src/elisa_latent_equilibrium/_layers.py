@@ -1,5 +1,6 @@
 """Dense FP32 latent-equilibrium layers and the buffers they share with the backends."""
 
+import sys
 from array import array
 from itertools import count
 from operator import attrgetter, index
@@ -27,6 +28,23 @@ def _cpu_backend():
             raise RuntimeError("unable to load the CPU backend; build it with make") from error
         _cpu = backend
     return _cpu
+
+
+def _shuffle_state(seed):
+    """Seed the native shuffle with all words of a Python integer."""
+    magnitude = abs(seed)
+    bits = magnitude.bit_length()
+    state = array("I", [0]) * 625
+    if bits <= 64:
+        seeded = _cpu_backend().seed_shuffle(magnitude, state)
+    else:
+        key = array("I", magnitude.to_bytes(4 * ((bits + 31) // 32), "little"))
+        if sys.byteorder != "little":
+            key.byteswap()
+        seeded = _cpu_backend().seed_shuffle_words(key, state)
+    if not seeded:
+        raise RuntimeError("invalid shuffle state layout")
+    return state
 
 
 # Every change to any layer's settings or buffers takes the next number, and _latest_change holds the last one taken.

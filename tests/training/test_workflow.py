@@ -1,4 +1,5 @@
 """Initialization, saving, copying, inference, epoch loops and learning-rate schedules."""
+from array import array
 import contextlib
 import io
 from math import isfinite, sqrt
@@ -297,6 +298,30 @@ class WorkflowTests(unittest.TestCase):
         targets = [[[.5 * row[0] - .3 * row[1], .2 * row[2]] for row in frame] for frame in inputs]
         history = network(15).fit(inputs, targets, epochs=15, eta=.05, dt=.1, tau_m=.1, tau_r=.1)
         self.assertLess(history[-1], history[0] * .5)
+
+    def test_native_epoch_orders_match_python_across_seed_and_draw_boundaries(self):
+        from elisa_latent_equilibrium._workflow import _shuffle_order
+
+        for count in (0, 1, 2, 31, 32, 33, 1025):
+            for seed in (0, -7, 2**64 - 1, 2**64, -(2**129 + 13)):
+                with self.subTest(count=count, seed=seed):
+                    expected = list(range(count))
+                    Random(seed).shuffle(expected)
+                    self.assertEqual(list(_shuffle_order(count, seed)), expected)
+
+    def test_native_frame_gather_validates_the_entire_chunk_before_writing(self):
+        from elisa_latent_equilibrium import _cpu
+
+        source = array("f", range(6))
+        output = array("f", [-1]) * 6
+        for order in ([1, 0, 3], [1, 0, 2**64 - 1], [0, 1]):
+            self.assertFalse(_cpu.reorder_blocks(source, array("Q", order), 2, output))
+            self.assertEqual(list(output), [-1] * 6)
+        for bounds in ((0, 3, 0), (4, 1, 2), (7, 10, 3), (0, 4, 3)):
+            self.assertFalse(_cpu.repeat_frames(source, *bounds, 2, output))
+            self.assertEqual(list(output), [-1] * 6)
+        self.assertTrue(_cpu.repeat_frames(source, 2, 5, 3, 2, output))
+        self.assertEqual(list(output), [0, 1, 2, 3, 2, 3])
 
     def test_shuffled_fit_trains_on_each_pass_held_blocks_in_a_seeded_order(self):
         inputs, targets = frames(16, WIDTHS[0]), frames(17, WIDTHS[-1])
