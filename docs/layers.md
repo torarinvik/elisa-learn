@@ -40,6 +40,11 @@ gradient step, carried by momentum or taken by Adam when a call asks; the
 example takes plain steps, or with `--blocks` and a GPU `--device` learns
 from exact credit over blocks with Gauss-Newton steps.
 
+On the CPU, `MultilayerGLE.run` and `train` attach newly allocated momentum
+and Adam buffers only after the sequence passes validation. If a later layer
+has an invalid buffer shape, correcting it and retrying starts with the same
+optimizer state.
+
 ## Time constants that learn
 
 A layer built with `learns_time_constants=True`, which needs time constants

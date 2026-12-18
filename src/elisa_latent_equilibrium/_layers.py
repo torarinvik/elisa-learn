@@ -127,16 +127,21 @@ class DenseGLE(InitializedLayer):
         self._bindings_changed()
         object.__setattr__(self, "_layout_revision", self._revision)
 
-    def _allocate_moments(self, size, velocity, second):
+    def _moment_buffers(self, size, velocity, second):
+        """Keep existing moments and prepare zero storage for the missing ones."""
+        zeros = _ZERO * size
+        if velocity and second:
+            return zeros, zeros[:]
+        return (zeros if velocity else self.velocity, zeros if second else self.second_moment)
+
+    def _install_moments(self, velocity, second):
         # Fresh arrays cannot alias state. Invalidate native records while
         # retaining the constructor's checks on dimensions and state storage.
-        zeros = _ZERO * size
-        buffers = self.__dict__
-        if velocity and second:
-            buffers["velocity"], buffers["second_moment"] = zeros, zeros[:]
-        else:
-            buffers["velocity" if velocity else "second_moment"] = zeros
+        self.__dict__["velocity"], self.__dict__["second_moment"] = velocity, second
         self._bindings_changed()
+
+    def _allocate_moments(self, size, velocity, second):
+        self._install_moments(*self._moment_buffers(size, velocity, second))
 
     def _bindings_changed(self):
         change = next(_CHANGES)

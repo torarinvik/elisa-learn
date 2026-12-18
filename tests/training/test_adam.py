@@ -88,6 +88,41 @@ class AdamTests(unittest.TestCase):
                     model.train([[1.]], [[0.]], **OPTIONS, **optimizer)
                     self.assertEqual(model._steps, 1)
 
+    def test_late_invalid_layer_leaves_all_moments_untouched(self):
+        for optimizer in (ADAM, {"momentum": .9}):
+            for cached in (False, True):
+                for field in ("bias", "velocity", "second_moment", "plasticity"):
+                    with self.subTest(optimizer=optimizer, cached=cached, field=field):
+                        model = MultilayerGLE.from_widths(1, (1, 2, 1), seed=17)
+                        reference = MultilayerGLE.from_widths(1, (1, 2, 1), seed=17)
+                        if cached:
+                            model._cpu_bindings(OPTIONS["dt"])
+                        original = [(layer.velocity, layer.second_moment) for layer in model.layers]
+                        malformed = getattr(model.layers[-1], field)
+                        malformed.append(1.)
+                        message = "layer dimensions" if field == "plasticity" else field
+                        with self.assertRaisesRegex(ValueError, message):
+                            model.train([[1.]], [[0.]], **OPTIONS, **optimizer)
+                        malformed.pop()
+                        for layer, (velocity, second) in zip(model.layers, original):
+                            self.assertIs(layer.velocity, velocity)
+                            self.assertIs(layer.second_moment, second)
+                        self.assertEqual(model.state_dict(), reference.state_dict())
+                        for network in (model, reference):
+                            network.train([[1.]], [[0.]], **OPTIONS, **optimizer)
+                        self.assertEqual(model.state_dict(), reference.state_dict())
+
+    def test_starting_adam_refreshes_other_networks_sharing_layers(self):
+        model = MultilayerGLE.from_widths(1, (1, 2, 1), seed=17)
+        shared = MultilayerGLE(model.layers)
+        prior = shared._cpu_bindings(OPTIONS["dt"])
+        model.train([[1.]], [[0.]], **OPTIONS, **ADAM)
+        current = shared._cpu_bindings(OPTIONS["dt"])
+        self.assertIsNot(current, prior)
+        for layer, record in zip(model.layers, current[0]):
+            self.assertIs(record["velocity"], layer.velocity)
+            self.assertIs(record["second_moment"], layer.second_moment)
+
     def test_partial_adam_restart_validates_retained_moment_before_allocating(self):
         for retained, cleared in (("velocity", "second_moment"), ("second_moment", "velocity")):
             with self.subTest(retained=retained):

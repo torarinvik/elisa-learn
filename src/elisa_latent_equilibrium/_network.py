@@ -51,6 +51,33 @@ class _CpuBinding:
     layers: tuple[DenseGLE, ...]
     arguments: tuple[list[dict], Optional[list[dict]]]
 
+    def prepare_moments(self, adam):
+        """Lend fresh buffers only to this call until native shape validation succeeds."""
+        records = prepared = self.arguments[0]
+        for position, record in enumerate(records):
+            velocity = not record["velocity"]
+            second = adam and not record["second_moment"]
+            if velocity or second:
+                if prepared is records:
+                    prepared = records.copy()
+                entry = prepared[position] = record.copy()
+                size = len(record["weights"]) + len(record["bias"])
+                entry["velocity"], entry["second_moment"] = self.layers[position]._moment_buffers(
+                    size, velocity, second)
+        return prepared
+
+    def install_moments(self, prepared):
+        """Publish only the records that gained optimizer storage."""
+        records = self.arguments[0]
+        for position, entry in enumerate(prepared):
+            if entry is not records[position]:
+                layer = self.layers[position]
+                layer._install_moments(entry["velocity"], entry["second_moment"])
+                records[position] = entry
+                # Other networks sharing this layer still need to rebind.
+                if layer._revision == self.change + 1:
+                    self.change = layer._revision
+
 
 class MultilayerGLE(NetworkWorkflow, BlockMethods):
     """A chain of dense layers with staggered, one-step feedback at each connection."""
@@ -320,13 +347,14 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         else:
             _cpu = _cpu_backend()
             workers = _thread_count(threads)
-            self._start_moments(moments)
             # Binding follows input iteration, which can edit layer buffers.
             # Learned time rates belong to a call, never to the shared binding.
             records, models = self._cpu_bindings(integration[0], defer_models=bool(eta_tau), recheck=True)
             if eta_tau:
                 models = self._models(integration[0], eta_tau)
-            arguments = (records, models, frames, incoming, trajectory, recorded_index,
+            binding = self._bound
+            prepared = binding.prepare_moments(adam["stepping"]) if moments else records
+            arguments = (prepared, models, frames, incoming, trajectory, recorded_index,
                          batch, steps, *integration, momentum, nesterov, adam, alignment)
             if supervised:
                 loss = _cpu.train_sequence(*arguments, vectorized, workers)
@@ -336,6 +364,8 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
                 valid = _cpu.advance_sequence(*arguments, workers)
             if not valid:
                 raise ValueError("state and sequence buffers must match layer dimensions")
+            if prepared is not records:
+                binding.install_moments(prepared)
         self._steps += steps
         self._adam_steps += steps if adam["stepping"] else 0
         self._block_learner.continues = False
