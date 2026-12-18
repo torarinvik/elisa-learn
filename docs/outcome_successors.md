@@ -47,8 +47,11 @@ indices. Supply several independent histories in one call with
 `reset_each_block=True`, and set `passes` to repeat the same ordered
 histories. See [CPU block training](predictive_learning.md#train-several-cpu-blocks-in-one-call).
 
-Python converts action indices and looks up each event in a shared catalog.
-Elisa checks the resulting codes against the events allowed for each action.
+For lists and tuples of integer actions and immutable schema events, Elisa
+matches objects against the action's catalog and writes both code arrays.
+Every call reads the current rows. Equal but distinct events, custom indices,
+and iterators retain Python's value lookup and conversion semantics. Elisa
+checks the resulting codes against the events allowed for each action.
 Rows can be iterators that reuse their current item. When the same log
 trains more than once, encode it once and pass the result in place of the
 actions and events:

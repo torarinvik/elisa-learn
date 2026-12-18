@@ -20,6 +20,53 @@ def make(batch=2, device="cpu", events=SCHEMA, descriptors=None):
 
 
 class OutcomeLearning(unittest.TestCase):
+    def test_known_events_follow_the_sorted_schema_and_reread_mutated_rows(self):
+        model = make()
+        actions = [[0, 1], (None, 1)]
+        events = [(DOWN, OPEN), [None, UP]]
+        # The second action offers OPEN before UP, in reverse global code order.
+        from elisa_learn import _cpu
+
+        known = model._known_rows(actions, events, 2)
+        if getattr(_cpu, "__elisa_stable_i64_rows__", False):
+            self.assertEqual(known, (array("I", [1, 2, 0, 2]), array("I", [1, 3, 0, 2]), 2))
+        else:
+            self.assertIsNone(known)
+        first = model.encode(actions, events)
+        actions[0][0] = 1
+        events[0] = (OPEN, UP)
+        events[1][1] = OPEN
+        later = model.encode(actions, events)
+        self.assertEqual(list(first.events), [1, 3, 0, 2])
+        self.assertEqual(list(later.events), [3, 2, 0, 3])
+        self.assertEqual(list(later.actions), [2, 2, 0, 2])
+        self.assertEqual(model.encode(iter(actions), iter(events)), later)
+
+    def test_unfamiliar_events_use_value_lookup_and_preserve_schema_errors(self):
+        model = make()
+        equivalent = SuccessorEvent((0.0,), -1.0, True)
+        actions = [(0, 1)]
+        events = [(equivalent, OPEN)]
+        self.assertIsNone(model._known_rows(actions, events, 2))
+        self.assertEqual(list(model.encode(actions, events).events), [1, 3])
+        with self.assertRaisesRegex(ValueError, "outside the event schema"):
+            model.encode([(2**100, 1)], events)
+        observation = [0.0]
+        mutable = SuccessorEvent(observation, -1.0, True)
+        model = make(events=((mutable, UP), (OPEN, UP)))
+        self.assertEqual(list(model.encode(actions, [(mutable, OPEN)]).events), [1, 3])
+        observation[0] = 2.0
+        with self.assertRaisesRegex(ValueError, "event schema"):
+            model.encode(actions, [(mutable, OPEN)])
+
+    def test_large_offerings_fall_back_to_value_lookup(self):
+        offered = tuple(SuccessorEvent((float(i),)) for i in range(20))
+        model = make(events=(offered,))
+        actions = [(0, 0)]
+        events = [(offered[-1], offered[-2])]
+        self.assertIsNone(model._known_rows(actions, events, 2))
+        self.assertEqual(list(model.encode(actions, events).events), [20, 19])
+
     def test_encoded_action_is_the_index_checked_against_the_schema(self):
         class Once:
             calls = 0

@@ -57,6 +57,11 @@ def _event(value: SuccessorEvent) -> SuccessorEvent:
     reward = float(value.reward)
     if not isfinite(reward) or not all(map(isfinite, observation)):
         raise ValueError("events require finite observations and rewards")
+    # Keep identity only for fully normalized immutable schema values.
+    if (type(value) is SuccessorEvent and type(value.observation) is tuple
+            and all(type(x) is float for x in value.observation)
+            and type(value.reward) is float and type(value.terminal) is bool):
+        return value
     return SuccessorEvent(observation, reward, bool(value.terminal))
 
 
@@ -104,6 +109,8 @@ class OutcomeSuccessor:
         self._columns = tuple(tuple(positions[event] for event in offered) for offered in events)
         self._offsets = array("Q", accumulate(map(len, self._columns), initial=0))
         self._allowed = array("I", (column + 1 for offered in self._columns for column in sorted(offered)))
+        # Match the sorted code order in _allowed, retaining each action's own objects.
+        self._offered = tuple(event for offered in events for event in sorted(offered, key=positions.__getitem__))
         self._codes = {event: position + 1 for event, position in positions.items()}
 
     @classmethod
@@ -227,7 +234,39 @@ class OutcomeSuccessor:
             raise ValueError("action is outside the event schema")
         return action
 
+    def _known_rows(self, actions, events, rows):
+        if type(actions) is not list and type(actions) is not tuple:
+            return None
+        if type(events) is not list and type(events) is not tuple:
+            return None
+        if not actions or len(actions) != len(events):
+            return None
+        if rows is None:
+            if (type(actions[0]) is not list and type(actions[0]) is not tuple) or not actions[0]:
+                return None
+            rows = len(actions[0])
+        backend = _cpu_backend()
+        # Borrow exact list items only on builds with the GIL.
+        if not getattr(backend, "__elisa_stable_i64_rows__", False):
+            return None
+        size = len(actions) * rows
+        executed = array("I", [0]) * size
+        targets = array("I", [0]) * size
+        try:
+            matched = backend.known_outcomes(tuple(actions), tuple(events), self._offered, self._offsets,
+                                             self._allowed, None, list, tuple, int, rows, executed, targets)
+        except OverflowError as error:
+            raise ValueError("action is outside the event schema") from error
+        if not matched:
+            return None
+        self._validate(executed, targets)
+        return executed, targets, rows
+
     def _encode(self, actions, events, rows=None):
+        known = self._known_rows(actions, events, rows)
+        if known is not None:
+            return known
+
         executed, targets = array("I"), array("I")
         codes = self._codes
         choices = len(self._events)

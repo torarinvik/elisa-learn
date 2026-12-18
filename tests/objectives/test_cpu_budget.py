@@ -38,6 +38,12 @@ class ObjectiveBudget(unittest.TestCase):
         self.assertIn('    ++calls; last_entry = "stream_actions";\n' + call, timed)
         self.assertNotIn("elapsed +=", timed[timed.index("    ++calls;"):])
 
+    def test_known_outcome_lookup_stays_in_the_host_budget(self):
+        call = "    return PyBool_FromLong(elisa_pymodule__cpu_known_outcomes(rows, events));\n"
+        timed = instrument(call, "_cpu", ["known_outcomes"], process_interval=True, worker_cpu=True)
+        self.assertIn('    ++calls; last_entry = "known_outcomes";\n' + call, timed)
+        self.assertNotIn("elapsed +=", timed[timed.index("    ++calls;"):])
+
     def test_fresh_targets_do_not_credit_allocation_or_publication(self):
         call = "    int32_t native_status = elisa_pymodule__cpu_fresh_prediction_targets(&native_result, rows);\n"
         with self.assertRaisesRegex(ValueError, "internal kernel timing"):

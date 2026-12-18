@@ -9,7 +9,7 @@ from unittest.mock import patch
 from elisa_learn import OutcomeSuccessor, SuccessorEvent, _cpu
 from elisa_learn._gpu_training._prediction_replay import _compact_targets, release_targets
 
-ENTRIES = ("valid_outcomes", "prediction_outcomes", "replay_outcomes")
+ENTRIES = ("known_outcomes", "valid_outcomes", "prediction_outcomes", "replay_outcomes")
 
 
 def _measure(label, rows, run, verify=None):
@@ -45,7 +45,8 @@ def measure_outcomes(budget, extension):
     reference = model()
     log = reference.encode(actions, events)
     options = dict(block=128, eta=.003, start=True)
-    expected = [reference.train_blocks(frames, actions, events, **options) for _ in range(6)]
+    # Use the iterator adapter as an independent reference for schema identity matching.
+    expected = [reference.train_blocks(frames, iter(actions), iter(events), **options) for _ in range(6)]
     for encoded in (False, True):
         label = f"CPU outcome training {encoded=}"
         args = (frames, log) if encoded else (frames, actions, events)
@@ -58,11 +59,11 @@ def measure_outcomes(budget, extension):
 
         _measure(label, steps * batch, lambda: installed_losses.append(installed.train_blocks(*args, **options)), verify)
         measured = model()
-        with patch.multiple(_cpu, valid_outcomes=extension.valid_outcomes,
+        with patch.multiple(_cpu, known_outcomes=extension.known_outcomes, valid_outcomes=extension.valid_outcomes,
                             train_indexed_prediction=extension.train_indexed_prediction):
             losses = [measured.train_blocks(*args, **options)]
             budget.check(label, "train_indexed_prediction", lambda: losses.append(measured.train_blocks(*args, **options)),
-                         5, expected_calls=2)
+                         5, expected_calls=2 if encoded or not getattr(_cpu, "__elisa_stable_i64_rows__", False) else 3)
         if losses != expected or measured.predictor.network.state_dict() != reference.predictor.network.state_dict():
             raise RuntimeError(f"{label} diverged from raw training")
 

@@ -107,7 +107,7 @@ def instrument(source, module, entries, *, profile_binding=False, preparation_ma
         raise ValueError("binding profiling requires one entry")
     for entry in entries:
         marker = f"elisa_pymodule_{module}_{entry}("
-        host_rows = module == "_cpu" and entry in ("concrete_rows", "stream_actions")
+        host_rows = module == "_cpu" and entry in ("concrete_rows", "stream_actions", "known_outcomes")
         matches = [
             i for i, line in enumerate(lines)
             if ((host_rows and line.lstrip().startswith(f"return PyBool_FromLong({marker}"))
@@ -118,7 +118,7 @@ def instrument(source, module, entries, *, profile_binding=False, preparation_ma
         if len(matches) != 1:
             raise ValueError(f"cannot identify a unique native call for {entry}")
         i = matches[0]
-        # Row classification and streaming inspect Python objects. Count each crossing,
+        # These row adapters inspect Python objects. Count each crossing,
         # but charge even the Elisa loop to the host.
         # The fresh target wrapper allocates and publishes Python storage.
         # Its private kernel copy times just the expansion between those calls.

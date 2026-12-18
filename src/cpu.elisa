@@ -131,6 +131,59 @@ def stream_actions(source: py::Object, missing: py::Object, list_type: py::Objec
         return false if not (try action_row(row, missing, list_type, tuple_type, choices, output[step * batch:(step + 1) * batch]))
     exhausted(rows)
 
+# Borrow only from exact lists and tuples without invoking user code. Unknown
+# objects return control to the iterator adapter before any index callback.
+def exact_type(value: py::Object, expected: py::Object) -> bool:
+    kind: py::Object = get PyObject_Type(value) else return false
+    defer block:
+        Py_DecRef(kind)
+    kind == expected
+
+def row_item(row: py::Object, is_list: bool, position: isize) -> py::Object?:
+    PyList_GetItem(row, position) if is_list else PyTuple_GetItem(row, position)
+
+def known_outcomes(actions: py::Object, events: py::Object, offered: py::Object, offsets: view[u64], columns: view[u32], missing: py::Object, list_type: py::Object, tuple_type: py::Object, int_type: py::Object, width: usize, executed: mutable view[u32], targets: mutable view[u32]) -> bool can[Abort.Panic]:
+    return false if:
+        width == 0 or offsets.len < 2 or executed.len != targets.len or executed.len % width != 0
+        PyTuple_Size(actions) != (executed.len / width).isize() or PyTuple_Size(events) != PyTuple_Size(actions)
+        PyTuple_Size(offered) != columns.len.isize()
+    # Bound identity comparisons for large catalogs. After one extra probe
+    # per transition on average, use the value-based dictionary instead.
+    for step in 0..<(executed.len / width) |executed, targets, extra: usize = executed.len|:
+        left: py::Object = get PyTuple_GetItem(actions, step.isize()) else return false
+        right: py::Object = get PyTuple_GetItem(events, step.isize()) else return false
+        left_list = exact_type(left, list_type)
+        right_list = exact_type(right, list_type)
+        return false if:
+            not left_list and not exact_type(left, tuple_type)
+            not right_list and not exact_type(right, tuple_type)
+            (PyList_Size(left) if left_list else PyTuple_Size(left)) != width.isize()
+            (PyList_Size(right) if right_list else PyTuple_Size(right)) != width.isize()
+        for index in 0..<width |executed, targets, extra|:
+            action: py::Object = get row_item(left, left_list, index.isize()) else return false
+            event: py::Object = get row_item(right, right_list, index.isize()) else return false
+            position = step * width + index
+            if action == missing:
+                return false if event != missing
+                executed[position] <- 0
+                targets[position] <- 0
+            else:
+                return false if not exact_type(action, int_type)
+                code: u32 = |executed, extra|
+                    choice = PyLong_AsLongLong(action)
+                    return false if choice < 0 or choice.usize() >= offsets.len - 1
+                    executed[position] <- choice.u32() + 1
+                    return false if offsets[choice.usize() + 1] > columns.len.u64()
+                    for candidate in offsets[choice.usize()].usize()..<offsets[choice.usize() + 1].usize() |found: u32 = 0, extra| -> found:
+                        if PyTuple_GetItem(offered, candidate.isize()) is item and item == event:
+                            found <- columns[candidate]
+                            break
+                        return false if extra == 0
+                        extra -= 1
+                return false if code == 0
+                targets[position] <- code
+    true
+
 extern PyByteArray_FromStringAndSize(data: u8&?, size: isize) -> py::Object?
 extern PyByteArray_AsString(storage: py::Object) -> mutable f32&?
 extern PyList_Append(items: py::Object, item: py::Object) -> i32
@@ -154,6 +207,7 @@ export pymodule _cpu:
     fn fresh_prediction_targets
     fn concrete_rows
     fn stream_actions
+    fn known_outcomes
     fn prefer_native_curvature = HostCurvature::preferred
     fn invert_curvature = HostCurvature::invert
     fn advance = DenseLayer::advance
