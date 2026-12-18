@@ -208,6 +208,7 @@ module MatrixProducts:
         """
         def add_rows_in_pieces[Lanes: usize, Size: usize](totals: mutable view[f32], rows: view[f32], scales: view[f32], shape: RunShape, width: usize) -> void:
             requires Lanes <= width
+            requires Size == RUNS * Lanes
             if width % Lanes != 0:
                 add_piece[Lanes, Size](totals, rows, scales, shape, width - Lanes, Lanes - width % Lanes)
             for piece in 0..<width / Lanes:
