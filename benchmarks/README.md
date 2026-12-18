@@ -22,6 +22,23 @@ fails if any sample exceeds the selected ceiling. Keep the default
 workload sizes for comparisons. Stateful dispatch starts with packed
 arrays and measures only that interface.
 
+## Multilayer CPU budgets
+
+Run `python3 -m benchmarks.multilayer --cpu-budget 5` with the same build
+requirements. Each configuration measures three consecutive calls on one
+network, including the first binding. Both SGD and Adam run with and without
+a recorded trajectory. The check compares every result and the final
+checkpoint with the installed CPU extension. Unpacked controls include
+conversion of individual frames. The packed control starts with immutable
+FP32 inputs. Worker CPU counts toward the conservative residual. A
+second clock measures process CPU during the native call, including
+workers. The percentage outside that interval is diagnostic only, since
+unrelated threads can run during the call. It cannot turn a failed check
+into a pass. Wall times and
+median throughput use the installed extension. Separate calls on a fresh
+network measure peak Python-traced bytes per call, excluding allocations
+already live at the start of that call.
+
 ## Sparse expert CPU budgets
 
 Run `python3 -m benchmarks.teams --cpu-budget 5` with and without

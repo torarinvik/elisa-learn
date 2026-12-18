@@ -109,6 +109,20 @@ class ObjectiveBudget(unittest.TestCase):
             self.assertTrue(self.run_gate(limit, boundary))
             self.assertFalse(self.run_gate(limit, boundary - 1))
 
+    def test_worker_interval_cannot_override_the_calling_thread_gate(self):
+        clock = Mock()
+        clock.learn_calls.side_effect = [0, 1]
+        clock.learn_elapsed.side_effect = [0, 100]
+        clock.learn_process_elapsed.side_effect = [0, 9900]
+        clock.learn_entry.return_value = b"apply"
+        budget = Budget(clock, 5, process_interval=True)
+        output = StringIO()
+        with patch("benchmarks._cpu_budget.process_time_ns", side_effect=[0, 10000]), redirect_stdout(output):
+            budget.check("parallel", "apply", lambda: None, 1)
+        self.assertFalse(budget.passed)
+        self.assertIn("outside interval 1.000", output.getvalue())
+        self.assertIn("outside Elisa 99.000", output.getvalue())
+
     def test_wrong_backend_entry_fails(self):
         with self.assertRaisesRegex(RuntimeError, "expected apply"):
             self.run_gate(5, 9999, b"other")
@@ -157,3 +171,23 @@ class RouteBudget(unittest.TestCase):
                     self.assertEqual(selected.velocity is velocity, replace_second)
                     self.assertEqual(selected.second_moment is second, not replace_second)
                     self.assertEqual(sequence_digest(team, results, optimizer), expected)
+
+
+class SequenceBudget(unittest.TestCase):
+    def test_sequence_gate_detects_wrong_loss_and_restores_installed_backend(self):
+        from benchmarks.multilayer import measure
+        from elisa_latent_equilibrium import _cpu
+
+        def check(label, entry, run, repeats):
+            self.assertEqual(entry, "train_sequence")
+            self.assertEqual(repeats, 3)
+            for _ in range(repeats):
+                run()
+
+        installed = _cpu.train_sequence
+        extension = Mock()
+        extension.train_sequence.side_effect = lambda *args: installed(*args) + 1.0
+        with redirect_stdout(StringIO()), self.assertRaisesRegex(RuntimeError, "instrumentation changed"):
+            measure(2, (2, 3, 1), steps=4, supervised=True, budget=Mock(check=check), extension=extension)
+        self.assertEqual(extension.train_sequence.call_count, 3)
+        self.assertIs(_cpu.train_sequence, installed)

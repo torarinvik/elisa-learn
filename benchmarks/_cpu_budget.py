@@ -26,6 +26,19 @@ uint64_t learn_calls(void) { return calls; }
 """
 
 
+# Process CPU includes native workers but can include unrelated threads too.
+# Keep this interval separate from the calling-thread compliance gate.
+_PROCESS_CLOCK = """
+static _Thread_local uint64_t process_elapsed;
+uint64_t learn_process_elapsed(void) { return process_elapsed; }
+static uint64_t process_ns(void) {
+    struct timespec value;
+    if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &value)) abort();
+    return (uint64_t)value.tv_sec * 1000000000ULL + value.tv_nsec;
+}
+"""
+
+
 _BINDING_CLOCK = """
 static _Thread_local uint64_t preparation, cleanup;
 uint64_t learn_preparation(void) { return preparation; }
@@ -54,12 +67,14 @@ def preparation_intervals(preparation, offsets):
     return tuple(end - start for start, end in zip(points, points[1:]))
 
 
-def instrument(source, module, entries, *, profile_binding=False, preparation_markers=()):
+def instrument(source, module, entries, *, profile_binding=False, preparation_markers=(), process_interval=False):
     """Require one complete generated call for every selected entry."""
     lines = source.splitlines(keepends=True)
     if preparation_markers and not profile_binding:
         raise ValueError("preparation markers require binding profiling")
     clocks = _BINDING_CLOCK if profile_binding else ""
+    if process_interval:
+        clocks += _PROCESS_CLOCK
     if profile_binding and len(entries) != 1:
         raise ValueError("binding profiling requires one entry")
     for entry in entries:
@@ -100,6 +115,9 @@ def instrument(source, module, entries, *, profile_binding=False, preparation_ma
         lines[i] = ("    uint64_t started = thread_ns();\n" + lines[i]
                     + f'    elapsed += {finish} - started; ++calls; last_entry = "{entry}";\n'
                     + ("    preparation = started - preparation;\n" if profile_binding else ""))
+        if process_interval:
+            lines[i] = ("    uint64_t process_started = process_ns();\n" + lines[i]
+                        + "    process_elapsed += process_ns() - process_started;\n")
     return "#include <stdlib.h>\n" + _CLOCK + clocks + "".join(lines)
 
 
@@ -111,7 +129,8 @@ def binding_breakdown(total, native, preparation, cleanup):
     return preparation, cleanup, residual
 
 
-def build(compiler, directory, source, module, entries, *, strict=False, profile_binding=False, preparation_markers=()):
+def build(compiler, directory, source, module, entries, *, strict=False, profile_binding=False,
+          preparation_markers=(), process_interval=False):
     """Use the shipping optimization level and load only this temporary build."""
     directory = Path(directory)
     obj, wrapper = directory / "kernel.o", directory / "binding.c"
@@ -123,7 +142,7 @@ def build(compiler, directory, source, module, entries, *, strict=False, profile
                        env=dict(os.environ, ELISA_STAGE1_PIC="1", PYTHON_BIN=sys.executable),
                        check=True, timeout=180)
     wrapper.write_text(instrument(wrapper.read_text(), module, entries, profile_binding=profile_binding,
-                                  preparation_markers=preparation_markers))
+                                  preparation_markers=preparation_markers, process_interval=process_interval))
     binary = directory / (module + sysconfig.get_config_var("EXT_SUFFIX"))
     link = ["-shared"]
     if sys.platform == "darwin":
@@ -148,28 +167,41 @@ def outside_percent(total, native, calls, *, expected=1):
 
 
 class Budget:
-    def __init__(self, clock, limit):
+    def __init__(self, clock, limit, *, process_interval=False):
         self.elapsed = clock.learn_elapsed
         self.calls = clock.learn_calls
         self.elapsed.restype = self.calls.restype = ctypes.c_uint64
         self.entry = clock.learn_entry
         self.entry.restype = ctypes.c_char_p
+        self.process_elapsed = clock.learn_process_elapsed if process_interval else None
+        if self.process_elapsed is not None:
+            self.process_elapsed.restype = ctypes.c_uint64
         self.limit = limit
         self.passed = True
 
     def check(self, name, entry, run, repeats):
         samples = []
-        raw = []
+        raw, intervals = [], []
         for _ in range(repeats):
             previous, count = self.elapsed(), self.calls()
+            if self.process_elapsed is not None:
+                before = self.process_elapsed()
             start = process_time_ns()
             run()
             total = process_time_ns() - start
             native = self.elapsed() - previous
-            samples.append(outside_percent(total, native, self.calls() - count))
+            crossings = self.calls() - count
+            samples.append(outside_percent(total, native, crossings))
             if self.entry() != entry.encode("ascii"):
                 raise RuntimeError(f"{name} expected {entry}")
             raw.append((total, native))
+            if self.process_elapsed is not None:
+                interval = self.process_elapsed() - before
+                intervals.append((interval, outside_percent(total, interval, crossings)))
+        if intervals:
+            durations, outside = zip(*intervals)
+            print(f"  {name} all-thread CPU during call ns {durations}, "
+                  f"outside interval {min(outside):.3f}–{max(outside):.3f}% (diagnostic)")
         print(f"  {name} {entry} (process ns, native ns) {raw}")
         peak = max(samples)
         self.passed &= peak <= self.limit

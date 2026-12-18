@@ -1,16 +1,23 @@
 """Run with python -m benchmarks.multilayer after building the extension."""
+from argparse import ArgumentParser
 from array import array
 import cProfile
+from functools import partial
+import os
+from pathlib import Path
 import platform
 from random import Random
 from statistics import median
-from time import perf_counter
+from tempfile import TemporaryDirectory
+from time import perf_counter, perf_counter_ns
 import tracemalloc
+from unittest.mock import patch
 
 from elisa_latent_equilibrium import DenseGLE, MultilayerGLE
 
 
-def measure(batch, widths, steps=128, *, supervised=False, vectorized=False, packed=False):
+def measure(batch, widths, steps=128, *, supervised=False, vectorized=False, packed=False,
+            budget=None, extension=None):
     random = Random(177)
     weights = [[random.uniform(-.05, .05) for _ in range(inputs * outputs)]
                for inputs, outputs in zip(widths, widths[1:])]
@@ -41,6 +48,43 @@ def measure(batch, widths, steps=128, *, supervised=False, vectorized=False, pac
 
     print(f"{batch=} {widths=} {steps=} eta=0.0001 seed=177 "
           f"{supervised=} {vectorized=} {packed=}")
+    if budget is not None:
+        from elisa_latent_equilibrium import _cpu
+
+        for optimizer in ("sgd", "adam"):
+            options["optimizer"] = optimizer
+            for record in (None, -1):
+                reference, measured = network(), network()
+                expected, durations = [], []
+                for _ in range(3):
+                    start = perf_counter_ns()
+                    expected.append(run(reference, record))
+                    durations.append(perf_counter_ns() - start)
+                results = []
+
+                def sample():
+                    results.append(run(measured, record))
+
+                label = f"{method} {optimizer} {record=}"
+                with patch.object(_cpu, native_method, getattr(extension, native_method)):
+                    budget.check(label, native_method, sample, len(expected))
+                if results != expected or measured.state_dict() != reference.state_dict():
+                    raise RuntimeError(f"instrumentation changed {label} results or network state")
+                traced = network()
+                peaks = []
+                for _ in expected:
+                    tracemalloc.start()
+                    try:
+                        run(traced, record)
+                        peaks.append(tracemalloc.get_traced_memory()[1])
+                    finally:
+                        tracemalloc.stop()
+                if traced.state_dict() != reference.state_dict():
+                    raise RuntimeError(f"allocation tracing changed {label} network state")
+                print(f"  {label} installed wall ns {durations}, "
+                      f"{1e9 * batch * steps / median(durations):.1f} rows/s, peak traced bytes {peaks}")
+        return
+
     for record in (None, -1):
         run(network(), record)
         samples = []
@@ -73,8 +117,7 @@ def measure(batch, widths, steps=128, *, supervised=False, vectorized=False, pac
           f"{(total - native.totaltime - normalization.totaltime) * 1000:.3f} ms")
 
 
-if __name__ == "__main__":
-    print(platform.platform(), platform.python_version())
+def controls(measure):
     measure(2, (2, 3, 1))
     measure(32, (64, 96, 16))
     measure(32, (128, 192, 32), steps=64)
@@ -82,3 +125,29 @@ if __name__ == "__main__":
         measure(32, widths, steps, supervised=True)
         measure(32, widths, steps, supervised=True, vectorized=True)
     measure(32, (256, 384, 64), 32, supervised=True, vectorized=True, packed=True)
+
+
+def main():
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--cpu-budget", type=int, choices=(1, 5))
+    parser.add_argument("--compiler", default=os.environ.get("ELISAC", "elisac-stage1"))
+    args = parser.parse_args()
+    print(platform.platform(), platform.python_version())
+    if args.cpu_budget is None:
+        controls(measure)
+        return
+
+    from benchmarks import _cpu_budget
+
+    source = Path(__file__).resolve().parents[1] / "src/cpu.elisa"
+    with TemporaryDirectory() as directory:
+        extension, clock = _cpu_budget.build(args.compiler, directory, source, "_cpu",
+                                             ("train_sequence", "advance_sequence"), process_interval=True)
+        budget = _cpu_budget.Budget(clock, args.cpu_budget, process_interval=True)
+        controls(partial(measure, budget=budget, extension=extension))
+        if not budget.passed:
+            raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()
