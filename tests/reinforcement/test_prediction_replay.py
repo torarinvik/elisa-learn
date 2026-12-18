@@ -317,7 +317,7 @@ class ReplaySchedule(unittest.TestCase):
             def __eq__(self, other):
                 raise AssertionError("row dispatch must use type identity")
 
-        class Row(metaclass=RowType):
+        class Row(list, metaclass=RowType):
             def __iter__(self):
                 return iter([0] * 32)
 

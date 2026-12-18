@@ -41,7 +41,27 @@ include "./plasticity/feature_gates.elisa"
 include "./plasticity/capacity.elisa"
 include "./hierarchy/predictive_coding.elisa"
 
+# The binding may batch exact lists and tuples. Other rows can run user
+# code and must be consumed individually before their producer advances.
+extern PyTuple_Size(value: py::Object) -> isize
+extern PyTuple_GetItem(value: py::Object, index: isize) -> py::Object?
+extern PyObject_Type(value: py::Object) -> py::Object?
+extern Py_DecRef(value: py::Object) -> void
+
+def concrete_row(rows: py::Object, index: isize, list_type: py::Object, tuple_type: py::Object) -> bool:
+    kind: py::Object =
+        row: py::Object = get PyTuple_GetItem(rows, index) else return false
+        get PyObject_Type(row) else return false
+    defer block:
+        Py_DecRef(kind)
+    kind == list_type or kind == tuple_type
+
+def concrete_rows(rows: py::Object, list_type: py::Object, tuple_type: py::Object) -> bool:
+    count = PyTuple_Size(rows)
+    count >= 0 and (all index in 0..<count where concrete_row(rows, index, list_type, tuple_type))
+
 export pymodule _cpu:
+    fn concrete_rows
     fn prefer_native_curvature = HostCurvature::preferred
     fn invert_curvature = HostCurvature::invert
     fn advance = DenseLayer::advance

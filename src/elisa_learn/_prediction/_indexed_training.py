@@ -47,14 +47,13 @@ def _executed_actions(actions, steps, batch, choices, *, encoded_actions=False,
             raise ValueError(f"encoded actions must be contiguous with shape ({steps}, {batch})")
         return codes.cast("B").cast("I")
     executed = array("I", [0]) * (steps * batch)
-    if (type(actions) is list or type(actions) is tuple) and all(
-            type(row) is list or type(row) is tuple for row in actions):
+    source = tuple(actions) if type(actions) is list or type(actions) is tuple else None
+    if source is not None and _cpu_backend().concrete_rows(source, list, tuple):
         if batch <= 0 or len(actions) != steps:
             raise ValueError(shape_error)
         # Hold the outer sequence stable across blocks. New bindings snapshot
         # mutable rows before any __index__ callback and borrow exact integers.
         stable_rows = getattr(_cpu_backend(), "__elisa_stable_i64_rows__", 0)
-        source = tuple(actions)
         block = min(_ACTION_ROWS, max(1, _ACTION_VALUES // batch))
         output = memoryview(executed)
         for start in range(0, steps, block):
@@ -65,6 +64,7 @@ def _executed_actions(actions, steps, batch, choices, *, encoded_actions=False,
             _encode_rows(rows, batch, choices, output[start * batch:stop * batch], shape_error)
         return executed
 
+    del source
     # Iterators may reuse a single row or have no end. Consume each row once.
     # At 32 columns even sparse rows amortize a binding call. Snapshot only
     # the current row because the producer can mutate it on the next step.

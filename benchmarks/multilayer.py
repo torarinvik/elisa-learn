@@ -238,6 +238,7 @@ def measure_examples(steps, inputs, outputs, sequences, batch, budget, extension
 
 
 _REPLAY_ENTRIES = ("replay_scales", "snapshot_replay")
+_ACTION_ENTRIES = ("concrete_rows", "encode_actions")
 
 
 def measure_replay(batch, blocks, immutable, budget, extension):
@@ -319,8 +320,8 @@ def measure_replay_targets(composed, encoded, reuse, budget, extension):
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
-    with patch.multiple(_cpu, replay_targets=extension.replay_targets, encode_actions=extension.encode_actions):
-        budget.check(label, "replay_targets", prepare, 5, expected_calls=1 if encoded else 9)
+    with patch.multiple(_cpu, replay_targets=extension.replay_targets, **{name: getattr(extension, name) for name in _ACTION_ENTRIES}):
+        budget.check(label, "replay_targets", prepare, 5, expected_calls=1 if encoded else 10)
         packed, observed = prepare()
         if observed != counts or packed.tobytes() != expected.tobytes():
             raise RuntimeError(f"incorrect {label} observations or targets")
@@ -365,8 +366,8 @@ def measure_device_targets(composed, encoded, budget, extension, *, reuse=False)
         tracemalloc.stop()
     expected = original.tobytes()
     with patch.multiple(_cpu, expand_prediction_targets=extension.expand_prediction_targets,
-                        encode_actions=extension.encode_actions):
-        budget.check(label, "expand_prediction_targets", prepare, 5, expected_calls=1 if encoded else 3)
+                        **{name: getattr(extension, name) for name in _ACTION_ENTRIES}):
+        budget.check(label, "expand_prediction_targets", prepare, 5, expected_calls=1 if encoded else 4)
         actual, observed = prepare()
     if observed != count or count != len(codes) - codes.count(0) or expected != actual.tobytes():
         raise RuntimeError(f"incorrect {label} observations or targets")
@@ -408,7 +409,7 @@ def measure_successor(budget, extension):
     reference = predictor()
     expected = [train(reference, False) for _ in range(6)]
     observed_steps = sum(any(row) for row in codes.tolist())
-    for encoded, streaming, calls in ((False, False, 9), (True, False, 1), (False, True, observed_steps + 1)):
+    for encoded, streaming, calls in ((False, False, 10), (True, False, 1), (False, True, observed_steps + 1)):
         label = "checkpointed successor streaming" if streaming else f"checkpointed successor {encoded=}"
         installed = predictor()
         losses = [train(installed, encoded, streaming)]
@@ -428,7 +429,8 @@ def measure_successor(budget, extension):
         rate = 1e9 * steps * batch / median(durations)
         print(f"  {label} installed wall ns {durations}, {rate:.1f} rows/s, peak traced bytes {peak}")
         measured = predictor()
-        with patch.multiple(_cpu, train_indexed_prediction=extension.train_indexed_prediction, encode_actions=extension.encode_actions):
+        with patch.multiple(_cpu, train_indexed_prediction=extension.train_indexed_prediction,
+                            **{name: getattr(extension, name) for name in _ACTION_ENTRIES}):
             results = [train(measured, encoded, streaming)]
             budget.check(label, "train_indexed_prediction", lambda: results.append(train(measured, encoded, streaming)), 5,
                          expected_calls=calls)
@@ -565,7 +567,7 @@ def main():
             return compare_replay_clocks(args.compiler, directory, source, args.cpu_budget)
         source = worker_source(source, directory)
         extension, clock = _cpu_budget.build(args.compiler, directory, source, "_cpu",
-                                             (*_FIT_ENTRIES, *_EXAMPLE_ENTRIES, *_REPLAY_ENTRIES, "encode_actions", "replay_targets",
+                                             (*_FIT_ENTRIES, *_EXAMPLE_ENTRIES, *_REPLAY_ENTRIES, *_ACTION_ENTRIES, "replay_targets",
                                               "expand_prediction_targets", "advance_sequence", "train_indexed_prediction",
                                               *_RIDGE_ENTRIES, *outcome_training.ENTRIES),
                                              process_interval=True, worker_cpu=True)

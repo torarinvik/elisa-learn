@@ -26,6 +26,12 @@ class ObjectiveBudget(unittest.TestCase):
             with self.assertRaises(ValueError):
                 instrument(invalid, "example", ["apply"])
 
+    def test_row_classification_counts_without_native_cpu_credit(self):
+        call = "    return PyBool_FromLong(elisa_pymodule__cpu_concrete_rows(rows, lists, tuples));\n"
+        timed = instrument(call, "_cpu", ["concrete_rows"], process_interval=True, worker_cpu=True)
+        self.assertIn('    ++calls; last_entry = "concrete_rows";\n' + call, timed)
+        self.assertNotIn("elapsed +=", timed[timed.index("    ++calls;"):])
+
     def test_error_union_times_only_the_native_status_call(self):
         call = "    int32_t native_status = elisa_pymodule_example_apply(&native_result, value);\n"
         timed = instrument(call + "report(native_status);\n", "example", ["apply"])

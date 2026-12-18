@@ -78,7 +78,9 @@ Checkpointed CPU successor training compares action lists with pre-encoded
 uint32 inputs on the same 4,096 steps and batch of 32. After one warm-up
 update, each of five measured updates includes the public API, binding and
 native training. For the two 4,096-row fixtures, materialized lists and tuples
-make eight additional Elisa calls of 512 rows each. Each call validates
+first make one Elisa call to check exact row types without invoking Python
+equality. The entire classification call counts as host CPU. Eight more
+calls encode 512 rows each. Each encoding call validates
 indices and encodes missing values in a slice of the final buffer. The replay target
 controls count the same conversion before packing targets. Both include
 Python binding conversion and any row snapshots in the CPU budget. Bindings
@@ -114,7 +116,7 @@ of 32 examples, with five actions and eight features. They compare action
 lists and encoded inputs for both dense masks and interleaved coefficients.
 Each layout runs with fresh output allocation and with a retained staging
 buffer. Each sample includes one expansion call. Lists also
-require two encoding calls. Each layout is checked against independent
+require one row classification and two encoding calls. Each layout is checked against independent
 per-action patterns. Device transfer and execution are outside these controls.
 
 A temporary copy of the dense kernel times each worker's frame loop,

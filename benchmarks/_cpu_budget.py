@@ -98,15 +98,24 @@ def instrument(source, module, entries, *, profile_binding=False, preparation_ma
         raise ValueError("binding profiling requires one entry")
     for entry in entries:
         marker = f"elisa_pymodule_{module}_{entry}("
+        classify = module == "_cpu" and entry == "concrete_rows"
         matches = [
             i for i, line in enumerate(lines)
-            if (f" native_result = {marker}" in line or f" native_status = {marker}" in line
+            if ((classify and line.lstrip().startswith(f"return PyBool_FromLong({marker}"))
+                or f" native_result = {marker}" in line or f" native_status = {marker}" in line
                 or line.lstrip().startswith(marker))
             and line.rstrip().endswith(");")
         ]
         if len(matches) != 1:
             raise ValueError(f"cannot identify a unique native call for {entry}")
         i = matches[0]
+        # The row classifier inspects Python objects. Count its crossing,
+        # but charge even its Elisa loop to the host.
+        if classify:
+            if profile_binding:
+                raise ValueError("row classification is charged entirely to the host")
+            lines[i] = f'    ++calls; last_entry = "{entry}";\n' + lines[i]
+            continue
         finish = "thread_ns()"
         if profile_binding:
             # Time the complete generated function, including early returns and
