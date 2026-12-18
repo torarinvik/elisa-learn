@@ -342,6 +342,37 @@ def measure_replay_targets(composed, encoded, reuse, budget, extension):
     print(f"  {label} installed wall ns {durations}, {rate:.1f} rows/s, peak traced bytes {peak}")
 
 
+def measure_replay_histories(budget, extension):
+    """Time the public replay API through host pointer preparation, with device upload excluded."""
+    from elisa_learn import SuccessorPredictor, _cpu
+    from elisa_learn._gpu_training import _prediction_replay
+    from elisa_learn._gpu_training._native import _view
+
+    count, steps, width = 4096, 64, 8
+    raw = (array("f", range(width)) * (count * steps)).tobytes()
+    actions = memoryview((array("I", [1, 2, 3, 0]) * (count * steps // 4)).tobytes()).cast("I", (count, steps))
+    model = SuccessorPredictor(32, width, (8,), 3, width, device="cpu", seed=17, dt=.125, tau_m=.625, tau_r=.375)
+
+    class HostPointers:
+        keep_frames = staticmethod(_view)
+
+    with patch.object(_prediction_replay, "_trainer", return_value=HostPointers()):
+        for immutable in (False, True):
+            owner = raw if immutable else bytearray(raw)
+            frames = memoryview(owner).cast("f", (count, steps, width)).toreadonly()
+
+            def prepare():
+                return model.keep_replay(frames, actions, frames, encoded_actions=True)
+
+            reference = prepare()
+            if list(reference._observed) != [3 * steps // 4] * count:
+                raise RuntimeError("incorrect replay observation counts")
+            if reference._kept[0][0].len != count * steps * width:
+                raise RuntimeError("incorrect replay observation view length")
+            with patch.object(_cpu, "replay_targets", extension.replay_targets):
+                budget.check(f"full FP32 replay host preparation {immutable=}", "replay_targets", prepare, 5)
+
+
 def measure_device_targets(composed, encoded, budget, extension, *, reuse=False):
     """Host preparation for direct GPU training, including the final target layout."""
     from math import isnan
@@ -562,6 +593,7 @@ def main():
             measure_replay(16, 4096, immutable, budget, extension)
             measure_replay(128, 1024, immutable, budget, extension)
         measure_replay(16, 4096, True, budget, extension, wide=True)
+        measure_replay_histories(budget, extension)
         for composed in (False, True):
             for encoded in (False, True):
                 for reuse in (False, True):

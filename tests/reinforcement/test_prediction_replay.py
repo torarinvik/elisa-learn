@@ -347,6 +347,53 @@ class ReplaySchedule(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "one executed action"):
                 _prediction_replay._compact_targets(rows(last), *args)
 
+    def test_keep_replay_borrows_immutable_float_histories(self):
+        from ctypes import string_at
+
+        from elisa_learn._gpu_training._native import _view
+
+        # Exercise the unsigned-byte owner through the real upload binding.
+        observations = array("f", range(2 * WIDTH)).tobytes()
+        features = array("f", range(2 * FEATURES)).tobytes()
+        frames = memoryview(observations).cast("f", (1, 2, WIDTH))
+        targets = memoryview(features).cast("f", (1, 2, FEATURES))
+        uploaded = []
+
+        def keep(values):
+            view, owner = _view(values)
+            uploaded.append((values, string_at(view.data, 4 * view.len)))
+            return owner
+
+        with (patch.object(_prediction_replay, "_trainer", return_value=SimpleNamespace(keep_frames=keep)),
+              patch.object(_prediction_replay, "_compact_targets",
+                           wraps=_prediction_replay._compact_targets) as prepare):
+            replay = self.model.keep_replay(frames, [[0, 1]], targets)
+        self.assertIs(uploaded[0][0].obj, observations)
+        self.assertEqual(uploaded[0][1], observations)
+        self.assertIs(prepare.call_args.args[1].obj, features)
+        self.assertEqual(list(replay._observed), [2])
+
+    def test_keep_replay_snapshots_mutable_owners_before_action_callbacks(self):
+        observations = array("f", range(2 * WIDTH))
+        features = array("f", range(2 * FEATURES))
+        original = observations.tobytes()
+        frames = memoryview(observations).cast("B").cast("f", (1, 2, WIDTH)).toreadonly()
+        targets = memoryview(features).cast("B").cast("f", (1, 2, FEATURES)).toreadonly()
+
+        class ChangingIndex:
+            def __index__(self):
+                observations[0] = -99.
+                features[0] = -99.
+                return 0
+
+        trainer = SimpleNamespace(keep_frames=lambda values: values.tobytes())
+        with patch.object(_prediction_replay, "_trainer", return_value=trainer):
+            expected = self.model.keep_replay(frames, [[0, 1]], targets)
+            replay = self.model.keep_replay(frames, [[ChangingIndex(), 1]], targets)
+        self.assertEqual((observations[0], features[0]), (-99., -99.))
+        self.assertEqual(replay._kept, expected._kept)
+        self.assertEqual(replay._kept[0], original)
+
     def test_replay_rejects_partial_coefficient_rows(self):
         with self.assertRaisesRegex(ValueError, "one row per action"):
             _prediction_replay._compact_targets([[0]], array("f", [1]), 1, 1, 1, 2, array("f", [1, 2, 3]))

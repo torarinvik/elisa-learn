@@ -57,6 +57,12 @@ into owned 32-bit storage and validates and normalizes the schedule in
 one call per preparation. The same narrowing path accepts native-endian unsigned
 64-bit buffers.
 
+The FP32 replay history control calls `keep_replay` with contiguous
+immutable and mutable-backed histories. It includes shape checks,
+target staging and preparation of the pointers passed to the backend.
+A host fixture replaces device upload so the control can run without
+a GPU.
+
 To isolate timer cost, run
 `python3 -m benchmarks.multilayer --cpu-budget 5 --compare-replay-clocks`.
 This diagnostic links two bindings to the same optimized kernel object.

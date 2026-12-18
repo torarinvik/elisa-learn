@@ -131,9 +131,11 @@ def train_examples(model, examples, batches, **options):
         return train_source(model, source, examples.shape[1], **options)
 
 
-def _examples_of(values, width, name):
-    """A native FP32 copy of `values`, of shape (examples, steps, width), with how many examples and steps it
-    holds."""
+def _examples_of(values, width, name, *, borrow_immutable=False):
+    """Flat native FP32 data and the example and step counts.
+
+    Borrow contiguous storage backed by immutable bytes when requested.
+    """
     try:
         view = memoryview(values)
     except TypeError:
@@ -164,6 +166,8 @@ def _examples_of(values, width, name):
         if view.format != "f":
             raise TypeError(f"{name} expects native FP32, received format {view.format!r}; convert to float32")
         shape = view.shape[:2]
+        if view.nbytes and view.c_contiguous and borrow_immutable and type(view.obj) is bytes:
+            return view.cast("B").cast("f"), shape
         if view.nbytes:
             copied.frombytes(view.cast("B") if view.c_contiguous else view.tobytes())
     if not copied:

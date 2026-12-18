@@ -24,6 +24,10 @@ replay = predictor.keep_replay(observations, executed_actions, successor_feature
 batch_losses = predictor.train_replay(replay, [(0, 1), (1, 0), (0, 0)], eta=0.003)
 ```
 
+Contiguous FP32 histories backed by immutable bytes can be borrowed for
+host preparation. Mutable histories, including read-only views over
+mutable storage, are snapshotted before action conversion.
+
 For an existing numeric action log, pass `encoded_actions=True` to
 `keep_replay` and supply a contiguous native unsigned 32-bit buffer of
 shape `(examples, steps)`. Zero means missing and code `k + 1` selects
