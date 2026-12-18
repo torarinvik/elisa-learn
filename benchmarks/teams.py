@@ -1,5 +1,6 @@
 """Measure a fixed sparse training workload as the number of available experts grows."""
 
+import ctypes
 import os
 from argparse import ArgumentParser
 from array import array
@@ -115,7 +116,7 @@ def split_sequence(team, inputs, signals, accumulate):
     return sequence_digest(team, results)
 
 
-def measure_sequences(count, accumulate, budget=None):
+def measure_sequences(count, accumulate, budget=None, *, binding=None):
     inputs, signals = noise(32 * 3, 1), noise(32 * 2, 5)
     reference, team = make_team(count), make_team(count)
     samples, durations = [], []
@@ -132,6 +133,11 @@ def measure_sequences(count, accumulate, budget=None):
         durations.append(perf_counter_ns() - start)
         if budget:
             samples.append((elapsed, budget.elapsed() - previous, budget.calls() - calls))
+            if binding is not None:
+                from benchmarks._cpu_budget import binding_breakdown
+
+                costs = binding_breakdown(elapsed, samples[-1][1], binding.learn_preparation(), binding.learn_cleanup())
+                print(f"{count} experts sequence {index + 1} (binding preparation ns, cleanup ns, residual ns) {costs}")
             if budget.entry() != b"train_sgd_routes":
                 raise RuntimeError("expected native train_sgd_routes")
         actual = sequence_digest(team, results)
@@ -152,7 +158,10 @@ def main():
     parser.add_argument("--sequences", action="store_true", help="check three public calls of 28 updates each")
     parser.add_argument("--compiler", default=os.environ.get("ELISAC", "elisac-stage1"))
     parser.add_argument("--cpu-budget", type=int, choices=(1, 5))
+    parser.add_argument("--profile-binding", action="store_true", help="split sequence overhead by binding phase")
     options = parser.parse_args()
+    if options.profile_binding and not (options.sequences and options.cpu_budget):
+        parser.error("--profile-binding requires --sequences and --cpu-budget")
     print(_cpu.__file__)
     if not options.sequences:
         print("size     cpu_us    wall_us     rows/s sha256")
@@ -165,11 +174,15 @@ def main():
 
     source = Path(__file__).resolve().parents[1] / "src/cpu.elisa"
     with TemporaryDirectory() as directory:
-        extension, clock = _cpu_budget.build(options.compiler, directory, source, "_cpu", entries)
+        extension, clock = _cpu_budget.build(options.compiler, directory, source, "_cpu", entries,
+                                             profile_binding=options.profile_binding)
+        if options.profile_binding:
+            clock.learn_preparation.restype = clock.learn_cleanup.restype = ctypes.c_uint64
         budget = _cpu_budget.Budget(clock, options.cpu_budget)
         with patch.multiple(_cpu, **{name: getattr(extension, name) for name in entries}):
             for size, expected in controls.items():
-                if benchmark(size, options.accumulate, budget) != expected:
+                kwargs = {"binding": clock} if options.profile_binding else {}
+                if benchmark(size, options.accumulate, budget, **kwargs) != expected:
                     raise RuntimeError(f"instrumentation changed the digest for {size} experts")
         if not budget.passed:
             raise SystemExit(1)

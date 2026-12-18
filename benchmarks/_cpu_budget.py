@@ -26,9 +26,18 @@ uint64_t learn_calls(void) { return calls; }
 """
 
 
-def instrument(source, module, entries):
+_BINDING_CLOCK = """
+static _Thread_local uint64_t preparation, cleanup;
+uint64_t learn_preparation(void) { return preparation; }
+uint64_t learn_cleanup(void) { return cleanup; }
+"""
+
+
+def instrument(source, module, entries, *, profile_binding=False):
     """Require one complete generated call for every selected entry."""
     lines = source.splitlines(keepends=True)
+    if profile_binding and len(entries) != 1:
+        raise ValueError("binding profiling requires one entry")
     for entry in entries:
         marker = f"elisa_pymodule_{module}_{entry}("
         matches = [
@@ -39,12 +48,42 @@ def instrument(source, module, entries):
         if len(matches) != 1:
             raise ValueError(f"cannot identify a unique native call for {entry}")
         i = matches[0]
+        finish = "thread_ns()"
+        if profile_binding:
+            # Time the complete generated function, including early returns and
+            # result conversion. Only the inner native interval earns credit.
+            name = f"elisa_py_{entry}"
+            args = "(PyObject *self, PyObject *args, PyObject *kwargs)"
+            signature = f"static PyObject *{name}{args}"
+            header = signature + " {\n"
+            if lines.count(header) != 1 or lines.index(header) >= i:
+                raise ValueError(f"cannot identify the binding for {entry}")
+            start = lines.index(header)
+            if "}\n" in lines[start:i]:
+                raise ValueError(f"native call outside the binding for {entry}")
+            lines[start] = (f"static PyObject *{name}_body{args};\n"
+                            + header
+                            + "    preparation = thread_ns();\n"
+                            + f"    PyObject *result = {name}_body(self, args, kwargs);\n"
+                            + "    cleanup = thread_ns() - cleanup;\n"
+                            + "    return result;\n}\n"
+                            + f"static PyObject *{name}_body{args} {{\n")
+            finish = "(cleanup = thread_ns())"
         lines[i] = ("    uint64_t started = thread_ns();\n" + lines[i]
-                    + f'    elapsed += thread_ns() - started; ++calls; last_entry = "{entry}";\n')
-    return "#include <stdlib.h>\n" + _CLOCK + "".join(lines)
+                    + f'    elapsed += {finish} - started; ++calls; last_entry = "{entry}";\n'
+                    + ("    preparation = started - preparation;\n" if profile_binding else ""))
+    return "#include <stdlib.h>\n" + _CLOCK + (_BINDING_CLOCK if profile_binding else "") + "".join(lines)
 
 
-def build(compiler, directory, source, module, entries, *, strict=False):
+def binding_breakdown(total, native, preparation, cleanup):
+    """Return costs outside the kernel for one crossing, in nanoseconds."""
+    residual = total - native - preparation - cleanup
+    if native <= 0 or min(residual, preparation, cleanup) < 0:
+        raise RuntimeError("inconsistent binding clocks")
+    return preparation, cleanup, residual
+
+
+def build(compiler, directory, source, module, entries, *, strict=False, profile_binding=False):
     """Use the shipping optimization level and load only this temporary build."""
     directory = Path(directory)
     obj, wrapper = directory / "kernel.o", directory / "binding.c"
@@ -55,7 +94,7 @@ def build(compiler, directory, source, module, entries, *, strict=False):
         subprocess.run([compiler, *flags, "-emit", mode, "-o", output, source],
                        env=dict(os.environ, ELISA_STAGE1_PIC="1", PYTHON_BIN=sys.executable),
                        check=True, timeout=180)
-    wrapper.write_text(instrument(wrapper.read_text(), module, entries))
+    wrapper.write_text(instrument(wrapper.read_text(), module, entries, profile_binding=profile_binding))
     binary = directory / (module + sysconfig.get_config_var("EXT_SUFFIX"))
     link = ["-shared"]
     if sys.platform == "darwin":

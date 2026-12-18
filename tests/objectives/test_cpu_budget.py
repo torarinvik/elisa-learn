@@ -4,7 +4,12 @@ from contextlib import redirect_stdout
 from io import StringIO
 from unittest.mock import Mock, patch
 
-from benchmarks._cpu_budget import Budget, instrument, outside_percent
+from benchmarks._cpu_budget import (
+    Budget,
+    binding_breakdown,
+    instrument,
+    outside_percent,
+)
 
 
 class ObjectiveBudget(unittest.TestCase):
@@ -28,6 +33,30 @@ class ObjectiveBudget(unittest.TestCase):
         self.assertLess(timed.index("started = thread_ns()"), timed.index(call))
         with self.assertRaises(ValueError):
             instrument(declaration, "example", ["fill"])
+
+    def test_binding_profile_requires_the_matching_wrapper(self):
+        header = "static PyObject *elisa_py_apply(PyObject *self, PyObject *args, PyObject *kwargs) {\n"
+        call = "    bool native_result = elisa_pymodule_example_apply(value);\n"
+        source = header + "    prepare();\n" + call + "    return PyBool_FromLong(native_result);\n}\n"
+        timed = instrument(source, "example", ["apply"], profile_binding=True)
+        self.assertEqual(timed.count(call), 1)
+        self.assertLess(timed.index("preparation = thread_ns()"), timed.index("elisa_py_apply_body(self"))
+        self.assertLess(timed.index("elisa_py_apply_body(self"), timed.index("cleanup = thread_ns() - cleanup"))
+        self.assertLess(timed.index("prepare();"), timed.index("started = thread_ns()"))
+        self.assertLess(timed.index(call), timed.index("elapsed +="))
+        for invalid in (call, header + source, header + "}\n" + call, call + header):
+            with self.assertRaises(ValueError):
+                instrument(invalid, "example", ["apply"], profile_binding=True)
+        with self.assertRaises(ValueError):
+            instrument(source, "example", ["apply", "other"], profile_binding=True)
+
+    def test_binding_time_stays_outside_elisa(self):
+        costs = binding_breakdown(1000, 900, 60, 30)
+        self.assertEqual(costs, (60, 30, 10))
+        self.assertEqual(outside_percent(1000, 900, 1), 10)
+        for sample in ((1000, 900, 60, 41), (1000, 0, 0, 0), (1000, 900, -1, 0)):
+            with self.assertRaises(RuntimeError):
+                binding_breakdown(*sample)
 
     def test_multiple_crossings_require_the_complete_step(self):
         self.assertEqual(outside_percent(100, 95, 19, expected=19), 5)

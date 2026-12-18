@@ -45,6 +45,16 @@ usage and all router and expert parameters with the split implementation.
 Run both with and without `--accumulate`. Compare sequence results separately
 from the per-step benchmark, which excludes four warmup steps.
 
+Add `--profile-binding` to a sequence CPU-budget run to split each
+sample's outside-Elisa time into three costs. Preparation covers the
+generated wrapper up to the kernel call, including conversion and overlap
+checks. Cleanup covers buffer release and result conversion. The remaining
+process time includes Python orchestration, clock overhead and any work
+on other threads. This residual does not isolate interpreter time. The
+two binding intervals use calling-thread CPU time and count in full
+against the selected budget. Use the ordinary gate for comparisons
+without the extra clocks.
+
 ## Available benchmarks
 
 | Command | What it measures |
