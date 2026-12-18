@@ -32,7 +32,18 @@ class TrainingRoute:
             raise TypeError("input_signals must be a bool")
 
 
+def _route_buffer(source, name):
+    values = flat(source, name)
+    if values is source:
+        # Resuming an iterator can resize an already validated flat array.
+        return source, memoryview(source)
+    if type(source) is memoryview and source.c_contiguous:
+        return source, values
+    return values, values
+
+
 def _pack(routes, inputs, outputs):
+    shape_error = "all routes must contain the same positive number of complete input and signal rows"
     packed = []
     rows = below_size = updates = 0
     empty = zeros(0)
@@ -44,17 +55,17 @@ def _pack(routes, inputs, outputs):
     gradient = None
     for route in routes:
         source, target = route.inputs, route.signals
-        if source is not values and (source is not previous_source or not source.c_contiguous):
-            values = flat(source, "inputs")
-            previous_source = source if type(source) is memoryview else values
-        if target is not signals and (target is not previous_target or not target.c_contiguous):
-            signals = flat(target, "signals")
-            previous_target = target if type(target) is memoryview else signals
-        if not packed:
-            rows = len(values) // inputs
-            input_size, output_size = rows * inputs, rows * outputs
-        if not rows or len(values) != input_size or len(signals) != output_size:
-            raise ValueError("all routes must contain the same positive number of complete input and signal rows")
+        if source is not previous_source or (type(source) is memoryview and not source.c_contiguous):
+            previous_source, values = _route_buffer(source, "inputs")
+            if not packed:
+                rows = len(values) // inputs
+                input_size, output_size = rows * inputs, rows * outputs
+            if not rows or len(values) != input_size:
+                raise ValueError(shape_error)
+        if target is not previous_target or (type(target) is memoryview and not target.c_contiguous):
+            previous_target, signals = _route_buffer(target, "signals")
+            if len(signals) != output_size:
+                raise ValueError(shape_error)
         # Until native training starts, each output is still zero-filled.
         # Copy it to give every requested result independent storage.
         answers = answers[:] if packed else _ZERO * output_size

@@ -344,6 +344,10 @@ In Python, use `ExpertNetwork.train_routes` for dense experts with reverse
 credit. Finish pending updates first. `TrainingRoute` checks that
 `explore`, `update` and `input_signals` are booleans at construction.
 Use `True` and `False` even for flags read from numeric data.
+Keep contiguous FP32 inputs and signals unchanged until training returns.
+A route iterator borrows these buffers as it yields them, so resizing a
+borrowed array raises `BufferError`. Yield copies when reusing scratch
+storage for different batches.
 Nested networks still use the
 interactive interface. Each result contains independent answers and the
 requested input signals (otherwise `None`). Clearing a required CPU moment

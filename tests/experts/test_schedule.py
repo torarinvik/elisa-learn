@@ -347,6 +347,27 @@ class ScheduleTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             _pack(released(), 3, 2)
 
+    def test_streamed_routes_pin_flat_arrays_before_optimizer_preparation(self):
+        from elisa_latent_equilibrium.experts import TrainingRoute
+        from .test_network import INPUTS, OUTPUTS, ROWS, noise, team
+
+        def batches():
+            yield route
+            buffer.pop()
+
+        for field in ("inputs", "signals"):
+            with self.subTest(field=field):
+                model = team(optimizer="adam")
+                route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
+                buffer = getattr(route, field)
+                networks = [model.router.network, *(expert.network for expert in model.experts)]
+                before = [network.state_dict() for network in networks]
+                with self.assertRaises(BufferError):
+                    model.train_routes(batches(), eta=0.001)
+                self.assertEqual([network.state_dict() for network in networks], before)
+                self.assertEqual(model._step, 0)
+                buffer.append(0)
+
     def test_invalid_route_flags_do_not_prepare_adam_or_train_earlier_batches(self):
         from elisa_latent_equilibrium.experts import TrainingRoute
         from .test_network import INPUTS, OUTPUTS, ROWS, noise, team
