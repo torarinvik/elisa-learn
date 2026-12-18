@@ -113,10 +113,11 @@ class DenseGLE(InitializedLayer):
         # Fresh arrays cannot alias state. Invalidate native records while
         # retaining the constructor's checks on dimensions and state storage.
         zeros = _ZERO * size
+        buffers = self.__dict__
         if velocity and second:
-            self.__dict__.update(velocity=zeros, second_moment=zeros[:])
+            buffers["velocity"], buffers["second_moment"] = zeros, zeros[:]
         else:
-            object.__setattr__(self, "velocity" if velocity else "second_moment", zeros)
+            buffers["velocity" if velocity else "second_moment"] = zeros
         self._bindings_changed()
 
     def _bindings_changed(self):
