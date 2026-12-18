@@ -56,6 +56,13 @@ def worker_source(source, directory):
     timing = "        learn_start_target()\n        defer block:\n            learn_finish_target()\n"
     binding.write_text("extern learn_start_target() -> void\nextern learn_finish_target() -> void\n" +
                        text.replace(marker, timing + marker))
+    buffers = root / "python_buffer.elisa"
+    text = buffers.read_text()
+    marker = ("        copy_example_slabs(buffer.data, destination, buffer.length.usize() / slab, "
+              "slab, buffer_dimensions(buffer.strides)[0].uintptr())")
+    if text.count(marker) != 1:
+        raise ValueError("missing or ambiguous FP32 slab copy")
+    buffers.write_text(text.replace(marker, "        learn_start_target()\n" + marker + "\n        learn_finish_target()"))
     return binding
 
 
@@ -371,9 +378,10 @@ def measure_replay_histories(budget, extension):
                 raise RuntimeError("incorrect replay observation counts")
             if reference._kept[0][0].len != count * steps * width:
                 raise RuntimeError("incorrect replay observation view length")
-            with patch.object(_cpu, "replay_targets", extension.replay_targets):
+            with patch.multiple(_cpu, replay_targets=extension.replay_targets,
+                                snapshot_fp32_slabs=extension.snapshot_fp32_slabs):
                 label = f"full FP32 replay host preparation {immutable=}" + (" strided" if strided else "")
-                budget.check(label, "replay_targets", prepare, 5)
+                budget.check(label, "replay_targets", prepare, 5, expected_calls=3 if strided else 1)
 
 
 def measure_device_targets(composed, encoded, budget, extension, *, reuse=False):
@@ -582,7 +590,7 @@ def main():
             return compare_replay_clocks(args.compiler, directory, source, args.cpu_budget)
         source = worker_source(source, directory)
         extension, clock = _cpu_budget.build(args.compiler, directory, source, "_cpu",
-                                             (*_FIT_ENTRIES, *_EXAMPLE_ENTRIES, *_REPLAY_ENTRIES, *_ACTION_ENTRIES, "replay_targets", "fresh_replay_targets",
+                                             (*_FIT_ENTRIES, *_EXAMPLE_ENTRIES, *_REPLAY_ENTRIES, *_ACTION_ENTRIES, "replay_targets", "fresh_replay_targets", "snapshot_fp32_slabs",
                                               "expand_prediction_targets", "fresh_prediction_targets", "advance_sequence", "train_indexed_prediction",
                                               *_RIDGE_ENTRIES, *outcome_training.ENTRIES),
                                              process_interval=True, worker_cpu=True)

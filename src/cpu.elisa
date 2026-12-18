@@ -40,6 +40,7 @@ include "./plasticity/rehearsal.elisa"
 include "./plasticity/feature_gates.elisa"
 include "./plasticity/capacity.elisa"
 include "./hierarchy/predictive_coding.elisa"
+include "./python_buffer.elisa"
 
 # The binding may batch exact lists and tuples. Other rows can run user
 # code and must be consumed individually before their producer advances.
@@ -219,6 +220,7 @@ def publish_targets(length: usize, result: py::Object) -> usize error[ReplayTarg
     count
 
 export pymodule _cpu:
+    fn snapshot_fp32_slabs
     fn fresh_prediction_targets
     fn fresh_replay_targets
     fn concrete_rows

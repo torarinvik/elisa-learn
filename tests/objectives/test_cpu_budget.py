@@ -45,8 +45,10 @@ class ObjectiveBudget(unittest.TestCase):
         self.assertNotIn("elapsed +=", timed[timed.index("    ++calls;"):])
 
     def test_fresh_targets_do_not_credit_allocation_or_publication(self):
-        for entry in ("fresh_prediction_targets", "fresh_replay_targets"):
-            call = f"    int32_t native_status = elisa_pymodule__cpu_{entry}(&native_result, rows);\n"
+        for entry in ("fresh_prediction_targets", "fresh_replay_targets", "snapshot_fp32_slabs"):
+            call = (f"    return PyLong_FromLongLong((long long)elisa_pymodule__cpu_{entry}(rows, result));\n"
+                    if entry == "snapshot_fp32_slabs" else
+                    f"    int32_t native_status = elisa_pymodule__cpu_{entry}(&native_result, rows);\n")
             with self.assertRaisesRegex(ValueError, "internal kernel timing"):
                 instrument(call, "_cpu", [entry])
             timed = instrument(call, "_cpu", [entry], process_interval=True, worker_cpu=True)

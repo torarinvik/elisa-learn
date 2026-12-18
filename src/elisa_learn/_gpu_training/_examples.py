@@ -171,6 +171,10 @@ def _examples_of(values, width, name, *, immutable_snapshot=False):
             if immutable_snapshot:
                 if view.c_contiguous and type(view.obj) is bytes:
                     return view.cast("B").cast("f"), shape
+                if not view.c_contiguous:
+                    slabs = []
+                    if _cpu_backend().snapshot_fp32_slabs(view, slabs):
+                        return memoryview(slabs[0]).cast("f"), shape
                 return memoryview(view.tobytes()).cast("f"), shape
             copied.frombytes(view.cast("B") if view.c_contiguous else view.tobytes())
     if not copied:

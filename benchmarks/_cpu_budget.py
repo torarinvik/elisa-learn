@@ -111,6 +111,8 @@ def instrument(source, module, entries, *, profile_binding=False, preparation_ma
         matches = [
             i for i, line in enumerate(lines)
             if ((host_rows and line.lstrip().startswith(f"return PyBool_FromLong({marker}"))
+                or (module == "_cpu" and entry == "snapshot_fp32_slabs"
+                    and line.lstrip().startswith(f"return PyLong_FromLongLong((long long){marker}"))
                 or f" native_result = {marker}" in line or f" native_status = {marker}" in line
                 or line.lstrip().startswith(marker))
             and line.rstrip().endswith(");")
@@ -120,12 +122,13 @@ def instrument(source, module, entries, *, profile_binding=False, preparation_ma
         i = matches[0]
         # These row adapters inspect Python objects. Count each crossing,
         # but charge even the Elisa loop to the host.
-        # The fresh target wrapper allocates and publishes Python storage.
-        # Its private kernel copy times just the expansion between those calls.
-        fresh = module == "_cpu" and entry in ("fresh_prediction_targets", "fresh_replay_targets")
-        if fresh and not worker_cpu:
-            raise ValueError("fresh targets require internal kernel timing")
-        if host_rows or fresh:
+        # These wrappers allocate and publish Python storage. Only their
+        # inner expansion or block copy earns native time.
+        internal = module == "_cpu" and entry in (
+            "fresh_prediction_targets", "fresh_replay_targets", "snapshot_fp32_slabs")
+        if internal and not worker_cpu:
+            raise ValueError("Python buffer publication requires internal kernel timing")
+        if host_rows or internal:
             if profile_binding:
                 raise ValueError("row classification is charged entirely to the host")
             lines[i] = f'    ++calls; last_entry = "{entry}";\n' + lines[i]

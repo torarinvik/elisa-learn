@@ -395,6 +395,8 @@ class ReplaySchedule(unittest.TestCase):
         self.assertEqual(replay._kept[0], original)
 
     def test_strided_replay_snapshots_keep_logical_order(self):
+        from elisa_learn import _cpu
+
         physical = array("f", range(3 * 2 * WIDTH))
         frames = memoryview(physical).cast("B").cast("f", (3, 2, WIDTH))[::-1]
         targets = memoryview(array("f", range(3 * 2 * FEATURES))).cast("B").cast("f", (3, 2, FEATURES))[::-1]
@@ -406,9 +408,11 @@ class ReplaySchedule(unittest.TestCase):
             return values.tobytes()
 
         with (patch.object(_prediction_replay, "_trainer", return_value=SimpleNamespace(keep_frames=keep)),
+              patch.object(_cpu, "snapshot_fp32_slabs", wraps=_cpu.snapshot_fp32_slabs) as snapshot,
               patch.object(_prediction_replay, "_compact_targets",
                            wraps=_prediction_replay._compact_targets) as prepare):
             replay = self.model.keep_replay(frames, [[0, 1]] * 3, targets)
+        self.assertEqual(snapshot.call_count, 2)
         self.assertEqual(replay._kept[0], original)
         self.assertEqual(list(replay._observed), [2, 2, 2])
         self.assertIs(type(uploaded[0]), memoryview)
@@ -418,6 +422,21 @@ class ReplaySchedule(unittest.TestCase):
         self.assertIs(type(feature_snapshot.obj), bytes)
         physical[-1] = -99.
         self.assertEqual(uploaded[0].tobytes(), original)
+
+    def test_native_slab_snapshot_releases_the_buffer_and_rejects_other_shapes(self):
+        from elisa_learn import _cpu
+
+        values = array("f", range(48))
+        frames = memoryview(values).cast("B").cast("f", (6, 2, 4))
+        for view in (frames, frames[::2], frames[::-1], frames[4:1:-2]):
+            published = []
+            self.assertEqual(_cpu.snapshot_fp32_slabs(view, published), 1)
+            self.assertEqual(published, [view.tobytes()])
+        del view, frames
+        published = []
+        self.assertEqual(_cpu.snapshot_fp32_slabs(values, published), 0)
+        self.assertEqual(published, [])
+        values.append(48.)
 
     def test_replay_rejects_partial_coefficient_rows(self):
         with self.assertRaisesRegex(ValueError, "one row per action"):

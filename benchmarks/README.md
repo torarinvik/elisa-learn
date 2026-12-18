@@ -62,7 +62,9 @@ immutable and mutable-backed histories and with strided mutable views.
 It includes shape checks,
 target staging and preparation of the pointers passed to the backend.
 A host fixture replaces device upload so the control can run without
-a GPU.
+a GPU. For strided input the timer credits only the block copy itself,
+with buffer acquisition, bytes allocation and publication counted as host
+work.
 
 To isolate timer cost, run
 `python3 -m benchmarks.multilayer --cpu-budget 5 --compare-replay-clocks`.

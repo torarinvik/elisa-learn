@@ -1,0 +1,73 @@
+# CPython's stable Py_buffer layout (Python 3.11 and later).
+struct PythonBuffer:
+    data: uintptr
+    owner: uintptr
+    length: isize
+    item_size: isize
+    readonly: i32
+    dimensions: i32
+    format: uintptr
+    shape: uintptr
+    strides: uintptr
+    suboffsets: uintptr
+    internal: uintptr
+
+extern PyObject_GetBuffer(source: py::Object, buffer: mutable PythonBuffer&, flags: i32) -> i32
+extern PyBuffer_Release(buffer: mutable PythonBuffer&) -> void
+extern PyBytes_FromStringAndSize(source: uintptr, length: isize) -> py::Object?
+extern PyBytes_AsString(source: py::Object) -> uintptr
+extern memcpy(destination: uintptr, source: uintptr, length: usize) -> uintptr
+
+const PythonFullReadBuffer: i32 = 0x11c
+
+# A valid export pins the three entries until PyBuffer_Release.
+def buffer_dimensions(address: uintptr) -> view[isize] can[Unsafe.PointerCast]:
+    data: isize& = address.cast[isize&] can Unsafe.PointerCast
+    DynArrayView{data: data, len: 3}
+
+# A slab contains all steps and features of one example. Keep arbitrary
+# strides and indirect buffers on the general buffer path.
+def example_slab_bytes(buffer: PythonBuffer&) -> usize can[Unsafe.PointerCast]:
+    return 0 if:
+        buffer.dimensions != 3 or buffer.item_size != 4 or buffer.length <= 0
+        buffer.shape == 0 or buffer.strides == 0 or buffer.suboffsets != 0 or buffer.data == 0
+    count, steps, width =
+        shape = buffer_dimensions(buffer.shape)
+        (shape[0], shape[1], shape[2])
+    return 0 if:
+        count <= 0 or steps <= 0 or width <= 0
+        buffer.length % count != 0
+    slab = buffer.length / count
+    return 0 if slab % steps != 0 or slab / steps % 4 != 0 or slab / steps / 4 != width
+    strides = buffer_dimensions(buffer.strides)
+    0 if (width > 1 and strides[2] != 4) or (steps > 1 and strides[1] != slab / steps) else slab.usize()
+
+# The exporter owns the address range. Unsigned address arithmetic
+# represents negative strides without overflowing a signed offset.
+def copy_example_slabs(source: uintptr, destination: uintptr, count: usize, slab: usize, stride: uintptr) -> void:
+    for example in 0..<count:
+        _ = memcpy(destination + (example * slab).uintptr(), source + example.uintptr() * stride, slab)
+
+def copy_buffer_bytes(buffer: PythonBuffer&, slab: usize) -> py::Object? can[Unsafe.PointerCast]:
+    storage: py::Object = get PyBytes_FromStringAndSize(0, buffer.length) else return null
+    _ =
+        destination = PyBytes_AsString(storage)
+        if destination == 0:
+            Py_DecRef(storage)
+            return null
+        copy_example_slabs(buffer.data, destination, buffer.length.usize() / slab, slab, buffer_dimensions(buffer.strides)[0].uintptr())
+    storage
+
+# Publish bytes only after every slab has been copied in logical order.
+def snapshot_fp32_slabs(source: py::Object, result: py::Object) -> i64 can[Unsafe.PointerCast]:
+    buffer: mutable PythonBuffer = zeroed
+    return 0 if PyObject_GetBuffer(source, &buffer, PythonFullReadBuffer) != 0
+    defer block:
+        PyBuffer_Release(&buffer)
+    bytes: py::Object =
+        slab = example_slab_bytes(&buffer)
+        return 0 if slab == 0
+        get copy_buffer_bytes(&buffer, slab) else return 0
+    defer block:
+        Py_DecRef(bytes)
+    1 if PyList_Append(result, bytes) == 0 else 0
