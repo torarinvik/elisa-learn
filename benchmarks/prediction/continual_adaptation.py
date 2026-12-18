@@ -213,11 +213,13 @@ def measure_menu(budget, extension, *, independent=False):
     predictor.observe([(.5, .25)])
     adapter = SuccessorAdapter(predictor)
     snapshot = adapter.capture()
-    entry = "ridge_independent" if independent else "ridge_forecast"
     layout = "independent" if independent else "composed"
     for action in range(count if independent else 1):
         adapter.update(snapshot, action, range(8))
     for method in (adapter.uncertainty, adapter.predict, adapter.predict_packed):
+        entry = "ridge_forecast"
+        if independent:
+            entry = "ridge_independent" if method == adapter.uncertainty else "ridge_independent_f32"
         label = f"{layout} {method.__name__} actions={count}"
         scalar = adapter.predict if method == adapter.predict_packed else method
         expected = tuple(scalar(snapshot, actions=(i,))[0] for i in range(count))
@@ -238,12 +240,14 @@ def measure_menu(budget, extension, *, independent=False):
         if any(result != expected for result in samples):
             raise RuntimeError(f"instrumentation changed {label}")
         if independent and method == adapter.predict_packed:
-            fresh = []
-            with patch.object(_cpu, entry, getattr(extension, entry)):
-                budget.check(f"independent fresh predict_packed actions={count}", entry,
-                             lambda: fresh.append(adapter.predict_packed(adapter.capture())), 5)
-            if any(result != expected for result in fresh):
-                raise RuntimeError("fresh forecasts diverged from scalar forecasts")
+            for mode, run in (("fresh", lambda: adapter.predict_packed(adapter.capture())),
+                              ("direct", adapter.predict_packed)):
+                fresh = []
+                with patch.object(_cpu, entry, getattr(extension, entry)):
+                    budget.check(f"independent {mode} predict_packed actions={count}", entry,
+                                 lambda: fresh.append(run()), 5)
+                if any(result != expected for result in fresh):
+                    raise RuntimeError(f"{mode} forecasts diverged from scalar forecasts")
 
 
 def main():

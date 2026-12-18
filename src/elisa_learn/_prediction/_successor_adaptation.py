@@ -178,13 +178,14 @@ class SuccessorAdapter:
         """Read the most recent real observation without advancing the network."""
         hidden, readout = self.predictor.network.layers[-2:]
         rates = readout.rates
-        snapshot = self._capture(hidden.rates, rates)
-        # Only a native float array guarantees an immutable tuple of plain
-        # floats. User-supplied snapshots can contain stateful conversions.
-        if self._catalog is None and type(rates) is array and rates.typecode in ("f", "d"):
+        if self._catalog is None and type(rates) is array and rates.typecode == "f":
+            # Derive the tuple and the private native buffer from the same copy.
+            packed = rates[:]
+            snapshot = SuccessorSnapshot(tuple(hidden.rates), unpack(f"={len(packed)}f", packed), self._source)
             with self._lock:
-                self._readout = snapshot.rates, None
-        return snapshot
+                self._readout = snapshot.rates, packed
+            return snapshot
+        return self._capture(hidden.rates, rates)
 
     def _capture(self, hidden, rates):
         return SuccessorSnapshot(tuple(hidden), tuple(rates), self._source)
@@ -225,13 +226,23 @@ class SuccessorAdapter:
         with self._lock:
             return self._predict(snapshot, selected, uncertainty)
 
-    def predict_packed(self, snapshot, *, actions=None, uncertainty=True):
-        """Return flat read-only FP64 views of action-major features and optional variances."""
-        self._check_snapshot(snapshot)
+    def predict_packed(self, snapshot=None, *, actions=None, uncertainty=True):
+        """Return read-only FP64 features and optional variances, capturing current rates by default."""
+        if snapshot is None:
+            # Freeze both layers before consuming a potentially stateful action iterator.
+            activity, readout = self.predictor.network.layers[-2:]
+            hidden, rates = tuple(activity.rates), readout.rates[:]
+            if len(hidden) != activity.outputs or len(rates) != readout.outputs:
+                raise ValueError("activity does not match the predictor")
+            if self._catalog is not None:
+                rates = tuple(rates)
+        else:
+            self._check_snapshot(snapshot)
+            hidden, rates = snapshot.hidden, snapshot.rates
         selected = self._default_menu if actions is None else self._menu(actions)
         with self._lock:
             if selected:
-                means, variances = self._forecast(snapshot, selected, True, uncertainty)
+                means, variances = self._forecast(hidden, selected, rates, uncertainty)
             else:
                 means, variances = array("d"), array("d")
         return memoryview(means).toreadonly(), memoryview(variances).toreadonly() if uncertainty else None
@@ -242,7 +253,7 @@ class SuccessorAdapter:
         selected = self._default_menu if actions is None else self._menu(actions)
         with self._lock:
             if len(selected) > 1:
-                return unpack(f"={len(selected)}d", self._forecast(snapshot, selected, False, True)[1])
+                return unpack(f"={len(selected)}d", self._forecast(snapshot.hidden, selected, None, True)[1])
             return tuple(self._variance(self._models.get(group), design)
                          for group, design in (self._design(snapshot.hidden, action) for action in selected))
 
@@ -260,7 +271,7 @@ class SuccessorAdapter:
         return (entry.features for entry in self._predict(snapshot, actions, False))
 
     def _forecast_rows(self, snapshot, actions, uncertainty):
-        means, variances = self._forecast(snapshot, actions, True, uncertainty)
+        means, variances = self._forecast(snapshot.hidden, actions, snapshot.rates, uncertainty)
         return iter_unpack(f"={self._outputs}d", means), variances
 
     def _predict(self, snapshot, actions, uncertainty):
@@ -274,26 +285,27 @@ class SuccessorAdapter:
             forecasts.append(self._correction(prediction, design, self._models.get(group), uncertainty))
         return tuple(forecasts)
 
-    def _forecast(self, snapshot, actions, predict, uncertainty):
+    def _forecast(self, hidden, actions, rates, uncertainty):
+        predict = rates is not None
         backend = _cpu_backend()
         codes = self._all_actions if actions is self._default_menu else array("Q", actions)
         means = _ZERO * (len(actions) * self._outputs if predict else 0)
         variances = _ZERO * (len(actions) if uncertainty else 0)
         try:
-            point = self._point(snapshot.hidden)
-            rates = snapshot.rates if predict else ()
+            point = self._point(hidden)
+            if not predict:
+                rates = ()
             if self._catalog is None:
                 if self._heads is None:
                     self._heads = _IndependentHeads(self)
                 heads = self._heads
                 original, packed = self._readout
                 if predict and rates is original:
-                    if packed is None:
-                        packed = array("d", original)
-                        self._readout = original, packed
                     rates = packed
-                backend.ridge_independent(heads.upper, heads.rows, heads.solved, heads.slots, self._precision,
-                                          point, codes, rates, self._design_buffer, heads.work, means, variances)
+                score = (backend.ridge_independent_f32 if type(rates) is array and rates.typecode == "f"
+                         else backend.ridge_independent)
+                score(heads.upper, heads.rows, heads.solved, heads.slots, self._precision,
+                      point, codes, rates, self._design_buffer, heads.work, means, variances)
             else:
                 model = self._models.get(0)
                 weights = model.coefficients() if predict and model is not None else ()

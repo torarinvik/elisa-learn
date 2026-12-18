@@ -438,7 +438,8 @@ def measure_successor(budget, extension):
             raise RuntimeError(f"instrumented {label} diverged from list training")
 
 
-_RIDGE_ENTRIES = ("ridge_update", "ridge_coefficients", "ridge_predict", "ridge_variance", "ridge_forecast", "ridge_independent")
+_RIDGE_ENTRIES = ("ridge_update", "ridge_coefficients", "ridge_predict", "ridge_variance", "ridge_forecast",
+                  "ridge_independent", "ridge_independent_f32")
 
 
 def measure_adaptation(budget, extension):

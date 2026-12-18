@@ -52,7 +52,10 @@ For large action menus, `means, variances = adapter.predict_packed(snapshot,
 actions=actions)` returns two flat, read-only FP64 memoryviews. Features
 are contiguous within each action, in the requested order. There is one
 variance per action, or `None` when `uncertainty=False`. Both buffers
-remain valid across later predictions and updates.
+remain valid across later predictions and updates. Omit the snapshot to
+score the current activity without advancing the network. This freezes
+both layers before consuming the action menu and avoids building a Python
+tuple of independent readout values.
 
 Composed actions share one correction factor. Elisa scores the entire
 menu using one reusable design vector protected by the adapter lock.
@@ -66,9 +69,10 @@ the baseline readout and prior variance. A variance query needs no
 coefficients. The first mean query after an update solves only the
 requested heads, replacing each cached target with weights after a
 successful solve. Updating one head refreshes only its slot. Restoring
-a context discards the table. The adapter also keeps one packed copy of
-the latest captured independent readout after its first menu prediction.
-An older or externally supplied readout is converted on each request.
+a context discards the table. The adapter retains the latest independent
+FP32 readout alongside its public tuple. Static Elisa handlers widen the
+selected values directly, while older snapshots and externally supplied
+FP64 tuples keep double precision.
 
 The adapter adds each observed row to a square-root ridge fit. Elisa's
 `SquareRootRidge` applies Givens rotations and solves for the correction

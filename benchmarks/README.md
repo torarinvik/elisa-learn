@@ -73,8 +73,10 @@ forecasts separately on 512 actions. The composed case shares a learned
 factor. The independent case learns one factor per action. Both compare
 all results against single-action calls. Each timed sample uses cached
 coefficients and includes snapshot checks and result construction.
-A separate independent packed control captures the live network and
-packs its readout again for every sample. The ridge control above
+Two more independent packed controls read live activity on every call.
+The fresh control constructs a public snapshot. The direct control calls
+`predict_packed()` with no snapshot and includes both layer copies.
+Both require the native FP32 readout entry. The ridge control above
 measures the solve after an update.
 
 Checkpointed CPU successor training compares action lists with pre-encoded

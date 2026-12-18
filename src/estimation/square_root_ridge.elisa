@@ -156,9 +156,29 @@ module SquareRootRidge:
                                 try projected_variance(upper, design)
             raise RidgeError.Nonfinite if not finite(means) or not finite(variances)
 
+        def independent(upper: view[f64], rows: mutable view[f64], solved: mutable view[u8], slots: view[u64], precision: f64, point: view[f64], actions: view[u64], rates: view[f64], design: mutable view[f64], work: mutable view[f64], means: mutable view[f64], variances: mutable view[f64]) -> void error[RidgeError]:
+            can Readout with DoubleRates(rates):
+                try score_heads(upper, rows, solved, slots, precision, point, actions, rates.len, design, work, means, variances)
+
+        def independent_f32(upper: view[f64], rows: mutable view[f64], solved: mutable view[u8], slots: view[u64], precision: f64, point: view[f64], actions: view[u64], rates: view[f32], design: mutable view[f64], work: mutable view[f64], means: mutable view[f64], variances: mutable view[f64]) -> void error[RidgeError]:
+            can Readout with SingleRates(rates):
+                try score_heads(upper, rows, solved, slots, precision, point, actions, rates.len, design, work, means, variances)
+
+    private:
+        effect Readout:
+            def rate(index: usize) -> f64
+
+        handler static SingleRates(values: view[f32]) for Readout:
+            def rate(index: usize) -> f64:
+                values[index].f64()
+
+        handler static DoubleRates(values: view[f64]) for Readout:
+            def rate(index: usize) -> f64:
+                values[index]
+
         # Zero selects the prior. Positive slots index compact rows of learned
         # factors. Solve a row only on its first mean request after an update.
-        def independent(upper: view[f64], rows: mutable view[f64], solved: mutable view[u8], slots: view[u64], precision: f64, point: view[f64], actions: view[u64], rates: view[f64], design: mutable view[f64], work: mutable view[f64], means: mutable view[f64], variances: mutable view[f64]) -> void error[RidgeError]:
+        def score_heads(upper: view[f64], rows: mutable view[f64], solved: mutable view[u8], slots: view[u64], precision: f64, point: view[f64], actions: view[u64], rate_count: usize, design: mutable view[f64], work: mutable view[f64], means: mutable view[f64], variances: mutable view[f64]) -> void error[RidgeError] can[Readout]:
             raise RidgeError.Shape if:
                 point.len == 0 or point.len != design.len or slots.len == 0
                 work.len == 0 or work.len % point.len != 0
@@ -172,7 +192,7 @@ module SquareRootRidge:
                 if means.len != 0:
                     raise RidgeError.Shape if:
                         means.len % outputs != 0 or means.len / outputs != actions.len
-                        rates.len % outputs != 0 or rates.len / outputs != slots.len
+                        rate_count % outputs != 0 or rate_count / outputs != slots.len
                 triangle = 0 if solved.len == 0 else upper.len / solved.len
                 prior: f64 =
                     if variances.len == 0:
@@ -188,7 +208,7 @@ module SquareRootRidge:
                         variances[row] <- prior if variances.len != 0
                         if means.len != 0:
                             for output in 0..<outputs:
-                                means[row * outputs + output] <- rates[action.usize() * outputs + output]
+                                means[row * outputs + output] <- Readout.rate(action.usize() * outputs + output)
                     else:
                         index = slot.usize() - 1
                         factor = upper[index * triangle:(index + 1) * triangle]
@@ -208,5 +228,5 @@ module SquareRootRidge:
                                 target = row * outputs
                                 try predict(rows[start:start + work.len], point.len, point, means[target:target + outputs])
                                 for output in 0..<outputs:
-                                    means[target + output] <- rates[action.usize() * outputs + output] + means[target + output]
+                                    means[target + output] <- Readout.rate(action.usize() * outputs + output) + means[target + output]
             raise RidgeError.Nonfinite if not finite(means) or not finite(variances)

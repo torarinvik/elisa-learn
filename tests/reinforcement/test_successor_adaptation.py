@@ -153,6 +153,36 @@ class SuccessorAdaptation(unittest.TestCase):
         adapter.load_state_dict(initial)
         self.assertEqual(check(), prior)
 
+    def test_direct_prediction_freezes_activity_before_iterating_actions(self):
+        for descriptors in (None, ((1.,), (-1.,))):
+            predictor = SuccessorPredictor(1, 2, (3,), 2, 2, seed=38, action_descriptors=descriptors, **TIMING)
+            predictor.observe([(.25, -.5)])
+            adapter = SuccessorAdapter(predictor)
+            snapshot = adapter.capture()
+            adapter.update(snapshot, 0, (1., -1.))
+            expected = adapter.predict_packed(snapshot, actions=(1, 0, 1))
+
+            def choices():
+                yield 1
+                for layer in predictor.network.layers[-2:]:
+                    layer.rates[0] += 2.
+                yield 0
+                yield 1
+
+            actual = adapter.predict_packed(actions=choices())
+            self.assertEqual(actual, expected)
+            self.assertTrue(all(buffer.readonly for buffer in actual))
+            self.assertEqual(adapter.predict_packed(uncertainty=False),
+                             adapter.predict_packed(adapter.capture(), uncertainty=False))
+            self.assertEqual(adapter.predict_packed(snapshot, actions=(1, 0, 1)), expected)
+            self.assertEqual(adapter.predict_packed(actions=()), adapter.predict_packed(snapshot, actions=()))
+
+    def test_external_readout_retains_double_precision(self):
+        predictor = SuccessorPredictor(1, 2, (3,), 2, 1, seed=38, **TIMING)
+        adapter = SuccessorAdapter(predictor)
+        snapshot = adapter.capture()._replace(rates=(1. + 2. ** -45, 1.e100))
+        self.assertEqual(tuple(adapter.predict_packed(snapshot)[0]), snapshot.rates)
+
     def test_readout_cache_is_specific_to_the_captured_snapshot(self):
         predictor = SuccessorPredictor(1, 2, (3,), 2, 1, seed=38, **TIMING)
         adapter = SuccessorAdapter(predictor)
