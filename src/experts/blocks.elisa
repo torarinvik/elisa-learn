@@ -27,8 +27,9 @@ extend Experts:
                 try train_group_controlled(blocks, starts, inputs, answers, signals, share, below, max_active) can[Memory.Allocate, Abort.Panic]
 
         def train_group_controlled(blocks: view[dyn TrainableBlock], starts: view[u32], inputs: view[f32], answers: mutable view[f32], signals: mutable view[f32], share: f32, below: mutable view[f32], max_active: u32 = 4294967295) -> void error[TrainingFailure] can[SupplySignals, GroupControl, Memory.Allocate, Abort.Panic]:
-            raise TrainingFailure.InvalidForward if starts.len != blocks.len + 1 or starts[0] != 0
-            raise TrainingFailure.InvalidForward if any i in 0..<blocks.len where starts[i] > starts[i + 1]
+            raise TrainingFailure.InvalidForward if:
+                starts.len != blocks.len + 1 or starts[0] != 0
+                any i in 0..<blocks.len where starts[i] > starts[i + 1]
             # Every active member owns at least one row. The default
             # accepts every representable row count without another scan.
             if starts[blocks.len] > max_active:
@@ -36,8 +37,9 @@ extend Experts:
                 raise TrainingFailure.InvalidForward if active > max_active
             layout =
                 rows = starts[blocks.len].usize()
-                raise TrainingFailure.InvalidForward if rows == 0 or inputs.len == 0 or inputs.len % rows != 0
-                raise TrainingFailure.InvalidForward if answers.len == 0 or answers.len % rows != 0
+                raise TrainingFailure.InvalidForward if:
+                    rows == 0 or inputs.len == 0 or inputs.len % rows != 0
+                    answers.len == 0 or answers.len % rows != 0
                 raise TrainingFailure.InvalidSignals if answers.len != signals.len
                 raise TrainingFailure.InvalidBackward if below.len != 0 and below.len != inputs.len
                 GroupLayout{starts: starts, inputs: inputs.len / rows, outputs: answers.len / rows, below: below.len / rows}
