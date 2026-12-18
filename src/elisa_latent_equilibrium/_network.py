@@ -6,8 +6,8 @@ from types import SimpleNamespace
 
 from ._arguments import (_alignment, _buffer, _check_time_constants, _eta_scale, _finite_fp32, _step_parameters,
                          _thread_count, _weight_keep)
-from ._descent import (_check_moments, _descent, _restore_moments, _start_entry_moments, _start_layer_moments,
-                       _wanted_moments)
+from ._descent import (_check_moments, _descent, _moment_count, _restore_moments, _start_entry_moments,
+                       _start_layer_moments, _wanted_moments)
 from ._devices import _check_device
 from ._gpu_training._block_methods import BlockMethods
 from ._gpu_training._blocks import BlockLearner
@@ -19,8 +19,13 @@ from ._workflow import NetworkWorkflow
 def _recheck_buffers(layer, position):
     """Check for resized state or moments on a previously validated dense layer."""
     state = layer._checked_sizes(position)
-    if layer.velocity or layer.second_moment:
-        _check_moments(layer, position)
+    # A replacement changes the layout revision. The only other source
+    # of new buffers here is the paired FP32 allocator for Adam.
+    velocity, second = layer.velocity, layer.second_moment
+    if velocity or second:
+        expected = _moment_count(layer)
+        if (velocity and len(velocity) != expected) or (second and len(second) != expected):
+            _check_moments(layer, position)
     return state
 
 

@@ -49,6 +49,25 @@ class AdamTests(unittest.TestCase):
                     self.assertFalse(any(buffer))
                     buffer[0] = 1.0
 
+    def test_moment_checks_on_first_binding_and_retiming(self):
+        from array import array
+
+        for name in ("velocity", "second_moment"):
+            for retime in (False, True):
+                for replace in (False, True):
+                    with self.subTest(name=name, retime=retime, replace=replace):
+                        network = MultilayerGLE.from_widths(2, (3, 4), seed=17)
+                        network._start_moments(("velocity", "second_moment"))
+                        if retime:
+                            network._cpu_bindings(1.0)
+                        layer, = network.layers
+                        if replace:
+                            setattr(layer, name, array("d", getattr(layer, name)))
+                        else:
+                            getattr(layer, name).pop()
+                        with self.assertRaisesRegex(ValueError, name):
+                            network._cpu_bindings(0.5)
+
     def test_adam_matches_the_reference(self):
         network, reference = build(71)
         for step, (frame, target) in enumerate(zip(frames(72, WIDTHS[0]), frames(73, WIDTHS[-1], .5))):
