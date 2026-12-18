@@ -1,7 +1,7 @@
 """GPU-resident history replay with compact action targets."""
 
 from array import array
-from math import isfinite
+from itertools import chain
 from operator import index
 from weakref import proxy, ref
 
@@ -150,51 +150,41 @@ def _trainer(predictor):
     return gpu
 
 
-def _compact_targets(actions, features, count, steps, width, choices, catalog):
-    coefficients = None if catalog is None else tuple(array("f", row) for row in catalog)
-    if coefficients is None:
-        # The gather kernel copies the leading NaN for every unobserved output.
-        stride = width + 1
-        packed = array("f", [0.0]) * (1 + count * steps * stride)
-        packed[0] = float("nan")
+def _compact_targets(actions, features, count, steps, width, choices, catalog, *, encoded_actions=False,
+                     scratch=None):
+    stored = count * steps * (width + (1 if catalog is None else len(catalog[0]))) + int(catalog is None)
+    if (catalog is None and choices > 2**24) or stored > _UINT_MAX:
+        raise ValueError("predictive replay exceeds the GPU indexing limit")
+    if encoded_actions:
+        codes = memoryview(actions)
+        if codes.format != "I" or codes.itemsize != 4:
+            raise TypeError("encoded actions must use native unsigned 32-bit integers")
+        if codes.shape != (count, steps) or not codes.c_contiguous:
+            raise ValueError(f"encoded actions must be contiguous with shape ({count}, {steps})")
+        executed = codes.cast("B").cast("I")
     else:
-        groups = len(catalog[0])
-        stride = width + groups
-        packed = array("f", [float("nan")] * width + [0.0] * groups) * (count * steps)
+        from .._prediction._indexed_training import _executed_actions
+
+        executed = _executed_actions(actions, count, steps, choices,
+                                     shape_error="actions must hold one executed action or None per example and step")
+    coefficients = array("f", chain.from_iterable(catalog)) if catalog is not None else array("f")
+    packed = scratch if scratch is not None and len(scratch) == stored else array("f", [0.0]) * stored
     observed = array("I", [0]) * count
-    view, source = memoryview(packed), memoryview(features)
-    episodes = iter(actions)
-    for example in range(count):
-        row = next(episodes, None)
-        values = () if row is None else tuple(row)
-        if len(values) != steps:
-            raise ValueError("actions must hold one executed action or None per example and step")
-        for step, action in enumerate(values):
-            if action is None:
-                continue
-            action = index(action)
-            if not 0 <= action < choices:
-                raise ValueError("actions contains an index outside the predictor")
-            position = example * steps + step
-            target = source[position * width:(position + 1) * width]
-            if not all(map(isfinite, target)):
-                raise ValueError("observed successor features must be finite")
-            first = position * stride
-            if coefficients is None:
-                packed[first + 1] = float(action + 1)
-                view[first + 2:first + 2 + width] = target
-            else:
-                view[first:first + width] = target
-                view[first + width:first + stride] = coefficients[action]
-            observed[example] += 1
-    for _ in episodes:
-        raise ValueError("actions must hold one executed action or None per example and step")
-    if not any(observed):
-        raise ValueError("predictive replay must contain an observed successor")
+    backend = _cpu_backend()
+    try:
+        backend.replay_targets(executed, features, choices, coefficients, packed, observed)
+    except backend.ReplayTargetError as error:
+        messages = {
+            "Action": "actions contains an index outside the predictor",
+            "Feature": "observed successor features must be finite",
+            "Empty": "predictive replay must contain an observed successor",
+            "Shape": "replay targets must match the predictor dimensions",
+        }
+        raise ValueError(messages[error.variant]) from error
     return packed, observed
 
 
-def keep_replay(predictor, observations, actions, next_features):
+def keep_replay(predictor, observations, actions, next_features, *, encoded_actions=False):
     gpu = _trainer(predictor)
     inputs = predictor.network._layers[0].inputs
     width = predictor._feature_width
@@ -203,11 +193,15 @@ def keep_replay(predictor, observations, actions, next_features):
     features, shape = _examples_of(next_features, width, "next_features")
     if shape != (count, steps):
         raise ValueError("observations and next_features must hold the same examples and steps")
-    stored = (1 + count * steps * (width + 1) if catalog is None else count * steps * (width + len(catalog[0])))
-    if (catalog is None and choices > 2**24) or max(len(frames), stored) > _UINT_MAX:
+    if len(frames) > _UINT_MAX:
         raise ValueError("predictive replay exceeds the GPU indexing limit")
-    packed, observed = _compact_targets(actions, features, count, steps, width, choices, catalog)
+    # Remove staging storage while in use. Nested uploads cannot alias it.
+    scratch = predictor.__dict__.pop("_replay_staging", None)
+    packed, observed = _compact_targets(actions, features, count, steps, width, choices, catalog,
+                                        encoded_actions=encoded_actions, scratch=scratch)
     kept = gpu.keep_frames(frames), gpu.keep_frames(packed)
+    if len(packed) <= _SCRATCH_VALUES:
+        predictor._replay_staging = packed
     return SuccessorReplay(predictor.network.device, (count, steps, inputs, width), choices, catalog, kept, observed)
 
 

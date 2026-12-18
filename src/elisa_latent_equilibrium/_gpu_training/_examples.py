@@ -131,18 +131,34 @@ def _examples_of(values, width, name):
         view = memoryview(values)
     except TypeError:
         view = None
+    copied = array("f")
     if view is None:
-        nested = [[list(frame) for frame in example] for example in values]
-        shape = (len(nested), len(nested[0]) if nested else 0)
-        if any(len(example) != shape[1] or any(len(frame) != width for frame in example) for example in nested):
-            raise ValueError(f"{name} expects shape (examples, steps, {width})")
-        copied = array("f", (value for example in nested for frame in example for value in frame))
+        # Snapshot each frame before a streaming producer reuses its values.
+        count, steps = 0, None
+        for example in values:
+            length = 0
+            for frame in example:
+                start = len(copied)
+                copied.extend(iter(frame) if isinstance(frame, array) and frame.typecode != "f" else frame)
+                if len(copied) - start != width:
+                    raise ValueError(f"{name} expects shape (examples, steps, {width})")
+                length += 1
+                del frame
+            if steps is None:
+                steps = length
+            elif length != steps:
+                raise ValueError(f"{name} expects shape (examples, steps, {width})")
+            count += 1
+            del example
+        shape = count, steps
     else:
         if view.ndim != 3 or view.shape[2] != width:
             raise ValueError(f"{name} expects shape (examples, steps, {width}), received {view.shape}")
         if view.format != "f":
             raise TypeError(f"{name} expects native FP32, received format {view.format!r}; convert to float32")
-        shape, copied = view.shape[:2], array("f", view.tobytes())
+        shape = view.shape[:2]
+        if view.nbytes:
+            copied.frombytes(view.cast("B") if view.c_contiguous else view.tobytes())
     if not copied:
         raise ValueError(f"{name} must hold at least one example of one step")
     return copied, tuple(shape)

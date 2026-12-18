@@ -24,6 +24,17 @@ replay = predictor.keep_replay(observations, executed_actions, successor_feature
 batch_losses = predictor.train_replay(replay, [(0, 1), (1, 0), (0, 0)], eta=0.003)
 ```
 
+For an existing numeric action log, pass `encoded_actions=True` to
+`keep_replay` and supply a contiguous native unsigned 32-bit buffer of
+shape `(examples, steps)`. Zero means missing and code `k + 1` selects
+action `k`. The default remains zero-based indices with `None` for missing
+actions. The Elisa CPU backend validates the log and observed features,
+counts observations per example, and packs the device targets before
+upload. It ignores feature values at missing steps. The two target layouts
+use static handlers selected once per upload. After a successful upload,
+the predictor may retain one host target buffer of up to 64 MiB for reuse.
+Device histories and their observation counts remain independent.
+
 For `N` examples with `T` steps, input width `I` and feature width `F`,
 independent heads store one action index and one feature vector per
 step. The device expands the targets for each gathered batch. The

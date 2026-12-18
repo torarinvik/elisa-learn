@@ -286,6 +286,46 @@ def measure_replay(batch, blocks, immutable, budget, extension):
     print(f"  {label} installed wall ns {durations}, {rate:.1f} selections/s, peak traced bytes {peak}")
 
 
+def measure_replay_targets(composed, encoded, reuse, budget, extension):
+    """Measure host target preparation separately from observation snapshots and device upload."""
+    from elisa_latent_equilibrium import _cpu
+    from elisa_latent_equilibrium._gpu_training._prediction_replay import _compact_targets
+
+    count, steps, width, choices = 4096, 64, 8, 16
+    catalog = tuple((1., i / choices, -1.) for i in range(choices)) if composed else None
+    features = array("f", range(width)) * (count * steps)
+    codes = array("I", range(choices + 1)) * (count * steps // (choices + 1) + 1)
+    view = memoryview(codes)[:count * steps].cast("B").cast("I", (count, steps))
+    rows = [[code - 1 if code else None for code in row] for row in view.tolist()]
+    args = features, count, steps, width, choices, catalog
+    expected, counts = _compact_targets(rows, *args)
+    scratch = expected[:] if reuse else None
+    actions = view if encoded else rows
+
+    def prepare():
+        return _compact_targets(actions, *args, encoded_actions=encoded, scratch=scratch)
+
+    label = f"replay targets {composed=} {encoded=} {reuse=}"
+    durations = []
+    for _ in range(5):
+        start = perf_counter_ns()
+        prepare()
+        durations.append(perf_counter_ns() - start)
+    tracemalloc.start()
+    try:
+        prepare()
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    with patch.object(_cpu, "replay_targets", extension.replay_targets):
+        budget.check(label, "replay_targets", prepare, 5)
+        packed, observed = prepare()
+        if observed != counts or packed.tobytes() != expected.tobytes():
+            raise RuntimeError(f"incorrect {label} observations or targets")
+    rate = 1e9 * count * steps / median(durations)
+    print(f"  {label} installed wall ns {durations}, {rate:.1f} rows/s, peak traced bytes {peak}")
+
+
 def controls(measure):
     measure(2, (2, 3, 1))
     measure(32, (64, 96, 16))
@@ -312,7 +352,8 @@ def main():
     with TemporaryDirectory() as directory:
         source = worker_source(source, directory)
         extension, clock = _cpu_budget.build(args.compiler, directory, source, "_cpu",
-                                             (*_FIT_ENTRIES, *_EXAMPLE_ENTRIES, *_REPLAY_ENTRIES, "advance_sequence"),
+                                             (*_FIT_ENTRIES, *_EXAMPLE_ENTRIES, *_REPLAY_ENTRIES, "replay_targets",
+                                              "advance_sequence"),
                                              process_interval=True, worker_cpu=True)
         budget = _cpu_budget.Budget(clock, args.cpu_budget, process_interval=True, worker_cpu=True)
         controls(partial(measure, budget=budget, extension=extension))
@@ -323,6 +364,10 @@ def main():
         for immutable in (False, True):
             measure_replay(16, 4096, immutable, budget, extension)
             measure_replay(128, 1024, immutable, budget, extension)
+        for composed in (False, True):
+            for encoded in (False, True):
+                for reuse in (False, True):
+                    measure_replay_targets(composed, encoded, reuse, budget, extension)
         if not budget.passed:
             raise SystemExit(1)
 

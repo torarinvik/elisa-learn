@@ -178,6 +178,54 @@ class ReplaySchedule(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "observation counts"):
             _prediction_replay.ReplayBatches(self.replay, BATCH, numbers, array("Q", [3]))
 
+    def test_native_target_validation_precedes_all_writes(self):
+        from elisa_latent_equilibrium import _cpu
+
+        for catalog in (array("f"), array("f", [1, 2, 3, 4])):
+            size = 6 if catalog else 5
+            for codes, values, reason in (([1, 3], [1, 2], "Action"), ([1, 2], [1, float("inf")], "Feature"),
+                                          ([1, 2], [1, float("nan")], "Feature"), ([0, 0], [1, 2], "Empty"),
+                                          ([1, 1], [1], "Shape")):
+                output = array("f", [-1]) * size
+                counts = array("I", [7])
+                with self.assertRaises(_cpu.ReplayTargetError) as caught:
+                    _cpu.replay_targets(array("I", codes), array("f", values), 2, catalog, output, counts)
+                self.assertEqual(caught.exception.variant, reason)
+                self.assertEqual(list(output), [-1] * size)
+                self.assertEqual(list(counts), [7])
+
+    def test_replay_shape_guards_stop_before_zero_divisors(self):
+        from elisa_latent_equilibrium import _cpu
+
+        for actions, choices, counts in (([], 1, [7]), ([1], 0, [7]), ([1], 1, [])):
+            observed = array("I", counts)
+            packed = array("f", [-1]) * 3
+            with self.assertRaises(_cpu.ReplayTargetError) as caught:
+                _cpu.replay_targets(array("I", actions), array("f", [2]), choices, array("f"), packed, observed)
+            self.assertEqual(caught.exception.variant, "Shape")
+            self.assertEqual(list(observed), counts)
+            self.assertEqual(list(packed), [-1] * 3)
+
+    def test_encoded_action_layouts_and_masked_features(self):
+        features = array("f", [1, float("nan"), 3, 4])
+        codes = memoryview(array("I", [2, 0, 1, 2])).cast("B").cast("I", (2, 2))
+        for catalog in (None, ((1, 2), (3, 4))):
+            args = features, 2, 2, 1, 2, catalog
+            expected, counts = _prediction_replay._compact_targets([[1, None], [0, 1]], *args)
+            actual, found = _prediction_replay._compact_targets(codes, *args, encoded_actions=True)
+            self.assertEqual(actual.tobytes(), expected.tobytes())
+            self.assertEqual(list(found), [1, 2])
+            self.assertEqual(found, counts)
+            if catalog is None:
+                self.assertEqual(list(actual[1:]), [2, 1, 0, 0, 1, 3, 2, 4])
+            else:
+                self.assertEqual(list(actual[:3]), [1, 3, 4])
+                self.assertEqual(list(actual[4:]), [0, 0, 3, 1, 2, 4, 3, 4])
+        with self.assertRaises(TypeError):
+            _prediction_replay._compact_targets(features, *args, encoded_actions=True)
+        with self.assertRaises(ValueError):
+            _prediction_replay._compact_targets(codes[0:1], *args, encoded_actions=True)
+
     def test_replay_loss_normalization_widens_before_multiplication(self):
         from elisa_latent_equilibrium import _cpu
 
@@ -235,6 +283,22 @@ class ReplaySchedule(unittest.TestCase):
 
 @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
 class PredictiveReplay(unittest.TestCase):
+    def test_upload_reuses_only_host_storage(self):
+        model, reference = predictor(), predictor()
+        frames, actions, targets = data(5)
+        codes = array("I", (0 if a is None else a + 1 for row in actions for a in row))
+        view = memoryview(codes).cast("B").cast("I", (EXAMPLES, 5))
+        first = model.keep_replay(frames, view, targets, encoded_actions=True)
+        scratch = model._replay_staging
+        other = reference.keep_replay(frames, actions, targets)
+        codes[:] = array("I", (code % ACTIONS + 1 if code else 0 for code in codes))
+        second = model.keep_replay(frames, view, targets, encoded_actions=True)
+        self.assertIs(model._replay_staging, scratch)
+        self.assertIsNot(first._observed, second._observed)
+        self.assertEqual(first._observed, other._observed)
+        self.assertEqual(model.train_replay(first, BATCHES, eta=0.02),
+                         reference.train_replay(other, BATCHES, eta=0.02))
+
     def test_replay_matches_fresh_batches_and_reuses_kept_storage(self):
         for steps in (5, 65):
             for optimizer in ("sgd", "adam"):

@@ -100,7 +100,8 @@ def instrument(source, module, entries, *, profile_binding=False, preparation_ma
         marker = f"elisa_pymodule_{module}_{entry}("
         matches = [
             i for i, line in enumerate(lines)
-            if (f" native_result = {marker}" in line or line.lstrip().startswith(marker))
+            if (f" native_result = {marker}" in line or f" native_status = {marker}" in line
+                or line.lstrip().startswith(marker))
             and line.rstrip().endswith(");")
         ]
         if len(matches) != 1:

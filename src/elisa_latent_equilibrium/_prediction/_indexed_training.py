@@ -16,27 +16,31 @@ _FAILURE = {
 }
 
 
-def _executed_actions(actions, steps, batch, choices):
+def _executed_actions(actions, steps, batch, choices, *,
+                      shape_error="actions must have one batch of action indices per step"):
     frames = iter(actions)
 
-    def indices():
-        for _ in range(steps):
-            frame = next(frames, ())
-            row = tuple(frame) if frame is not None else ()
-            if len(row) != batch:
-                raise ValueError("actions must have one batch of action indices per step")
-            for action in row:
-                if action is None:
-                    yield 0
-                else:
-                    selected = index(action)
-                    if not 0 <= selected < choices:
-                        raise ValueError(_FAILURE[-2.0])
-                    yield selected + 1
-        for _ in frames:
-            raise ValueError("actions must have one batch of action indices per step")
-
-    return array("I", indices())
+    executed = array("I", [0]) * (steps * batch)
+    for step in range(steps):
+        frame = next(frames, None)
+        if frame is None:
+            raise ValueError(shape_error)
+        start = step * batch
+        count = 0
+        for count, action in enumerate(frame, 1):
+            if count > batch:
+                raise ValueError(shape_error)
+            if action is not None:
+                selected = index(action)
+                if not 0 <= selected < choices:
+                    raise ValueError(_FAILURE[-2.0])
+                executed[start + count - 1] = selected + 1
+        if count != batch:
+            raise ValueError(shape_error)
+        del frame
+    for _ in frames:
+        raise ValueError(shape_error)
+    return executed
 
 
 def train_indexed(predictor, frames, actions, features, events, *, block, eta, optimizer,

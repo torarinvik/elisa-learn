@@ -1,5 +1,11 @@
 include "std:elisacore_rng.elisa"
 
+error ReplayTargetError:
+    Shape
+    Action
+    Feature
+    Empty
+
 module Grouping:
     private:
         # Above one word Python consumes a full low word, then the needed
@@ -113,6 +119,68 @@ module Grouping:
             for number in numbers:
                 return false if number.usize() >= examples
             true
+
+    private:
+        effect ReplayLayout:
+            def write(position: usize, action: usize, values: view[f32]) -> void
+
+        handler static IndexedReplay(output: mutable view[f32]) for ReplayLayout:
+            def write(position: usize, action: usize, values: view[f32]) -> void:
+                first = 1 + position * (values.len + 1)
+                output[first] <- action.f32()
+                for index, value in values.enumerate():
+                    output[first + 1 + index] <- value if action != 0 else 0.0
+
+        handler static ComposedReplay(output: mutable view[f32], catalog: view[f32], groups: usize) for ReplayLayout:
+            def write(position: usize, action: usize, values: view[f32]) -> void:
+                first = position * (values.len + groups)
+                for index, value in values.enumerate():
+                    output[first + index] <- value if action != 0 else 0.0 / 0.0
+                for group in 0..<groups:
+                    output[first + values.len + group] <- catalog[(action - 1) * groups + group] if action != 0 else 0.0
+
+        def validate_replay(actions: view[u32], features: view[f32], choices: usize, width: usize) -> void error[ReplayTargetError]:
+            present: bool =
+                for position, action in actions.enumerate() |found: bool = false| -> found:
+                    raise ReplayTargetError.Action if action.usize() > choices
+                    if action != 0:
+                        for value in features[position * width:(position + 1) * width]:
+                            raise ReplayTargetError.Feature if not (value <= 3.4028234663852886e38 and value >= -3.4028234663852886e38)
+                        found <- true
+            raise ReplayTargetError.Empty if not present
+
+        def pack_replay(actions: view[u32], features: view[f32], width: usize, observed: mutable view[u32]) -> void can[ReplayLayout]:
+            steps = actions.len / observed.len
+            for example in 0..<observed.len |observed|:
+                observed[example] <-
+                    start = example * steps
+                    for step, action in actions[start:start + steps].enumerate() |count: u32 = 0| -> count:
+                        count += 1 if action != 0 else 0
+                        position = start + step
+                        ReplayLayout.write(position, action.usize(), features[position * width:(position + 1) * width])
+
+    public:
+        # Zero marks missing observations. Check the whole history before
+        # publishing either output. Indexed actions must fit exactly in FP32.
+        def replay_targets(actions: view[u32], features: view[f32], choices: usize, catalog: view[f32], output: mutable view[f32], observed: mutable view[u32]) -> void error[ReplayTargetError]:
+            raise ReplayTargetError.Shape if:
+                actions.len == 0 or observed.len == 0 or choices == 0
+                actions.len % observed.len != 0 or actions.len / observed.len > 0xFFFFFFFF.usize()
+                features.len == 0 or features.len % actions.len != 0 or catalog.len % choices != 0
+            width = features.len / actions.len
+            groups = catalog.len / choices
+            if groups == 0:
+                raise ReplayTargetError.Shape if choices > 16777216 or output.len <= features.len or output.len - features.len - 1 != actions.len
+            else:
+                raise ReplayTargetError.Shape if output.len % actions.len != 0 or output.len / actions.len != width + groups
+            try validate_replay(actions, features, choices, width)
+            if groups == 0:
+                output[0] <- 0.0 / 0.0
+                can ReplayLayout with IndexedReplay(output):
+                    pack_replay(actions, features, width, observed)
+            else:
+                can ReplayLayout with ComposedReplay(output, catalog, groups):
+                    pack_replay(actions, features, width, observed)
 
         # Keep device reporting in FP32 until the final normalization.
         # Widen before multiplying to preserve the public FP64 result.

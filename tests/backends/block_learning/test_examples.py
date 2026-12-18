@@ -57,6 +57,23 @@ def trained(steps, kept, one_call, **options):
 
 
 class HostExamples(unittest.TestCase):
+    def test_kept_examples_snapshot_each_streamed_value(self):
+        class Value:
+            def __float__(self):
+                return float(self.current)
+
+        def rows():
+            value = Value()
+            for value.current in range(3):
+                yield [[value], [value]]
+
+        packed, shape = _examples._examples_of(rows(), 1, "inputs")
+        self.assertEqual(shape, (3, 2))
+        self.assertEqual(list(packed), [0, 0, 1, 1, 2, 2])
+        with self.assertRaisesRegex(ValueError, "shape"):
+            _examples._examples_of([[[1]], [[2], [3]]], 1, "inputs")
+
+
     def test_gathered_frames_and_targets_match_reference_including_repeated_indices(self):
         steps = 5
         inputs = examples_of(steps, WIDTHS[0], .7)

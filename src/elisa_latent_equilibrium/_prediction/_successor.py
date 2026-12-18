@@ -239,9 +239,13 @@ class SuccessorPredictor:
         self._head = None
         return squared / (self._feature_width * count)
 
-    def keep_replay(self, observations, actions, next_features):
-        """Upload equal-length logged histories as compact GPU replay examples."""
-        return keep_replay(self, observations, actions, next_features)
+    def keep_replay(self, observations, actions, next_features, *, encoded_actions=False):
+        """Upload equal-length logged histories as compact GPU replay examples.
+
+        With encoded_actions=True, supply a contiguous uint32 (examples, steps)
+        buffer with zero for a missing action and action index plus one otherwise.
+        """
+        return keep_replay(self, observations, actions, next_features, encoded_actions=encoded_actions)
 
     def replay_batches(self, replay, batches):
         """Check replay batches once against a kept history, so training on them repeats no per-example work."""

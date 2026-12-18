@@ -26,6 +26,13 @@ class ObjectiveBudget(unittest.TestCase):
             with self.assertRaises(ValueError):
                 instrument(invalid, "example", ["apply"])
 
+    def test_error_union_times_only_the_native_status_call(self):
+        call = "    int32_t native_status = elisa_pymodule_example_apply(&native_result, value);\n"
+        timed = instrument(call + "report(native_status);\n", "example", ["apply"])
+        self.assertLess(timed.index("started = thread_ns()"), timed.index(call))
+        self.assertLess(timed.index(call), timed.index("elapsed +="))
+        self.assertLess(timed.index("elapsed +="), timed.index("report(native_status)"))
+
     def test_void_kernel_excludes_its_declaration(self):
         declaration = "extern void elisa_pymodule_example_fill(float);\n"
         call = "    elisa_pymodule_example_fill(value);\n"
