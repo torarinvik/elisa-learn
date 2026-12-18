@@ -62,21 +62,27 @@ class ReplayBatches:
         self._initialize(replay, batch, numbers, counts)
 
     def _initialize(self, replay, batch, numbers, counts=None):
-        numbers = memoryview(numbers).cast("I")
+        borrowed = type(numbers) is memoryview
+        numbers = numbers.cast("I") if borrowed else memoryview(numbers).cast("I")
         if batch < 1 or not numbers or len(numbers) % batch:
             raise ValueError("replay must contain whole batches")
         _, steps, _, features = replay.shape
         coordinates = steps * batch * replay._signal_width
         scales = _ZERO_SCALE * (len(numbers) // batch)
         backend = _cpu_backend()
-        if not backend.replay_scales(replay._observed, numbers, batch, coordinates, features, scales):
+        if borrowed:
+            snapshot = memoryview(bytearray(numbers.nbytes)).cast("I")
+            valid = backend.snapshot_replay(replay._observed, numbers, batch, coordinates, features, snapshot, scales)
+        else:
+            valid = backend.replay_scales(replay._observed, numbers, batch, coordinates, features, scales)
+        if not valid:
             if not backend.valid_examples(numbers, len(replay)):
                 raise ValueError(f"batches must name examples from 0 to {len(replay) - 1}")
             raise ValueError("each replay batch must contain an observed successor")
         if counts is not None and (len(counts) != len(scales) or any(
                 n <= 0 or coordinates / (n * features) != scale for n, scale in zip(counts, scales))):
             raise ValueError("observation counts must match the selected replay batches")
-        self._replay, self._batch, self._numbers = ref(replay), batch, numbers
+        self._replay, self._batch, self._numbers = ref(replay), batch, snapshot if borrowed else numbers
         self._scales, self._shared = scales, None
         self._gathered = {}
 
@@ -127,10 +133,8 @@ def replay_batches(predictor, replay, batches):
         indices = bytearray(indices)
     if previous == indices:
         return last
-    snapshot = bytearray(indices) if type(indices) is memoryview else indices
-    # The snapshot already owns mutable input. Direct construction must copy it.
     checked = ReplayBatches.__new__(ReplayBatches)
-    checked._initialize(replay, batch, snapshot)
+    checked._initialize(replay, batch, indices)
     replay._checked = checked
     return checked
 

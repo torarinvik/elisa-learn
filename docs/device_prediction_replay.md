@@ -50,7 +50,10 @@ are mean squared error over the observed coordinates in each batch,
 using the same gradient normalization as ordinary predictive training.
 
 Elisa checks the indices and computes one loss scale per batch in a single
-native call. Python converts iterables and snapshots mutable index buffers.
+native call. For a borrowed contiguous schedule, Elisa checks each index
+as it copies it into the schedule's private buffer. Failed checks discard
+that buffer and preserve the previous schedule. Python still packs general
+iterables and copies mixed inputs when comparing against an immutable key.
 A contiguous native unsigned 32-bit buffer of shape (sequences, batch)
 backed by an entire immutable bytes object shares that storage until the
 first device submission needs a writable address. Each checked schedule

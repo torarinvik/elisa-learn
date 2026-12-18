@@ -237,7 +237,7 @@ def measure_examples(steps, inputs, outputs, sequences, batch, budget, extension
     print(f"  {label} installed wall ns {durations}, {rate:.1f} rows/s, peak traced bytes {peak}")
 
 
-_REPLAY_ENTRIES = ("replay_scales",)
+_REPLAY_ENTRIES = ("replay_scales", "snapshot_replay")
 
 
 def measure_replay(batch, blocks, immutable, budget, extension):
@@ -275,7 +275,7 @@ def measure_replay(batch, blocks, immutable, budget, extension):
     finally:
         tracemalloc.stop()
     with patch.multiple(_cpu, **{name: getattr(extension, name) for name in _REPLAY_ENTRIES}):
-        budget.check(label, "replay_scales", prepare, 5, expected_calls=16)
+        budget.check(label, "replay_scales" if immutable else "snapshot_replay", prepare, 5, expected_calls=16)
         for schedule in schedules:
             result = model.replay_batches(replay, schedule)
             expected = [sum(observed[i] for i in row) for row in schedule.tolist()]

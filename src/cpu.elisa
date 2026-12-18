@@ -69,6 +69,7 @@ export pymodule _cpu:
     fn practise = DenseLayer::practise
     fn add_sampled_objectives = Objectives::add_sampled
     fn decorrelate_blocks = Representations::decorrelate_blocks
+    fn snapshot_replay = Grouping::snapshot_replay
     fn replay_scales = Grouping::replay_scales
     fn valid_examples = Grouping::valid_examples
     fn gather_examples = Grouping::gather_examples

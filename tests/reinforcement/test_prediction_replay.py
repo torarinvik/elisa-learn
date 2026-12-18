@@ -141,6 +141,34 @@ class ReplaySchedule(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "observation counts"):
             _prediction_replay.ReplayBatches(self.replay, BATCH, numbers, array("Q", [3]))
 
+    def test_native_snapshot_rejects_invalid_schedules_without_publishing_scales(self):
+        from elisa_latent_equilibrium import _cpu
+
+        scales = array("d", [-1, -1])
+        output = array("I", [0]) * 6
+        for invalid in (2**32 - 1, 2):
+            numbers = array("I", [0, 1, 2, 2, 4, invalid])
+            self.assertFalse(_cpu.snapshot_replay(self.observed, numbers, BATCH, 20, 2, output, scales))
+            self.assertEqual(list(scales), [-1, -1])
+        numbers = array("I", [0, 1, 2, 2, 4, 3])
+        self.assertFalse(_cpu.snapshot_replay(self.observed, numbers, BATCH, 20, 2, output[:-1], scales))
+        self.assertEqual(list(scales), [-1, -1])
+        self.assertTrue(_cpu.snapshot_replay(self.observed, numbers, BATCH, 20, 2, output, scales))
+        self.assertEqual(output, numbers)
+        self.assertEqual(list(scales), [20 / 6, 20 / 8])
+
+    def test_rejected_mutable_schedule_preserves_the_cached_snapshot(self):
+        source = array("I", [0, 1, 2, 2, 4, 3])
+        rows = memoryview(source).cast("B").cast("I", (2, BATCH))
+        checked = self.model.replay_batches(self.replay, rows)
+        for invalid, reason in ((EXAMPLES, "name examples"), (2, "observed successor")):
+            source[-1] = invalid
+            with self.assertRaisesRegex(ValueError, reason):
+                self.model.replay_batches(self.replay, rows)
+            self.assertEqual(checked._numbers[-1], 3)
+        source[-1] = 3
+        self.assertIs(self.model.replay_batches(self.replay, rows), checked)
+
     def test_native_invalid_late_entries_do_not_write_a_prefix(self):
         from elisa_latent_equilibrium import _cpu
 

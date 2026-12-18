@@ -114,14 +114,27 @@ module Grouping:
                 return false if number.usize() >= examples
             true
 
-        # Validate every selection before publishing any loss scales. A
-        # repeated example contributes once for each occurrence in its batch.
+        # Scratch belongs to the new schedule. Discard it on rejection.
+        # Check the exact value saved, including when the input is borrowed.
+        def snapshot_replay(observed: view[u32], numbers: view[u32], batch: usize, coordinates: usize, features: usize, scratch: mutable view[u32], scales: mutable view[f64]) -> bool:
+            return false if scratch.len != numbers.len
+            for index, number in numbers.enumerate() |scratch|:
+                return false if number.usize() >= observed.len
+                scratch[index] <- number
+            checked_scales(observed, scratch, batch, coordinates, features, scales)
+
         def replay_scales(observed: view[u32], numbers: view[u32], batch: usize, coordinates: usize, features: usize, scales: mutable view[f64]) -> bool:
+            return false if not valid_examples(numbers, observed.len)
+            checked_scales(observed, numbers, batch, coordinates, features, scales)
+
+    private:
+        # Both entry points guarantee that every number indexes observed.
+        # Validate every batch before publishing any loss scales.
+        def checked_scales(observed: view[u32], numbers: view[u32], batch: usize, coordinates: usize, features: usize, scales: mutable view[f64]) -> bool:
             return false if:
                 batch == 0 or batch > 0xFFFFFFFF.usize() or numbers.len == 0
                 coordinates == 0 or features == 0
                 numbers.len % batch != 0 or numbers.len / batch != scales.len
-                not valid_examples(numbers, observed.len)
             for group in 0..<scales.len:
                 present: bool =
                     start = group * batch
@@ -138,6 +151,7 @@ module Grouping:
                 scales[group] <- coordinates.f64() / (count.f64() * features.f64())
             true
 
+    public:
         # Examples are stored by sample, but training visits all samples at each step.
         def gather_examples(source: view[f32], numbers: view[u32], steps: usize, batch: usize, width: usize, output: mutable view[f32]) -> bool:
             return false if:
