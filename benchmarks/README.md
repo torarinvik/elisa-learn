@@ -45,6 +45,11 @@ usage and all router and expert parameters with the split implementation.
 Run both with and without `--accumulate`. Compare sequence results separately
 from the per-step benchmark, which excludes four warmup steps.
 
+Add `--edit-expert` to `--sequences` to change the first hidden activation
+of the previous batch’s first selected expert before calls two and three.
+Timing includes the edit and binding refresh. The split reference makes
+the same edits independently. Omit the flag for the fixed-network control.
+
 Add `--profile-binding` to a sequence CPU-budget run to split each
 sample's outside-Elisa time into three costs. Preparation covers the
 generated wrapper up to the kernel call, including conversion and overlap

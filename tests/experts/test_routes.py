@@ -6,7 +6,7 @@ from array import array
 
 from elisa_latent_equilibrium import _cpu
 from elisa_latent_equilibrium._credit._buffers import zeros
-from elisa_latent_equilibrium.experts import TrainingRoute
+from elisa_latent_equilibrium.experts import ExpertNetwork, TrainingRoute
 
 from .test_network import INPUTS, OUTPUTS, ROWS, network, noise, parameters, team
 
@@ -311,6 +311,32 @@ class NativeRouteTests(unittest.TestCase):
             model.train_routes([route], eta=0.001)
             self.assertEqual(plain.call_count, 2)
             self.assertNotEqual(layer.weights, before)
+
+    def test_partial_refresh_preserves_mixed_depth_offsets_and_live_buffers(self):
+        def mixed():
+            return ExpertNetwork([network(INPUTS, 5, 4, OUTPUTS), network(INPUTS, OUTPUTS),
+                                  network(INPUTS, 4, OUTPUTS)], network(INPUTS, 3), keep=2)
+
+        model, reference = mixed(), mixed()
+        route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS), input_signals=True)
+        for current in (model, reference):
+            current.train_routes([route], eta=0.001)
+            current.experts[0].network.layers[1].activation = "tanh"
+            last = current.experts[2].network.layers[0]
+            last.activation = "relu"
+            last.plasticity = zeros(0)
+        reference._route_binding = None
+        self.assertEqual(model.train_routes([route], eta=0.001), reference.train_routes([route], eta=0.001))
+        self.assertEqual(model._route_binding[1], reference._route_binding[1])
+        self.assertEqual(parameters(model), parameters(reference))
+        for current in (model, reference):
+            last = current.experts[2].network.layers[0]
+            last.plasticity.extend(zeros(len(last.weights) + len(last.bias)))
+        with patch.object(_cpu, "train_sgd_routes", wraps=_cpu.train_sgd_routes) as plain:
+            model.train_routes([route], eta=0.001)
+            plain.assert_not_called()
+        reference.train_routes([route], eta=0.001)
+        self.assertEqual(parameters(model), parameters(reference))
 
     def test_sgd_binding_checks_the_last_experts_optional_buffers(self):
         model = team()

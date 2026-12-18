@@ -45,32 +45,63 @@ def _pack(routes, inputs, outputs):
     return rows, packed, below_size
 
 
+def _compact_binding(networks, layers, track_buffers):
+    activations = []
+    optional = [] if track_buffers else None
+    records = iter(layers)
+    for network in networks:
+        for layer in network._layers:
+            if (type(layer) is not DenseGLE or layer.tau_m is not None or layer.tau_r is not None or layer.backward_weights is not None
+                    or layer.error_slope is not None or layer.aligned_weights is not None
+                    or layer.time_state is not None or layer.time_moments is not None):
+                return None
+            activations.append(_ACTIVATIONS.index(layer.activation))
+            # Keep owners so a later in-place resize cannot bypass the
+            # emptiness check before dispatch.
+            if optional is not None:
+                record = next(records)
+                plasticity = record["plasticity"]
+                if type(plasticity) is array and plasticity.typecode == "f":
+                    optional.extend((record["velocity"], record["second_moment"], plasticity))
+                else:
+                    optional = None
+    return True, activations, optional
+
+
+def refresh_route_binding(team, updates):
+    """Replace only the edited spans of an unchanged dense layout."""
+    binding = team._route_binding
+    if binding is None or not binding[0] or len(updates) == len(team._networks):
+        return None
+    _, activations, optional = binding
+    # Reconsider plain SGD when a previously untracked buffer is replaced.
+    if optional is None and not team._moment_names:
+        return None
+    activations = activations.copy()
+    if optional is not None:
+        optional = optional.copy()
+    for place, start, records, _ in updates:
+        replacement = _compact_binding((team._networks[place],), records, optional is not None)
+        if replacement is None:
+            return None
+        _, kinds, buffers = replacement
+        stop = start + len(records)
+        activations[start:stop] = kinds
+        if buffers is None:
+            optional = None
+        else:
+            # Each layer contributes velocity, second moment and plasticity.
+            optional[3 * start:3 * stop] = buffers
+    return True, activations, optional
+
+
 def _route_binding(team, layers, moments):
-    # Only omit model fields that do not exist. An attached empty buffer may
-    # grow in place without invalidating the network's binding revision.
     if team._route_binding is None:
-        activations = []
-        optional = None if moments else []
-        records = iter(layers)
-        for network in team._networks.values():
-            for layer in network._layers:
-                if (type(layer) is not DenseGLE or layer.tau_m is not None or layer.tau_r is not None or layer.backward_weights is not None
-                        or layer.error_slope is not None or layer.aligned_weights is not None
-                        or layer.time_state is not None or layer.time_moments is not None):
-                    _, models, _ = team._bound()
-                    team._route_binding = (False, models, None)
-                    return team._route_binding
-                activations.append(_ACTIVATIONS.index(layer.activation))
-                # Keep owners so a later in-place resize cannot bypass the
-                # emptiness check before dispatch.
-                if optional is not None:
-                    record = next(records)
-                    plasticity = record["plasticity"]
-                    if type(plasticity) is array and plasticity.typecode == "f":
-                        optional.extend((record["velocity"], record["second_moment"], plasticity))
-                    else:
-                        optional = None
-        team._route_binding = (True, activations, optional)
+        binding = _compact_binding(team._networks.values(), layers, not moments)
+        if binding is None:
+            _, models, _ = team._bound()
+            binding = False, models, None
+        team._route_binding = binding
     return team._route_binding
 
 

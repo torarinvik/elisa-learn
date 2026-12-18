@@ -11,7 +11,7 @@ from .._credit._buffers import Workspace, flat, zeros
 from .._descent import _ADAM_STEP_LIMIT, _descent, _wanted_moments
 from .._layers import _cpu_backend, _latest_change
 from ..plasticity import resized
-from ._routes import train_routes
+from ._routes import refresh_route_binding, train_routes
 
 
 class _NestedRoute:
@@ -312,6 +312,7 @@ class ExpertNetwork:
             start += depths[place]
         # Publish only after every changed network has validated.
         if updates:
+            route_binding = refresh_route_binding(self, updates)
             records = self._records.copy()
             models = None if self._models is None else self._models.copy()
             for place, start, own, configuration in updates:
@@ -322,7 +323,8 @@ class ExpertNetwork:
             self._records, self._models = records, models
             self._compact[0].clear()
             self._compact[1].clear()
-            self._selected = self._route_binding = None
+            self._selected = None
+            self._route_binding = route_binding
             self._moment_names, self._moment_buffers = (), ()
         self._bound_at = change
 

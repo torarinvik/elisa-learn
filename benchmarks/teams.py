@@ -4,6 +4,7 @@ import ctypes
 import os
 from argparse import ArgumentParser
 from array import array
+from functools import partial
 from hashlib import sha256
 from pathlib import Path
 from random import Random
@@ -116,7 +117,12 @@ def split_sequence(team, inputs, signals, accumulate):
     return sequence_digest(team, results)
 
 
-def measure_sequences(count, accumulate, budget=None, *, binding=None):
+def edit_selected_expert(team):
+    layer = team.experts[team._choice["chosen"][0]].network.layers[0]
+    layer.activation = "relu" if layer.activation == "tanh" else "tanh"
+
+
+def measure_sequences(count, accumulate, budget=None, *, binding=None, edit_expert=False):
     inputs, signals = noise(32 * 3, 1), noise(32 * 2, 5)
     reference, team = make_team(count), make_team(count)
     samples, durations = [], []
@@ -125,6 +131,8 @@ def measure_sequences(count, accumulate, budget=None, *, binding=None):
             previous, calls = budget.elapsed(), budget.calls()
         start = perf_counter_ns()
         before = process_time_ns()
+        if edit_expert and index:
+            edit_selected_expert(team)
         routes = [TrainingRoute(inputs, signals, input_signals=True, update=not accumulate)]
         if accumulate:
             routes.append(TrainingRoute(inputs, signals, explore=True))
@@ -141,6 +149,8 @@ def measure_sequences(count, accumulate, budget=None, *, binding=None):
             if budget.entry() != b"train_sgd_routes":
                 raise RuntimeError("expected native train_sgd_routes")
         actual = sequence_digest(team, results)
+        if edit_expert and index:
+            edit_selected_expert(reference)
         expected = split_sequence(reference, inputs, signals, accumulate)
         if actual != expected:
             raise RuntimeError(f"{count} experts sequence {index + 1} differs from split training")
@@ -159,13 +169,16 @@ def main():
     parser.add_argument("--compiler", default=os.environ.get("ELISAC", "elisac-stage1"))
     parser.add_argument("--cpu-budget", type=int, choices=(1, 5))
     parser.add_argument("--profile-binding", action="store_true", help="split sequence overhead by binding phase")
+    parser.add_argument("--edit-expert", action="store_true", help="change a selected expert between sequences")
     options = parser.parse_args()
+    if options.edit_expert and not options.sequences:
+        parser.error("--edit-expert requires --sequences")
     if options.profile_binding and not (options.sequences and options.cpu_budget):
         parser.error("--profile-binding requires --sequences and --cpu-budget")
     print(_cpu.__file__)
     if not options.sequences:
         print("size     cpu_us    wall_us     rows/s sha256")
-    benchmark = measure_sequences if options.sequences else measure
+    benchmark = partial(measure_sequences, edit_expert=options.edit_expert) if options.sequences else measure
     entries = ("train_sgd_routes",) if options.sequences else ENTRIES
     controls = {size: benchmark(size, options.accumulate) for size in (3, 32, 128, 512)}
     if not options.cpu_budget:
