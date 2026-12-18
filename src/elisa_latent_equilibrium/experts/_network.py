@@ -304,6 +304,8 @@ class ExpertNetwork:
                 if layer._revision > previous:
                     if moments:
                         network._start_moments(moments)
+                        # These allocations are included in the records below.
+                        change = _latest_change[0]
                     records, models, width, size = self._expert_buffers(network, self._models is None)
                     if (width != self._widths[place] or len(records) != depths[place]
                             or size != self._offsets[place + 1] - self._offsets[place]):
@@ -311,7 +313,7 @@ class ExpertNetwork:
                         if moments:
                             for member in self._networks.values():
                                 member._start_moments(moments)
-                        return
+                        return _latest_change[0]
                     _, _, start = self._parts[place]
                     updates.append((place, start, records, models))
                     break
@@ -344,6 +346,7 @@ class ExpertNetwork:
             self._selected = None
             self._route_binding = route_binding
         self._bound_at = change
+        return change
 
     def _bound(self, moments=(), *, defer_models=False):
         """Prepare optimizer buffers before collecting the native layer records."""
@@ -355,7 +358,7 @@ class ExpertNetwork:
                 network._start_moments(moments)
         change = _latest_change[0]
         if self._bound_at is not None and self._bound_at != change:
-            self._refresh_experts(change, () if initialize else moments)
+            change = self._refresh_experts(change, () if initialize else moments)
         if self._bound_at != change:
             records, models = [], None if defer_models else []
             widths = array("I", [0]) * len(self.experts)

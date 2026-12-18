@@ -92,3 +92,25 @@ class ScheduleTests(unittest.TestCase):
         refreshed, _, _ = model._bound()
         self.assertIs(refreshed[5]["weights"], last.weights)
         self.assertIs(refreshed[4], records[4])
+
+    def test_reallocated_moments_do_not_invalidate_their_own_binding(self):
+        from .test_network import team
+
+        for names in (("velocity",), ("velocity", "second_moment")):
+            with self.subTest(names=names):
+                model = team()
+                model._bound(names, defer_models=True)
+                first = model.experts[0].network.layers[0]
+                last = model.experts[-1].network.layers[-1]
+                setattr(first, names[-1], array("f"))
+                last.velocity = array("f")
+                records, _, _ = model._bound(names, defer_models=True)
+                self.assertTrue(records[0][names[-1]])
+                self.assertIs(records[0][names[-1]], getattr(first, names[-1]))
+                self.assertTrue(last.velocity)
+                self.assertIs(records[-1]["velocity"], last.velocity)
+                self.assertIs(model._bound(names, defer_models=True)[0], records)
+
+                last.velocity = array("f", last.velocity)
+                refreshed, _, _ = model._bound(names, defer_models=True)
+                self.assertIs(refreshed[-1]["velocity"], last.velocity)
