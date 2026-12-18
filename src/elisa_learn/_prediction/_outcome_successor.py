@@ -9,7 +9,7 @@ from math import fsum, isfinite
 from operator import index
 from typing import NamedTuple, SupportsIndex
 
-from .._gpu_training._prediction_replay import ReplayBatches, SuccessorReplay
+from .._gpu_training._prediction_replay import ReplayBatches, SuccessorReplay, keep_replay
 from .._layers import _cpu_backend
 from .._planning._contingent import ObservationOutcome
 from ._successor import SuccessorPredictor
@@ -206,8 +206,9 @@ class OutcomeSuccessor:
         executed, codes, steps = self._transitions(actions, events)
         if not steps:
             raise ValueError("replay needs at least one example")
-        grouped, features = self._device_inputs(executed, codes, steps)
-        replay = self._predictor.keep_replay(observations, grouped, features, encoded_actions=True)
+        shape = (len(executed) // steps, steps)
+        grouped = memoryview(executed).cast("B").cast("I", shape)
+        replay = keep_replay(self._predictor, observations, grouped, None, encoded_actions=True, events=codes)
         return OutcomeReplay(replay, self._events)
 
     def replay_batches(self, replay: OutcomeReplay, batches: Iterable[Iterable[SupportsIndex]]) -> ReplayBatches:

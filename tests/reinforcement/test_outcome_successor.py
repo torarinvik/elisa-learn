@@ -44,6 +44,41 @@ class OutcomeLearning(unittest.TestCase):
         self.assertTrue(_cpu.expand_outcomes(array("I", [1, 0]), array("I", [2, 0]), 2, values))
         self.assertEqual(list(values), [0, 1, 0, 0, 0, 0])
 
+    def test_event_replay_matches_dense_bytes_with_dirty_scratch(self):
+        from elisa_learn import _cpu
+
+        actions = array("I", [1, 0, 2, 2, 1, 1])
+        events = array("I", [1, 0, 3, 2, 2, 1])
+        features = array("f", [0]) * 18
+        self.assertTrue(_cpu.expand_outcomes(actions, events, 2, features))
+        for coefficients in ([], [1, 2, 3, 4]):
+            catalog = array("f", coefficients)
+            size = 30 if coefficients else 25
+            dense = array("f", [-1]) * size
+            packed = array("f", [-1]) * size
+            counts = array("I", [0, 0])
+            observed = array("I", [0, 0])
+            row = array("f", [-1]) * 3
+            _cpu.replay_targets(actions, features, 2, catalog, dense, counts)
+            _cpu.replay_outcomes(actions, events, 2, catalog, row, packed, observed)
+            self.assertEqual(dense.tobytes(), packed.tobytes())
+            self.assertEqual(observed, counts)
+            self.assertEqual(list(observed), [2, 3])
+
+    def test_invalid_event_replay_leaves_outputs_untouched(self):
+        from elisa_learn import _cpu
+
+        for action, event in ((0, 1), (1, 0), (3, 2), (1, 4)):
+            packed = array("f", [-1]) * 9
+            observed = array("I", [7])
+            row = array("f", [-1]) * 3
+            with self.assertRaises(_cpu.ReplayTargetError):
+                _cpu.replay_outcomes(array("I", [1, action]), array("I", [2, event]), 2,
+                                     array("f"), row, packed, observed)
+            self.assertEqual(list(packed), [-1] * 9)
+            self.assertEqual(list(observed), [7])
+            self.assertEqual(list(row), [-1] * 3)
+
     def test_observation_reward_and_terminal_stay_coupled(self):
         model = make()
         distribution = model.distribution(0, (0.3, 0.7, 100))

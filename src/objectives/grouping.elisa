@@ -167,6 +167,46 @@ module Grouping:
             for example in 0..<observed.len |observed|:
                 observed[example] <- pack_rows(actions, features, width, example * steps, (example + 1) * steps).u32()
 
+        # Reuse one feature row across the history. The layout handler owns
+        # masking and copies each row before the active column changes.
+        def pack_events(actions: view[u32], events: view[u32], row: mutable view[f32], observed: mutable view[u32]) -> void can[ReplayLayout]:
+            for column in 0..<row.len |row|:
+                row[column] <- 0.0
+            steps = actions.len / observed.len
+            for example in 0..<observed.len |observed, row|:
+                start = example * steps
+                observed[example] <-
+                    for step, action in actions[start:start + steps].enumerate() |count: u32 = 0, row| -> count:
+                        event = events[start + step].usize()
+                        if event != 0:
+                            row[event - 1] <- 1.0
+                            count += 1
+                        ReplayLayout.write(start + step, action.usize(), row)
+                        if event != 0:
+                            row[event - 1] <- 0.0
+
+        def validate_events(actions: view[u32], events: view[u32], choices: usize, width: usize) -> void error[ReplayTargetError]:
+            raise ReplayTargetError.Shape if events.len != actions.len
+            present =
+                for position, action in actions.enumerate() |found: bool = false| -> found:
+                    raise ReplayTargetError.Action if action.usize() > choices
+                    found <- found or action != 0
+                    event = events[position]
+                    raise ReplayTargetError.Shape if event.usize() > width or (action == 0) != (event == 0)
+            raise ReplayTargetError.Empty if not present
+
+        def replay_groups(actions: usize, examples: usize, choices: usize, catalog: usize, width: usize, output: usize) -> usize error[ReplayTargetError]:
+            raise ReplayTargetError.Shape if:
+                actions == 0 or examples == 0 or choices == 0 or width == 0
+                actions % examples != 0 or actions / examples > 0xFFFFFFFF.usize()
+                catalog % choices != 0 or output == 0
+            groups = catalog / choices
+            if groups == 0:
+                raise ReplayTargetError.Shape if choices > 16777216 or (output - 1) % actions != 0 or (output - 1) / actions != width + 1
+            else:
+                raise ReplayTargetError.Shape if output % actions != 0 or output / actions != width + groups
+            groups
+
     public:
         # Actions and events are one-based. Each action owns a sorted slice.
         def valid_outcomes(actions: view[u32], events: view[u32], offsets: view[u64], allowed: view[u32]) -> bool:
@@ -189,7 +229,7 @@ module Grouping:
             true
 
         # Event zero denotes a masked transition. Validate every code before
-        # writing the dense feature matrix used by device training and replay.
+        # writing the dense feature matrix used by direct device training.
         def expand_outcomes(actions: view[u32], events: view[u32], choices: usize, output: mutable view[f32]) -> bool:
             return false if:
                 choices == 0 or events.len == 0 or events.len != actions.len
@@ -241,16 +281,9 @@ module Grouping:
         # Zero marks missing observations. Check the whole history before
         # publishing either output. Indexed actions must fit exactly in FP32.
         def replay_targets(actions: view[u32], features: view[f32], choices: usize, catalog: view[f32], output: mutable view[f32], observed: mutable view[u32]) -> void error[ReplayTargetError]:
-            raise ReplayTargetError.Shape if:
-                actions.len == 0 or observed.len == 0 or choices == 0
-                actions.len % observed.len != 0 or actions.len / observed.len > 0xFFFFFFFF.usize()
-                features.len == 0 or features.len % actions.len != 0 or catalog.len % choices != 0
+            raise ReplayTargetError.Shape if actions.len == 0 or features.len % actions.len != 0
             width = features.len / actions.len
-            groups = catalog.len / choices
-            if groups == 0:
-                raise ReplayTargetError.Shape if choices > 16777216 or output.len <= features.len or output.len - features.len - 1 != actions.len
-            else:
-                raise ReplayTargetError.Shape if output.len % actions.len != 0 or output.len / actions.len != width + groups
+            groups = try replay_groups(actions.len, observed.len, choices, catalog.len, width, output.len)
             try validate_replay(actions, features, choices, width)
             if groups == 0:
                 output[0] <- 0.0 / 0.0
@@ -259,6 +292,17 @@ module Grouping:
             else:
                 can ReplayLayout with ComposedReplay(output, catalog, groups):
                     pack_replay(actions, features, width, observed)
+
+        def replay_outcomes(actions: view[u32], events: view[u32], choices: usize, catalog: view[f32], row: mutable view[f32], output: mutable view[f32], observed: mutable view[u32]) -> void error[ReplayTargetError]:
+            groups = try replay_groups(actions.len, observed.len, choices, catalog.len, row.len, output.len)
+            try validate_events(actions, events, choices, row.len)
+            if groups == 0:
+                output[0] <- 0.0 / 0.0
+                can ReplayLayout with IndexedReplay(output):
+                    pack_events(actions, events, row, observed)
+            else:
+                can ReplayLayout with ComposedReplay(output, catalog, groups):
+                    pack_events(actions, events, row, observed)
 
         # Keep device reporting in FP32 until the final normalization.
         # Widen before multiplying to preserve the public FP64 result.
