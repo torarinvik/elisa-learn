@@ -37,7 +37,11 @@ significant for these short calls.
 
 Add `--sequences` to measure `ExpertNetwork.train_routes` over three
 consecutive calls on the same network. Each call performs 28 updates and
-must enter `train_sgd_routes` exactly once for these dense teams. All three samples count,
+must enter `train_sgd_routes` exactly once by default. With `--optimizer adam`,
+the expected entry is `train_activation_routes`. The comparison also covers
+Adam step counts and both moments for every expert and the router. Before
+the first update, empty and zero-filled moments are equivalent.
+All three samples count,
 including initial layer binding. Each timed call includes route construction,
 packing, usage accounting and Python result creation. Outside the timer,
 compare every returned answer and requested input gradient, final routing,

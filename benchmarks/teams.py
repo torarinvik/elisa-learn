@@ -41,10 +41,13 @@ def check_samples(count, samples, budget, crossings):
           f"5% {peak <= 5}, 1% {peak <= 1}, selected {budget.limit}% {peak <= budget.limit}")
 
 
-def make_team(count):
+SEQUENCE_ENTRIES = {"sgd": "train_sgd_routes", "adam": "train_activation_routes"}
+
+
+def make_team(count, optimizer="sgd"):
     experts = [MultilayerGLE.from_widths(4, (3, 4, 2), seed=5 + i) for i in range(count)]
     router = MultilayerGLE.from_widths(4, (3, 5, count), seed=55)
-    return ExpertNetwork(experts, router, keep=2)
+    return ExpertNetwork(experts, router, keep=2, optimizer=optimizer)
 
 
 def measure(count, accumulate=False, budget=None):
@@ -97,9 +100,16 @@ def sequence_digest(team, results):
         digest.update(team._choice[field])
     digest.update(array("Q", team.usage))
     for trainer in (*team.experts, team.router):
+        digest.update(str(trainer.network._adam_steps).encode() + b"\0")
         for layer in trainer.network.layers:
             digest.update(layer.weights)
             digest.update(layer.bias)
+            # Split training initializes moments lazily for idle experts.
+            for moment in (layer.velocity, layer.second_moment):
+                if trainer.network._adam_steps:
+                    digest.update(moment)
+                elif any(moment):
+                    raise RuntimeError("unstepped network has nonzero optimizer state")
     return digest.hexdigest()
 
 
@@ -122,9 +132,9 @@ def edit_selected_expert(team):
     layer.activation = "relu" if layer.activation == "tanh" else "tanh"
 
 
-def measure_sequences(count, accumulate, budget=None, *, binding=None, edit_expert=False):
+def measure_sequences(count, accumulate, budget=None, *, binding=None, edit_expert=False, optimizer="sgd"):
     inputs, signals = noise(32 * 3, 1), noise(32 * 2, 5)
-    reference, team = make_team(count), make_team(count)
+    reference, team = make_team(count, optimizer), make_team(count, optimizer)
     samples, durations = [], []
     for index in range(3):
         if budget:
@@ -146,8 +156,9 @@ def measure_sequences(count, accumulate, budget=None, *, binding=None, edit_expe
 
                 costs = binding_breakdown(elapsed, samples[-1][1], binding.learn_preparation(), binding.learn_cleanup())
                 print(f"{count} experts sequence {index + 1} (binding preparation ns, cleanup ns, residual ns) {costs}")
-            if budget.entry() != b"train_sgd_routes":
-                raise RuntimeError("expected native train_sgd_routes")
+            entry = SEQUENCE_ENTRIES[optimizer]
+            if budget.entry() != entry.encode():
+                raise RuntimeError(f"expected native {entry}")
         actual = sequence_digest(team, results)
         if edit_expert and index:
             edit_selected_expert(reference)
@@ -170,7 +181,10 @@ def main():
     parser.add_argument("--cpu-budget", type=int, choices=(1, 5))
     parser.add_argument("--profile-binding", action="store_true", help="split sequence overhead by binding phase")
     parser.add_argument("--edit-expert", action="store_true", help="change a selected expert between sequences")
+    parser.add_argument("--optimizer", choices=SEQUENCE_ENTRIES, default="sgd")
     options = parser.parse_args()
+    if options.optimizer != "sgd" and not options.sequences:
+        parser.error("Adam requires --sequences")
     if options.edit_expert and not options.sequences:
         parser.error("--edit-expert requires --sequences")
     if options.profile_binding and not (options.sequences and options.cpu_budget):
@@ -178,8 +192,11 @@ def main():
     print(_cpu.__file__)
     if not options.sequences:
         print("size     cpu_us    wall_us     rows/s sha256")
-    benchmark = partial(measure_sequences, edit_expert=options.edit_expert) if options.sequences else measure
-    entries = ("train_sgd_routes",) if options.sequences else ENTRIES
+    benchmark, entries = measure, ENTRIES
+    if options.sequences:
+        benchmark = partial(measure_sequences, edit_expert=options.edit_expert, optimizer=options.optimizer)
+        entries = (SEQUENCE_ENTRIES[options.optimizer],)
+        print(f"Optimizer {options.optimizer}, expected native entry {entries[0]}")
     controls = {size: benchmark(size, options.accumulate) for size in (3, 32, 128, 512)}
     if not options.cpu_budget:
         return
