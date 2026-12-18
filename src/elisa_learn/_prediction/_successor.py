@@ -174,7 +174,7 @@ class SuccessorPredictor:
 
     def _train_blocks(self, observations, actions, next_features, events, *, block, eta, optimizer,
                       matrix_precision, start, checkpoint_steps, temporal_credit, reset_each_block, passes,
-                      precision=None, encoded_actions=False):
+                      precision=None, encoded_actions=False, event_schema=None):
         if temporal_credit not in ("reverse", "forward"):
             raise ValueError("temporal_credit must be 'reverse' or 'forward'")
         forward = temporal_credit == "forward"
@@ -212,7 +212,8 @@ class SuccessorPredictor:
             if reset_each_block or passes != 1:
                 raise ValueError("reset_each_block and multiple passes require CPU training; use kept replay on GPU")
             scratch = self.__dict__.pop("_replay_staging", None)
-            targets, count = self._targets(actions, features, steps, first.batch, encoded_actions, scratch, events)
+            targets, count = self._targets(actions, features, steps, first.batch, encoded_actions, scratch, events,
+                                           event_schema=event_schema)
             if precision:
                 loss = self._train_trusted(frames, targets, count, precision, steps, block, eta, optimizer,
                                            matrix_precision, start)
@@ -277,7 +278,8 @@ class SuccessorPredictor:
                        for values, default in times)):
             raise ValueError("forward temporal credit requires shared hidden timing and an instantaneous linear readout")
 
-    def _targets(self, actions, features, steps, batch, encoded_actions=False, scratch=None, events=None):
+    def _targets(self, actions, features, steps, batch, encoded_actions=False, scratch=None, events=None, *,
+                 event_schema=None):
         """Write the final device layout directly, including any basis coefficients."""
         if events is None:
             codes = _executed_actions(actions, steps, batch, self._actions, encoded_actions=encoded_actions)
@@ -295,15 +297,19 @@ class SuccessorPredictor:
             targets = target_buffer(length, scratch)
             if events is None:
                 count = backend.expand_prediction_targets(codes, features, self._actions, self._catalog, targets)
-            else:
+            elif event_schema is None:
                 count = backend.prediction_event_codes(actions, events, self._actions, self._catalog,
                                                         self._feature_width, targets)
+            else:
+                count = backend.schema_prediction_event_codes(actions, events, self._actions, self._catalog,
+                                                               self._feature_width, *event_schema, targets)
         except backend.ReplayTargetError as error:
             messages = {
                 "Action": "actions contains an index outside the predictor",
                 "Feature": "observed successor features must be finite",
                 "Empty": "a training chunk must contain an observed successor",
                 "Shape": "targets must match the predictor dimensions",
+                "Schema": "observed event is outside the action's event schema",
             }
             raise ValueError(messages[error.variant]) from error
         return targets, count

@@ -160,7 +160,7 @@ class OutcomeSuccessor:
 
         return EncodedOutcomes(freeze(executed), freeze(codes), self._events)
 
-    def _transitions(self, actions, events, batch=None):
+    def _transitions(self, actions, events, batch=None, *, validate=True):
         if type(actions) is not EncodedOutcomes:
             return self._encode(actions, events, batch)
         if events is not None or (actions.action_events is not self._events
@@ -175,8 +175,14 @@ class OutcomeSuccessor:
             batch = executed.shape[1]
             executed = executed.cast("B").cast("I")
             codes = codes.cast("B").cast("I")
-        self._validate(executed, codes)
+        if validate:
+            self._validate(executed, codes)
         return executed, codes, batch
+
+    def _target_transitions(self, actions, events, batch=None):
+        schema = (self._offsets, self._allowed) if type(actions) is EncodedOutcomes else None
+        executed, codes, batch = self._transitions(actions, events, batch, validate=schema is None)
+        return executed, codes, batch, schema
 
     def _validate(self, executed, codes):
         if not _cpu_backend().valid_outcomes(executed, codes, self._offsets, self._allowed):
@@ -188,19 +194,30 @@ class OutcomeSuccessor:
                      checkpoint_steps: SupportsIndex | None = None, temporal_credit: str = "reverse",
                      reset_each_block: bool = False, passes: SupportsIndex = 1) -> float:
         """Fit outcomes from executed transitions in step-major order."""
-        executed, codes, _ = self._transitions(actions, events, self._predictor.network._layers[0].batch)
+        network = self._predictor.network
+        batch = network._layers[0].batch
+        if network.device == "cpu":
+            executed, codes, _ = self._transitions(actions, events, batch)
+            schema = None
+        else:
+            executed, codes, _, schema = self._target_transitions(actions, events, batch)
         return self._predictor._train_blocks(
             observations, executed, (), codes, block=block, eta=eta, optimizer=optimizer,
             matrix_precision=matrix_precision, start=start, checkpoint_steps=checkpoint_steps,
-            temporal_credit=temporal_credit, reset_each_block=reset_each_block, passes=passes)
+            temporal_credit=temporal_credit, reset_each_block=reset_each_block, passes=passes, event_schema=schema)
 
     def keep_replay(self, observations, actions: Iterable[Iterable[SupportsIndex | None]] | EncodedOutcomes,
                     events: Iterable[Iterable[SuccessorEvent | None]] | None = None) -> OutcomeReplay:
         """Upload equal-length example-major histories of executed actions and events."""
-        executed, codes, steps = self._transitions(actions, events)
+        if self._predictor.network.device == "cpu":
+            executed, codes, steps = self._transitions(actions, events)
+            schema = None
+        else:
+            executed, codes, steps, schema = self._target_transitions(actions, events)
         if not steps:
             raise ValueError("replay needs at least one example")
-        replay = keep_replay(self._predictor, observations, executed, None, events=codes, event_steps=steps)
+        replay = keep_replay(self._predictor, observations, executed, None, events=codes, event_steps=steps,
+                             event_schema=schema)
         return OutcomeReplay(replay, self._events)
 
     def replay_batches(self, replay: OutcomeReplay, batches: Iterable[Iterable[SupportsIndex]]) -> ReplayBatches:

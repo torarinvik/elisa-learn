@@ -204,7 +204,7 @@ def release_targets(predictor, scratch, packed):
 
 
 def _compact_targets(actions, features, count, steps, width, choices, catalog, *, encoded_actions=False,
-                     scratch=None, events=None):
+                     scratch=None, events=None, event_schema=None):
     if choices <= 0 or len(catalog) % choices:
         raise ValueError("replay coefficients must have one row per action")
     groups = len(catalog) // choices
@@ -231,20 +231,24 @@ def _compact_targets(actions, features, count, steps, width, choices, catalog, *
         packed = target_buffer(stored, scratch)
         if events is None:
             backend.replay_targets(executed, features, choices, catalog, packed, observed)
-        else:
+        elif event_schema is None:
             backend.replay_event_codes(executed, events, choices, catalog, width, packed, observed)
+        else:
+            backend.schema_replay_event_codes(executed, events, choices, catalog, width, *event_schema, packed, observed)
     except backend.ReplayTargetError as error:
         messages = {
             "Action": "actions contains an index outside the predictor",
             "Feature": "observed successor features must be finite",
             "Empty": "predictive replay must contain an observed successor",
             "Shape": "replay targets must match the predictor dimensions",
+            "Schema": "observed event is outside the action's event schema",
         }
         raise ValueError(messages[error.variant]) from error
     return packed, observed
 
 
-def keep_replay(predictor, observations, actions, next_features, *, encoded_actions=False, events=None, event_steps=None):
+def keep_replay(predictor, observations, actions, next_features, *, encoded_actions=False, events=None, event_steps=None,
+                event_schema=None):
     gpu = _trainer(predictor)
     inputs = predictor.network._layers[0].inputs
     width = predictor._feature_width
@@ -269,7 +273,7 @@ def keep_replay(predictor, observations, actions, next_features, *, encoded_acti
     # Remove staging storage while in use. Nested uploads cannot alias it.
     scratch = predictor.__dict__.pop("_replay_staging", None)
     packed, observed = _compact_targets(actions, features, count, steps, width, choices, predictor._catalog,
-                                        encoded_actions=encoded_actions, scratch=scratch, events=events)
+                                        encoded_actions=encoded_actions, scratch=scratch, events=events, event_schema=event_schema)
     kept = gpu.keep_frames(frames), gpu.keep_frames(packed)
     release_targets(predictor, scratch, packed)
     first, second = inputs_scratch

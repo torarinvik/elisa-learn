@@ -5,6 +5,7 @@ error ReplayTargetError:
     Action
     Feature
     Empty
+    Schema
 
 error ReplayScheduleError:
     Shape
@@ -234,13 +235,37 @@ module Grouping:
             for column in 0..<row.len |row|:
                 row[column] <- 0.0
 
-        def validate_events(actions: view[u32], events: view[u32], choices: usize, width: usize) -> void error[ReplayTargetError]:
+        effect EventMembership:
+            def permits(action: usize, event: u32) -> bool
+
+        handler static KnownEvents() for EventMembership:
+            def permits(action: usize, event: u32) -> bool:
+                true
+
+        handler static SchemaEvents(offsets: view[u64], allowed: view[u32]) for EventMembership:
+            def permits(action: usize, event: u32) -> bool:
+                event == 0 if action == 0 else permitted_event(action, event, offsets, allowed)
+
+        def permitted_event(action: usize, event: u32, offsets: view[u64], allowed: view[u32]) -> bool:
+            return false if action == 0 or action >= offsets.len
+            return false if offsets[action - 1] >= offsets[action] or offsets[action] > allowed.len.u64()
+            position =
+                while low < high |low: mutable usize = offsets[action - 1].usize(), high: mutable usize = offsets[action].usize()| -> low:
+                    middle = low + (high - low) / 2
+                    if allowed[middle] < event:
+                        low <- middle + 1
+                    else:
+                        high <- middle
+            position < offsets[action].usize() and allowed[position] == event
+
+        def validate_events(actions: view[u32], events: view[u32], choices: usize, width: usize) -> void error[ReplayTargetError] can[EventMembership]:
             raise ReplayTargetError.Shape if events.len != actions.len
             present =
                 for position, action in actions.enumerate() |found: bool = false| -> found:
-                    raise ReplayTargetError.Action if action.usize() > choices
                     found <- found or action != 0
                     event = events[position]
+                    raise ReplayTargetError.Schema if not EventMembership.permits(action.usize(), event)
+                    raise ReplayTargetError.Action if action.usize() > choices
                     raise ReplayTargetError.Shape if event.usize() > width or (action == 0) != (event == 0)
             raise ReplayTargetError.Empty if not present
 
@@ -279,16 +304,7 @@ module Grouping:
             for row, event in events.enumerate():
                 action = actions[row].usize()
                 return false if action >= offsets.len or (action == 0) != (event == 0)
-                if action != 0:
-                    return false if offsets[action - 1] >= offsets[action] or offsets[action] > allowed.len.u64()
-                    position =
-                        while low < high |low: mutable usize = offsets[action - 1].usize(), high: mutable usize = offsets[action].usize()| -> low:
-                            middle = low + (high - low) / 2
-                            if allowed[middle] < event:
-                                low <- middle + 1
-                            else:
-                                high <- middle
-                    return false if position == offsets[action].usize() or allowed[position] != event
+                return false if action != 0 and not permitted_event(action, event, offsets, allowed)
             true
 
         # Existing native callers supply scratch storage and expect it cleared
@@ -299,6 +315,15 @@ module Grouping:
             count
 
         def prediction_event_codes(actions: view[u32], events: view[u32], choices: usize, catalog: view[f32], width: usize, output: mutable view[f32]) -> usize error[ReplayTargetError]:
+            can EventMembership with KnownEvents():
+                return try checked_prediction_events(actions, events, choices, catalog, width, output)
+
+        def schema_prediction_event_codes(actions: view[u32], events: view[u32], choices: usize, catalog: view[f32], width: usize, offsets: view[u64], allowed: view[u32], output: mutable view[f32]) -> usize error[ReplayTargetError]:
+            raise ReplayTargetError.Schema if not valid_event_schema(choices, offsets, allowed)
+            can EventMembership with SchemaEvents(offsets, allowed):
+                return try checked_prediction_events(actions, events, choices, catalog, width, output)
+
+        def checked_prediction_events(actions: view[u32], events: view[u32], choices: usize, catalog: view[f32], width: usize, output: mutable view[f32]) -> usize error[ReplayTargetError] can[EventMembership]:
             groups = try prediction_groups(actions.len, width, choices, catalog.len, output.len)
             try validate_events(actions, events, choices, width)
             can FeatureSource with EventFeatures(events):
@@ -362,6 +387,18 @@ module Grouping:
             clear_row(row)
 
         def replay_event_codes(actions: view[u32], events: view[u32], choices: usize, catalog: view[f32], width: usize, output: mutable view[f32], observed: mutable view[u32]) -> void error[ReplayTargetError]:
+            can EventMembership with KnownEvents():
+                try checked_replay_events(actions, events, choices, catalog, width, output, observed)
+
+        def schema_replay_event_codes(actions: view[u32], events: view[u32], choices: usize, catalog: view[f32], width: usize, offsets: view[u64], allowed: view[u32], output: mutable view[f32], observed: mutable view[u32]) -> void error[ReplayTargetError]:
+            raise ReplayTargetError.Schema if not valid_event_schema(choices, offsets, allowed)
+            can EventMembership with SchemaEvents(offsets, allowed):
+                try checked_replay_events(actions, events, choices, catalog, width, output, observed)
+
+        def valid_event_schema(choices: usize, offsets: view[u64], allowed: view[u32]) -> bool:
+            offsets.len > 0 and offsets.len - 1 == choices and offsets[0] == 0 and offsets[offsets.len - 1] == allowed.len.u64()
+
+        def checked_replay_events(actions: view[u32], events: view[u32], choices: usize, catalog: view[f32], width: usize, output: mutable view[f32], observed: mutable view[u32]) -> void error[ReplayTargetError] can[EventMembership]:
             groups = try replay_groups(actions.len, observed.len, choices, catalog.len, width, output.len)
             try validate_events(actions, events, choices, width)
             can FeatureSource with EventFeatures(events):

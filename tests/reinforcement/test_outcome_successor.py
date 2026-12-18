@@ -198,6 +198,27 @@ class OutcomeLearning(unittest.TestCase):
             self.assertEqual(dense.tobytes(), packed.tobytes())
             self.assertEqual(observed, counts)
 
+    def test_schema_target_writers_reject_valid_codes_for_the_wrong_action(self):
+        from elisa_learn import _cpu
+
+        actions, events = array("I", [1, 2]), array("I", [1, 2])
+        offsets, allowed = array("Q", [0, 1, 2]), array("I", [1, 2])
+        catalog = array("f", [1, 1])
+        for writer, outputs in ((_cpu.schema_prediction_event_codes, ()),
+                                (_cpu.schema_replay_event_codes, (array("I", [7]),))):
+            packed = array("f", [-1]) * 6
+            checked = (actions, events, 2, catalog, 2, offsets, allowed, packed, *outputs)
+            self.assertEqual(writer(*checked), None if outputs else 2)
+            previous = packed.tobytes()
+            self.assertEqual(list(outputs[0]) if outputs else [], [2] if outputs else [])
+            events[1] = 1
+            with self.assertRaises(_cpu.ReplayTargetError) as failure:
+                writer(*checked)
+            self.assertEqual(failure.exception.variant, "Schema")
+            self.assertEqual(packed.tobytes(), previous)
+            self.assertEqual(list(outputs[0]) if outputs else [], [2] if outputs else [])
+            events[1] = 2
+
     def test_event_width_is_checked_before_writing(self):
         from elisa_learn import _cpu
 

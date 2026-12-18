@@ -68,8 +68,10 @@ executed action. Logs from `encode` reuse immutable buffers. Training copies
 caller-supplied buffers backed by mutable storage before checking them.
 
 On GPU, omit `reset_each_block`. Both direct training and replay uploads
-read the event codes directly. A static Elisa handler supplies each one-hot
-value as the target layout writes it, without a temporary feature row.
+read the event codes directly. Encoded logs are checked against the event
+schema in the same native call that prepares the targets. A static Elisa
+handler supplies each one-hot value as the target layout writes it, without
+a temporary feature row.
 Action codes mask missing events. Pack the observations into one FP32
 buffer of shape (steps, batch, width) as well, so a call does no
 per-row Python work at all.

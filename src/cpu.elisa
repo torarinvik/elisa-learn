@@ -240,6 +240,7 @@ export pymodule _cpu:
     fn train_composed_prediction_block = DenseLayer::train_composed_prediction_block
     fn valid_outcomes = Grouping::valid_outcomes
     fn prediction_event_codes = Grouping::prediction_event_codes
+    fn schema_prediction_event_codes = Grouping::schema_prediction_event_codes
     fn prediction_outcomes = Grouping::prediction_outcomes
     fn expand_prediction_targets = Grouping::expand_prediction_targets
     fn train_indexed_prediction = DenseLayer::train_indexed_prediction
@@ -263,6 +264,7 @@ export pymodule _cpu:
     fn snapshot_wide_replay = Grouping::snapshot_wide_replay
     fn encode_actions = Grouping::encode_actions
     fn replay_event_codes = Grouping::replay_event_codes
+    fn schema_replay_event_codes = Grouping::schema_replay_event_codes
     fn replay_outcomes = Grouping::replay_outcomes
     fn replay_targets = Grouping::replay_targets
     fn replay_losses = Grouping::replay_losses

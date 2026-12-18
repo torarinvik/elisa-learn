@@ -9,7 +9,7 @@ from unittest.mock import patch
 from elisa_learn import OutcomeSuccessor, SuccessorEvent, _cpu
 from elisa_learn._gpu_training._prediction_replay import _compact_targets, release_targets
 
-ENTRIES = ("known_outcomes", "valid_outcomes", "prediction_event_codes", "replay_event_codes")
+ENTRIES = ("known_outcomes", "valid_outcomes", "schema_prediction_event_codes", "schema_replay_event_codes")
 
 
 def _measure(label, rows, run, verify=None):
@@ -77,17 +77,17 @@ def measure_outcomes(budget, extension):
 def _measure_targets(model, log, steps, batch, composed, replay, budget, extension):
     predictor = model.predictor
     label = f"outcome host targets {composed=} {replay=}"
-    entry = "replay_event_codes" if replay else "prediction_event_codes"
+    entry = "schema_replay_event_codes" if replay else "schema_prediction_event_codes"
 
     def prepare():
-        actions, events, _ = model._transitions(log, None, None if replay else batch)
+        actions, events, _, schema = model._target_transitions(log, None, None if replay else batch)
         scratch = predictor.__dict__.pop("_replay_staging", None)
         if replay:
             packed, counts = _compact_targets(actions, None, steps, batch, predictor._feature_width,
                                                predictor._actions, predictor._catalog,
-                                               scratch=scratch, events=events)
+                                               scratch=scratch, events=events, event_schema=schema)
         else:
-            packed, counts = predictor._targets(actions, None, steps, batch, scratch=scratch, events=events)
+            packed, counts = predictor._targets(actions, None, steps, batch, scratch=scratch, events=events, event_schema=schema)
         release_targets(predictor, scratch, packed)
         return packed, counts
 
@@ -106,7 +106,7 @@ def _measure_targets(model, log, steps, batch, composed, replay, budget, extensi
         raise RuntimeError(f"installed {label} diverged from dense targets")
     _measure(label, steps * batch, prepare)
     with patch.multiple(_cpu, **{name: getattr(extension, name) for name in ENTRIES}):
-        budget.check(label, entry, prepare, 5, expected_calls=2)
+        budget.check(label, entry, prepare, 5, expected_calls=1)
 
         # Keep the single preparation gate and measure recurring staging with every
         # schema validation, buffer checkout and publication inside the timer.
@@ -117,7 +117,7 @@ def _measure_targets(model, log, steps, batch, composed, replay, budget, extensi
                 prepare()
 
         series = f"{label} sustained ({preparations} preparations)"
-        budget.check(series, entry, sustained, 5, expected_calls=2 * preparations)
+        budget.check(series, entry, sustained, 5, expected_calls=preparations)
         packed, counts = prepare()
     if packed.tobytes() != snapshot or counts != expected:
         raise RuntimeError(f"{label} diverged from dense targets")

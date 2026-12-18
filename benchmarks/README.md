@@ -129,8 +129,8 @@ The full conversion call counts toward host CPU because it reads Python objects.
 The other four measure host preparation of direct and replay targets with
 a retained staging buffer. Replay uses 1,024 histories of 32 steps each.
 Both indexed and composed layouts must match dense one-hot targets byte
-for byte and produce identical observation counts. Each sample includes
-two native calls for schema validation and packing. The compact controls
+for byte and produce identical observation counts. Each preparation
+validates the event schema and packs the targets in one native call. The compact controls
 start with immutable codes prepared once. They exclude device transfer
 and execution. The raw CPU control includes encoding on every update.
 
