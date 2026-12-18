@@ -47,3 +47,29 @@ class ScheduleTests(unittest.TestCase):
             before = [buffer[:] for buffer in args[3:]]
             self.assertEqual(_cpu.schedule_routers(*args), dict(active=0, nested=0))
             self.assertEqual(args[3:], before)
+
+    def test_mixed_depth_moment_edits_publish_together_after_validation(self):
+        from elisa_latent_equilibrium.experts import ExpertNetwork
+        from .test_network import INPUTS, OUTPUTS, network
+
+        for names in (("velocity",), ("velocity", "second_moment")):
+            with self.subTest(names=names):
+                experts = [network(INPUTS, 5, 4, OUTPUTS), network(INPUTS, OUTPUTS),
+                           network(INPUTS, 4, OUTPUTS)]
+                model = ExpertNetwork(experts, network(INPUTS, 3), keep=2)
+                model._bound(names)
+                before = model._moment_buffers
+                original = tuple(before)
+                first, last = experts[0].layers[1], experts[-1].layers[-1]
+                first.velocity = array("f", first.velocity)
+                setattr(last, names[-1], array("f", [1]))
+                with self.assertRaisesRegex(ValueError, names[-1]):
+                    model._bound(names)
+                self.assertIs(model._moment_buffers, before)
+                setattr(last, names[-1], array("f", original[-1]))
+                model._bound()
+                self.assertEqual(model._moment_names, names)
+                expected = [getattr(layer, name) for expert in experts for layer in expert.layers for name in names]
+                for old, saved, current, wanted in zip(before, original, model._moment_buffers, expected, strict=True):
+                    self.assertIs(old, saved)
+                    self.assertIs(current, wanted)

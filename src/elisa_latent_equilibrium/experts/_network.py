@@ -128,7 +128,7 @@ class ExpertNetwork:
         self._children = {place: _NestedRoute(expert) for place, expert in enumerate(self.experts)
                           if isinstance(expert, ExpertNetwork)}
         self._bound_at = self._gradients = self._route_binding = None
-        self._moment_names, self._moment_buffers = (), ()
+        self._moment_names, self._moment_buffers = (), []
 
     @property
     def work(self):
@@ -321,17 +321,25 @@ class ExpertNetwork:
             route_binding = refresh_route_binding(self, updates)
             records = self._records.copy()
             models = None if self._models is None else self._models.copy()
+            buffers = self._moment_buffers
             for place, start, own, configuration in updates:
                 if self._moment_names and any(
                     record[name] is not records[start + index][name]
                     for index, record in enumerate(own) for name in self._moment_names
                 ):
-                    self._moment_names, self._moment_buffers = (), ()
+                    # Copy once and replace only the edited experts' spans.
+                    if buffers is self._moment_buffers:
+                        buffers = buffers.copy()
+                    stride = len(self._moment_names)
+                    buffers[start * stride:(start + len(own)) * stride] = [
+                        record[name] for record in own for name in self._moment_names
+                    ]
                 records[start:start + len(own)] = own
                 if models is not None:
                     models[start:start + len(own)] = configuration
                 self._parts[place] = own, configuration
             self._records, self._models = records, models
+            self._moment_buffers = buffers
             self._compact[0].clear()
             self._compact[1].clear()
             self._selected = None
@@ -378,10 +386,10 @@ class ExpertNetwork:
             self._widest = max(widths)
             self._team = dict(depths=depths, starts=self._starts, threads=self.router._threads)
             self._compact = [], [], dict(self._team, depths=array("I", [0]) * len(depths))
-            self._moment_names, self._moment_buffers = (), ()
+            self._moment_names, self._moment_buffers = (), []
             self._bound_at = change
         if moments and self._moment_names != moments:
-            self._moment_buffers = tuple(record[name] for record in self._records for name in moments)
+            self._moment_buffers = [record[name] for record in self._records for name in moments]
             self._moment_names = moments
         if self._models is None and not defer_models:
             # Upgrade an activation-only binding atomically after all models validate.
