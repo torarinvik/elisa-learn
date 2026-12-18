@@ -143,6 +143,21 @@ class ReplaySchedule(unittest.TestCase):
             schedule(EXAMPLES)
         self.assertIs(schedule(5), fourth)
 
+    @patch.object(_prediction_replay, "_SCRATCH_VALUES", 2)  # Only one double fits.
+    def test_spare_limit_counts_only_buffers_returned_to_the_pool(self):
+        for owner in (bytes, bytearray):
+            def schedule(number, owner=owner):
+                rows = memoryview(owner(array("I", [number]) * BATCH)).cast("I", (1, BATCH))
+                return self.model.replay_batches(self.replay, rows)
+
+            first = schedule(0)
+            scales, indices = first._scales, first._numbers
+            del first
+            schedule(1)
+            third = schedule(3)
+            self.assertIs(third._scales, scales)
+            self.assertIsNot(third._numbers.obj, indices.obj)
+
     def test_spare_snapshot_requires_the_same_number_of_indices(self):
         def schedule(blocks):
             data = array("I", [0, 1, 3]) * blocks

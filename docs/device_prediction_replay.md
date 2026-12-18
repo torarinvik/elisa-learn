@@ -79,7 +79,9 @@ owns one index buffer at submission time. Changing `max_batches` partitions
 that buffer into views without copying the indices again.
 
 A replay can retain one spare pair of index and scale buffers, up to
-64 MiB combined. A schedule releases its buffers only when its last owner
+64 MiB combined. Scales can be reused alone when a private index snapshot
+would exceed the remaining space. Shared immutable indices never count
+against this limit. A schedule releases its buffers only when its last owner
 is gone. A new schedule reuses matching sizes and checks the incoming
 indices again before replacing the cached schedule.
 

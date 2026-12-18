@@ -100,8 +100,13 @@ class ReplayBatches:
             raise ValueError("observation counts must match the selected replay batches")
         self._replay, self._batch, self._numbers = ref(replay), batch, snapshot if borrowed else numbers
         self._scales, self._shared = scales, None
-        if numbers.nbytes + scales.itemsize * blocks <= 4 * _SCRATCH_VALUES:
-            self._storage = _ScheduleStorage(self._replay, snapshot if borrowed else None, scales)
+        # Only private snapshots compete with scales for spare space.
+        remaining = 4 * _SCRATCH_VALUES - scales.itemsize * blocks
+        if remaining >= 0:
+            spare = snapshot if borrowed and numbers.nbytes <= remaining else None
+            self._storage = _ScheduleStorage(self._replay, spare, scales)
+        else:
+            self._storage = None
         self._gathered = None
 
     def _call(self, model, eta, matrix_precision, make):
