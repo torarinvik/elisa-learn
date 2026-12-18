@@ -1,0 +1,39 @@
+extend Routing:
+    public:
+        # Weight and bias values are consecutive within each layer. Each
+        # supplied moment column has the same offsets as the parameter column.
+        struct FlatMomentLayers:
+            parameters: mutable view[f32]
+            velocity: mutable view[f32]
+            second_moment: mutable view[f32]
+            weights: view[u32]
+            biases: view[u32]
+            scales: view[f32]
+
+        def train_flat_moment_packed_routes(layers: FlatMomentLayers, activations: darray[Activation::Kind], router_layers: darray[DenseLayer::LayerBuffers], router_models: darray[DenseLayer::LayerModel], schedule: PackedRouteSchedule, choice: Choice, grouped: GroupedRows, experts: ExpertWork, router: RouterWork, update: TeamUpdate, seed: usize, step: usize) -> bool can[Memory.Allocate, Abort.Panic]:
+            buffers: darray[DenseLayer::LayerBuffers] = get flat_moment_buffers(layers) else return false
+            train_packed_activations(buffers, activations, router_layers, router_models, schedule, choice, grouped, experts, router, update, seed, step)
+
+    private:
+        def flat_moment_buffers(layers: FlatMomentLayers) -> darray[DenseLayer::LayerBuffers]? can[Memory.Allocate, Abort.Panic]:
+            return null if:
+                layers.weights.len != layers.biases.len or layers.weights.len != layers.scales.len
+                layers.velocity.len != layers.parameters.len
+                layers.second_moment.len != 0 and layers.second_moment.len != layers.parameters.len
+            offset, buffers =
+                for index, weights in layers.weights.enumerate() |offset: mutable usize = 0, buffers: mutable darray[DenseLayer::LayerBuffers] = []| -> (offset, buffers):
+                    offset <- |buffers|
+                        layer, limit =
+                            split, limit =
+                                biases: usize = layers.biases[index].usize()
+                                return null if:
+                                    weights == 0 or biases == 0
+                                    weights.usize() > layers.parameters.len - offset
+                                    biases > layers.parameters.len - offset - weights.usize()
+                                split: usize = offset + weights.usize()
+                                (split, split + biases)
+                            second = layers.second_moment[:0] if layers.second_moment.len == 0 else layers.second_moment[offset:limit]
+                            (MomentLayer{weights: layers.parameters[offset:split], bias: layers.parameters[split:limit], eta_scale: layers.scales[index], velocity: layers.velocity[offset:limit], second_moment: second}, limit)
+                        buffers.push(independent_buffers(moment_layer(layer)))
+                        limit
+            buffers if offset == layers.parameters.len else null

@@ -35,6 +35,7 @@ include "./experts/fused.elisa"
 include "./experts/routed.elisa"
 include "./experts/training.elisa"
 include "./experts/route_schedule.elisa"
+include "./experts/flat_training.elisa"
 include "./plasticity/parameters.elisa"
 include "./plasticity/importance.elisa"
 include "./plasticity/rehearsal.elisa"
@@ -384,6 +385,7 @@ export pymodule _cpu:
     fn train_activation_packed_routes = Routing::train_activation_packed_routes
     fn train_sgd_packed_routes = Routing::train_sgd_packed_routes
     fn train_moment_packed_routes = Routing::train_moment_packed_routes
+    fn train_flat_moment_packed_routes = Routing::train_flat_moment_packed_routes
     fn run_team = DenseLayer::run_team
     fn reverse_sparse_team = DenseLayer::reverse_sparse_team
     fn step_sparse_team = DenseLayer::step_sparse_team

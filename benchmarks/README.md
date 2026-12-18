@@ -225,6 +225,16 @@ two binding intervals use calling-thread CPU time and count in full
 against the selected budget. Use the ordinary gate for comparisons
 without the extra clocks.
 
+Compare separate per-layer buffers with a flat native parameter layout using
+`python3 -m benchmarks.flat_routes --cpu-budget 5`. The control checks the
+same schedule, Adam steps, routing and optimizer updates across both layouts.
+It reports model setup separately and includes output allocation and recurring
+binding work in each timed call. The flat entry reuses caller-owned storage
+from one call to the next. Use it when parameters already have this layout.
+`ExpertNetwork.train_routes` continues to use the existing layer buffers.
+Use `--optimizer momentum` or `--accumulate` for the corresponding controls.
+Select `--layout flat` to gate only the flat entry.
+
 ## Available benchmarks
 
 | Command | What it measures |

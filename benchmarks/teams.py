@@ -51,14 +51,16 @@ PACKED_ENTRIES = {"sgd": "train_sgd_packed_routes", "momentum": "train_moment_pa
                   "adam": "train_moment_packed_routes"}
 
 
-# These generated statements start successive stages of route preparation.
-_ROUTE_MARKERS = (
-    'elisa_pymodule_current_parameter = "layers";',
-    'elisa_pymodule_current_parameter = "activations";',
-    'elisa_pymodule_current_parameter = "router_layers";',
-    'elisa_pymodule_current_parameter = "routes";',
-    'if (elisa_pymodule_records_disjoint(',
-)
+# The packed schedule is a record and converts before the layer sequences.
+# The older route list converts after the other sequences.
+_ROUTE_PARAMETERS = ("layers", "activations", "router_layers", "router_models", "routes")
+_PACKED_PARAMETERS = ("schedule", "layers", "activations", "router_layers", "router_models")
+
+
+def preparation_markers(packed_routes):
+    parameters = _PACKED_PARAMETERS if packed_routes else _ROUTE_PARAMETERS
+    return (*(f'elisa_pymodule_current_parameter = "{name}";' for name in parameters),
+            "if (elisa_pymodule_records_disjoint(")
 
 
 def make_team(count, optimizer="sgd"):
@@ -208,13 +210,17 @@ def measure_sequences(count, accumulate, budget=None, *, binding=None, edit_expe
         if budget:
             samples.append((elapsed, budget.elapsed() - previous, budget.calls() - calls))
             if binding is not None:
-                from benchmarks._cpu_budget import binding_breakdown, preparation_intervals
+                from benchmarks._cpu_budget import (
+                    binding_breakdown,
+                    preparation_intervals,
+                )
 
                 costs = binding_breakdown(elapsed, samples[-1][1], binding.learn_preparation(), binding.learn_cleanup())
-                offsets = [binding.learn_offset(i) for i in range(len(_ROUTE_MARKERS))]
+                parameters = _PACKED_PARAMETERS if packed_routes else _ROUTE_PARAMETERS
+                offsets = [binding.learn_offset(i) for i in range(len(parameters) + 1)]
                 phases = preparation_intervals(costs[0], offsets)
                 print(f"{count} experts sequence {index + 1} preparation ns "
-                      f"(setup, layers, activations, router models and layers, routes, overlap and final setup) {phases}")
+                      f"{('setup', *parameters, 'overlap and final setup')} {phases}")
                 print(f"{count} experts sequence {index + 1} (binding preparation ns, cleanup ns, residual ns) {costs}")
             entry = (PACKED_ENTRIES if packed_routes else SEQUENCE_ENTRIES)[optimizer]
             if budget.entry() != entry.encode():
@@ -281,10 +287,9 @@ def main():
 
     source = Path(__file__).resolve().parents[1] / "src/cpu.elisa"
     with TemporaryDirectory() as directory:
-        markers = tuple(marker.replace('"routes"', '"schedule"') for marker in _ROUTE_MARKERS) if options.packed_routes else _ROUTE_MARKERS
         extension, clock = _cpu_budget.build(options.compiler, directory, source, "_cpu", entries,
                                              profile_binding=options.profile_binding,
-                                             preparation_markers=markers if options.profile_binding else ())
+                                             preparation_markers=preparation_markers(options.packed_routes) if options.profile_binding else ())
         if options.profile_binding:
             clock.learn_offset.argtypes = [ctypes.c_uint]
             clock.learn_offset.restype = ctypes.c_uint64

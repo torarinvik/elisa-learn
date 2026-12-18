@@ -452,3 +452,14 @@ meanwhile:
 
 `wake={1: alarm}` gives expert 1 a function of what is seen. Where the
 function returns `True`, the router has to choose among those that did.
+
+
+Native callers with flat dense parameters can use
+`Routing::train_flat_moment_packed_routes` with a `FlatMomentLayers` record.
+Keep one parameter column in layer order, with each layer’s weights followed
+by its biases. The first and second moments use the same offsets in separate
+columns. Momentum supplies an empty second-moment column. Supply one weight
+count, bias count and learning-rate scale per layer. The native entry derives
+the layer views, checks the complete layout, and updates the original buffers
+in place. The packed route schedule and the router retain their existing
+interfaces.

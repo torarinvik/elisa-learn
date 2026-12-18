@@ -57,3 +57,31 @@ class PackedRoutesTests(TestCase):
         self.assertEqual(parameters(model), initial)
         self.assertEqual(model._step, 0)
         self.assertFalse(any(model.usage))
+
+
+    def test_flat_native_parameters_validate_before_mutating(self):
+        from benchmarks.flat_routes import packed_layers, prepare
+
+        model = team(optimizer="adam")
+        values, signals = noise(ROWS * INPUTS), noise(ROWS * OUTPUTS)
+        schedule = PackedTrainingRoutes(values, signals, [0, 0], batch_size=ROWS)
+        layers, activations, router, models, packed, *work = prepare(model, schedule)
+        flat = packed_layers(layers)
+        initial = flat["parameters"][:]
+        malformed = flat["biases"][:]
+        malformed[-1] += 1
+        train = _cpu.train_flat_moment_packed_routes
+        for layout in (
+            {**flat, "biases": malformed},
+            {**flat, "parameters": flat["parameters"] + array("f", [0.0])},
+            {**flat, "second_moment": array("f")},
+        ):
+            with self.subTest(layout=layout):
+                self.assertFalse(train(layout, activations, router, models, packed, *work))
+                self.assertEqual(flat["parameters"], initial)
+                self.assertFalse(any(packed["answers"]))
+        with self.assertRaises(ValueError):
+            train({**flat, "velocity": flat["parameters"]}, activations, router, models, packed, *work)
+        self.assertEqual(flat["parameters"], initial)
+        self.assertTrue(train(flat, activations, router, models, packed, *work))
+        self.assertNotEqual(flat["parameters"], initial)
