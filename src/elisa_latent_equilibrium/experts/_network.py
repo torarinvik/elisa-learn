@@ -294,7 +294,7 @@ class ExpertNetwork:
             size += len(record["weights"]) + len(record["bias"])
         return records, models, width, size
 
-    def _refresh_experts(self, change):
+    def _refresh_experts(self, change, moments):
         """Keep offsets and scratch storage only when edited experts still fit."""
         previous = self._bound_at
         depths = self._team["depths"]
@@ -303,9 +303,15 @@ class ExpertNetwork:
         for place, network in self._networks.items():
             for layer in network._layers:
                 if layer._revision > previous:
+                    if moments:
+                        network._start_moments(moments)
                     records, models, width, size = self._expert_buffers(network, self._models is None)
                     if (width != self._widths[place] or len(records) != depths[place]
                             or size != self._offsets[place + 1] - self._offsets[place]):
+                        # The full rebuild must also initialize later experts.
+                        if moments:
+                            for member in self._networks.values():
+                                member._start_moments(moments)
                         return
                     updates.append((place, start, records, models))
                     break
@@ -316,6 +322,11 @@ class ExpertNetwork:
             records = self._records.copy()
             models = None if self._models is None else self._models.copy()
             for place, start, own, configuration in updates:
+                if self._moment_names and any(
+                    record[name] is not records[start + index][name]
+                    for index, record in enumerate(own) for name in self._moment_names
+                ):
+                    self._moment_names, self._moment_buffers = (), ()
                 records[start:start + len(own)] = own
                 if models is not None:
                     models[start:start + len(own)] = configuration
@@ -325,24 +336,19 @@ class ExpertNetwork:
             self._compact[1].clear()
             self._selected = None
             self._route_binding = route_binding
-            self._moment_names, self._moment_buffers = (), ()
         self._bound_at = change
 
     def _bound(self, moments=(), *, defer_models=False):
         """Prepare optimizer buffers before collecting the native layer records."""
         # Replacing a buffer changes the layer revision. Clearing one in place
         # leaves the revision unchanged, so check the bound arrays as well.
-        if moments:
-            if self._moment_names != moments or not all(self._moment_buffers):
-                for network in self._networks.values():
-                    network._start_moments(moments)
-            elif self._bound_at != _latest_change[0]:
-                for network in self._networks.values():
-                    if any(layer._revision > self._bound_at for layer in network._layers):
-                        network._start_moments(moments)
+        initialize = moments and (self._moment_names != moments or not all(self._moment_buffers))
+        if initialize:
+            for network in self._networks.values():
+                network._start_moments(moments)
         change = _latest_change[0]
         if self._bound_at is not None and self._bound_at != change:
-            self._refresh_experts(change)
+            self._refresh_experts(change, () if initialize else moments)
         if self._bound_at != change:
             records, models = [], None if defer_models else []
             widths = array("I", [0]) * len(self.experts)

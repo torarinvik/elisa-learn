@@ -262,6 +262,11 @@ class NativeRouteTests(unittest.TestCase):
         model.train_routes([route], eta=0.001)
         self.assertIsNot(model._records, records)
         self.assertIs(model._records[-1]["weights"], layer.weights)
+        self.assertIs(model._moment_buffers, moments)
+        layer.velocity = array("f", layer.velocity)
+        model.train_routes([route], eta=0.001)
+        self.assertIsNot(model._moment_buffers, moments)
+        self.assertTrue(any(buffer is layer.velocity for buffer in model._moment_buffers))
 
     def test_failed_refresh_keeps_records_until_all_experts_validate(self):
         model = team()
