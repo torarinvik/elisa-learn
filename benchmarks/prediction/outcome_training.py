@@ -63,7 +63,7 @@ def measure_outcomes(budget, extension):
                             train_indexed_prediction=extension.train_indexed_prediction):
             losses = [measured.train_blocks(*args, **options)]
             budget.check(label, "train_indexed_prediction", lambda: losses.append(measured.train_blocks(*args, **options)),
-                         5, expected_calls=2)
+                         5, expected_calls=1 if encoded else 2)
         if losses != expected or measured.predictor.network.state_dict() != reference.predictor.network.state_dict():
             raise RuntimeError(f"{label} diverged from raw training")
 

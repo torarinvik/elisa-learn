@@ -123,8 +123,9 @@ events and missing observations. Two compare raw event objects and compact
 codes through the public CPU training API on 1,024 steps of 32 examples.
 Both runs must reproduce six losses and the final state of raw training.
 After one warm-up, each measured call includes native schema validation
-and training. Raw inputs add a third crossing for matching immutable schema events.
-The full conversion call counts toward host CPU because it reads Python objects.
+and training in one crossing. Raw input uses an additional call to match
+immutable schema events. The full conversion call counts toward host CPU
+because it reads Python objects.
 
 The other four measure host preparation of direct and replay targets with
 a retained staging buffer. Replay uses 1,024 histories of 32 steps each.

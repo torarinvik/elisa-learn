@@ -63,9 +63,10 @@ for _ in range(epochs):
 ```
 
 Encoded logs keep their event schema and work with both CPU and GPU
-training. Before training, Elisa checks that each event is allowed for its
-executed action. Logs from `encode` reuse immutable buffers. Training copies
-caller-supplied buffers backed by mutable storage before checking them.
+training. The CPU trainer checks that each event is allowed for its executed
+action before updating any block. Logs from `encode` reuse immutable buffers.
+Training copies caller-supplied buffers backed by mutable storage before
+checking them.
 
 On GPU, omit `reset_each_block`. Both direct training and replay uploads
 read the event codes directly. Encoded logs are checked against the event

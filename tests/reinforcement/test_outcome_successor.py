@@ -346,6 +346,24 @@ class OutcomeLearning(unittest.TestCase):
                 model.train_blocks([[(0.0,), (0.1,)]], changed, block=1, eta=0.03)
         self.assertEqual(before, model.predictor.network.state_dict())
 
+    def test_cpu_trainer_checks_late_events_before_updating_earlier_blocks(self):
+        from unittest.mock import patch
+        from elisa_learn import _cpu
+
+        model = make()
+        frames = [[(0.0,), (0.1,)]] * 3
+        log = model.encode([(0, 1)] * 3, [(DOWN, OPEN)] * 3)
+        values = array("I", log.events)
+        values[-1] = values[0]
+        changed = log._replace(events=memoryview(values).toreadonly())
+        before = model.predictor.network.state_dict()
+        with patch.object(_cpu, "valid_outcomes", side_effect=AssertionError("extra schema validation call")):
+            with self.assertRaisesRegex(ValueError, "event schema"):
+                model.train_blocks(frames, changed, block=1, eta=.03)
+            self.assertEqual(before, model.predictor.network.state_dict())
+            model.train_blocks(frames, log, block=1, eta=.03)
+        self.assertNotEqual(before, model.predictor.network.state_dict())
+
     def test_replay_encoding_preserves_history_boundaries(self):
         model = make()
         log = model.encode([(0, 1, None)] * 2, [(DOWN, OPEN, None)] * 2, example_major=True)

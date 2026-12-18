@@ -235,6 +235,7 @@ module Grouping:
             for column in 0..<row.len |row|:
                 row[column] <- 0.0
 
+    public:
         effect EventMembership:
             def permits(action: usize, event: u32) -> bool
 
@@ -246,6 +247,7 @@ module Grouping:
             def permits(action: usize, event: u32) -> bool:
                 event == 0 if action == 0 else permitted_event(action, event, offsets, allowed)
 
+    private:
         def permitted_event(action: usize, event: u32, offsets: view[u64], allowed: view[u32]) -> bool:
             return false if action == 0 or action >= offsets.len
             return false if offsets[action - 1] >= offsets[action] or offsets[action] > allowed.len.u64()

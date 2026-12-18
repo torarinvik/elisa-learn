@@ -207,7 +207,7 @@ class SuccessorPredictor:
             loss = train_indexed(self, frames, actions, features, events, block=block, eta=eta,
                                  optimizer=optimizer, start=start, checkpoint_steps=checkpoint_steps,
                                  forward=forward, reset_each_block=reset_each_block, passes=passes, precision=precision,
-                                 encoded_actions=encoded_actions)
+                                 encoded_actions=encoded_actions, event_schema=event_schema)
         else:
             if reset_each_block or passes != 1:
                 raise ValueError("reset_each_block and multiple passes require CPU training; use kept replay on GPU")

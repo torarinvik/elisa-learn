@@ -194,13 +194,8 @@ class OutcomeSuccessor:
                      checkpoint_steps: SupportsIndex | None = None, temporal_credit: str = "reverse",
                      reset_each_block: bool = False, passes: SupportsIndex = 1) -> float:
         """Fit outcomes from executed transitions in step-major order."""
-        network = self._predictor.network
-        batch = network._layers[0].batch
-        if network.device == "cpu":
-            executed, codes, _ = self._transitions(actions, events, batch)
-            schema = None
-        else:
-            executed, codes, _, schema = self._target_transitions(actions, events, batch)
+        batch = self._predictor.network._layers[0].batch
+        executed, codes, _, schema = self._target_transitions(actions, events, batch)
         return self._predictor._train_blocks(
             observations, executed, (), codes, block=block, eta=eta, optimizer=optimizer,
             matrix_precision=matrix_precision, start=start, checkpoint_steps=checkpoint_steps,

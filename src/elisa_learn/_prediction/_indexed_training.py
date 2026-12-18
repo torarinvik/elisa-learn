@@ -65,7 +65,8 @@ def _executed_actions(actions, steps, batch, choices, *, encoded_actions=False,
 
 
 def train_indexed(predictor, frames, actions, features, events, *, block, eta, optimizer,
-                  start, checkpoint_steps, forward, reset_each_block, passes, precision, encoded_actions):
+                  start, checkpoint_steps, forward, reset_each_block, passes, precision, encoded_actions,
+                  event_schema=None):
     backend = _cpu_backend()
     entry = getattr(backend, "train_indexed_prediction", None)
     if entry is None:
@@ -95,8 +96,10 @@ def train_indexed(predictor, frames, actions, features, events, *, block, eta, o
     shape = dict(batch=first.batch, block=block, checkpoint=checkpoint_steps or 0,
                  features=predictor._feature_width, actions=choices, start=bool(start),
                  reset_each_block=bool(reset_each_block), forward=forward, passes=passes)
+    offsets, allowed = ((), ()) if event_schema is None else event_schema
     targets = dict(actions=executed, events=array("I") if events is None else events,
-                   features=features, catalog=predictor._catalog, precision=precision)
+                   features=features, catalog=predictor._catalog, precision=precision,
+                   event_offsets=offsets, allowed_events=allowed)
     loss = entry(layers, models, frames, targets, shape, dt, tau_m, tau_r, eta, momentum, adam)
     if loss < 0:
         raise ValueError(_FAILURE.get(loss, _FAILURE[-1.0]))

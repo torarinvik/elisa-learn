@@ -13,6 +13,9 @@ extend DenseLayer:
             catalog: view[f32]
             # How far to trust each feature's error, or empty to trust them alike.
             precision: view[f32]
+            # The action's ordered event schema, or two empty views for dense targets.
+            event_offsets: view[u64]
+            allowed_events: view[u32]
 
         struct IndexedPrediction:
             batch: usize
@@ -61,16 +64,29 @@ extend DenseLayer:
                 forward_credit_timing(model_of(models, layers, 0), model_of(models, layers, 1), outputs, rule)
 
         def checked_target_count(targets: IndexedTargets, plan: IndexedPrediction) -> i64:
+            if targets.event_offsets.len == 0 and targets.allowed_events.len == 0:
+                can Grouping::EventMembership with Grouping::KnownEvents():
+                    return count_indexed_targets(targets, plan)
+            return -5 if:
+                targets.events.len == 0
+                not Grouping::valid_event_schema(plan.actions, targets.event_offsets, targets.allowed_events)
+            can Grouping::EventMembership with Grouping::SchemaEvents(targets.event_offsets, targets.allowed_events):
+                return count_indexed_targets(targets, plan)
+
+        def count_indexed_targets(targets: IndexedTargets, plan: IndexedPrediction) -> i64 can[Grouping::EventMembership]:
             for row in 0..<targets.actions.len |observed: i64 = 0| -> observed:
                 action: usize = targets.actions[row].usize()
-                return -2 if action > plan.actions
                 if targets.events.len != 0:
-                    event: usize = targets.events[row].usize()
-                    return -5 if (action == 0) != (event == 0) or event > plan.features
-                elif action != 0:
-                    for feature in 0..<plan.features:
-                        value: f32 = targets.features[row * plan.features + feature]
-                        return -3 if not (value <= 3.4028234663852886e38 and value >= -3.4028234663852886e38)
+                    event = targets.events[row]
+                    return -5 if not Grouping::EventMembership.permits(action, event)
+                    return -2 if action > plan.actions
+                    return -5 if (action == 0) != (event == 0) or event.usize() > plan.features
+                else:
+                    return -2 if action > plan.actions
+                    if action != 0:
+                        for feature in 0..<plan.features:
+                            value: f32 = targets.features[row * plan.features + feature]
+                            return -3 if not (value <= 3.4028234663852886e38 and value >= -3.4028234663852886e38)
                 observed <- observed + (1 if action != 0 else 0)
 
         struct IndexedScratch:
