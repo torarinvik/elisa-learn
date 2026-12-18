@@ -65,6 +65,12 @@ extend DenseLayer:
             can UpdateSchedule with MaskSchedule(pending):
                 return collect_updates(depths, starts, reset, false, active, nested)
 
+        # The route driver has already checked row partitions and counter headroom.
+        def remember_routed_team(depths: view[u32], starts: view[u32], reset: bool, pending: mutable view[u32], active: mutable view[u32], nested: mutable view[u32], usage: mutable view[u64]) -> UpdateCount:
+            return UpdateCount{active: 0, nested: 0} if pending.len != depths.len or usage.len != depths.len
+            can UpdateSchedule with RoutedSchedule(pending, starts, usage):
+                return collect_updates(depths, starts, reset, false, active, nested)
+
         # One row per pending expert makes the accumulated schedule usable by
         # the same sparse optimizer as a single batch, independent of its last route.
         def schedule_team(depths: view[u32], starts: view[u32], reset: bool, schedule: mutable view[u32], active: mutable view[u32], nested: mutable view[u32]) -> UpdateCount:
@@ -92,6 +98,18 @@ extend DenseLayer:
 
             def record(index: usize, before: usize, selected: bool) -> void:
                 pending[index] <- 1 if selected else 0
+
+            def finish(count: usize) -> void:
+                pass
+
+        handler static RoutedSchedule(pending: mutable view[u32], starts: view[u32], usage: mutable view[u64]) for UpdateSchedule:
+            def remembered(index: usize) -> bool:
+                pending[index] != 0
+
+            def record(index: usize, before: usize, selected: bool) -> void:
+                pending[index] <- 1 if selected else 0
+                if selected:
+                    usage[index] <- usage[index] + (starts[index + 1] - starts[index]).u64()
 
             def finish(count: usize) -> void:
                 pass

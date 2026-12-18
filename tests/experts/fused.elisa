@@ -216,7 +216,27 @@ def sequence(kept: usize, stop: usize, result: mutable view[f32]) -> i32 can[Mem
     return 30 if (result[5] != 0.25) != (kept == 2)
     0 if steps[1] == (0 if kept == 1 else 2) and usage[1] == (0 if kept == 1 else 3) else 31
 
+# A retained gradient schedules the expert again, but only new rows add usage.
+def accumulated_usage() -> i32:
+    pending: mutable u32[3] = []
+    usage: mutable u64[3] = [4, 5, 6]
+    _ = |pending, usage|
+        depths: u32[3] = [1, 2, 1]
+        active: mutable u32[3] = []
+        nested: mutable u32[3] = []
+        _ = |pending, usage, active, nested|
+            first: u32[4] = [0, 2, 2, 3]
+            return 34 if DenseLayer::remember_routed_team(depths[:], first[:], true, pending[:], active[:], nested[:], usage[:]).active != 2
+        next_rows: u32[4] = [0, 0, 3, 4]
+        return 35 if DenseLayer::remember_routed_team(depths[:], next_rows[:], false, pending[:], active[:], nested[:], usage[:]).active != 3
+        return 36 if usage[0] != 6 or usage[1] != 8 or usage[2] != 8
+        return 37 if DenseLayer::remember_routed_team(depths[:], next_rows[:], true, pending[:], active[:], nested[:], usage[:2]).active != 0
+    0 if pending[0] == 1 and usage[1] == 8 else 38
+
 def main() -> i32:
+    _ =
+        status = accumulated_usage()
+        return status if status != 0
     return 32 if DenseLayer::bias_step(2147483647, 4294967295) != 2147483648.u32()
     return 33 if DenseLayer::bias_step(4294967295, 1) != 2147483648.u32()
     for kept in 1..<3:

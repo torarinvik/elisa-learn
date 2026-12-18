@@ -184,13 +184,8 @@ extend Routing:
                             Amounts::scale(asked, 1.0 / factor)
                         assert(asked.len == route.below.len)
                         Matrices::add_scaled(route.below, asked, 1.0)
-                    active = DenseLayer::remember_team(experts.depths, choice.starts, reset, experts.pending, experts.active, experts.nested).active
+                    active = DenseLayer::remember_routed_team(experts.depths, choice.starts, reset, experts.pending, experts.active, experts.nested, experts.usage).active
                     return RouteStatus.Rejected if active == 0
-                    _ =
-                        usage: mutable view[u64] = experts.usage
-                        for member in experts.active[0:active]:
-                            position = member.usize()
-                            usage[position] <- usage[position] + (choice.starts[position + 1] - choice.starts[position]).u64()
                     reset <- route.update
                     continue if not route.update
                     if choice.kept > 1:

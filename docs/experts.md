@@ -242,6 +242,11 @@ their missing moments to zero. Other experts retain their optimizer
 state. Replacing a buffer still triggers the regular layer checks.
 
 Elisa accumulates usage in a private counter buffer for all optimizers.
+The static `RoutedSchedule` handler records each expert's new rows while
+building the update mask. An expert with gradients from an earlier route
+remains scheduled even when it receives zero new rows. Its usage stays
+unchanged in that case. The route driver checks counter headroom before
+training and supplies validated row partitions to the handler.
 Reading `usage` materializes a live list once. Subsequent updates preserve
 its identity. For Adam, a change in a counter identifies a participating
 expert. Its checkpoint clock advances by the number of optimizer updates
