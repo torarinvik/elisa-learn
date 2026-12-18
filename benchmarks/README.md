@@ -76,7 +76,9 @@ coefficients and includes snapshot checks and result construction.
 Two more independent packed controls read live activity on every call.
 The fresh control constructs a public snapshot. The direct control calls
 `predict_packed()` with no snapshot and includes both layer copies.
-Both require the native FP32 readout entry. The ridge control above
+Both require the native FP32 readout entry. Each layout also tests
+`predict_into` from live activity with reusable double arrays and compares
+the outputs to the scalar reference. The ridge control above
 measures the solve after an update.
 
 Checkpointed CPU successor training compares action lists with pre-encoded

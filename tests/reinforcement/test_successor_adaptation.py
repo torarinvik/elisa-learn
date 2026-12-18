@@ -177,6 +177,38 @@ class SuccessorAdaptation(unittest.TestCase):
             self.assertEqual(adapter.predict_packed(snapshot, actions=(1, 0, 1)), expected)
             self.assertEqual(adapter.predict_packed(actions=()), adapter.predict_packed(snapshot, actions=()))
 
+    def test_reusable_outputs_match_selected_forecasts_before_and_after_updates(self):
+        for descriptors in (None, ((1.,), (-1.,))):
+            predictor = SuccessorPredictor(1, 2, (3,), 2, 2, seed=38, action_descriptors=descriptors, **TIMING)
+            predictor.observe([(.25, -.5)])
+            adapter = SuccessorAdapter(predictor)
+            snapshot = adapter.capture()
+            for menu in ((), (0,), (1, 0, 1)):
+                means = array("d", [float("nan")]) * (2 * len(menu))
+                variances = array("d", [float("nan")]) * len(menu)
+                for source in (snapshot, None):
+                    expected = adapter.predict_packed(source, actions=menu)
+                    adapter.predict_into(means, None, snapshot=source, actions=iter(menu))
+                    adapter.predict_into(None, variances, snapshot=source, actions=iter(menu))
+                    self.assertEqual((means, variances), expected)
+                    adapter.update(snapshot, 0, (1., -1.))
+                    adapter.predict_into(means, variances, snapshot=source, actions=menu)
+                    self.assertEqual((means, variances), adapter.predict_packed(source, actions=menu))
+
+    def test_reusable_output_validation_precedes_writes(self):
+        predictor = SuccessorPredictor(1, 2, (3,), 2, 1, seed=38, **TIMING)
+        adapter = SuccessorAdapter(predictor)
+        output = array("d", [23., 42.])
+        for pair in ((None, None), (output, output), (array("d"), output), (output, array("d", [0.]))):
+            with self.assertRaises(ValueError):
+                adapter.predict_into(*pair)
+        for pair in ((output, array("f", [1., 2.])), (memoryview(output), None)):
+            with self.assertRaises(TypeError):
+                adapter.predict_into(*pair)
+        with self.assertRaises(ValueError):
+            adapter.predict_into(output, actions=(0, 2))
+        self.assertEqual(list(output), [23., 42.])
+
     def test_external_readout_retains_double_precision(self):
         predictor = SuccessorPredictor(1, 2, (3,), 2, 1, seed=38, **TIMING)
         adapter = SuccessorAdapter(predictor)

@@ -57,6 +57,13 @@ score the current activity without advancing the network. This freezes
 both layers before consuming the action menu and avoids building a Python
 tuple of independent readout values.
 
+For repeated queries, `adapter.predict_into(means, variances, actions=actions)`
+writes into distinct `array("d")` buffers. Allocate one feature vector per
+action in `means` and one value per action in `variances`. Omit the second
+argument for means alone, or pass `None` as the first argument for variance
+alone. Pass `snapshot=` to reuse captured activity. Each successful call
+overwrites the requested results. Discard the outputs after an error.
+
 Composed actions share one correction factor. Elisa scores the entire
 menu using one reusable design vector protected by the adapter lock.
 Only the selected hidden coordinates and intercept cross the binding.

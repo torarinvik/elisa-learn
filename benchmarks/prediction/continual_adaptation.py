@@ -239,6 +239,13 @@ def measure_menu(budget, extension, *, independent=False):
             budget.check(label, entry, lambda: samples.append(method(snapshot)), 5)
         if any(result != expected for result in samples):
             raise RuntimeError(f"instrumentation changed {label}")
+        if method == adapter.predict_packed:
+            means, variances = (array("d", [float("nan")]) * len(values) for values in expected)
+            with patch.object(_cpu, entry, getattr(extension, entry)):
+                budget.check(f"{layout} predict_into actions={count}", entry,
+                             lambda: adapter.predict_into(means, variances), 5)
+            if (means, variances) != expected:
+                raise RuntimeError(f"{layout} reusable forecasts diverged from scalar forecasts")
         if independent and method == adapter.predict_packed:
             for mode, run in (("fresh", lambda: adapter.predict_packed(adapter.capture())),
                               ("direct", adapter.predict_packed)):

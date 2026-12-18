@@ -15,6 +15,7 @@ from .._layers import _cpu_backend
 from ._successor import _action_coefficients
 
 _ZERO = array("d", [0.0])
+_EMPTY = array("d")
 
 
 class SuccessorSnapshot(NamedTuple):
@@ -226,26 +227,48 @@ class SuccessorAdapter:
         with self._lock:
             return self._predict(snapshot, selected, uncertainty)
 
+    def _activity(self, snapshot, predict):
+        if snapshot is not None:
+            self._check_snapshot(snapshot)
+            return tuple(snapshot.hidden), tuple(snapshot.rates) if predict else None
+        # Freeze the inputs before consuming a potentially stateful action iterator.
+        activity, readout = self.predictor.network.layers[-2:]
+        hidden = tuple(activity.rates)
+        rates = readout.rates[:] if predict else None
+        if len(hidden) != activity.outputs or (predict and len(rates) != readout.outputs):
+            raise ValueError("activity does not match the predictor")
+        if predict and self._catalog is not None:
+            rates = tuple(rates)
+        return hidden, rates
+
     def predict_packed(self, snapshot=None, *, actions=None, uncertainty=True):
         """Return read-only FP64 features and optional variances, capturing current rates by default."""
-        if snapshot is None:
-            # Freeze both layers before consuming a potentially stateful action iterator.
-            activity, readout = self.predictor.network.layers[-2:]
-            hidden, rates = tuple(activity.rates), readout.rates[:]
-            if len(hidden) != activity.outputs or len(rates) != readout.outputs:
-                raise ValueError("activity does not match the predictor")
-            if self._catalog is not None:
-                rates = tuple(rates)
-        else:
-            self._check_snapshot(snapshot)
-            hidden, rates = snapshot.hidden, snapshot.rates
+        hidden, rates = self._activity(snapshot, True)
         selected = self._default_menu if actions is None else self._menu(actions)
         with self._lock:
-            if selected:
-                means, variances = self._forecast(hidden, selected, rates, uncertainty)
-            else:
-                means, variances = array("d"), array("d")
+            means, variances = self._forecast(hidden, selected, rates, uncertainty)
         return memoryview(means).toreadonly(), memoryview(variances).toreadonly() if uncertainty else None
+
+    def predict_into(self, means, variances=None, *, snapshot=None, actions=None):
+        """Fill distinct FP64 arrays. Pass None to skip a statistic. Discard outputs on error."""
+        if means is variances:
+            raise ValueError("provide at least one output and keep the two outputs distinct")
+        hidden, rates = self._activity(snapshot, means is not None)
+        selected = self._default_menu if actions is None else self._menu(actions)
+        if means is not None:
+            if type(means) is not array or means.typecode != "d":
+                raise TypeError("means must be a double array")
+            if len(means) != len(selected) * self._outputs:
+                raise ValueError("means must hold one feature vector per action")
+        if variances is not None:
+            if type(variances) is not array or variances.typecode != "d":
+                raise TypeError("variances must be a double array")
+            if len(variances) != len(selected):
+                raise ValueError("variances must hold one value per action")
+        if selected:
+            with self._lock:
+                self._score_into(hidden, selected, rates, means if means is not None else _EMPTY,
+                                 variances if variances is not None else _EMPTY)
 
     def uncertainty(self, snapshot, *, actions=None):
         """Read epistemic variances for an action menu without computing predicted features."""
@@ -286,11 +309,16 @@ class SuccessorAdapter:
         return tuple(forecasts)
 
     def _forecast(self, hidden, actions, rates, uncertainty):
+        means = _ZERO * (len(actions) * self._outputs) if rates is not None else _EMPTY
+        variances = _ZERO * len(actions) if uncertainty else _EMPTY
+        if actions:
+            self._score_into(hidden, actions, rates, means, variances)
+        return means, variances
+
+    def _score_into(self, hidden, actions, rates, means, variances):
         predict = rates is not None
         backend = _cpu_backend()
         codes = self._all_actions if actions is self._default_menu else array("Q", actions)
-        means = _ZERO * (len(actions) * self._outputs if predict else 0)
-        variances = _ZERO * (len(actions) if uncertainty else 0)
         try:
             point = self._point(hidden)
             if not predict:
@@ -313,7 +341,6 @@ class SuccessorAdapter:
                                        point, self._packed_catalog, codes, rates, self._design_buffer, means, variances)
         except backend.RidgeError as error:
             raise FloatingPointError("successor forecast exceeded the finite range") from error
-        return means, variances
 
     def _correction(self, prediction, design, model, uncertainty):
         if model is not None:
