@@ -57,9 +57,15 @@ class DenseTrajectory(unittest.TestCase):
             network._cpu_bindings(1.0)
 
     def test_first_binding_rechecks_edits_since_construction(self):
-        for field in ("weights", "bias", "rates", "soma", "errors", "error_state", "feedback"):
+        fields = ("weights", "bias", "rates", "soma", "errors", "error_state", "feedback")
+        network = MultilayerGLE.from_widths(2, (3, 4, 5))
+        records, _ = network._cpu_bindings(1.0)
+        for layer, record in zip(network.layers, records, strict=True):
+            for field in fields:
+                self.assertIs(record[field], getattr(layer, field))
+        for field in fields:
             with self.subTest(field=field):
-                network = MultilayerGLE.from_widths(2, (3, 3, 3))
+                network = MultilayerGLE.from_widths(2, (3, 4, 5))
                 values = getattr(network.layers[1], field)
                 last = values.pop()
                 with self.assertRaisesRegex(ValueError, rf"layers\[1\]\.{field} expects"):

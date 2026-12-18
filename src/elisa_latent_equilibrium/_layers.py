@@ -180,18 +180,6 @@ class DenseGLE(InitializedLayer):
         rows = self.batch * self.outputs
         return self.inputs * self.outputs, self.outputs, rows, rows, rows, rows, self.batch * self.inputs
 
-    def _checked_sizes(self, position):
-        state = _STATE(self)
-        # Avoid two temporary size tuples per layer on the first CPU binding.
-        # Keep the full validator for field-specific diagnostics on a resize.
-        weights, bias, soma, error_state, rates, errors, feedback = state
-        rows = self.batch * self.outputs
-        if (len(weights) != self.inputs * self.outputs or len(bias) != self.outputs
-                or len(soma) != rows or len(error_state) != rows or len(rates) != rows
-                or len(errors) != rows or len(feedback) != self.batch * self.inputs):
-            return self._state_buffers(position=position)
-        return state
-
     def _state_buffers(self, seen=None, position=None):
         """Use one identity set for the entire chain when validating a network."""
         state = _STATE(self)

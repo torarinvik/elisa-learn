@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 from ._arguments import (_alignment, _buffer, _check_time_constants, _eta_scale, _finite_fp32, _step_parameters,
                          _thread_count, _weight_keep)
-from ._descent import (_check_moments, _descent, _moment_count, _restore_moments, _start_entry_moments,
+from ._descent import (_check_moments, _descent, _restore_moments, _start_entry_moments,
                        _start_layer_moments, _wanted_moments)
 from ._devices import _check_device
 from ._gpu_training._block_methods import BlockMethods
@@ -18,15 +18,24 @@ from ._workflow import NetworkWorkflow
 
 def _recheck_buffers(layer, position):
     """Check for resized state or moments on a previously validated dense layer."""
-    state = layer._checked_sizes(position)
+    inputs, outputs, batch = layer.inputs, layer.outputs, layer.batch
+    weights, bias = layer.weights, layer.bias
+    soma, error_state = layer.soma, layer.error_state
+    rates, errors, feedback = layer.rates, layer.errors, layer.feedback
+    weight_count, rows = inputs * outputs, batch * outputs
+    # Keep the full validator for field-specific diagnostics on a resize.
+    if (len(weights) != weight_count or len(bias) != outputs
+            or len(soma) != rows or len(error_state) != rows or len(rates) != rows
+            or len(errors) != rows or len(feedback) != batch * inputs):
+        layer._state_buffers(position=position)
     # A replacement changes the layout revision. The only other source
     # of new buffers here is the paired FP32 allocator for Adam.
     velocity, second = layer.velocity, layer.second_moment
     if velocity or second:
-        expected = _moment_count(layer)
+        expected = weight_count + outputs
         if (velocity and len(velocity) != expected) or (second and len(second) != expected):
             _check_moments(layer, position)
-    return state
+    return weights, bias, soma, error_state, rates, errors, feedback
 
 
 class MultilayerGLE(NetworkWorkflow, BlockMethods):
