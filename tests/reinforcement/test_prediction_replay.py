@@ -1,5 +1,6 @@
 """GPU replay keeps compact targets while preserving masked predictive updates."""
 
+from array import array
 from gc import collect
 from math import sin
 import unittest
@@ -31,6 +32,75 @@ def sampled(values, numbers, steps):
 
 def predictor(batch=BATCH):
     return SuccessorPredictor(batch, WIDTH, (8, 5), ACTIONS, FEATURES, seed=29, device=BLOCK_DEVICE, **TIMING)
+
+
+class ReplaySchedule(unittest.TestCase):
+    def setUp(self):
+        self.model = SuccessorPredictor(BATCH, WIDTH, (8, 5), ACTIONS, FEATURES, seed=29, device="cpu", **TIMING)
+        self.observed = array("I", [2, 1, 0, 4, 0, 5, 3])
+        self.replay = SuccessorReplay("cpu", (EXAMPLES, 5, WIDTH, FEATURES), ACTIONS, None, (), self.observed)
+
+    def test_repeated_examples_masks_and_submission_storage(self):
+        packed = array("I", (n for row in BATCHES for n in row))
+        rows = memoryview(packed).cast("B").cast("I", (len(BATCHES), BATCH))
+        checked = self.model.replay_batches(self.replay, rows)
+        packed[0] = 6
+        self.assertIs(self.model.replay_batches(self.replay, BATCHES), checked)
+        counts = [sum(self.observed[i] for i in row) for row in BATCHES]
+        self.assertEqual(list(checked._counts), counts)
+        coordinates = 5 * BATCH * ACTIONS * FEATURES
+        self.assertEqual(list(checked._loss_scales(coordinates, FEATURES)),
+                         [coordinates / (n * FEATURES) for n in counts])
+        for limit in (1, 2, 5):
+            submissions = checked._chunks(limit)
+            self.assertIs(checked._chunks(limit), submissions)
+            actual = [n for _, source, _, _ in submissions for n in source.numbers]
+            self.assertEqual(actual, [n for row in BATCHES for n in row])
+        self.assertIsNot(self.model.replay_batches(self.replay, rows), checked)
+
+    def test_iterator_can_reuse_its_row_and_immutable_storage_can_be_shared(self):
+        def rows():
+            scratch = []
+            for row in BATCHES:
+                scratch[:] = row
+                yield scratch
+
+        checked = self.model.replay_batches(self.replay, rows())
+        self.assertIs(self.model.replay_batches(self.replay, BATCHES), checked)
+        raw = array("I", BATCHES[0]).tobytes()
+        packed = memoryview(raw).cast("I", (1, BATCH))
+        single = self.model.replay_batches(self.replay, packed)
+        self.assertIs(single._numbers.obj, raw)
+        self.assertEqual(len(single), 1)
+
+    def test_invalid_schedule_leaves_cached_batches_usable(self):
+        checked = self.model.replay_batches(self.replay, BATCHES)
+        for row, error in (((4, 2, 2), "each replay batch"), ((1, 2, EXAMPLES), "from 0")):
+            with self.assertRaisesRegex(ValueError, error):
+                self.model.replay_batches(self.replay, BATCHES + (row,))
+            self.assertIs(self.model.replay_batches(self.replay, BATCHES), checked)
+
+    def test_composed_width_and_immutable_slice(self):
+        catalog = ((1., 0.),) * ACTIONS
+        replay = SuccessorReplay("cpu", self.replay.shape, ACTIONS, catalog, (), self.observed)
+        data = array("I", [6, 6, 6, 0, 1, 1]).tobytes()
+        rows = memoryview(data)[12:].cast("I", (1, BATCH))
+        checked = self.model.replay_batches(replay, rows)
+        self.assertEqual(list(checked._counts), [4])
+        self.assertEqual(checked._scales[0], (5 * BATCH * (FEATURES + 2), FEATURES))
+
+    def test_native_invalid_late_entries_do_not_write_a_prefix(self):
+        from elisa_latent_equilibrium import _cpu
+
+        counts = array("Q", [7, 7])
+        for numbers in ([0, 1, 2, 3, 4, 2**32 - 1], [1, 2, 3, 4, 5]):
+            self.assertFalse(_cpu.replay_counts(self.observed, array("I", numbers), BATCH, counts))
+            self.assertEqual(list(counts), [7, 7])
+        scales = array("d", [-1, -1])
+        self.assertFalse(_cpu.replay_scales(array("Q", [1, 0]), 20, 2, scales))
+        self.assertEqual(list(scales), [-1, -1])
+        self.assertTrue(_cpu.replay_counts(array("I", [2**32 - 1]), array("I", [0]) * 6, BATCH, counts))
+        self.assertEqual(list(counts), [BATCH * (2**32 - 1)] * 2)
 
 
 @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)

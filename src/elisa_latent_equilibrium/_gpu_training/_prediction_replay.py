@@ -7,6 +7,7 @@ from weakref import proxy, ref
 
 from .._arguments import _step_parameters
 from .._descent import _ADAM_STEP_LIMIT, _descent, _wanted_moments
+from .._layers import _cpu_backend
 from ._blocks import _STEP, _check_learns_blocks, _credit_phases, _plan, _settings
 from ._examples import _Gathered, _UINT_MAX, _examples_of, _numbers
 from ._prediction import prediction_mode
@@ -34,6 +35,11 @@ class SuccessorReplay:
 
     def __len__(self):
         return self.shape[0]
+
+    @property
+    def _signal_width(self):
+        features = self.shape[-1]
+        return self._actions * features if self._catalog is None else features + len(self._catalog[0])
 
     @property
     def device_bytes(self):
@@ -65,9 +71,17 @@ class ReplayBatches:
         submission holds `limit` batches."""
         chunks = self._gathered.get(limit)
         if chunks is None:
-            batch, numbers = self._batch, self._numbers
+            batch, numbers = self._batch, memoryview(self._numbers)
+
+            # The device binding needs a writable address. Each submission
+            # owns its slice once and retains it across training calls.
+            def submission(start):
+                indices = array("I")
+                indices.frombytes(numbers[start * batch:(start + limit) * batch].cast("B"))
+                return _Gathered(proxy(self._replay()), indices, batch)
+
             chunks = self._gathered[limit] = [
-                (start, _Gathered(proxy(self._replay()), numbers[start * batch:(start + limit) * batch], batch),
+                (start, submission(start),
                  array("f", [1.0]) * min(limit, len(self._counts) - start), {})
                 for start in range(0, len(self._counts), limit)]
         return chunks
@@ -75,7 +89,10 @@ class ReplayBatches:
     def _loss_scales(self, coordinates, features):
         """What turns each batch's device loss over `coordinates` values into a mean over its observed features."""
         if self._scales is None or self._scales[0] != (coordinates, features):
-            self._scales = (coordinates, features), [coordinates / (observed * features) for observed in self._counts]
+            scales = array("d", [0.0]) * len(self._counts)
+            if not _cpu_backend().replay_scales(self._counts, coordinates, features, scales):
+                raise ValueError("each replay batch must contain an observed successor")
+            self._scales = (coordinates, features), scales
         return self._scales[1]
 
     def __len__(self):
@@ -86,20 +103,21 @@ def replay_batches(predictor, replay, batches):
     if not isinstance(replay, SuccessorReplay):
         raise TypeError("replay must be the SuccessorReplay returned by keep_replay()")
     batch = predictor.network._layers[0].batch
-    numbers = _numbers(batches, None, batch)
+    snapshot = _numbers(batches, None, batch, snapshot=True)
     # The schedule last checked returns with its setup when the same numbers come again.
-    key, last = (batch, numbers.tobytes()), replay._checked
+    key, last = (batch, snapshot), replay._checked
     if last is not None and last[0] == key:
         return last[1]
-    try:
-        taken = list(map(replay._observed.__getitem__, numbers))
-    except IndexError:
-        raise ValueError(f"batches must name examples from 0 to {len(replay) - 1}") from None
-    counts = array("I", map(sum, zip(*[iter(taken)] * batch)))
-    if not all(counts):
-        raise ValueError("each replay batch must contain an observed successor")
-    replay._checked = key, ReplayBatches(replay, batch, numbers, counts)
-    return replay._checked[1]
+    numbers = memoryview(snapshot).cast("I")
+    counts = array("Q", [0]) * (len(numbers) // batch)
+    if not _cpu_backend().replay_counts(replay._observed, numbers, batch, counts):
+        raise ValueError(f"batches must name examples from 0 to {len(replay) - 1}")
+    checked = ReplayBatches(replay, batch, numbers, counts)
+    # Validate every batch before replacing a previously usable schedule.
+    _, steps, _, features = replay.shape
+    checked._loss_scales(steps * batch * replay._signal_width, features)
+    replay._checked = key, checked
+    return checked
 
 
 def _trainer(predictor):
@@ -182,7 +200,7 @@ def _constants(predictor, replay, eta, matrix_precision, steps, features, compos
     settings = _settings(steps, "zero", 1.0, 0.0, None, 0.0, dt, matrix_precision)
     plan = _plan(settings, _credit_phases(settings) | _STEP, False,
                  supervised=prediction_mode(model, features, composed))
-    signal_width = features + len(replay._catalog[0]) if composed else model._layers[-1].outputs
+    signal_width = replay._signal_width
     return plan, _Time(dt, tau_m, tau_r, eta, 1.0), signal_width
 
 

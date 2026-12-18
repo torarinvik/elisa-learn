@@ -110,6 +110,27 @@ module Grouping:
                 return false if number.usize() >= examples
             true
 
+        # A repeated example contributes once per occurrence. A batch of
+        # u32 counts fits in u64 under the device's u32 batch bound.
+        def replay_counts(observed: view[u32], numbers: view[u32], batch: usize, counts: mutable view[u64]) -> bool:
+            return false if batch == 0 or batch > 0xFFFFFFFF.usize() or numbers.len == 0
+            return false if numbers.len % batch != 0 or numbers.len / batch != counts.len
+            return false if not valid_examples(numbers, observed.len)
+            for group in 0..<counts.len |counts|:
+                start = group * batch
+                counts[group] <-
+                    for number in numbers[start:start + batch] |total: u64 = 0| -> total:
+                        total += observed[number.usize()].u64()
+            true
+
+        def replay_scales(counts: view[u64], coordinates: usize, features: usize, scales: mutable view[f64]) -> bool:
+            return false if coordinates == 0 or features == 0 or counts.len == 0 or counts.len != scales.len
+            for count in counts:
+                return false if count == 0
+            for position in 0..<counts.len |scales|:
+                scales[position] <- coordinates.f64() / (counts[position].f64() * features.f64())
+            true
+
         # Examples are stored by sample, but training visits all samples at each step.
         def gather_examples(source: view[f32], numbers: view[u32], steps: usize, batch: usize, width: usize, output: mutable view[f32]) -> bool:
             return false if steps == 0 or batch == 0 or width == 0

@@ -46,6 +46,13 @@ frames and targets. The expected 96 crossings cover three calls per
 schedule. These controls measure the host preparation path only. They
 do not exercise device transfers or GPU execution.
 
+Four replay controls alternate two distinct packed schedules for 16 calls
+per sample. Each call snapshots mutable input or shares a complete immutable
+buffer, checks the indices, counts observed successors and computes the
+per-batch loss scales. Each sample requires 32 native calls. The controls
+check counts and scales against independent sums. They measure preparation
+of fresh schedules, excluding device submission and GPU training.
+
 A temporary copy of the dense kernel times each worker's frame loop,
 including its phase barriers. Each worker writes one duration to a separate
 slot. The caller collects the slots after the nursery joins. The gate credits

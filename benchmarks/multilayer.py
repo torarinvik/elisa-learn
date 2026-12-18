@@ -237,6 +237,56 @@ def measure_examples(steps, inputs, outputs, sequences, batch, budget, extension
     print(f"  {label} installed wall ns {durations}, {rate:.1f} rows/s, peak traced bytes {peak}")
 
 
+_REPLAY_ENTRIES = ("replay_counts", "replay_scales")
+
+
+def measure_replay(batch, blocks, immutable, budget, extension):
+    """Check fresh schedules against a kept history without invoking a GPU."""
+    from elisa_latent_equilibrium import SuccessorPredictor, SuccessorReplay, _cpu
+
+    count, steps, inputs, actions, features = 4096, 64, 12, 5, 8
+    model = SuccessorPredictor(batch, inputs, (8,), actions, features, seed=177, device="cpu",
+                               dt=.125, tau_m=.625, tau_r=.375)
+    random = Random(7)
+    observed = array("I", (random.randrange(steps + 1) for _ in range(count)))
+    replay = SuccessorReplay("cpu", (count, steps, inputs, features), actions, None, (), observed)
+    schedules = []
+    for _ in range(2):
+        values = array("I", (random.randrange(count) for _ in range(batch * blocks)))
+        data = memoryview(values.tobytes()) if immutable else memoryview(values).cast("B")
+        schedules.append(data.cast("I", (blocks, batch)))
+
+    def prepare():
+        for _ in range(8):
+            for schedule in schedules:
+                result = model.replay_batches(replay, schedule)
+        return result
+
+    label = f"replay schedule {batch=} {blocks=} {immutable=}"
+    durations = []
+    for _ in range(5):
+        start = perf_counter_ns()
+        prepare()
+        durations.append(perf_counter_ns() - start)
+    tracemalloc.start()
+    try:
+        prepare()
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    with patch.multiple(_cpu, **{name: getattr(extension, name) for name in _REPLAY_ENTRIES}):
+        budget.check(label, "replay_scales", prepare, 5, expected_calls=32)
+        for schedule in schedules:
+            result = model.replay_batches(replay, schedule)
+            expected = [sum(observed[i] for i in row) for row in schedule.tolist()]
+            coordinates = batch * steps * features * actions
+            scales = result._loss_scales(coordinates, features)
+            if list(result._counts) != expected or list(scales) != [coordinates / (n * features) for n in expected]:
+                raise RuntimeError(f"incorrect {label} counts or normalization")
+    rate = 1e9 * 16 * blocks * batch / median(durations)
+    print(f"  {label} installed wall ns {durations}, {rate:.1f} selections/s, peak traced bytes {peak}")
+
+
 def controls(measure):
     measure(2, (2, 3, 1))
     measure(32, (64, 96, 16))
@@ -263,7 +313,7 @@ def main():
     with TemporaryDirectory() as directory:
         source = worker_source(source, directory)
         extension, clock = _cpu_budget.build(args.compiler, directory, source, "_cpu",
-                                             (*_FIT_ENTRIES, *_EXAMPLE_ENTRIES, "advance_sequence"),
+                                             (*_FIT_ENTRIES, *_EXAMPLE_ENTRIES, *_REPLAY_ENTRIES, "advance_sequence"),
                                              process_interval=True, worker_cpu=True)
         budget = _cpu_budget.Budget(clock, args.cpu_budget, process_interval=True, worker_cpu=True)
         controls(partial(measure, budget=budget, extension=extension))
@@ -271,6 +321,9 @@ def main():
         measure_fit(8, (16, 24, 4), 1024, budget, extension)
         measure_examples(32, 4, 2, 64, 32, budget, extension)
         measure_examples(64, 64, 16, 16, 16, budget, extension)
+        for immutable in (False, True):
+            measure_replay(16, 4096, immutable, budget, extension)
+            measure_replay(128, 1024, immutable, budget, extension)
         if not budget.passed:
             raise SystemExit(1)
 

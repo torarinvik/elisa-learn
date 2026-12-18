@@ -148,16 +148,17 @@ def _examples_of(values, width, name):
     return copied, tuple(shape)
 
 
-def _numbers(batches, examples, batch):
+def _numbers(batches, examples, batch, *, snapshot=False):
     """The example numbers `batches` lists, of shape (sequences, batch), as native 32-bit unsigned integers, each
-    checked to name one of `examples` examples. Without `examples` the caller checks the upper end."""
+    checked to name one of `examples` examples. Without `examples` the caller checks the upper end.
+    A replay snapshot uses immutable bytes for both the cache key and the native input."""
     try:
         view = memoryview(batches)
     except TypeError:
         view = None
-    packed = array("I")
     if view is None:
-        rows = batches if type(batches) in (list, tuple) else list(batches)
+        # A generator can reuse one row. Consume it before requesting the next.
+        rows = batches if type(batches) in (list, tuple) else list(map(tuple, batches))
         try:
             widths = set(map(len, rows))
         except TypeError:
@@ -172,19 +173,25 @@ def _numbers(batches, examples, batch):
         if view.format not in _INTEGER_FORMATS:
             raise TypeError(f"batches expects integers, received format {view.format!r}")
         if view.c_contiguous and view.format == "I":
+            if snapshot and examples is None and view.nbytes:
+                if type(view.obj) is bytes and len(view.obj) == view.nbytes:
+                    return view.obj
+                return view.tobytes()
+            packed = array("I")
             packed.frombytes(view.cast("B"))
-            flat = ()
+            flat = None
         else:
             flat = chain.from_iterable(view.tolist())
     try:
-        packed.extend(flat)
+        if flat is not None:
+            packed = array("I", flat)
     except OverflowError:
         raise ValueError(_outside(examples)) from None
     if not packed:
         raise ValueError("batches must name the examples of at least one sequence")
     if examples is not None and not _cpu_backend().valid_examples(packed, examples):
         raise ValueError(_outside(examples))
-    return packed
+    return packed.tobytes() if snapshot else packed
 
 
 def _outside(examples):
