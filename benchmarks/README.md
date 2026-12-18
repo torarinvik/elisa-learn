@@ -93,12 +93,11 @@ controls count the same conversion before packing targets. Both include
 Python binding conversion and any row snapshots in the CPU budget. Bindings
 with `__elisa_stable_i64_rows__` read plain integer rows directly and
 snapshot mutable rows before an index callback. Older bindings receive
-tuple snapshots from the caller. The streaming
-control passes an iterator over the same 4,096 rows. It counts one encoding
-call per row containing an observation plus the training call. The expected
-count comes from the original numeric codes. Missing rows keep their zero
-codes. Each row is consumed before the producer can reuse its storage. Rows of fewer than 32 actions and iterators within a row retain
-incremental Python conversion. Prefer packed codes for sustained training.
+tuple snapshots from the caller. The streaming control passes an iterator
+over the same 4,096 rows. One call consumes the stream and a second trains
+the model. Each row is consumed before the producer can reuse its storage.
+The entire streaming call is charged to host CPU because it drives Python
+iterators and index callbacks. Prefer packed codes for sustained training.
 Both installed and instrumented training runs must match all six
 losses and the final state of a list-based reference. A separate seventh
 update measures peak traced allocation on the warmed predictor.

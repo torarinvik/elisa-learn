@@ -238,7 +238,7 @@ def measure_examples(steps, inputs, outputs, sequences, batch, budget, extension
 
 
 _REPLAY_ENTRIES = ("replay_scales", "snapshot_replay")
-_ACTION_ENTRIES = ("concrete_rows", "encode_actions")
+_ACTION_ENTRIES = ("concrete_rows", "encode_actions", "stream_actions")
 
 
 def measure_replay(batch, blocks, immutable, budget, extension):
@@ -408,8 +408,7 @@ def measure_successor(budget, extension):
 
     reference = predictor()
     expected = [train(reference, False) for _ in range(6)]
-    observed_steps = sum(any(row) for row in codes.tolist())
-    for encoded, streaming, calls in ((False, False, 10), (True, False, 1), (False, True, observed_steps + 1)):
+    for encoded, streaming, calls in ((False, False, 10), (True, False, 1), (False, True, 2)):
         label = "checkpointed successor streaming" if streaming else f"checkpointed successor {encoded=}"
         installed = predictor()
         losses = [train(installed, encoded, streaming)]

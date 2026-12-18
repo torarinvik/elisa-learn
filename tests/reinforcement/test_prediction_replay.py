@@ -11,6 +11,7 @@ from weakref import ref
 
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
 
+from elisa_learn._prediction._indexed_training import _executed_actions
 from elisa_learn import SuccessorPredictor, SuccessorReplay
 from elisa_learn._gpu_training import _prediction_replay
 
@@ -273,8 +274,6 @@ class ReplaySchedule(unittest.TestCase):
             self.assertEqual(list(packed), [-1] * 3)
 
     def test_native_action_rows_match_streaming_and_reject_invalid_entries(self):
-        from elisa_learn._prediction._indexed_training import _executed_actions
-
         class Action:
             def __index__(self):
                 return 1
@@ -289,12 +288,13 @@ class ReplaySchedule(unittest.TestCase):
         for action in (-1, 2, 2**80):
             with self.assertRaisesRegex(ValueError, "outside the predictor"):
                 _executed_actions([[action]], 1, 1, 2)
+            with self.assertRaisesRegex(ValueError, "outside the predictor"):
+                _executed_actions(iter([[action]]), 1, 1, 2)
         with self.assertRaises(TypeError):
             _executed_actions([[1.5]], 1, 1, 2)
 
     def test_action_conversion_keeps_the_block_stable_across_index_callbacks(self):
         from elisa_learn import _cpu
-        from elisa_learn._prediction._indexed_training import _executed_actions
 
         class ClearingIndex:
             def __index__(self):
@@ -309,10 +309,10 @@ class ReplaySchedule(unittest.TestCase):
             with patch.object(_cpu, "__elisa_stable_i64_rows__", stable, create=True):
                 self.assertEqual(_executed_actions(rows, 2, 2, 2), array("I", [1, 0, 2, 1]))
             self.assertFalse(rows)
+        first = [ClearingIndex()] + [1] * 31
+        self.assertEqual(_executed_actions(iter([first]), 1, 32, 2), array("I", [1] + [2] * 31))
 
     def test_row_dispatch_does_not_call_user_defined_type_equality(self):
-        from elisa_learn._prediction._indexed_training import _executed_actions
-
         class RowType(type):
             def __eq__(self, other):
                 raise AssertionError("row dispatch must use type identity")
@@ -324,8 +324,6 @@ class ReplaySchedule(unittest.TestCase):
         self.assertEqual(_executed_actions([Row()], 1, 32, 1), array("I", [1]) * 32)
 
     def test_action_blocks_write_the_tail_and_validate_late_rows(self):
-        from elisa_learn._prediction._indexed_training import _executed_actions
-
         with self.assertRaisesRegex(ValueError, "one batch"):
             _executed_actions([[]], 1, 0, 3)
         for steps, width in ((1025, 2), (257, 128), (2, 32769)):
@@ -342,9 +340,8 @@ class ReplaySchedule(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "one batch"):
                 _executed_actions(rows, steps, width, 3)
 
-    def test_streaming_skips_only_missing_rows_without_comparing_indices(self):
+    def test_streaming_distinguishes_missing_actions_without_comparing_indices(self):
         from elisa_learn import _cpu
-        from elisa_learn._prediction._indexed_training import _executed_actions
 
         class Zero:
             def __index__(self):
@@ -365,16 +362,14 @@ class ReplaySchedule(unittest.TestCase):
             yield row
             yield (0,) + (None,) * 31
 
-        with patch.object(_cpu, "encode_actions", wraps=_cpu.encode_actions) as encode:
+        with patch.object(_cpu, "stream_actions", wraps=_cpu.stream_actions) as encode:
             codes = _executed_actions(rows(), 4, 32, 2)
-            self.assertEqual(encode.call_count, 2)
+            self.assertEqual(encode.call_count, 1)
         expected = array("I", [0]) * 128
         expected[63] = expected[96] = 1
         self.assertEqual(codes, expected)
 
     def test_streamed_action_rows_are_consumed_before_the_next_yield(self):
-        from elisa_learn._prediction._indexed_training import _executed_actions
-
         def rows():
             row = [None] * 32
             row[0] = 1
@@ -387,6 +382,11 @@ class ReplaySchedule(unittest.TestCase):
         self.assertEqual(_executed_actions(rows(), 4, 32, 2),
                          array("I", [2] + [0] * 31 + [1] * 32 + [0] * 32 + [2] * 32))
 
+        def broken():
+            yield 0
+            raise LookupError("producer failed")
+        with self.assertRaisesRegex(LookupError, "producer failed"):
+            _executed_actions(iter([broken()]), 1, 2, 2)
         def invalid(row):
             yield row
             self.fail("advanced after an invalid streamed action row")

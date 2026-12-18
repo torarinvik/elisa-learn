@@ -98,10 +98,10 @@ def instrument(source, module, entries, *, profile_binding=False, preparation_ma
         raise ValueError("binding profiling requires one entry")
     for entry in entries:
         marker = f"elisa_pymodule_{module}_{entry}("
-        classify = module == "_cpu" and entry == "concrete_rows"
+        host_rows = module == "_cpu" and entry in ("concrete_rows", "stream_actions")
         matches = [
             i for i, line in enumerate(lines)
-            if ((classify and line.lstrip().startswith(f"return PyBool_FromLong({marker}"))
+            if ((host_rows and line.lstrip().startswith(f"return PyBool_FromLong({marker}"))
                 or f" native_result = {marker}" in line or f" native_status = {marker}" in line
                 or line.lstrip().startswith(marker))
             and line.rstrip().endswith(");")
@@ -109,9 +109,9 @@ def instrument(source, module, entries, *, profile_binding=False, preparation_ma
         if len(matches) != 1:
             raise ValueError(f"cannot identify a unique native call for {entry}")
         i = matches[0]
-        # The row classifier inspects Python objects. Count its crossing,
-        # but charge even its Elisa loop to the host.
-        if classify:
+        # Row classification and streaming inspect Python objects. Count each crossing,
+        # but charge even the Elisa loop to the host.
+        if host_rows:
             if profile_binding:
                 raise ValueError("row classification is charged entirely to the host")
             lines[i] = f'    ++calls; last_entry = "{entry}";\n' + lines[i]

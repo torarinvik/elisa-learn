@@ -60,8 +60,80 @@ def concrete_rows(rows: py::Object, list_type: py::Object, tuple_type: py::Objec
     count = PyTuple_Size(rows)
     count >= 0 and (all index in 0..<count where concrete_row(rows, index, list_type, tuple_type))
 
+extern PyList_AsTuple(row: py::Object) -> py::Object?
+extern PyList_Size(row: py::Object) -> isize
+extern PyList_GetItem(row: py::Object, index: isize) -> py::Object?
+extern PyObject_GetIter(items: py::Object) -> py::Object?
+extern PyIter_Next(iterator: py::Object) -> py::Object?
+extern PyErr_Occurred() -> py::Object?
+extern PyLong_AsLongLong(value: py::Object) -> i64
+
+# Consume at most one excess item, even from an unbounded iterator.
+def exhausted(iterator: py::Object) -> bool error[ReplayTargetError]:
+    if PyIter_Next(iterator) is extra:
+        Py_DecRef(extra)
+        raise ReplayTargetError.Shape
+    PyErr_Occurred() == null
+
+def streamed_code(value: py::Object, missing: py::Object, choices: usize) -> u32? error[ReplayTargetError]:
+    return 0 if value == missing
+    selected = PyLong_AsLongLong(value)
+    return null if selected == -1 and PyErr_Occurred() != null
+    try Grouping::action_code(selected, choices)
+
+def tuple_actions(row: py::Object, missing: py::Object, choices: usize, output: mutable view[u32]) -> bool error[ReplayTargetError] can[Abort.Panic]:
+    raise ReplayTargetError.Shape if PyTuple_Size(row) != output.len.isize()
+    for offset in 0..<output.len |output|:
+        value: py::Object = get PyTuple_GetItem(row, offset.isize()) else return false
+        output[offset] <- get (try streamed_code(value, missing, choices)) else return false
+    true
+
+def action_row(row: py::Object, missing: py::Object, list_type: py::Object, tuple_type: py::Object, choices: usize, output: mutable view[u32]) -> bool error[ReplayTargetError] can[Abort.Panic]:
+    return false if row == missing
+    if output.len >= 32:
+        kind: py::Object = get PyObject_Type(row) else return false
+        defer block:
+            Py_DecRef(kind)
+        if kind == tuple_type:
+            return try tuple_actions(row, missing, choices, output)
+        if kind == list_type:
+            raise ReplayTargetError.Shape if PyList_Size(row) != output.len.isize()
+            # Skip a snapshot only if no element can invoke an index callback.
+            for offset in 0..<output.len |output|:
+                if PyList_GetItem(row, offset.isize()) != missing:
+                    snapshot: py::Object = get PyList_AsTuple(row) else return false
+                    defer block:
+                        Py_DecRef(snapshot)
+                    return try tuple_actions(snapshot, missing, choices, output)
+                output[offset] <- 0
+            return true
+    items: py::Object = get PyObject_GetIter(row) else return false
+    defer block:
+        Py_DecRef(items)
+    for offset in 0..<output.len |output|:
+        value: py::Object = get PyIter_Next(items) else return false
+        defer block:
+            Py_DecRef(value)
+        output[offset] <- get (try streamed_code(value, missing, choices)) else return false
+    exhausted(items)
+
+def stream_actions(source: py::Object, missing: py::Object, list_type: py::Object, tuple_type: py::Object, batch: usize, choices: usize, output: mutable view[u32]) -> bool error[ReplayTargetError] can[Abort.Panic]:
+    raise ReplayTargetError.Shape if:
+        batch == 0 or choices == 0 or choices > 0xFFFFFFFF.usize()
+        output.len % batch != 0
+    rows: py::Object = get PyObject_GetIter(source) else return false
+    defer block:
+        Py_DecRef(rows)
+    for step in 0..<(output.len / batch) |output|:
+        row: py::Object = get PyIter_Next(rows) else return false
+        defer block:
+            Py_DecRef(row)
+        return false if not (try action_row(row, missing, list_type, tuple_type, choices, output[step * batch:(step + 1) * batch]))
+    exhausted(rows)
+
 export pymodule _cpu:
     fn concrete_rows
+    fn stream_actions
     fn prefer_native_curvature = HostCurvature::preferred
     fn invert_curvature = HostCurvature::invert
     fn advance = DenseLayer::advance

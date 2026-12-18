@@ -32,6 +32,12 @@ class ObjectiveBudget(unittest.TestCase):
         self.assertIn('    ++calls; last_entry = "concrete_rows";\n' + call, timed)
         self.assertNotIn("elapsed +=", timed[timed.index("    ++calls;"):])
 
+    def test_streamed_actions_charge_iterator_callbacks_to_the_host(self):
+        call = "    int32_t native_status = elisa_pymodule__cpu_stream_actions(&native_result, rows);\n"
+        timed = instrument(call, "_cpu", ["stream_actions"], process_interval=True, worker_cpu=True)
+        self.assertIn('    ++calls; last_entry = "stream_actions";\n' + call, timed)
+        self.assertNotIn("elapsed +=", timed[timed.index("    ++calls;"):])
+
     def test_error_union_times_only_the_native_status_call(self):
         call = "    int32_t native_status = elisa_pymodule_example_apply(&native_result, value);\n"
         timed = instrument(call + "report(native_status);\n", "example", ["apply"])

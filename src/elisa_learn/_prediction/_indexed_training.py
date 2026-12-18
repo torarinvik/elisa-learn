@@ -1,7 +1,6 @@
 """Bind packed successor inputs to the CPU's native training loop."""
 
 from array import array
-from operator import index
 
 from .._arguments import _step_parameters
 from .._descent import _descent, _wanted_moments
@@ -20,17 +19,14 @@ _FAILURE = {
 }
 
 
-def _has_action(frame):
-    for item in frame:
-        if item is not None:
-            return True
-    return False
-
-
-def _encode_rows(rows, batch, choices, output, shape_error):
+def _encode_rows(rows, batch, choices, output, shape_error, *, streaming=False):
     backend = _cpu_backend()
     try:
-        backend.encode_actions(rows, batch, choices, output)
+        if streaming:
+            if not backend.stream_actions(rows, None, list, tuple, batch, choices, output):
+                raise ValueError(shape_error)
+        else:
+            backend.encode_actions(rows, batch, choices, output)
     except backend.ReplayTargetError as error:
         raise ValueError(shape_error if error.variant == "Shape" else _FAILURE[-2.0]) from error
     except OverflowError as error:
@@ -65,41 +61,7 @@ def _executed_actions(actions, steps, batch, choices, *, encoded_actions=False,
         return executed
 
     del source
-    # Iterators may reuse a single row or have no end. Consume each row once.
-    # At 32 columns even sparse rows amortize a binding call. Snapshot only
-    # the current row because the producer can mutate it on the next step.
-    output = memoryview(executed) if batch >= 32 else None
-    frames = iter(actions)
-    position = 0
-    for _ in range(steps):
-        frame = next(frames, None)
-        if frame is None:
-            raise ValueError(shape_error)
-        stop = position + batch
-        if output is not None and (type(frame) is list or type(frame) is tuple):
-            if len(frame) != batch:
-                raise ValueError(shape_error)
-            # A missing row already has its final zero codes. Identity checks
-            # avoid invoking equality or truth tests on custom action indices.
-            if frame[0] is not None or _has_action(frame):
-                _encode_rows((tuple(frame),), batch, choices, output[position:stop], shape_error)
-            position = stop
-            del frame
-            continue
-        for action in frame:
-            if position == stop:
-                raise ValueError(shape_error)
-            if action is not None:
-                selected = index(action)
-                if not 0 <= selected < choices:
-                    raise ValueError(_FAILURE[-2.0])
-                executed[position] = selected + 1
-            position += 1
-        if position != stop:
-            raise ValueError(shape_error)
-        del frame
-    for _ in frames:
-        raise ValueError(shape_error)
+    _encode_rows(actions, batch, choices, executed, shape_error, streaming=True)
     return executed
 
 
