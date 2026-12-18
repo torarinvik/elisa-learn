@@ -52,8 +52,7 @@ class ReplaySchedule(unittest.TestCase):
         counts = [sum(self.observed[i] for i in row) for row in BATCHES]
         self.assertEqual(len(checked), len(counts))
         coordinates = 5 * BATCH * ACTIONS * FEATURES
-        self.assertEqual(list(checked._scales),
-                         [coordinates / (n * FEATURES) for n in counts])
+        self.assertEqual(list(checked._scales), [coordinates / (n * FEATURES) for n in counts])
         for limit in (1, 2, 5):
             submissions = checked._chunks(limit)
             self.assertIs(checked._chunks(limit), submissions)
@@ -118,54 +117,55 @@ class ReplaySchedule(unittest.TestCase):
             self.assertIsNot(checked, cached)
             self.assertEqual(len(checked), incoming)
 
-    def test_only_released_schedules_lend_their_storage(self):
-        def schedule(number):
-            data = array("I", [number]) * BATCH
-            rows = memoryview(data).cast("B").cast("I", (1, BATCH))
-            return self.model.replay_batches(self.replay, rows)
+    def _schedule(self, row, blocks=1, owner=bytearray):
+        rows = memoryview(owner(array("I", row) * blocks)).cast("I", (blocks, BATCH))
+        return self.model.replay_batches(self.replay, rows)
 
-        retained = copy(schedule(0))
+    def test_retained_submission_keeps_its_schedule_indices(self):
+        self.replay._kept = SimpleNamespace(address=1), SimpleNamespace(address=2)
+        source = self._schedule([0] * BATCH, 2)._chunks(2)[0][1].rest(1)
+        self._schedule([1] * BATCH, 2)
+        self._schedule([3] * BATCH, 2)
+        self.assertEqual(list(source.numbers), [0] * BATCH)
+        indices = source.given()[1][3]
+        del source
+        self._schedule([5] * BATCH, 2)
+        self.assertEqual(list(indices), [0] * BATCH)
+
+    def test_only_released_schedules_lend_their_storage(self):
+        retained = copy(self._schedule([0] * BATCH))
         first_scales = list(retained._scales)
-        second = schedule(1)
+        second = self._schedule([1] * BATCH)
         indices, scales = second._numbers, second._scales
         del second
-        third = schedule(3)
+        third = self._schedule([3] * BATCH)
         self.assertIsNot(third._numbers.obj, retained._numbers.obj)
         self.assertIsNot(third._scales, retained._scales)
         collect()
-        fourth = schedule(5)
+        fourth = self._schedule([5] * BATCH)
         self.assertIs(fourth._numbers, indices)
         self.assertIs(fourth._scales, scales)
         self.assertEqual(list(fourth._numbers), [5] * BATCH)
         self.assertEqual(list(retained._numbers), [0] * BATCH)
         self.assertEqual(list(retained._scales), first_scales)
         with self.assertRaises(ValueError):
-            schedule(EXAMPLES)
-        self.assertIs(schedule(5), fourth)
+            self._schedule([EXAMPLES] * BATCH)
+        self.assertIs(self._schedule([5] * BATCH), fourth)
 
     @patch.object(_prediction_replay, "_SCRATCH_VALUES", 2)  # Only one double fits.
     def test_spare_limit_counts_only_buffers_returned_to_the_pool(self):
         for owner in (bytes, bytearray):
-            def schedule(number, owner=owner):
-                rows = memoryview(owner(array("I", [number]) * BATCH)).cast("I", (1, BATCH))
-                return self.model.replay_batches(self.replay, rows)
-
-            first = schedule(0)
+            first = self._schedule([0] * BATCH, owner=owner)
             scales, indices = first._scales, first._numbers
             del first
-            schedule(1)
-            third = schedule(3)
+            self._schedule([1] * BATCH, owner=owner)
+            third = self._schedule([3] * BATCH, owner=owner)
             self.assertIs(third._scales, scales)
             self.assertIsNot(third._numbers.obj, indices.obj)
 
     def test_spare_snapshot_requires_the_same_number_of_indices(self):
-        def schedule(blocks):
-            data = array("I", [0, 1, 3]) * blocks
-            rows = memoryview(data).cast("B").cast("I", (blocks, BATCH))
-            return self.model.replay_batches(self.replay, rows)
-
         for blocks in (4, 2, 1, 3, 5):
-            checked = schedule(blocks)
+            checked = self._schedule([0, 1, 3], blocks)
             self.assertEqual(list(checked._numbers), [0, 1, 3] * blocks)
             self.assertEqual(len(checked._scales), blocks)
             del checked

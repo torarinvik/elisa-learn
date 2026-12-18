@@ -48,7 +48,8 @@ class DeviceExamples:
 class _Gathered:
     """Sequences gathered from kept examples: `numbers` lists, sequence by sequence, each sample's example."""
 
-    def __init__(self, examples, numbers, batch):
+    def __init__(self, examples, numbers, batch, storage=None):
+        self._storage = storage
         self.examples, self.numbers, self.batch = examples, numbers, batch
         self.count = len(numbers) // batch
         self._buffers = None
@@ -72,12 +73,18 @@ class _Gathered:
         if self.examples._kept is None:
             return self.packed().given()
         frames, targets = self.examples._kept
-        return (None, None), (frames.address, targets.address, len(self.examples),
-                              (c_uint * len(self.numbers)).from_buffer(self.numbers))
+        indices = (c_uint * len(self.numbers)).from_buffer(self.numbers)
+        # The buffer export pins the allocation. Keep its replay lease too, so
+        # another schedule cannot overwrite the contents during a submission.
+        if self._storage is not None:
+            indices._storage = self._storage
+        return (None, None), (frames.address, targets.address, len(self.examples), indices)
 
     def rest(self, first):
         """The sequences from sequence `first` on."""
-        return self if first == 0 else _Gathered(self.examples, self.numbers[first * self.batch:], self.batch)
+        if first == 0:
+            return self
+        return _Gathered(self.examples, self.numbers[first * self.batch:], self.batch, self._storage)
 
     def packed(self):
         """The sequences gathered on the host and packed as a call copies them to the device."""

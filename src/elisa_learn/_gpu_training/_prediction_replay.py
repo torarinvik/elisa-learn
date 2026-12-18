@@ -132,7 +132,7 @@ class ReplayBatches:
             history = proxy(self._replay())
 
             def submission(start):
-                return _Gathered(history, numbers[start * batch:(start + limit) * batch], batch)
+                return _Gathered(history, numbers[start * batch:(start + limit) * batch], batch, self._storage)
 
             chunks = self._gathered[limit] = [
                 (start, submission(start),
