@@ -16,6 +16,14 @@ from ._layers import (DenseGLE, _ACTIVATIONS, _MODEL_FIELDS, _STATE_FIELDS, _bor
 from ._workflow import NetworkWorkflow
 
 
+def _recheck_buffers(layer, position):
+    """Check for resized state or moments on a previously validated dense layer."""
+    state = layer._checked_sizes(position)
+    if layer.velocity or layer.second_moment:
+        _check_moments(layer, position)
+    return state
+
+
 class MultilayerGLE(NetworkWorkflow, BlockMethods):
     """A chain of dense layers with staggered, one-step feedback at each connection."""
 
@@ -85,9 +93,7 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
             for position, layer in enumerate(self._layers):
                 if type(layer) is not DenseGLE or layer._revision > initial[1]:
                     break
-                state = layer._checked_sizes(position)
-                if layer.velocity or layer.second_moment:
-                    _check_moments(layer, position)
+                state = _recheck_buffers(layer, position)
                 records.append(_record(layer, state))
             else:
                 return records
@@ -197,9 +203,11 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         """
         layers, change = self._layers, _latest_change[0]
         cached = self.__dict__.get("_bound")
-        if cached is not None and cached["dt"] == dt and cached["layers"] is layers:
+        if cached is not None and cached["layers"] is layers:
             previous = cached["change"]
             if previous == change or all(layer._revision <= previous for layer in layers):
+                if cached["dt"] != dt:
+                    return self._retime_bindings(cached, change, dt, defer_models)
                 if not defer_models and cached["bound"][1] is None:
                     cached["bound"] = cached["bound"][0], self._models(dt)
                 cached["change"] = change
@@ -207,6 +215,25 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         records = self._cpu_records()
         bound = records, None if defer_models else self._models(dt)
         self._bound = dict(change=change, dt=dt, layers=layers, bound=bound)
+        return bound
+
+    def _retime_bindings(self, cached, change, dt, defer_models):
+        # Dense records contain no step duration. Recheck resizable buffers
+        # and time constants before publishing a new validated duration.
+        records, models = cached["bound"]
+        for position, layer in enumerate(self._layers):
+            if type(layer) is not DenseGLE:
+                records, models = self._cpu_records(), None
+                break
+            _recheck_buffers(layer, position)
+            if models and not defer_models:
+                _check_time_constants(layer, dt)
+        if defer_models:
+            models = None
+        elif models is None:
+            models = self._models(dt)
+        bound = records, models
+        self._bound = dict(change=change, dt=dt, layers=self._layers, bound=bound)
         return bound
 
     def _run(self, inputs, values, values_name, dt, tau_m, tau_r, eta, record_layer, *, vectorized=False,

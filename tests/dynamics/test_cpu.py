@@ -77,6 +77,30 @@ class DenseTrajectory(unittest.TestCase):
             self.assertIs(current[0][1]["weights"], layer.weights)
             self.assertEqual(current[0][1]["eta_scale"], 0.25)
 
+    def test_new_time_step_reuses_records_only_after_validation(self):
+        network = MultilayerGLE.from_widths(2, (3, 3, 3))
+        last = network.layers[-1]
+        last.tau_m = array("f", [1.0]) * last.outputs
+        records, models = network._cpu_bindings(0.5)
+        with self.assertRaisesRegex(ValueError, "tau_m"):
+            network._cpu_bindings(2.0)
+        self.assertIs(network._cpu_bindings(0.5)[1], models)
+        for buffer in (last.rates, last.velocity):
+            buffer.append(0.0)
+            with self.assertRaisesRegex(ValueError, r"layers\[1\]"):
+                network._cpu_bindings(1.0)
+            buffer.pop()
+        retimed, configuration = network._cpu_bindings(1.0)
+        self.assertIs(retimed, records)
+        self.assertIs(configuration, models)
+        self.assertIsNone(network._cpu_bindings(2.0, defer_models=True)[1])
+        with self.assertRaisesRegex(ValueError, "tau_m"):
+            network._cpu_bindings(2.0)
+        last.eta_scale = 0.25
+        updated, _ = network._cpu_bindings(0.5)
+        self.assertIsNot(updated, records)
+        self.assertEqual(updated[-1]["eta_scale"], 0.25)
+
     def test_two_steps(self):
         for chunks in ((2,), (1, 1)):
             layer = DenseGLE(2, 2, 1, [1, -1])
