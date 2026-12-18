@@ -292,3 +292,8 @@ least-norm slopes. It returns the rank and writes the slopes row by row into
 with at least one column each. Compile with `-fstrict-fp` so the compiler
 preserves the small terms recovered by the floating-point expansion. The
 caller should use `solution` only on success.
+
+`Centering::dot` and `Centering::mean` reuse the same expansion for a packed
+dot product and a scalar mean. Pass scratch space for one partial per input.
+Both return an empty optional if the inputs or computed result are non-finite
+or the supplied views have incompatible lengths.

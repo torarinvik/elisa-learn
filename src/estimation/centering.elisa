@@ -21,6 +21,18 @@ module Centering:
                         centered[at] <- value
             true
 
+        # Match the sum of rounded FP64 products under strict FP evaluation.
+        def dot(left: view[f64], right: view[f64], partials: mutable view[f64]) -> f64? can[Abort.Panic]:
+            return null if left.len != right.len or partials.len < left.len
+            count: usize =
+                for index, value in left.enumerate() |partials, used: mutable usize = 0| -> used:
+                    used <- get (insert(value * right[index], used, partials) can Abort.Panic) else return null
+            rounded(partials[:count]) can Abort.Panic
+
+        def mean(values: view[f64], partials: mutable view[f64]) -> f64? can[Abort.Panic]:
+            return null if values.len == 0 or partials.len < values.len
+            column_mean(values, values.len, 1, 0, partials) can Abort.Panic
+
     private:
         def finite(value: f64) -> bool:
             value - value == 0.0
@@ -32,33 +44,34 @@ module Centering:
             count: usize = |partials|
                 scale: f64 = rows.f64()
                 for row in 0..<rows |partials, used: mutable usize = 0| -> used:
-                    used <- |partials|
-                        remainder, kept = |partials|
-                            scaled: f64 = values[row * width + column] / scale
-                            return null if not finite(scaled)
-                            # Keep each rounding error separately. The write position
-                            # is at or before the partial that has just been read.
-                            for at in 0..<used |partials, remainder: mutable f64 = scaled, kept: mutable usize = 0| -> (remainder, kept):
-                                remainder <- |partials, kept|
-                                    large, small =
-                                        existing: f64 = partials[at]
-                                        (remainder, existing) if magnitude(remainder) >= magnitude(existing) else (existing, remainder)
-                                    sum: f64 = large + small
-                                    return null if not finite(sum)
-                                    kept <- |partials|
-                                        discarded: f64 = small - (sum - large)
-                                        if discarded != 0.0:
-                                            partials[kept] <- discarded
-                                            kept + 1
-                                        else:
-                                            kept
-                                    sum
-                        if remainder != 0.0:
-                            partials[kept] <- remainder
-                            kept + 1
-                        else:
-                            kept
+                    used <- get (insert(values[row * width + column] / scale, used, partials) can Abort.Panic) else return null
             rounded(partials[:count]) can Abort.Panic
+
+        # Keep each rounding error separately. The write position is at or
+        # before the partial that has just been read.
+        def insert(value: f64, used: usize, partials: mutable view[f64]) -> usize? can[Abort.Panic]:
+            return null if not finite(value)
+            remainder, kept =
+                for at in 0..<used |partials, remainder: mutable f64 = value, kept: mutable usize = 0| -> (remainder, kept):
+                    remainder <- |partials, kept|
+                        large, small =
+                            existing: f64 = partials[at]
+                            (remainder, existing) if magnitude(remainder) >= magnitude(existing) else (existing, remainder)
+                        sum: f64 = large + small
+                        return null if not finite(sum)
+                        kept <- |partials|
+                            discarded: f64 = small - (sum - large)
+                            if discarded != 0.0:
+                                partials[kept] <- discarded
+                                kept + 1
+                            else:
+                                kept
+                        sum
+            if remainder != 0.0:
+                partials[kept] <- remainder
+                kept + 1
+            else:
+                kept
 
         def rounded(partials: view[f64]) -> f64? can[Abort.Panic]:
             for distance in 0..<partials.len |high: mutable f64 = 0.0| -> high:

@@ -20,7 +20,18 @@ def fitting() -> bool:
     expected: f64[4] = [1.0, 2.0, 1.0, 2.0]
     rank == 1 and all i in 0..<4 where fabs(weights[i] - expected[i]) < 1e-12
 
+def products() -> bool can[Memory.Allocate, Abort.Panic]:
+    total, mean =
+        factors: darray[f64] = [1e16, 1.0, -1e16]
+        partials: mutable darray[f64] = [0.0, 0.0, 0.0]
+        total: f64 = |partials|
+            ones: darray[f64] = [1.0, 1.0, 1.0]
+            get (Centering::dot(factors[:], ones[:], partials[:]) can Abort.Panic) else return false
+        (total, get (Centering::mean(factors[:], partials[:]) can Abort.Panic) else return false)
+    total == 1.0 and mean == 1.0 / 3.0
+
 def main() -> i32:
     return 1 if not (centering() can Abort.Panic)
     return 2 if not (fitting() can[Memory.Allocate, Abort.Panic])
+    return 3 if not (products() can[Memory.Allocate, Abort.Panic])
     0
