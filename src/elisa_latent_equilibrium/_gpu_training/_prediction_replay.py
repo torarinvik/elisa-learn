@@ -84,14 +84,13 @@ class ReplayBatches:
         _, steps, _, features = replay.shape
         coordinates = steps * batch * replay._signal_width
         blocks = len(numbers) // batch
-        storage, scales = replay._schedule_buffers.pop("spare", (None, None))
+        snapshot, scales = replay._schedule_buffers.pop("spare", (None, None))
         if scales is None or len(scales) != blocks:
             scales = _ZERO_SCALE * blocks
         backend = _cpu_backend()
         if borrowed:
-            if storage is None or len(storage) != numbers.nbytes:
-                storage = bytearray(numbers.nbytes)
-            snapshot = memoryview(storage).cast("I")
+            if snapshot is None or len(snapshot) != len(numbers):
+                snapshot = memoryview(bytearray(numbers.nbytes)).cast("I")
             valid = backend.snapshot_replay(replay._observed, numbers, batch, coordinates, features, snapshot, scales)
         else:
             valid = backend.replay_scales(replay._observed, numbers, batch, coordinates, features, scales)
@@ -105,7 +104,7 @@ class ReplayBatches:
         self._replay, self._batch, self._numbers = ref(replay), batch, snapshot if borrowed else numbers
         self._scales, self._shared = scales, None
         if numbers.nbytes + scales.itemsize * blocks <= 4 * _SCRATCH_VALUES:
-            self._storage = _ScheduleStorage(self._replay, storage if borrowed else None, scales)
+            self._storage = _ScheduleStorage(self._replay, snapshot if borrowed else None, scales)
         self._gathered = {}
 
     def _call(self, model, eta, matrix_precision, make):

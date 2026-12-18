@@ -127,14 +127,14 @@ class ReplaySchedule(unittest.TestCase):
         retained = copy(schedule(0))
         first_scales = list(retained._scales)
         second = schedule(1)
-        indices, scales = second._numbers.obj, second._scales
+        indices, scales = second._numbers, second._scales
         del second
         third = schedule(3)
         self.assertIsNot(third._numbers.obj, retained._numbers.obj)
         self.assertIsNot(third._scales, retained._scales)
         collect()
         fourth = schedule(5)
-        self.assertIs(fourth._numbers.obj, indices)
+        self.assertIs(fourth._numbers, indices)
         self.assertIs(fourth._scales, scales)
         self.assertEqual(list(fourth._numbers), [5] * BATCH)
         self.assertEqual(list(retained._numbers), [0] * BATCH)
@@ -142,6 +142,18 @@ class ReplaySchedule(unittest.TestCase):
         with self.assertRaises(ValueError):
             schedule(EXAMPLES)
         self.assertIs(schedule(5), fourth)
+
+    def test_spare_snapshot_requires_the_same_number_of_indices(self):
+        def schedule(blocks):
+            data = array("I", [0, 1, 3]) * blocks
+            rows = memoryview(data).cast("B").cast("I", (blocks, BATCH))
+            return self.model.replay_batches(self.replay, rows)
+
+        for blocks in (4, 2, 1, 3, 5):
+            checked = schedule(blocks)
+            self.assertEqual(list(checked._numbers), [0, 1, 3] * blocks)
+            self.assertEqual(len(checked._scales), blocks)
+            del checked
 
     def test_stream_snapshots_indices_before_advancing(self):
         class Selection:
