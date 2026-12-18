@@ -42,6 +42,29 @@ class OutcomeLearning(unittest.TestCase):
         self.assertEqual(list(later.actions), [2, 2, 0, 2])
         self.assertEqual(model.encode(iter(actions), iter(events)), later)
 
+    def test_native_outcome_views_compare_identity_and_check_lengths(self):
+        from elisa_learn import _cpu
+
+        class Token:
+            def __eq__(self, other):
+                raise AssertionError("the native catalog must not invoke user equality")
+
+        event = Token()
+        actions = [(0,)]
+        events = [(event,)]
+        executed = array("I", [0])
+        targets = array("I", [0])
+
+        def match(rows, catalog):
+            return _cpu.known_outcomes(actions, rows, catalog, array("Q", [0, 1]),
+                                       array("I", [2]), None, list, tuple, int, 1, executed, targets)
+
+        self.assertTrue(match(events, [event]))
+        self.assertEqual((executed[0], targets[0]), (1, 2))
+        self.assertFalse(match(events, [Token()]))
+        self.assertFalse(match([], [event]))
+        self.assertFalse(match(events, []))
+
     def test_unfamiliar_events_use_value_lookup_and_preserve_schema_errors(self):
         model = make()
         equivalent = SuccessorEvent((0.0,), -1.0, True)
