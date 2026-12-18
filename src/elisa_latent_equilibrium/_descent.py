@@ -6,7 +6,7 @@ and a second moment beside them.
 """
 from array import array
 
-from ._arguments import _buffer, _finite_fp32, _momentum
+from ._arguments import _ZERO, _buffer, _finite_fp32, _momentum
 from ._layers import DenseGLE
 
 # The moments a layer keeps, in the order checkpoints list them.
@@ -87,14 +87,14 @@ def _start_layer_moments(layer, names):
         return
     for name in names:
         if not len(getattr(layer, name)):
-            setattr(layer, name, array("f", [0]) * _moment_count(layer))
+            setattr(layer, name, _ZERO * _moment_count(layer))
 
 
 def _start_entry_moments(entry, names):
     """Give a checkpoint entry zero moments `names` where it keeps none yet."""
     for name in names:
         if entry.get(name) is None:
-            entry[name] = array("f", [0]) * (entry["inputs"] * entry["outputs"] + entry["outputs"])
+            entry[name] = _ZERO * (entry["inputs"] * entry["outputs"] + entry["outputs"])
 
 
 def _restore_moments(layer, state, position):
@@ -108,7 +108,8 @@ def _restore_moments(layer, state, position):
 
 def _check_moments(layer, position):
     """Refuse a layer whose moments are neither empty nor one FP32 value per forward weight and bias."""
+    expected = _moment_count(layer)
     for name in _MOMENTS:
         part = getattr(layer, name)
-        if type(part) is not array or part.typecode != "f" or (part and len(part) != _moment_count(layer)):
-            raise ValueError(f"layers[{position}].{name} expects none or {_moment_count(layer)} FP32 values")
+        if type(part) is not array or part.typecode != "f" or (part and len(part) != expected):
+            raise ValueError(f"layers[{position}].{name} expects none or {expected} FP32 values")

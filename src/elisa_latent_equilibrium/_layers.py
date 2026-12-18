@@ -4,7 +4,7 @@ from array import array
 from itertools import count
 from operator import attrgetter, index
 
-from ._arguments import (_buffer, _check_time_constants, _eta_scale, _matrix, _plasticity, _step_parameters,
+from ._arguments import (_ZERO, _buffer, _check_time_constants, _eta_scale, _matrix, _plasticity, _step_parameters,
                          _time_constants)
 from ._initialization import InitializedLayer
 
@@ -87,18 +87,17 @@ class DenseGLE(InitializedLayer):
             raise ValueError("aligned_weights belong to a layer with backward_weights")
         if learns_time_constants and (tau_m is None or tau_r is None):
             raise ValueError("a layer that learns its time constants needs its own tau_m and tau_r")
-        zeros = array("f", [0])
         size = batch * outputs
         # Publish the validated initial state as one binding revision.
         self.__dict__.update(
             batch=batch, inputs=inputs, outputs=outputs, weights=weights, activation=activation,
             eta_scale=eta_scale, tau_m=tau_m, tau_r=tau_r, backward_weights=backward_weights,
-            aligned_weights=aligned_weights, error_slope=None if backward_weights is None else zeros * size,
-            time_state=zeros * (_TIME_STATE_PARTS * size) if learns_time_constants else None,
-            time_moments=zeros * (_TIME_MOMENT_PARTS * outputs) if learns_time_constants else None,
-            bias=zeros * outputs if bias is None else _buffer(bias, outputs, "bias"),
-            soma=zeros * size, error_state=zeros * size, rates=zeros * size, errors=zeros * size,
-            feedback=zeros * (batch * inputs), velocity=array("f"), second_moment=array("f"),
+            aligned_weights=aligned_weights, error_slope=None if backward_weights is None else _ZERO * size,
+            time_state=_ZERO * (_TIME_STATE_PARTS * size) if learns_time_constants else None,
+            time_moments=_ZERO * (_TIME_MOMENT_PARTS * outputs) if learns_time_constants else None,
+            bias=_ZERO * outputs if bias is None else _buffer(bias, outputs, "bias"),
+            soma=_ZERO * size, error_state=_ZERO * size, rates=_ZERO * size, errors=_ZERO * size,
+            feedback=_ZERO * (batch * inputs), velocity=array("f"), second_moment=array("f"),
             plasticity=_plasticity(plasticity, outputs, inputs))
         self._changed()
 
@@ -113,7 +112,7 @@ class DenseGLE(InitializedLayer):
     def _allocate_adam_moments(self, size):
         # Fresh arrays cannot alias state. Invalidate native records while
         # retaining the constructor's checks on dimensions and state storage.
-        zeros = array("f", [0]) * size
+        zeros = _ZERO * size
         self.__dict__.update(velocity=zeros, second_moment=zeros[:])
         self._bindings_changed()
 
@@ -170,7 +169,7 @@ class DenseGLE(InitializedLayer):
             if field is None:
                 continue
             if backend is None:
-                field[:] = array("f", [0]) * len(field)
+                field[:] = _ZERO * len(field)
             else:
                 backend.fill_values(field, 0.0)
 

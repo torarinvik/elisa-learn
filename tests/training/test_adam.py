@@ -39,6 +39,16 @@ class AdamTests(unittest.TestCase):
         for position, (x, y) in enumerate(zip(actual, expected)):
             self.assertTrue(isclose(x, y, rel_tol=2e-3, abs_tol=2e-5), (label, position, x, y))
 
+    def test_single_neuron_state_and_adam_moments_own_their_zeros(self):
+        for _ in range(2):
+            network = MultilayerGLE.from_widths(1, (1, 1, 1), seed=1)
+            network._start_moments(("velocity", "second_moment"))
+            for layer in network.layers:
+                for buffer in (layer.bias, layer.soma, layer.error_state, layer.rates, layer.errors,
+                               layer.feedback, layer.velocity, layer.second_moment):
+                    self.assertFalse(any(buffer))
+                    buffer[0] = 1.0
+
     def test_adam_matches_the_reference(self):
         network, reference = build(71)
         for step, (frame, target) in enumerate(zip(frames(72, WIDTHS[0]), frames(73, WIDTHS[-1], .5))):

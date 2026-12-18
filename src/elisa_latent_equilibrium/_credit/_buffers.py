@@ -5,8 +5,9 @@ from __future__ import annotations
 from array import array
 from collections.abc import Iterable
 
+from .._arguments import _ZERO
+
 MISSING = float("nan")
-_ZERO = array("f", [0.0])
 
 
 def zeros(size):

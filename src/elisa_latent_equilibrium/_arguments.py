@@ -6,6 +6,9 @@ from math import isfinite
 from operator import index
 import os
 
+# Multiplication always creates independent storage, including for one value.
+_ZERO = array("f", [0.0])
+
 # Past this many threads the wide layers gain little, so more must be asked for.
 _DEFAULT_THREAD_LIMIT = 16
 # A population whose chunk fits in half the shared cache gains from up to this many: its networks share nothing.
