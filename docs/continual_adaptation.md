@@ -55,7 +55,9 @@ variance per action, or `None` when `uncertainty=False`. Both buffers
 remain valid across later predictions and updates.
 
 Composed actions share one correction factor. Elisa scores the entire
-menu using one design vector as scratch. After an update, the first
+menu using one reusable design vector protected by the adapter lock.
+Only the selected hidden coordinates and intercept cross the binding.
+The returned buffers never share this scratch space. After an update, the first
 prediction also solves for the shared coefficients. Independent heads
 retain separate factors and use per-action predictions before packing.
 

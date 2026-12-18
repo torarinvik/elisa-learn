@@ -6,13 +6,15 @@ from array import array
 from hashlib import sha256
 from math import isfinite, sqrt
 from itertools import repeat
-from operator import index
-from struct import iter_unpack
+from operator import index, itemgetter
+from struct import iter_unpack, unpack
 from threading import RLock
 from typing import NamedTuple
 
 from .._layers import _cpu_backend
 from ._successor import _action_coefficients
+
+_ZERO = array("d", [0.0])
 
 
 class SuccessorSnapshot(NamedTuple):
@@ -108,6 +110,8 @@ class SuccessorAdapter:
         self._indices = tuple(range(width)) if hidden_indices is None else tuple(map(index, hidden_indices))
         if len(set(self._indices)) != len(self._indices) or any(not 0 <= item < width for item in self._indices):
             raise ValueError("hidden_indices must contain distinct valid hidden coordinates")
+        self._select_hidden = (itemgetter(*self._indices)
+                               if self._indices and self._indices != tuple(range(width)) else None)
         catalog = predictor._coefficients
         if action_descriptors is not None:
             if catalog is None:
@@ -117,11 +121,13 @@ class SuccessorAdapter:
                 raise ValueError("action_descriptors must supply at least one action")
         self._catalog = catalog
         self._actions = predictor._actions if catalog is None else len(catalog)
+        self._default_menu = range(self._actions)
         self._width = (len(self._indices) + 1) * (1 if catalog is None else len(catalog[0]))
         self._outputs = predictor._feature_width
         if catalog is not None:
             self._packed_catalog = array("d", (value for row in catalog for value in row))
-            self._all_actions = array("Q", range(self._actions))
+            self._all_actions = array("Q", self._default_menu)
+            self._design_buffer = _ZERO * self._width
         self._source = _predictor_signature(predictor)
         geometry = self._source, self._indices, self._catalog, self._precision, self._noise
         self._identity = sha256(repr(geometry).encode()).hexdigest()
@@ -153,10 +159,19 @@ class SuccessorAdapter:
                 or len(snapshot.rates) != layers[-1].outputs):
             raise ValueError("snapshot does not belong to this predictor")
 
+    def _point(self, hidden):
+        """Pack the intercept and only the requested coordinates for the native kernel."""
+        if not self._indices:
+            return (1.0,)
+        if self._select_hidden is None:
+            return (1.0,) + tuple(hidden)
+        selected = self._select_hidden(hidden)
+        return (1.0, selected) if len(self._indices) == 1 else (1.0,) + selected
+
     def _design(self, hidden, action):
         if not self._indices:
             return (action, (1.0,)) if self._catalog is None else (0, self._catalog[action])
-        features = (1.0, *(hidden[coordinate] for coordinate in self._indices))
+        features = self._point(hidden)
         if self._catalog is None:
             return action, features
         return 0, tuple(coefficient * value for coefficient in self._catalog[action] for value in features)
@@ -170,14 +185,14 @@ class SuccessorAdapter:
     def predict(self, snapshot, *, actions=None, uncertainty=True):
         """Forecast with the current correction. Variance excludes observation noise."""
         self._check_snapshot(snapshot)
-        selected = range(self._actions) if actions is None else self._menu(actions)
+        selected = self._default_menu if actions is None else self._menu(actions)
         with self._lock:
             return self._predict(snapshot, selected, uncertainty)
 
     def predict_packed(self, snapshot, *, actions=None, uncertainty=True):
         """Return flat read-only FP64 views of action-major features and optional variances."""
         self._check_snapshot(snapshot)
-        selected = range(self._actions) if actions is None else self._menu(actions)
+        selected = self._default_menu if actions is None else self._menu(actions)
         with self._lock:
             if self._catalog is not None and selected:
                 means, variances = self._composed(snapshot, selected, True, uncertainty)
@@ -190,10 +205,10 @@ class SuccessorAdapter:
     def uncertainty(self, snapshot, *, actions=None):
         """Read epistemic variances for an action menu without computing predicted features."""
         self._check_snapshot(snapshot)
-        selected = range(self._actions) if actions is None else self._menu(actions)
+        selected = self._default_menu if actions is None else self._menu(actions)
         with self._lock:
             if self._catalog is not None and len(selected) > 1:
-                return tuple(self._composed(snapshot, selected, False, True)[1])
+                return unpack(f"={len(selected)}d", self._composed(snapshot, selected, False, True)[1])
             return tuple(self._variance(self._models.get(group), design)
                          for group, design in (self._design(snapshot.hidden, action) for action in selected))
 
@@ -204,10 +219,19 @@ class SuccessorAdapter:
             raise FloatingPointError("successor variance exceeded the finite range")
         return variance
 
+    def _feature_rows(self, snapshot, actions):
+        """Planning holds the adapter lock. Each iterator owns its completed menu."""
+        if self._catalog is not None and len(actions) > 1:
+            return self._composed_rows(snapshot, actions, False)[0]
+        return (entry.features for entry in self._predict(snapshot, actions, False))
+
+    def _composed_rows(self, snapshot, actions, uncertainty):
+        means, variances = self._composed(snapshot, actions, True, uncertainty)
+        return iter_unpack(f"={self._outputs}d", means), variances
+
     def _predict(self, snapshot, actions, uncertainty):
         if self._catalog is not None and len(actions) > 1:
-            means, variances = self._composed(snapshot, actions, True, uncertainty)
-            rows = iter_unpack(f"={self._outputs}d", means)
+            rows, variances = self._composed_rows(snapshot, actions, uncertainty)
             return tuple(map(AdaptiveForecast, rows, variances if uncertainty else repeat(None)))
         baseline = self.predictor._effects_from_rates(snapshot.rates, actions, self._catalog)
         forecasts = []
@@ -219,16 +243,14 @@ class SuccessorAdapter:
     def _composed(self, snapshot, actions, predict, uncertainty):
         backend = _cpu_backend()
         model = self._models.get(0)
-        codes = self._all_actions if actions == range(self._actions) else array("Q", actions)
-        point = (1.0, *(snapshot.hidden[i] for i in self._indices))
-        design = array("d", [0.0]) * self._width
-        means = array("d", [0.0]) * (len(actions) * self._outputs if predict else 0)
-        variances = array("d", [0.0]) * (len(actions) if uncertainty else 0)
+        codes = self._all_actions if actions is self._default_menu else array("Q", actions)
+        means = _ZERO * (len(actions) * self._outputs if predict else 0)
+        variances = _ZERO * (len(actions) if uncertainty else 0)
         try:
             weights = model.coefficients() if predict and model is not None else ()
             backend.ridge_forecast(model.upper if model is not None else (), weights, self._precision,
-                                   point, self._packed_catalog, codes, snapshot.rates if predict else (),
-                                   design, means, variances)
+                                   self._point(snapshot.hidden), self._packed_catalog,
+                                   codes, snapshot.rates if predict else (), self._design_buffer, means, variances)
         except backend.RidgeError as error:
             raise FloatingPointError("successor forecast exceeded the finite range") from error
         return means, variances

@@ -70,7 +70,7 @@ class SuccessorAdaptation(unittest.TestCase):
     def test_composed_menu_matches_scalar_before_and_after_learning(self):
         predictor = SuccessorPredictor(1, 2, (3,), 2, 2, seed=38, action_descriptors=((1,), (-1,)), **TIMING)
         predictor.observe([(.25, -.5)])
-        for indices in ((), (2, 0)):
+        for indices in (None, (), (1,), (2, 0)):
             adapter = SuccessorAdapter(predictor, hidden_indices=indices, prior_precision=.7,
                                        action_descriptors=((0,), (1,), (-1,)))
             snapshot = adapter.capture()
@@ -89,6 +89,17 @@ class SuccessorAdaptation(unittest.TestCase):
                         for left, right in zip(actual.features, expected.features):
                             self.assertAlmostEqual(left, right, places=12)
                 adapter.update(snapshot, step, (1.25, -.5))
+
+    def test_scratch_is_overwritten_after_a_failed_menu(self):
+        predictor = SuccessorPredictor(1, 2, (3,), 2, 2, seed=38, action_descriptors=((1.,), (-1.,)), **TIMING)
+        adapter = SuccessorAdapter(predictor, hidden_indices=(2, 0))
+        snapshot = adapter.capture()._replace(hidden=(.5, float("nan"), -.25))
+        adapter.update(snapshot, 1, (1., -1.))
+        expected = adapter.predict(snapshot)
+        with self.assertRaises(FloatingPointError):
+            adapter.uncertainty(snapshot._replace(hidden=(.5, 0., float("inf"))))
+        self.assertEqual(adapter.predict(snapshot), expected)
+        self.assertEqual(adapter.uncertainty(snapshot), tuple(row.variance for row in expected))
 
     def test_packed_forecasts_own_their_results(self):
         for descriptors in (None, ((1.,), (-1.,))):
@@ -184,6 +195,26 @@ class SuccessorAdaptation(unittest.TestCase):
         another = SuccessorPredictor(1, 1, (3,), 2, 1, seed=42, **TIMING)
         with self.assertRaises(ValueError):
             SuccessorAdapter(another, hidden_indices=()).load_state_dict(saved)
+
+    def test_planner_consumes_a_stable_composed_menu_in_request_order(self):
+        predictor = SuccessorPredictor(1, 2, (3,), 3, 2, seed=38, action_descriptors=((1.,), (-1.,), (0.,)), **TIMING)
+        predictor.observe([(.25, -.5)])
+        adapter = SuccessorAdapter(predictor)
+        snapshot = adapter.capture()
+        adapter.update(snapshot, 0, (1., -1.))
+        planner = SuccessorPlanner(predictor, adapter=adapter)
+        actions = (2, 0, 1)
+        expected = adapter.predict(snapshot, actions=actions, uncertainty=False)
+        seen = []
+
+        def score(features, path):
+            seen.append((path[0], features))
+            adapter.predict_packed(snapshot, actions=(1, 2))
+            return float(path[0])
+
+        plan = planner.plan((.25, -.5), actions, score, horizon=1)
+        self.assertEqual(seen, [(action, row.features) for action, row in zip(actions, expected)])
+        self.assertEqual(plan.predictions, (expected[0].features,))
 
     def test_planning_uses_imagined_hidden_activity_for_its_adapted_forecasts(self):
         predictor = SuccessorPredictor(1, 1, (1,), 1, 1, **TIMING)

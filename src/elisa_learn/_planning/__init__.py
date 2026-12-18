@@ -237,7 +237,7 @@ class SuccessorPlanner:
                 forecasts = self._predictor._effects_from_rates(parent.effects, actions, self._coefficients)
             else:
                 snapshot = self._adapter._capture(*parent.effects)
-                forecasts = tuple(entry.features for entry in self._adapter._predict(snapshot, actions, False))
+                forecasts = self._adapter._feature_rows(snapshot, actions)
             for action, features in zip(actions, forecasts):
                 if not all(map(isfinite, features)):
                     raise FloatingPointError("predictor produced nonfinite features during planning")
