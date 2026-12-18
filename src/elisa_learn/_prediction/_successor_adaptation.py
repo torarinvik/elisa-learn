@@ -87,6 +87,33 @@ class _SquareRootRidge:
         self.upper, self.targets, self.weights = upper, targets, None
 
 
+class _IndependentHeads:
+    """One-based slots for learned heads. Elisa replaces targets with weights on first use."""
+
+    def __init__(self, adapter):
+        self.slots = array("Q", [0]) * adapter._actions
+        self.upper = array("d")
+        self.rows = array("d")
+        self.solved = bytearray()
+        self.work = _ZERO * (adapter._width * adapter._outputs)
+        for action, model in adapter._models.items():
+            self.replace(action, model)
+
+    def replace(self, action, model):
+        slot = self.slots[action]
+        if not slot:
+            self.upper.extend(model.upper)
+            self.rows.extend(model.targets)
+            self.solved.append(0)
+            self.slots[action] = len(self.solved)
+        else:
+            start = (slot - 1) * len(model.upper)
+            self.upper[start:start + len(model.upper)] = model.upper
+            start = (slot - 1) * len(model.targets)
+            self.rows[start:start + len(model.targets)] = model.targets
+            self.solved[slot - 1] = 0
+
+
 class SuccessorAdapter:
     """Fit a regularized correction from executed transitions without changing EVLE.
 
@@ -126,8 +153,10 @@ class SuccessorAdapter:
         self._outputs = predictor._feature_width
         if catalog is not None:
             self._packed_catalog = array("d", (value for row in catalog for value in row))
-            self._all_actions = array("Q", self._default_menu)
-            self._design_buffer = _ZERO * self._width
+        self._all_actions = array("Q", self._default_menu)
+        self._design_buffer = _ZERO * self._width
+        self._heads = None
+        self._readout = (None, None)
         self._source = _predictor_signature(predictor)
         geometry = self._source, self._indices, self._catalog, self._precision, self._noise
         self._identity = sha256(repr(geometry).encode()).hexdigest()
@@ -148,7 +177,14 @@ class SuccessorAdapter:
     def capture(self):
         """Read the most recent real observation without advancing the network."""
         hidden, readout = self.predictor.network.layers[-2:]
-        return self._capture(hidden.rates, readout.rates)
+        rates = readout.rates
+        snapshot = self._capture(hidden.rates, rates)
+        # Only a native float array guarantees an immutable tuple of plain
+        # floats. User-supplied snapshots can contain stateful conversions.
+        if self._catalog is None and type(rates) is array and rates.typecode in ("f", "d"):
+            with self._lock:
+                self._readout = snapshot.rates, None
+        return snapshot
 
     def _capture(self, hidden, rates):
         return SuccessorSnapshot(tuple(hidden), tuple(rates), self._source)
@@ -194,12 +230,10 @@ class SuccessorAdapter:
         self._check_snapshot(snapshot)
         selected = self._default_menu if actions is None else self._menu(actions)
         with self._lock:
-            if self._catalog is not None and selected:
-                means, variances = self._composed(snapshot, selected, True, uncertainty)
+            if selected:
+                means, variances = self._forecast(snapshot, selected, True, uncertainty)
             else:
-                forecasts = self._predict(snapshot, selected, uncertainty)
-                means = array("d", (value for row in forecasts for value in row.features))
-                variances = array("d", (row.variance for row in forecasts)) if uncertainty else None
+                means, variances = array("d"), array("d")
         return memoryview(means).toreadonly(), memoryview(variances).toreadonly() if uncertainty else None
 
     def uncertainty(self, snapshot, *, actions=None):
@@ -207,8 +241,8 @@ class SuccessorAdapter:
         self._check_snapshot(snapshot)
         selected = self._default_menu if actions is None else self._menu(actions)
         with self._lock:
-            if self._catalog is not None and len(selected) > 1:
-                return unpack(f"={len(selected)}d", self._composed(snapshot, selected, False, True)[1])
+            if len(selected) > 1:
+                return unpack(f"={len(selected)}d", self._forecast(snapshot, selected, False, True)[1])
             return tuple(self._variance(self._models.get(group), design)
                          for group, design in (self._design(snapshot.hidden, action) for action in selected))
 
@@ -221,17 +255,17 @@ class SuccessorAdapter:
 
     def _feature_rows(self, snapshot, actions):
         """Planning holds the adapter lock. Each iterator owns its completed menu."""
-        if self._catalog is not None and len(actions) > 1:
-            return self._composed_rows(snapshot, actions, False)[0]
+        if len(actions) > 1:
+            return self._forecast_rows(snapshot, actions, False)[0]
         return (entry.features for entry in self._predict(snapshot, actions, False))
 
-    def _composed_rows(self, snapshot, actions, uncertainty):
-        means, variances = self._composed(snapshot, actions, True, uncertainty)
+    def _forecast_rows(self, snapshot, actions, uncertainty):
+        means, variances = self._forecast(snapshot, actions, True, uncertainty)
         return iter_unpack(f"={self._outputs}d", means), variances
 
     def _predict(self, snapshot, actions, uncertainty):
-        if self._catalog is not None and len(actions) > 1:
-            rows, variances = self._composed_rows(snapshot, actions, uncertainty)
+        if len(actions) > 1:
+            rows, variances = self._forecast_rows(snapshot, actions, uncertainty)
             return tuple(map(AdaptiveForecast, rows, variances if uncertainty else repeat(None)))
         baseline = self.predictor._effects_from_rates(snapshot.rates, actions, self._catalog)
         forecasts = []
@@ -240,17 +274,31 @@ class SuccessorAdapter:
             forecasts.append(self._correction(prediction, design, self._models.get(group), uncertainty))
         return tuple(forecasts)
 
-    def _composed(self, snapshot, actions, predict, uncertainty):
+    def _forecast(self, snapshot, actions, predict, uncertainty):
         backend = _cpu_backend()
-        model = self._models.get(0)
         codes = self._all_actions if actions is self._default_menu else array("Q", actions)
         means = _ZERO * (len(actions) * self._outputs if predict else 0)
         variances = _ZERO * (len(actions) if uncertainty else 0)
         try:
-            weights = model.coefficients() if predict and model is not None else ()
-            backend.ridge_forecast(model.upper if model is not None else (), weights, self._precision,
-                                   self._point(snapshot.hidden), self._packed_catalog,
-                                   codes, snapshot.rates if predict else (), self._design_buffer, means, variances)
+            point = self._point(snapshot.hidden)
+            rates = snapshot.rates if predict else ()
+            if self._catalog is None:
+                if self._heads is None:
+                    self._heads = _IndependentHeads(self)
+                heads = self._heads
+                original, packed = self._readout
+                if predict and rates is original:
+                    if packed is None:
+                        packed = array("d", original)
+                        self._readout = original, packed
+                    rates = packed
+                backend.ridge_independent(heads.upper, heads.rows, heads.solved, heads.slots, self._precision,
+                                          point, codes, rates, self._design_buffer, heads.work, means, variances)
+            else:
+                model = self._models.get(0)
+                weights = model.coefficients() if predict and model is not None else ()
+                backend.ridge_forecast(model.upper if model is not None else (), weights, self._precision,
+                                       point, self._packed_catalog, codes, rates, self._design_buffer, means, variances)
         except backend.RidgeError as error:
             raise FloatingPointError("successor forecast exceeded the finite range") from error
         return means, variances
@@ -283,6 +331,10 @@ class SuccessorAdapter:
             model.update(weighted, residual)
             self._models[group] = model
             self._revision += 1
+            if self._heads is not None:
+                heads, self._heads = self._heads, None
+                heads.replace(group, model)
+                self._heads = heads
 
     def state_dict(self):
         """Copy only the context's learned factors and compatibility information."""
@@ -299,6 +351,7 @@ class SuccessorAdapter:
         models = self._load_models(state)
         with self._lock:
             self._models = models
+            self._heads = None
             self._revision += 1
 
     def _load_models(self, state):

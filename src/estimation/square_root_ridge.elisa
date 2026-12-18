@@ -155,3 +155,58 @@ module SquareRootRidge:
                             else:
                                 try projected_variance(upper, design)
             raise RidgeError.Nonfinite if not finite(means) or not finite(variances)
+
+        # Zero selects the prior. Positive slots index compact rows of learned
+        # factors. Solve a row only on its first mean request after an update.
+        def independent(upper: view[f64], rows: mutable view[f64], solved: mutable view[u8], slots: view[u64], precision: f64, point: view[f64], actions: view[u64], rates: view[f64], design: mutable view[f64], work: mutable view[f64], means: mutable view[f64], variances: mutable view[f64]) -> void error[RidgeError]:
+            raise RidgeError.Shape if:
+                point.len == 0 or point.len != design.len or slots.len == 0
+                work.len == 0 or work.len % point.len != 0
+                variances.len != 0 and variances.len != actions.len
+                rows.len % work.len != 0 or rows.len / work.len != solved.len
+                solved.len != 0 and upper.len % solved.len != 0
+                solved.len == 0 and upper.len != 0
+            raise RidgeError.Diagonal if not (precision > 0.0 and precision < 1.0 / 0.0)
+            _ = |rows, solved, design, work, means, variances|
+                outputs = work.len / point.len
+                if means.len != 0:
+                    raise RidgeError.Shape if:
+                        means.len % outputs != 0 or means.len / outputs != actions.len
+                        rates.len % outputs != 0 or rates.len / outputs != slots.len
+                triangle = 0 if solved.len == 0 else upper.len / solved.len
+                prior: f64 =
+                    if variances.len == 0:
+                        0.0
+                    else:
+                        for value in point |sum: (high: f64, low: f64) = (high: 0.0, low: 0.0)| -> sum.high + sum.low:
+                            sum <- Linear::accumulate(sum, value * value / precision)
+                for row, action in actions.enumerate() |rows, solved, design, work, means, variances|:
+                    raise RidgeError.Shape if action >= slots.len.u64()
+                    slot = slots[action.usize()]
+                    raise RidgeError.Shape if slot > solved.len.u64()
+                    if slot == 0:
+                        variances[row] <- prior if variances.len != 0
+                        if means.len != 0:
+                            for output in 0..<outputs:
+                                means[row * outputs + output] <- rates[action.usize() * outputs + output]
+                    else:
+                        index = slot.usize() - 1
+                        factor = upper[index * triangle:(index + 1) * triangle]
+                        if variances.len != 0:
+                            for column, value in point.enumerate() |design|:
+                                design[column] <- value
+                            variances[row] <- try variance(factor, design)
+                        if means.len != 0:
+                            start = index * work.len
+                            raise RidgeError.Shape if solved[index] > 1
+                            if solved[index] == 0:
+                                try coefficients(factor, rows[start:start + work.len], point.len, work)
+                                for column, weight in work.enumerate() |rows|:
+                                    rows[start + column] <- weight
+                                solved[index] <- 1
+                            _ = |means|
+                                target = row * outputs
+                                try predict(rows[start:start + work.len], point.len, point, means[target:target + outputs])
+                                for output in 0..<outputs:
+                                    means[target + output] <- rates[action.usize() * outputs + output] + means[target + output]
+            raise RidgeError.Nonfinite if not finite(means) or not finite(variances)

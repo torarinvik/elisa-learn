@@ -1,12 +1,14 @@
 """Calibrate several layouts from observed actions and reuse their saved EVLE corrections."""
 
 import argparse
+from array import array
 from itertools import combinations, product
 import json
 from math import dist
 from random import Random
 from statistics import mean, median
-from time import perf_counter
+from time import perf_counter, perf_counter_ns
+from unittest.mock import patch
 
 from elisa_learn import SuccessorAdapter, SuccessorPredictor
 
@@ -199,6 +201,49 @@ def audit(seed, contexts):
                 base_training_seconds=fitting_seconds, restored_context_success=mean(returns), serialized_bytes=max(len(state) for _, _, state in layouts),
                 median_restore_us=median(restore_times) * 1e6,
                 **comparisons)
+
+
+def measure_menu(budget, extension, *, independent=False):
+    from elisa_learn import _cpu
+
+    count = 512
+    descriptors = None if independent else [(i / count, 1., -1.) for i in range(count)]
+    predictor = SuccessorPredictor(1, 2, (15,), count, 8, seed=38, action_descriptors=descriptors,
+                                   dt=.125, tau_m=.125, tau_r=.125)
+    predictor.observe([(.5, .25)])
+    adapter = SuccessorAdapter(predictor)
+    snapshot = adapter.capture()
+    entry = "ridge_independent" if independent else "ridge_forecast"
+    layout = "independent" if independent else "composed"
+    for action in range(count if independent else 1):
+        adapter.update(snapshot, action, range(8))
+    for method in (adapter.uncertainty, adapter.predict, adapter.predict_packed):
+        label = f"{layout} {method.__name__} actions={count}"
+        scalar = adapter.predict if method == adapter.predict_packed else method
+        expected = tuple(scalar(snapshot, actions=(i,))[0] for i in range(count))
+        if method == adapter.predict_packed:
+            expected = (array("d", (v for row in expected for v in row.features)),
+                        array("d", (row.variance for row in expected)))
+        durations = []
+        for _ in range(5):
+            start = perf_counter_ns()
+            result = method(snapshot)
+            durations.append(perf_counter_ns() - start)
+            if result != expected:
+                raise RuntimeError(f"{label} diverged from scalar forecasts")
+        print(f"  {label} installed wall ns {durations}, {1e9 * count / median(durations):.1f} actions/s")
+        samples = []
+        with patch.object(_cpu, entry, getattr(extension, entry)):
+            budget.check(label, entry, lambda: samples.append(method(snapshot)), 5)
+        if any(result != expected for result in samples):
+            raise RuntimeError(f"instrumentation changed {label}")
+        if independent and method == adapter.predict_packed:
+            fresh = []
+            with patch.object(_cpu, entry, getattr(extension, entry)):
+                budget.check(f"independent fresh predict_packed actions={count}", entry,
+                             lambda: fresh.append(adapter.predict_packed(adapter.capture())), 5)
+            if any(result != expected for result in fresh):
+                raise RuntimeError("fresh forecasts diverged from scalar forecasts")
 
 
 def main():

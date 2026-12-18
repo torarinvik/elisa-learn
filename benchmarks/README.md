@@ -68,11 +68,14 @@ a coefficient solve, prediction and variance. Each sample checks the result
 against sequential updates. This measures the regression component alone.
 It excludes predictor snapshots and action selection.
 
-The composed menu controls measure the public uncertainty, object forecast
-and packed forecast APIs separately on 512 actions. Each checks the results
-against single-action calls. They reuse a learned factor and its cached
-coefficients, including snapshot checks and result construction in each
-sample. The ridge control above measures the solve after an update.
+The menu controls measure uncertainty, object forecasts and packed
+forecasts separately on 512 actions. The composed case shares a learned
+factor. The independent case learns one factor per action. Both compare
+all results against single-action calls. Each timed sample uses cached
+coefficients and includes snapshot checks and result construction.
+A separate independent packed control captures the live network and
+packs its readout again for every sample. The ridge control above
+measures the solve after an update.
 
 Checkpointed CPU successor training compares action lists with pre-encoded
 uint32 inputs on the same 4,096 steps and batch of 32. After one warm-up

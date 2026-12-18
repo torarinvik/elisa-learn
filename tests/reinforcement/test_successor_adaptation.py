@@ -122,6 +122,74 @@ class SuccessorAdaptation(unittest.TestCase):
             with self.assertRaises(ValueError):
                 adapter.predict_packed(snapshot, actions=[2])
 
+    def test_independent_menus_track_sparse_updates_and_restore(self):
+        predictor = SuccessorPredictor(1, 2, (3,), 5, 2, seed=38, **TIMING)
+        predictor.observe([(.25, -.5)])
+        adapter = SuccessorAdapter(predictor, hidden_indices=(2, 0))
+        snapshot = adapter.capture()
+        actions = (4, 1, 0, 4, 3)
+
+        def check():
+            expected = tuple(adapter.predict(snapshot, actions=(i,))[0] for i in actions)
+            self.assertEqual(adapter.uncertainty(snapshot, actions=actions), tuple(x.variance for x in expected))
+            self.assertEqual(adapter.predict(snapshot, actions=actions), expected)
+            packed, variances = adapter.predict_packed(snapshot, actions=iter(actions))
+            self.assertEqual(tuple(packed), tuple(v for x in expected for v in x.features))
+            self.assertEqual(tuple(variances), tuple(x.variance for x in expected))
+            self.assertEqual(adapter.predict_packed(snapshot, actions=actions, uncertainty=False), (packed, None))
+            return expected
+
+        initial = adapter.state_dict()
+        prior = check()
+        adapter.update(snapshot, 4, (1., -1.))
+        first = check()
+        saved = adapter.state_dict()
+        self.assertNotEqual(prior[0], first[0])
+        for action in (1, 4, 3):
+            adapter.update(snapshot, action, (2., 3.))
+            check()
+        adapter.load_state_dict(saved)
+        self.assertEqual(check(), first)
+        adapter.load_state_dict(initial)
+        self.assertEqual(check(), prior)
+
+    def test_readout_cache_is_specific_to_the_captured_snapshot(self):
+        predictor = SuccessorPredictor(1, 2, (3,), 2, 1, seed=38, **TIMING)
+        adapter = SuccessorAdapter(predictor)
+        first = adapter.capture()
+        saved, _ = adapter.predict_packed(first)
+        predictor.network.layers[-1].rates[0] = 7.
+        second = adapter.capture()
+        self.assertEqual(adapter.predict_packed(second)[0][0], 7.)
+        self.assertEqual(adapter.predict_packed(first)[0], saved)
+        self.assertEqual(tuple(saved), first.rates)
+        external = second._replace(rates=(2., 3.))
+        self.assertEqual(tuple(adapter.predict_packed(external)[0]), (2., 3.))
+        self.assertEqual(tuple(adapter.predict_packed(second)[0]), second.rates)
+
+    def test_independent_solve_failure_preserves_targets_and_other_heads(self):
+        predictor = SuccessorPredictor(1, 2, (3,), 2, 1, seed=38, **TIMING)
+        adapter = SuccessorAdapter(predictor, hidden_indices=())
+        snapshot = adapter.capture()
+        state = adapter.state_dict()
+        state["factors"] = ((0, (.5,), (1.7e308,)), (1, (1.,), (.5,)))
+        adapter.load_state_dict(state)
+        expected = adapter.predict(snapshot, actions=(1, 1))
+        for _ in range(2):
+            with self.assertRaises(FloatingPointError):
+                adapter.predict_packed(snapshot)
+            self.assertEqual(adapter.state_dict(), state)
+            self.assertEqual(adapter.predict(snapshot, actions=(1, 1)), expected)
+            self.assertEqual(adapter.uncertainty(snapshot), (4., 1.))
+
+    def test_independent_kernel_rejects_invalid_slots_and_shapes(self):
+        for slot, status, factor, action in ((2, 0, [1.], 0), (1, 2, [1.], 0), (1, 0, [], 0),
+                                            (1, 0, [1.], 2**64 - 1)):
+            with self.subTest(slot=slot, status=status, factor=factor, action=action), self.assertRaises(_cpu.RidgeError):
+                _cpu.ridge_independent(factor, array("d", [1.]), bytearray([status]), array("Q", [slot]),
+                                       1., [1.], array("Q", [action]), [1.], array("d", [0.]),
+                                       array("d", [0.]), array("d", [0.]), array("d", [0.]))
+
     def test_composed_readout_cancellation_and_bounds(self):
         predictor = SuccessorPredictor(1, 1, (1,), 2, 1, action_descriptors=((1, 1), (1, 1)), **TIMING)
         adapter = SuccessorAdapter(predictor)

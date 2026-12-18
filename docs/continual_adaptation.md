@@ -58,8 +58,17 @@ Composed actions share one correction factor. Elisa scores the entire
 menu using one reusable design vector protected by the adapter lock.
 Only the selected hidden coordinates and intercept cross the binding.
 The returned buffers never share this scratch space. After an update, the first
-prediction also solves for the shared coefficients. Independent heads
-retain separate factors and use per-action predictions before packing.
+prediction also solves for the shared coefficients.
+
+For independent heads, Elisa scores a menu in one call. A slot table
+maps actions to compact copies of learned factors. Unseen actions use
+the baseline readout and prior variance. A variance query needs no
+coefficients. The first mean query after an update solves only the
+requested heads, replacing each cached target with weights after a
+successful solve. Updating one head refreshes only its slot. Restoring
+a context discards the table. The adapter also keeps one packed copy of
+the latest captured independent readout after its first menu prediction.
+An older or externally supplied readout is converted on each request.
 
 The adapter adds each observed row to a square-root ridge fit. Elisa's
 `SquareRootRidge` applies Givens rotations and solves for the correction
@@ -79,7 +88,9 @@ between gathering information and acting on an existing goal.
 Use `hidden_indices=()` for action-only corrections, or select a subset
 when a smaller adapter is sufficient. For design width `D` and successor
 feature width `F`, each trained factor stores `D(D+1)/2 + DF` doubles.
-Storage does not grow with the number of transitions. The saved state
+The independent menu cache adds one such copy per learned head, a
+slot per action and shared scratch for one solve. Storage does not
+grow with the number of transitions. The saved state
 contains factors and a compatibility fingerprint. Keep one per context
 and load it into the shared adapter when that context returns. The
 application identifies which context to load.
