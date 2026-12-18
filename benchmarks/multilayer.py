@@ -407,7 +407,8 @@ def measure_successor(budget, extension):
 
     reference = predictor()
     expected = [train(reference, False) for _ in range(6)]
-    for encoded, streaming, calls in ((False, False, 9), (True, False, 1), (False, True, steps + 1)):
+    observed_steps = sum(any(row) for row in codes.tolist())
+    for encoded, streaming, calls in ((False, False, 9), (True, False, 1), (False, True, observed_steps + 1)):
         label = "checkpointed successor streaming" if streaming else f"checkpointed successor {encoded=}"
         installed = predictor()
         losses = [train(installed, encoded, streaming)]

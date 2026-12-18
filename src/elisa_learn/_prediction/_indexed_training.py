@@ -20,6 +20,13 @@ _FAILURE = {
 }
 
 
+def _has_action(frame):
+    for item in frame:
+        if item is not None:
+            return True
+    return False
+
+
 def _encode_rows(rows, batch, choices, output, shape_error):
     backend = _cpu_backend()
     try:
@@ -68,7 +75,10 @@ def _executed_actions(actions, steps, batch, choices, *, encoded_actions=False,
         if output is not None and type(frame) in (list, tuple):
             if len(frame) != batch:
                 raise ValueError(shape_error)
-            _encode_rows((tuple(frame),), batch, choices, output[position:stop], shape_error)
+            # A missing row already has its final zero codes. Identity checks
+            # avoid invoking equality or truth tests on custom action indices.
+            if frame[0] is not None or _has_action(frame):
+                _encode_rows((tuple(frame),), batch, choices, output[position:stop], shape_error)
             position = stop
             del frame
             continue

@@ -296,6 +296,36 @@ class ReplaySchedule(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "one batch"):
                 _executed_actions(rows, steps, width, 3)
 
+    def test_streaming_skips_only_missing_rows_without_comparing_indices(self):
+        from elisa_learn import _cpu
+        from elisa_learn._prediction._indexed_training import _executed_actions
+
+        class Zero:
+            def __index__(self):
+                return 0
+
+            def __eq__(self, other):
+                raise AssertionError("an action is missing only when it is None")
+
+            def __bool__(self):
+                raise AssertionError("zero is a valid action")
+
+        def rows():
+            row = [None] * 32
+            yield row
+            row[-1] = Zero()
+            yield row
+            row[-1] = None
+            yield row
+            yield (0,) + (None,) * 31
+
+        with patch.object(_cpu, "encode_actions", wraps=_cpu.encode_actions) as encode:
+            codes = _executed_actions(rows(), 4, 32, 2)
+            self.assertEqual(encode.call_count, 2)
+        expected = array("I", [0]) * 128
+        expected[63] = expected[96] = 1
+        self.assertEqual(codes, expected)
+
     def test_streamed_action_rows_are_consumed_before_the_next_yield(self):
         from elisa_learn._prediction._indexed_training import _executed_actions
 
