@@ -350,7 +350,7 @@ class ReplaySchedule(unittest.TestCase):
                 _executed_actions(invalid(row), 2, 32, 2)
 
     def test_action_rows_stop_at_the_first_wrong_width(self):
-        args = array("f", [1, 2, 3, 4]), 2, 2, 1, 2, None
+        args = array("f", [1, 2, 3, 4]), 2, 2, 1, 2, array("f")
 
         def rows(last):
             yield iter((None, 1))
@@ -361,9 +361,13 @@ class ReplaySchedule(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "one executed action"):
                 _prediction_replay._compact_targets(rows(last), *args)
 
+    def test_replay_rejects_partial_coefficient_rows(self):
+        with self.assertRaisesRegex(ValueError, "one row per action"):
+            _prediction_replay._compact_targets([[0]], array("f", [1]), 1, 1, 1, 2, array("f", [1, 2, 3]))
+
     def test_replay_staging_reuses_a_typed_prefix_without_truncating_capacity(self):
         features = array("f", [1, 2, 3, 4])
-        for catalog in (None, ((1, 2), (3, 4))):
+        for catalog in (array("f"), array("f", [1, 2, 3, 4])):
             args = features, 2, 2, 1, 2, catalog
             staging, _ = _prediction_replay._compact_targets([[0, 1], [1, 0]], *args)
             original = staging.tobytes()
@@ -380,7 +384,7 @@ class ReplaySchedule(unittest.TestCase):
     def test_encoded_action_layouts_and_masked_features(self):
         features = array("f", [1, float("nan"), 3, 4])
         codes = memoryview(array("I", [2, 0, 1, 2])).cast("B").cast("I", (2, 2))
-        for catalog in (None, ((1, 2), (3, 4))):
+        for catalog in (array("f"), array("f", [1, 2, 3, 4])):
             args = features, 2, 2, 1, 2, catalog
             expected, counts = _prediction_replay._compact_targets([[1, None], [0, 1]], *args)
             actual, found = _prediction_replay._compact_targets(codes, *args, encoded_actions=True)
@@ -392,7 +396,7 @@ class ReplaySchedule(unittest.TestCase):
             self.assertEqual(list(scratch[-3:]), [-1] * 3)
             self.assertEqual(list(found), [1, 2])
             self.assertEqual(found, counts)
-            if catalog is None:
+            if not catalog:
                 self.assertEqual(list(actual[1:]), [2, 1, 0, 0, 1, 3, 2, 4])
             else:
                 self.assertEqual(list(actual[:3]), [1, 3, 4])

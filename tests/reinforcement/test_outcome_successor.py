@@ -258,6 +258,19 @@ class OutcomeLearning(unittest.TestCase):
             model.train_blocks(frames, actions, events, block=1, eta=0.03, start=True)
 
     @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
+    def test_flat_replay_checks_both_history_dimensions(self):
+        model = make(device=BLOCK_DEVICE)
+        actions, events = [(0, 1, None)] * 2, [(DOWN, OPEN, None)] * 2
+        log = model.encode(actions, events, example_major=True)
+        for inputs in ((log,), (actions, events)):
+            with self.assertRaisesRegex(ValueError, "same examples and steps"):
+                model.keep_replay([[(0.0,)] * 2] * 3, *inputs)
+            with self.assertRaisesRegex(ValueError, "align with the observed histories"):
+                model.keep_replay([[(0.0,)] * 3] * 3, *inputs)
+            replay = model.keep_replay([[(0.0,)] * 3] * 2, *inputs)
+            self.assertEqual(replay.replay.shape[:2], (2, 3))
+
+    @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
     def test_gpu_replay_matches_direct_and_preserves_event_schema(self):
         observations = [[(0.0,), (0.1,)], [(0.2,), (0.3,)]]
         actions, outcomes = [(None, None), (0, 1)], [(None, None), (DOWN, UP)]

@@ -82,10 +82,9 @@ def _measure_targets(model, log, steps, batch, composed, replay, budget, extensi
         actions, events, _ = model._transitions(log, None, None if replay else batch)
         scratch = predictor.__dict__.pop("_replay_staging", None)
         if replay:
-            grouped = actions.cast("B").cast("I", (steps, batch))
-            packed, counts = _compact_targets(grouped, None, steps, batch, predictor._feature_width,
-                                               predictor._actions, predictor._coefficients,
-                                               encoded_actions=True, scratch=scratch, events=events)
+            packed, counts = _compact_targets(actions, None, steps, batch, predictor._feature_width,
+                                               predictor._actions, predictor._catalog,
+                                               scratch=scratch, events=events)
         else:
             packed, counts = predictor._targets(actions, None, steps, batch, scratch=scratch, events=events)
         release_targets(predictor, scratch, packed)
@@ -97,7 +96,7 @@ def _measure_targets(model, log, steps, batch, composed, replay, budget, extensi
     features = array("f", (float(column == event) for event in codes for column in range(1, width + 1)))
     if replay:
         dense, expected = _compact_targets(actions, features, steps, batch, width, predictor._actions,
-                                            predictor._coefficients, encoded_actions=True)
+                                            predictor._catalog, encoded_actions=True)
     else:
         dense, expected = predictor._targets(actions, features, steps, batch, encoded_actions=True)
     snapshot = dense.tobytes()

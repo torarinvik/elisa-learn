@@ -294,7 +294,7 @@ def measure_replay_targets(composed, encoded, reuse, budget, extension):
     from elisa_learn._gpu_training._prediction_replay import _compact_targets
 
     count, steps, width, choices = 4096, 64, 8, 16
-    catalog = tuple((1., i / choices, -1.) for i in range(choices)) if composed else None
+    catalog = array("f", (v for i in range(choices) for v in (1., i / choices, -1.))) if composed else array("f")
     features = array("f", range(width)) * (count * steps)
     codes = array("I", range(choices + 1)) * (count * steps // (choices + 1) + 1)
     view = memoryview(codes)[:count * steps].cast("B").cast("I", (count, steps))

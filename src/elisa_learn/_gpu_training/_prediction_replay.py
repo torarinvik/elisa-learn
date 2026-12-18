@@ -1,7 +1,6 @@
 """GPU-resident history replay with compact action targets."""
 
 from array import array
-from itertools import chain
 from operator import index
 from weakref import proxy, ref
 
@@ -186,23 +185,31 @@ def release_targets(predictor, scratch, packed):
 
 def _compact_targets(actions, features, count, steps, width, choices, catalog, *, encoded_actions=False,
                      scratch=None, events=None):
-    stored = count * steps * (width + (1 if catalog is None else len(catalog[0]))) + int(catalog is None)
-    if (catalog is None and choices > 2**24) or stored > _UINT_MAX:
+    if choices <= 0 or len(catalog) % choices:
+        raise ValueError("replay coefficients must have one row per action")
+    groups = len(catalog) // choices
+    stored = count * steps * (width + (groups or 1)) + int(not groups)
+    if (not groups and choices > 2**24) or stored > _UINT_MAX:
         raise ValueError("predictive replay exceeds the GPU indexing limit")
-    from .._prediction._indexed_training import _executed_actions
+    if events is None:
+        from .._prediction._indexed_training import _executed_actions
 
-    executed = _executed_actions(actions, count, steps, choices, encoded_actions=encoded_actions,
-                                 shape_error="actions must hold one executed action or None per example and step")
-    coefficients = array("f", chain.from_iterable(catalog)) if catalog is not None else array("f")
+        executed = _executed_actions(actions, count, steps, choices, encoded_actions=encoded_actions,
+                                     shape_error="actions must hold one executed action or None per example and step")
+    else:
+        # OutcomeSuccessor already checked and flattened both columns together.
+        if len(actions) != count * steps or len(events) != len(actions):
+            raise ValueError("replay events must align with the observed histories")
+        executed = actions
     packed = target_buffer(stored, scratch)
     observed = array("I", [0]) * count
     backend = _cpu_backend()
     try:
         if events is None:
-            backend.replay_targets(executed, features, choices, coefficients, packed, observed)
+            backend.replay_targets(executed, features, choices, catalog, packed, observed)
         else:
             row = array("f", [0]) * width
-            backend.replay_outcomes(executed, events, choices, coefficients, row, packed, observed)
+            backend.replay_outcomes(executed, events, choices, catalog, row, packed, observed)
     except backend.ReplayTargetError as error:
         messages = {
             "Action": "actions contains an index outside the predictor",
@@ -214,7 +221,7 @@ def _compact_targets(actions, features, count, steps, width, choices, catalog, *
     return packed, observed
 
 
-def keep_replay(predictor, observations, actions, next_features, *, encoded_actions=False, events=None):
+def keep_replay(predictor, observations, actions, next_features, *, encoded_actions=False, events=None, event_steps=None):
     gpu = _trainer(predictor)
     inputs = predictor.network._layers[0].inputs
     width = predictor._feature_width
@@ -222,15 +229,17 @@ def keep_replay(predictor, observations, actions, next_features, *, encoded_acti
     frames, (count, steps) = _examples_of(observations, inputs, "observations")
     if events is None:
         features, shape = _examples_of(next_features, width, "next_features")
+        if shape != (count, steps):
+            raise ValueError("observations and next_features must hold the same examples and steps")
     else:
-        features, shape = None, actions.shape
-    if shape != (count, steps):
-        raise ValueError("observations and next_features must hold the same examples and steps")
+        if steps != event_steps:
+            raise ValueError("observations and events must hold the same examples and steps")
+        features = None
     if len(frames) > _UINT_MAX:
         raise ValueError("predictive replay exceeds the GPU indexing limit")
     # Remove staging storage while in use. Nested uploads cannot alias it.
     scratch = predictor.__dict__.pop("_replay_staging", None)
-    packed, observed = _compact_targets(actions, features, count, steps, width, choices, catalog,
+    packed, observed = _compact_targets(actions, features, count, steps, width, choices, predictor._catalog,
                                         encoded_actions=encoded_actions, scratch=scratch, events=events)
     kept = gpu.keep_frames(frames), gpu.keep_frames(packed)
     release_targets(predictor, scratch, packed)

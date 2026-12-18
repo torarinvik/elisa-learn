@@ -193,9 +193,7 @@ class OutcomeSuccessor:
         executed, codes, steps = self._transitions(actions, events)
         if not steps:
             raise ValueError("replay needs at least one example")
-        shape = (len(executed) // steps, steps)
-        grouped = memoryview(executed).cast("B").cast("I", shape)
-        replay = keep_replay(self._predictor, observations, grouped, None, encoded_actions=True, events=codes)
+        replay = keep_replay(self._predictor, observations, executed, None, events=codes, event_steps=steps)
         return OutcomeReplay(replay, self._events)
 
     def replay_batches(self, replay: OutcomeReplay, batches: Iterable[Iterable[SupportsIndex]]) -> ReplayBatches:
