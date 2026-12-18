@@ -62,6 +62,12 @@ It runs both orders, includes the first sample and fails if either variant
 exceeds the ceiling. Use the full multilayer command for acceptance.
 No timer cost is subtracted from the results.
 
+The ridge control fits 512 packed observations with 64 features and eight
+outputs. It includes factor initialization, working copies, a batch update,
+a coefficient solve, prediction and variance. Each sample checks the result
+against sequential updates. This measures the regression component alone.
+It excludes predictor snapshots and action selection.
+
 Checkpointed CPU successor training compares action lists with pre-encoded
 uint32 inputs on the same 4,096 steps and batch of 32. After one warm-up
 update, each of five measured updates includes the public API, binding and

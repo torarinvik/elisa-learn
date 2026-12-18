@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from array import array
 from hashlib import sha256
-from math import hypot, isfinite, sqrt
+from math import isfinite, sqrt
 from operator import index
 from threading import RLock
 from typing import NamedTuple
 
+from .._layers import _cpu_backend
 from ._successor import _action_coefficients
 
 
@@ -41,55 +42,34 @@ class _SquareRootRidge:
         self.weights = None
 
     def update(self, features, target):
+        # Rotate working copies so a failed update never changes the live factor.
         upper, targets = self.upper[:], self.targets[:]
-        for row, offset in enumerate(self.offsets):
-            incoming = features[row]
-            if incoming == 0.0:
-                continue
-            diagonal = upper[offset]
-            length = hypot(diagonal, incoming)
-            cosine, sine = diagonal / length, incoming / length
-            upper[offset] = length
-            for column in range(row + 1, self.size):
-                position = offset + column - row
-                previous, new = upper[position], features[column]
-                upper[position] = cosine * previous + sine * new
-                features[column] = cosine * new - sine * previous
-            for output in range(self.outputs):
-                position = row * self.outputs + output
-                previous, new = targets[position], target[output]
-                targets[position] = cosine * previous + sine * new
-                target[output] = cosine * new - sine * previous
-        if not all(map(isfinite, upper)) or not all(map(isfinite, targets)):
-            raise FloatingPointError("successor evidence exceeded the finite range")
-        self.upper, self.targets = upper, targets
-        self.weights = None
-
-    def _coefficients(self):
-        if self.weights is None:
-            weights = [[0.0] * self.outputs for _ in range(self.size)]
-            for row in range(self.size - 1, -1, -1):
-                offset = self.offsets[row]
-                for output in range(self.outputs):
-                    remaining = sum(self.upper[offset + column - row] * weights[column][output]
-                                    for column in range(row + 1, self.size))
-                    weights[row][output] = (self.targets[row * self.outputs + output] - remaining) / self.upper[offset]
-            self.weights = weights
-        return self.weights
+        backend = _cpu_backend()
+        try:
+            backend.ridge_update(upper, targets, self.size, array("d", features), array("d", target))
+        except backend.RidgeError as error:
+            raise FloatingPointError("successor evidence exceeded the finite range") from error
+        self.upper, self.targets, self.weights = upper, targets, None
 
     def mean(self, design):
-        weights = self._coefficients()
-        return tuple(sum(feature * row[output] for feature, row in zip(design, weights))
-                     for output in range(self.outputs))
+        backend = _cpu_backend()
+        result = array("d", [0.0]) * self.outputs
+        try:
+            if self.weights is None:
+                weights = array("d", [0.0]) * len(self.targets)
+                backend.ridge_coefficients(self.upper, self.targets, self.size, weights)
+                self.weights = weights
+            backend.ridge_predict(self.weights, self.size, design, result)
+        except backend.RidgeError as error:
+            raise FloatingPointError("successor forecast exceeded the finite range") from error
+        return tuple(result)
 
     def variance(self, design):
-        solved = list(design)
-        for row, offset in enumerate(self.offsets):
-            weight = solved[row] / self.upper[offset]
-            solved[row] = weight
-            for column in range(row + 1, self.size):
-                solved[column] -= self.upper[offset + column - row] * weight
-        return sum(weight * weight for weight in solved)
+        backend = _cpu_backend()
+        try:
+            return backend.ridge_variance(self.upper, array("d", design))
+        except backend.RidgeError as error:
+            raise FloatingPointError("successor variance exceeded the finite range") from error
 
     def restore(self, upper, targets):
         upper, targets = array("d", upper), array("d", targets)

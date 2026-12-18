@@ -18,6 +18,7 @@ include "./estimation/planning.elisa"
 include "./estimation/progress.elisa"
 include "./estimation/linear.elisa"
 include "./estimation/least_squares.elisa"
+include "./estimation/square_root_ridge.elisa"
 include "./estimation/kalman.elisa"
 include "./estimation/bandits.elisa"
 include "./estimation/beliefs.elisa"
@@ -138,6 +139,10 @@ export pymodule _cpu:
     fn kalman_smooth_into = Kalman::smooth_into
     fn kalman_smooth = Kalman::smooth
     fn least_squares = LeastSquares::solve
+    fn ridge_update = SquareRootRidge::update
+    fn ridge_coefficients = SquareRootRidge::coefficients
+    fn ridge_predict = SquareRootRidge::predict
+    fn ridge_variance = SquareRootRidge::variance
     fn advance_belief = Beliefs::advance
     fn advance_belief_steps = Beliefs::advance_steps
     fn smooth_belief = Beliefs::smooth

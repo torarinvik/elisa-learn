@@ -1,9 +1,12 @@
 """Streaming posterior parity, portable context isolation, and imagined adaptation."""
 
+from array import array
 import json
 from random import Random
 import unittest
 
+from elisa_learn import _cpu
+from elisa_learn._prediction._successor_adaptation import _SquareRootRidge
 from elisa_learn import SuccessorAdapter, SuccessorPlanner, SuccessorPredictor
 
 TIMING = dict(dt=0.125, tau_m=0.125, tau_r=0.125)
@@ -23,6 +26,44 @@ def solve(matrix, right):
             if row != pivot:
                 rows[row] = [left - rows[row][pivot] * right for left, right in zip(rows[row], rows[pivot])]
     return tuple(row[-1] for row in rows)
+
+
+class NativeRidge(unittest.TestCase):
+    def test_batched_factor_and_predictions(self):
+        batched = _SquareRootRidge(2, 2, 1.0)
+        stepped = _SquareRootRidge(2, 2, 1.0)
+        features = array("d", [1, 0, 0, 1])
+        batched.update(features, [4, 6, 8, 10])
+        stepped.update([1, 0], [4, 6])
+        stepped.update([0, 1], [8, 10])
+        self.assertEqual(batched.upper, stepped.upper)
+        self.assertEqual(batched.targets, stepped.targets)
+        self.assertAlmostEqual(batched.mean([1, 1])[0], 6)
+        self.assertAlmostEqual(batched.variance([1, 1]), 1)
+        means = array("d", [0] * 4)
+        _cpu.ridge_predict(batched.weights, 2, features, means)
+        for actual, expected in zip(means, (2, 3, 4, 5)):
+            self.assertAlmostEqual(actual, expected)
+
+    def test_overflow_preserves_factor_and_cached_prediction(self):
+        model = _SquareRootRidge(1, 1, 1.0)
+        model.restore([1], [1.7e308])
+        expected = model.mean([0.25])
+        with self.assertRaises(FloatingPointError):
+            model.update([1], [1.7e308])
+        self.assertEqual(model.upper.tolist(), [1])
+        self.assertEqual(model.targets.tolist(), [1.7e308])
+        self.assertEqual(model.mean([0.25]), expected)
+        model.update([1e200], [1])
+        self.assertEqual(model.upper[0], 1e200)
+
+    def test_invalid_factors_and_dimensions(self):
+        for factor in ([0], [-1], [1, 2], [float("inf")]):
+            with self.subTest(factor=factor), self.assertRaises(_cpu.RidgeError):
+                _cpu.ridge_variance(array("d", factor), array("d", [1]))
+        for width in (0, 2):
+            with self.assertRaises(_cpu.RidgeError):
+                _cpu.ridge_predict([1], width, [1], array("d", [0]))
 
 
 class SuccessorAdaptation(unittest.TestCase):

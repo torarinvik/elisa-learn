@@ -436,6 +436,47 @@ def measure_successor(budget, extension):
             raise RuntimeError(f"instrumented {label} diverged from list training")
 
 
+_RIDGE_ENTRIES = ("ridge_update", "ridge_coefficients", "ridge_predict", "ridge_variance")
+
+
+def measure_adaptation(budget, extension):
+    from elisa_learn import _cpu
+    from elisa_learn._prediction._successor_adaptation import _SquareRootRidge
+
+    width, outputs, rows = 64, 8, 512
+    random = Random(341)
+    features = array("d", (random.uniform(-1, 1) for _ in range(width * rows)))
+    responses = array("d", (random.uniform(-1, 1) for _ in range(outputs * rows)))
+    probe = features[:width]
+    reference = _SquareRootRidge(width, outputs, 1.25)
+    for row in range(rows):
+        reference.update(features[row * width:(row + 1) * width], responses[row * outputs:(row + 1) * outputs])
+    expected = reference.mean(probe), reference.variance(probe)
+
+    def run():
+        model = _SquareRootRidge(width, outputs, 1.25)
+        model.update(features, responses)
+        if (model.mean(probe), model.variance(probe)) != expected:
+            raise RuntimeError("batched ridge result diverged from streaming")
+
+    label = "ridge 512x64x8"
+    durations = []
+    for _ in range(5):
+        start = perf_counter_ns()
+        run()
+        durations.append(perf_counter_ns() - start)
+    tracemalloc.start()
+    try:
+        run()
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    rate = 1e9 * rows / median(durations)
+    print(f"  {label} installed wall ns {durations}, {rate:.1f} rows/s, peak traced bytes {peak}")
+    with patch.multiple(_cpu, **{name: getattr(extension, name) for name in _RIDGE_ENTRIES}):
+        budget.check(label, "ridge_variance", run, 5, expected_calls=4)
+
+
 def controls(measure):
     measure(2, (2, 3, 1))
     measure(32, (64, 96, 16))
@@ -493,7 +534,7 @@ def main():
         extension, clock = _cpu_budget.build(args.compiler, directory, source, "_cpu",
                                              (*_FIT_ENTRIES, *_EXAMPLE_ENTRIES, *_REPLAY_ENTRIES, "encode_actions", "replay_targets",
                                               "expand_prediction_targets", "advance_sequence", "train_indexed_prediction",
-                                              *outcome_training.ENTRIES),
+                                              *_RIDGE_ENTRIES, *outcome_training.ENTRIES),
                                              process_interval=True, worker_cpu=True)
         budget = _cpu_budget.Budget(clock, args.cpu_budget, process_interval=True, worker_cpu=True)
         controls(partial(measure, budget=budget, extension=extension))
@@ -509,6 +550,7 @@ def main():
                 for reuse in (False, True):
                     measure_replay_targets(composed, encoded, reuse, budget, extension)
         measure_successor(budget, extension)
+        measure_adaptation(budget, extension)
         outcome_training.measure_outcomes(budget, extension)
         for composed in (False, True):
             for encoded in (False, True):

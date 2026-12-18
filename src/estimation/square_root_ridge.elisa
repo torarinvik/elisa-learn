@@ -1,0 +1,103 @@
+"""
+Online multivariate ridge regression. The positive-diagonal upper triangle R
+is packed by rows. Its transformed targets Z satisfy RᵀR = λI + XᵀX and
+RᵀZ = XᵀY. Start with sqrt(λ) on the diagonal and zeros elsewhere.
+All matrices other than R are dense, row major. Mutable arguments are
+working storage. Discard the working copies on a numerical error.
+"""
+include "std:elisacore_math.elisa"
+include "./linear.elisa"
+
+error RidgeError:
+    Shape
+    Nonfinite
+    Diagonal
+
+module SquareRootRidge:
+    private:
+        def finite(values: view[f64]) -> bool:
+            all value in values where value > -1.0 / 0.0 and value < 1.0 / 0.0
+
+        def validate(upper: view[f64], width: usize) -> void error[RidgeError]:
+            raise RidgeError.Shape if width == 0 or width > upper.len
+            # Consume each row length instead of multiplying dimensions.
+            for row in 0..<width |offset: mutable usize = 0|:
+                raise RidgeError.Shape if width - row > upper.len - offset
+                raise RidgeError.Diagonal if not (upper[offset] > 0.0)
+                offset <- offset + (width - row)
+                raise RidgeError.Shape if row + 1 == width and offset != upper.len
+            raise RidgeError.Nonfinite if not finite(upper)
+
+        def rotate(prior: mutable view[f64], incoming: mutable view[f64], cosine: f64, sine: f64) -> void error[RidgeError]:
+            raise RidgeError.Shape if prior.len != incoming.len
+            for column, previous in prior.enumerate() |prior, incoming|:
+                value = incoming[column]
+                prior[column] <- cosine * previous + sine * value
+                incoming[column] <- cosine * value - sine * previous
+
+        def append_row(upper: mutable view[f64], targets: mutable view[f64], features: mutable view[f64], response: mutable view[f64]) -> void error[RidgeError]:
+            for row in 0..<features.len |offset: mutable usize = 0, upper, targets, features, response|:
+                stop = offset + (features.len - row)
+                if features[row] != 0.0:
+                    length, cosine, sine =
+                        diagonal = upper[offset]
+                        length = hypot(diagonal, features[row])
+                        (length, diagonal / length, features[row] / length)
+                    upper[offset] <- length
+                    try rotate(upper[offset + 1:stop], features[row + 1:features.len], cosine, sine)
+                    try rotate(targets[row * response.len:(row + 1) * response.len], response, cosine, sine)
+                offset <- stop
+
+    public:
+        # Fold all observations into one factor without forming normal equations.
+        def update(upper: mutable view[f64], targets: mutable view[f64], width: usize, features: mutable view[f64], responses: mutable view[f64]) -> void error[RidgeError]:
+            try validate(upper, width)
+            raise RidgeError.Shape if:
+                targets.len == 0 or targets.len % width != 0
+                features.len == 0 or features.len % width != 0
+            raise RidgeError.Nonfinite if not finite(features) or not finite(responses)
+            _ = |upper, targets, features, responses|
+                outputs = targets.len / width
+                raise RidgeError.Shape if responses.len % outputs != 0 or responses.len / outputs != features.len / width
+                for sample in 0..<features.len / width:
+                    try append_row(upper, targets, features[sample * width:(sample + 1) * width], responses[sample * outputs:(sample + 1) * outputs])
+            raise RidgeError.Nonfinite if not finite(upper) or not finite(targets)
+
+        # Solve R W = Z for all output columns.
+        def coefficients(upper: view[f64], targets: view[f64], width: usize, weights: mutable view[f64]) -> void error[RidgeError]:
+            try validate(upper, width)
+            raise RidgeError.Shape if targets.len == 0 or targets.len % width != 0 or weights.len != targets.len
+            _ = |weights|
+                outputs = targets.len / width
+                for step in 0..<width |offset: mutable usize = upper.len, weights|:
+                    row = width - 1 - step
+                    offset <- offset - (step + 1)
+                    for output in 0..<outputs:
+                        position = row * outputs + output
+                        remaining: f64 = for column in row + 1..<width |total: f64 = 0.0| -> total:
+                            total <- total + upper[offset + (column - row)] * weights[column * outputs + output]
+                        weights[position] <- (targets[position] - remaining) / upper[offset]
+            raise RidgeError.Nonfinite if not finite(weights)
+
+        def predict(weights: view[f64], width: usize, features: view[f64], means: mutable view[f64]) -> void error[RidgeError]:
+            raise RidgeError.Shape if:
+                width == 0 or weights.len == 0 or weights.len % width != 0
+                features.len % width != 0
+            _ =
+                outputs = weights.len / width
+                raise RidgeError.Shape if means.len % outputs != 0 or means.len / outputs != features.len / width
+            Linear::multiply(features, weights, width, means)
+            raise RidgeError.Nonfinite if not finite(means)
+
+        # Solve Rᵀ v = x in place. The squared norm is epistemic variance.
+        def variance(upper: view[f64], design: mutable view[f64]) -> f64 error[RidgeError]:
+            try validate(upper, design.len)
+            result: f64 = for row in 0..<design.len |offset: mutable usize = 0, total: f64 = 0.0, design| -> total:
+                weight = design[row] / upper[offset]
+                design[row] <- weight
+                for column in row + 1..<design.len:
+                    design[column] <- design[column] - upper[offset + (column - row)] * weight
+                total <- total + weight * weight
+                offset <- offset + (design.len - row)
+            raise RidgeError.Nonfinite if not (result < 1.0 / 0.0)
+            result

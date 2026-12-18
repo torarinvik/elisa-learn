@@ -48,8 +48,15 @@ available. Skip updates where the environment did not return the
 actual successor. The planner reads the correction at each imagined
 state while using its separate rollout buffers.
 
-The adapter adds each observed row to a square-root ridge fit. Its
-variance measures uncertainty about the fitted correction under the
+The adapter adds each observed row to a square-root ridge fit. Elisa's
+`SquareRootRidge` applies Givens rotations and solves for the correction
+and variance. The upper triangle is packed by row. Targets and feature
+batches use row-major order. Native callers supply writable scratch
+buffers for observations and responses and must discard partial updates
+on error. The adapter updates a copy, preserving its factor and cached
+prediction if a numerical error occurs.
+
+The variance measures uncertainty about the fitted correction under the
 specified prior and noise scale. It excludes observation noise and
 depends on the chosen features. Repeated observations of one feature
 direction reduce uncertainty there. New directions may still be
