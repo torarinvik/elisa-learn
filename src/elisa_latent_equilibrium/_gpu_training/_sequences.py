@@ -16,11 +16,12 @@ from numbers import Real
 from weakref import ref
 
 from .._arguments import _finite_fp32, _step_parameters, _weight_keep
-from ._blocks import (_CURVATURES, _STEP, _borrowed, _bounds, _check_learns_blocks, _credit_phases,
+from ._blocks import (_CURVATURES, _STEP, _bounds, _check_learns_blocks, _credit_phases,
                       _curvature_block, _inversion_interval, _layer_shapes, _plan, _probe_interval, _settings,
                       _tape_precision)
 from ._curvature import DevicePreconditioner
 from .._descent import _QUIET_ADAM, _descent, _wanted_moments
+from .._layers import _sequence_buffer
 from ._native import _View, _view
 
 
@@ -156,20 +157,26 @@ def _networks_sequences(values, networks, batch, width, name):
         if not view.nbytes:
             raise ValueError(f"{name} must hold at least one sequence of one step")
         return (view.cast("B").cast("f") if view.c_contiguous else array("f", view.tobytes())), *view.shape[1:3]
-    each = [_sequence_of(network, batch, width, f"{name}[{place}]") for place, network in enumerate(values)]
-    if len(each) != networks:
-        raise ValueError(f"{name} expects sequences for each of {networks} networks, received {len(each)}")
-    if len({(sequences, steps) for _, sequences, steps in each}) != 1:
-        raise ValueError(f"{name} must hold the same sequences of the same steps for every network")
     joined = array("f")
-    for packed, _, _ in each:
-        joined.frombytes(memoryview(packed).cast("B"))
-    return joined, *each[0][1:]
+    shape = None
+    count = 0
+    for network in values:
+        _, sequences, steps = _sequence_of(network, batch, width, f"{name}[{count}]", into=joined)
+        if shape is None:
+            shape = sequences, steps
+        elif shape != (sequences, steps):
+            raise ValueError(f"{name} must hold the same sequences of the same steps for every network")
+        del network
+        count += 1
+    if count != networks:
+        raise ValueError(f"{name} expects sequences for each of {networks} networks, received {count}")
+    return joined, *shape
 
 
-def _sequence_of(values, batch, width, name):
+def _sequence_of(values, batch, width, name, *, into=None):
     """Every sequence of `values`, of shape (sequences, steps, batch, width), as one native FP32 buffer, with how
-    many sequences and steps it holds. A C-contiguous FP32 block is read where the caller keeps it."""
+    many sequences and steps it holds. Append to a population buffer when supplied.
+    Otherwise a contiguous FP32 block can be borrowed for the call."""
     try:
         view = memoryview(values)
     except TypeError:
@@ -181,15 +188,31 @@ def _sequence_of(values, batch, width, name):
             raise TypeError(f"{name} expects native FP32, received format {view.format!r}; convert to float32")
         if not view.nbytes:
             raise ValueError(f"{name} must hold at least one sequence of one step")
+        if into is not None:
+            into.frombytes(view.cast("B") if view.c_contiguous else view.tobytes())
+            return into, *view.shape[:2]
         return (view.cast("B").cast("f") if view.c_contiguous else array("f", view.tobytes())), *view.shape[:2]
-    packed = [_borrowed(sequence, batch, width, f"{name}[{position}]") for position, sequence in enumerate(values)]
-    steps = {len(sequence) // (batch * width) for sequence in packed}
-    if len(steps) != 1 or 0 in steps:
-        raise ValueError(f"{name} must hold at least one sequence, and every sequence the same steps, at least one")
-    joined = array("f")
-    for sequence in packed:
-        joined.frombytes(memoryview(sequence).cast("B"))
-    return joined, len(packed), steps.pop()
+    # Snapshot before advancing the producer. A population can append
+    # directly to its final storage without staging each network separately.
+    joined = array("f") if into is None else into
+    count = 0
+    steps = None
+    for sequence in values:
+        packed = _sequence_buffer(sequence, batch, width, f"{name}[{count}]", borrow=True)
+        length = len(packed) // (batch * width)
+        if steps is None:
+            steps = length
+        if not length or length != steps:
+            raise ValueError(f"{name} must hold at least one sequence, and every sequence the same steps, at least one")
+        if isinstance(packed, memoryview):
+            joined.frombytes(packed.cast("B"))
+        else:
+            joined.extend(packed)
+        del packed, sequence
+        count += 1
+    if not count:
+        raise ValueError(f"{name} must hold at least one sequence")
+    return joined, count, steps
 
 
 def _rates(eta, sequences):

@@ -14,6 +14,7 @@ from ._curvature import Curvature, preconditioner_for
 from .._descent import _descent, _wanted_moments
 from ._gpu import BlockPlan
 from ._pause import paused
+from .._layers import _sequence_buffer
 
 # The phases a block may run, as the backend numbers them.
 _TAPE, _REVERSE, _CALIBRATE, _WHITEN, _GRADIENT, _STEP = 1, 2, 4, 8, 16, 32
@@ -336,25 +337,11 @@ def _block_of(values, width, steps, first, count):
     return block
 
 
-def _borrowed(values, rows, columns, name):
-    """`values` as one native FP32 sequence of (rows, columns) matrices: a view of the caller's memory where it is
-    one C-contiguous FP32 block of shape (steps, rows, columns), which the call only reads, else a packed copy."""
-    from .. import _sequence_buffer
-    try:
-        view = memoryview(values)
-    except TypeError:
-        view = None
-    if (view is not None and view.ndim == 3 and view.format == "f" and view.c_contiguous and view.nbytes
-            and view.shape[1:] == (rows, columns)):
-        return view.cast("B").cast("f")
-    return _sequence_buffer(values, rows, columns, name)
-
-
 def train_blocks(model, inputs, targets, **options):
     """What `MultilayerGLE.train_blocks` does, for the model it is called on."""
     first, last = model._layers[0], model._layers[-1]
-    frames = _borrowed(inputs, first.batch, first.inputs, "inputs")
-    wanted = _borrowed(targets, first.batch, last.outputs, "targets")
+    frames = _sequence_buffer(inputs, first.batch, first.inputs, "inputs", borrow=True)
+    wanted = _sequence_buffer(targets, first.batch, last.outputs, "targets", borrow=True)
     steps = len(frames) // (first.batch * first.inputs)
     if steps == 0 or len(wanted) != steps * first.batch * last.outputs:
         raise ValueError("inputs and targets must contain the same number of frames, and at least one")
@@ -367,7 +354,7 @@ def run_blocks(model, inputs, *, block, dt, tau_m, tau_r, record_layer, matrix_p
     if gpu is None or not gpu.learns_blocks:
         raise RuntimeError("block passes run on a GPU backend that has the block kernels")
     recorded = _recorded_layer(len(model._layers), record_layer)
-    frames = _borrowed(inputs, first.batch, first.inputs, "inputs")
+    frames = _sequence_buffer(inputs, first.batch, first.inputs, "inputs", borrow=True)
     steps = len(frames) // (first.batch * first.inputs)
     if steps == 0:
         raise ValueError("inputs must contain at least one frame")

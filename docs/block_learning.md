@@ -117,7 +117,9 @@ one update, so the call ends where the loop would, to rounding. `eta` is
 one learning rate for every sequence or one per sequence. The other
 settings are those of `train_blocks()`, the trust region aside. The
 inputs and targets may be NumPy arrays of FP32, which the call reads where
-they lie, or lists of sequences.
+they lie, or iterables of sequences. When streaming sequences or whole
+networks, the call copies each yielded block before requesting the next.
+A producer may reuse or resize its FP32 storage between yields.
 
 A network trained on the same examples epoch after epoch can keep them on
 the GPU and send it only which examples make up each sequence:

@@ -64,6 +64,42 @@ def alone_trained(steps, **options):
     return results
 
 
+class SequencePacking(unittest.TestCase):
+    def test_snapshots_each_yield_before_reusing_storage(self):
+        def blocks(shape):
+            storage = array("f", [0, 0])
+            for i in range(3):
+                storage[0], storage[1] = i, -i
+                yield memoryview(storage).cast("B").cast("f", shape)
+
+        for networks, shape, count in ((1, (1, 1, 2), 3), (3, (1, 1, 1, 2), 1)):
+            result = _sequences._networks_sequences(blocks(shape), networks, 1, 2, "inputs")
+            self.assertEqual(result, (array("f", [0, 0, 1, -1, 2, -2]), count, 1))
+
+    def test_stream_releases_each_view_before_resizing(self):
+        def blocks(shape):
+            storage = array("f")
+            for i in range(2):
+                storage.extend([i, i + 1])
+                yield memoryview(storage).cast("B").cast("f", shape)
+                del storage[:]
+
+        for networks, shape in ((1, (1, 1, 2)), (2, (1, 1, 1, 2))):
+            values, _, _ = _sequences._networks_sequences(blocks(shape), networks, 1, 2, "inputs")
+            self.assertEqual(list(values), [0, 1, 1, 2])
+
+    def test_mixed_network_representations_and_inconsistent_steps(self):
+        packed = memoryview(array("f", [1, 2])).cast("B").cast("f", (1, 1, 1, 2))
+        nested = [[array("f", [3, 4])]]
+        for networks, expected in (((packed, nested), [1, 2, 3, 4]), ((nested, packed), [3, 4, 1, 2])):
+            result = _sequences._networks_sequences(iter(networks), 2, 1, 2, "inputs")
+            self.assertEqual(result, (array("f", expected), 1, 1))
+        with self.assertRaisesRegex(ValueError, "same steps"):
+            _sequences._networks_sequences([packed, [nested[0] * 2]], 2, 1, 2, "inputs")
+        with self.assertRaisesRegex(ValueError, "same steps"):
+            _sequences._sequence_of([nested[0], nested[0] * 2], 1, 2, "inputs")
+
+
 @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
 class Sequences(unittest.TestCase):
     def assert_close(self, one, other, places, message):
