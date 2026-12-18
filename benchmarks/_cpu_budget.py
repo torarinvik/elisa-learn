@@ -122,7 +122,7 @@ def instrument(source, module, entries, *, profile_binding=False, preparation_ma
         # but charge even the Elisa loop to the host.
         # The fresh target wrapper allocates and publishes Python storage.
         # Its private kernel copy times just the expansion between those calls.
-        fresh = module == "_cpu" and entry == "fresh_prediction_targets"
+        fresh = module == "_cpu" and entry in ("fresh_prediction_targets", "fresh_replay_targets")
         if fresh and not worker_cpu:
             raise ValueError("fresh targets require internal kernel timing")
         if host_rows or fresh:

@@ -260,6 +260,32 @@ class ReplaySchedule(unittest.TestCase):
                 self.assertEqual(caught.exception.variant, reason)
                 self.assertEqual(list(output), [-1] * size)
                 self.assertEqual(list(counts), [7])
+                published = []
+                with self.assertRaises(_cpu.ReplayTargetError) as caught:
+                    _cpu.fresh_replay_targets(array("I", codes), array("f", values), 2, catalog, counts, size, published)
+                self.assertEqual(caught.exception.variant, reason)
+                self.assertEqual(published, [])
+                self.assertEqual(list(counts), [7])
+
+    def test_fresh_replay_initializes_every_byte_before_publication(self):
+        from elisa_learn import _cpu
+
+        for catalog in (array("f"), array("f", [1, 2, 3, 4])):
+            args = array("I", [1, 0, 2, 1]), array("f", [1, float("nan"), 3, 4]), 2, catalog
+            size = 12 if catalog else 9
+            expected = array("f", [-1]) * size
+            counts = array("I", [0, 0])
+            _cpu.replay_targets(*args, expected, counts)
+            observed = array("I", [7, 7])
+            published = []
+            for length in (0, size - 1, size + 1):
+                with self.assertRaises(_cpu.ReplayTargetError):
+                    _cpu.fresh_replay_targets(*args, observed, length, published)
+                self.assertEqual(published, [])
+                self.assertEqual(list(observed), [7, 7])
+            self.assertEqual(_cpu.fresh_replay_targets(*args, observed, size, published), 2)
+            self.assertEqual(published, [expected.tobytes()])
+            self.assertEqual(observed, counts)
 
     def test_replay_shape_guards_stop_before_zero_divisors(self):
         from elisa_learn import _cpu

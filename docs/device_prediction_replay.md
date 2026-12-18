@@ -31,7 +31,9 @@ action `k`. The default remains zero-based indices with `None` for missing
 actions. The Elisa CPU backend validates the log and observed features,
 counts observations per example, and packs the device targets before
 upload. It ignores feature values at missing steps. The two target layouts
-use static handlers selected once per upload. After a successful upload,
+use static handlers selected once per upload. For dense features, Elisa
+fills fresh storage directly and publishes it only after validation and
+packing succeed. After a successful upload,
 the predictor may retain one host target buffer of up to 64 MiB for reuse.
 Smaller uploads reuse only the required prefix and retain the full capacity.
 Device histories and their observation counts remain independent.

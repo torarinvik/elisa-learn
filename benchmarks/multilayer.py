@@ -49,7 +49,7 @@ def worker_source(source, directory):
     bands.write_text(text)
     binding = root / source.name
     text = binding.read_text()
-    marker = "        try Grouping::expand_prediction_targets(actions, features, choices, catalog, output)"
+    marker = "        try TargetWriter.fill(output)"
     if text.count(marker) != 1:
         raise ValueError("missing or ambiguous fresh target expansion")
     # Credit only the expansion. Python allocation and publication stay outside.
@@ -329,8 +329,9 @@ def measure_replay_targets(composed, encoded, reuse, budget, extension):
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
-    with patch.multiple(_cpu, replay_targets=extension.replay_targets, **{name: getattr(extension, name) for name in _ACTION_ENTRIES}):
-        budget.check(label, "replay_targets", prepare, 5, expected_calls=1 if encoded else 10)
+    entry = "replay_targets" if reuse else "fresh_replay_targets"
+    with patch.multiple(_cpu, **{name: getattr(extension, name) for name in (*_ACTION_ENTRIES, entry)}):
+        budget.check(label, entry, prepare, 5, expected_calls=1 if encoded else 10)
         packed, observed = prepare()
         if observed != counts or packed.tobytes() != expected.tobytes():
             raise RuntimeError(f"incorrect {label} observations or targets")
@@ -544,7 +545,7 @@ def main():
             return compare_replay_clocks(args.compiler, directory, source, args.cpu_budget)
         source = worker_source(source, directory)
         extension, clock = _cpu_budget.build(args.compiler, directory, source, "_cpu",
-                                             (*_FIT_ENTRIES, *_EXAMPLE_ENTRIES, *_REPLAY_ENTRIES, *_ACTION_ENTRIES, "replay_targets",
+                                             (*_FIT_ENTRIES, *_EXAMPLE_ENTRIES, *_REPLAY_ENTRIES, *_ACTION_ENTRIES, "replay_targets", "fresh_replay_targets",
                                               "expand_prediction_targets", "fresh_prediction_targets", "advance_sequence", "train_indexed_prediction",
                                               *_RIDGE_ENTRIES, *outcome_training.ENTRIES),
                                              process_interval=True, worker_cpu=True)

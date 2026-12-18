@@ -206,10 +206,14 @@ def _compact_targets(actions, features, count, steps, width, choices, catalog, *
         if len(actions) != count * steps or len(events) != len(actions):
             raise ValueError("replay events must align with the observed histories")
         executed = actions
-    packed = target_buffer(stored, scratch)
     observed = array("I", [0]) * count
     backend = _cpu_backend()
     try:
+        if events is None and (scratch is None or len(scratch) < stored):
+            result = []
+            backend.fresh_replay_targets(executed, features, choices, catalog, observed, stored, result)
+            return memoryview(result[0]).cast("f"), observed
+        packed = target_buffer(stored, scratch)
         if events is None:
             backend.replay_targets(executed, features, choices, catalog, packed, observed)
         else:
