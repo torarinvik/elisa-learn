@@ -33,15 +33,45 @@ extend Routing:
         def train_routed_group_controlled(blocks: view[dyn TrainableBlock], choice: Choice, awake: view[u32], rows: RoutedRows, grouped: GroupedRows, share: f32, exploring: bool, seed: usize, step: usize, max_active: u32 = 4294967295) -> void error[TrainingFailure] can[Experts::GroupControl, Memory.Allocate, Abort.Panic]:
             raise TrainingFailure.InvalidBackward if share == 0.0 or not (share > -1.0 / 0.0 and share < 1.0 / 0.0)
             try prepare_routed(blocks.len, choice, awake, rows, grouped, exploring, seed, step) can[Memory.Allocate, Abort.Panic]
+            try train_selected_group(blocks, choice, rows, grouped, share, max_active) can[Memory.Allocate, Abort.Panic]
+
+        # One optimizer window. Check every batch before touching accumulated gradients.
+        def accumulate_routed_group(blocks: view[dyn TrainableBlock], choice: Choice, awake: view[u32], batches: view[RoutedRows], grouped: GroupedRows, usage: mutable view[u64], share: f32, exploring: bool, seed: usize, step: usize, max_active: u32 = 4294967295) -> void error[TrainingFailure] can[Memory.Allocate, Abort.Panic]:
+            raise TrainingFailure.InvalidBackward if share == 0.0 or not (share > -1.0 / 0.0 and share < 1.0 / 0.0)
+            raise TrainingFailure.InvalidForward if batches.len == 0 or usage.len != blocks.len
+            raise TrainingFailure.InvalidForward if not ready(batches[0].scores, awake, choice) or blocks.len != awake.len
+            _ =
+                maximum: u64 = 18446744073709551615
+                raise TrainingFailure.InvalidForward if step.u64() > maximum - (batches.len - 1).u64()
+                raise TrainingFailure.InvalidForward if choice.chosen.len.u64() > maximum / batches.len.u64()
+            for rows in batches:
+                raise TrainingFailure.InvalidForward if rows.scores.len != batches[0].scores.len
+                try validate_rows(choice, awake, rows, grouped)
+            can Experts::GroupControl with Experts::Uninterrupted():
+                for index, rows in batches.enumerate():
+                    try select_rows(choice, awake, rows, grouped, exploring, seed, step + index) can[Memory.Allocate, Abort.Panic]
+                    try train_selected_group(blocks, choice, rows, grouped, share, max_active) can[Memory.Allocate, Abort.Panic]
+                    for member, start in choice.starts[:blocks.len].enumerate():
+                        usage[member] <- (0.u64() if index == 0 else usage[member]) + (choice.starts[member + 1] - start).u64()
+
+    private:
+        @inline(always)
+        def train_selected_group(blocks: view[dyn TrainableBlock], choice: Choice, rows: RoutedRows, grouped: GroupedRows, share: f32, max_active: u32) -> void error[TrainingFailure] can[Experts::GroupControl, Memory.Allocate, Abort.Panic]:
             can Experts::SupplySignals with Mix(choice, rows, grouped.worth):
                 try Experts::train_group_controlled(blocks, choice.starts, grouped.inputs, grouped.answers, grouped.signals, share, grouped.below, max_active) can[Memory.Allocate, Abort.Panic]
             try restore_input_signals(choice, rows, grouped)
 
-    private:
         @inline(always)
         def prepare_routed(members: usize, choice: Choice, awake: view[u32], rows: RoutedRows, grouped: GroupedRows, exploring: bool, seed: usize, step: usize) -> void error[TrainingFailure] can[Memory.Allocate, Abort.Panic]:
             raise TrainingFailure.InvalidForward if not ready(rows.scores, awake, choice)
             raise TrainingFailure.InvalidForward if members != awake.len
+            try validate_rows(choice, awake, rows, grouped)
+            try select_rows(choice, awake, rows, grouped, exploring, seed, step) can[Memory.Allocate, Abort.Panic]
+
+        @inline(always)
+        def validate_rows(choice: Choice, awake: view[u32], rows: RoutedRows, grouped: GroupedRows) -> void error[TrainingFailure]:
+            raise TrainingFailure.InvalidForward if rows.inputs.len == 0 or rows.answers.len == 0
+            raise TrainingFailure.InvalidSignals if grouped.signals.len != grouped.answers.len
             _ =
                 count = rows.scores.len / awake.len
                 raise TrainingFailure.InvalidForward if rows.inputs.len % count != 0 or rows.answers.len % count != 0
@@ -49,6 +79,9 @@ extend Routing:
             raise TrainingFailure.InvalidSignals if rows.signals.len != rows.answers.len or rows.credit.len != rows.scores.len or grouped.worth.len != choice.chosen.len
             raise TrainingFailure.InvalidBackward if rows.below.len != 0 and rows.below.len != rows.inputs.len
             raise TrainingFailure.InvalidBackward if grouped.below.len != rows.below.len * choice.kept
+
+        @inline(always)
+        def select_rows(choice: Choice, awake: view[u32], rows: RoutedRows, grouped: GroupedRows, exploring: bool, seed: usize, step: usize) -> void error[TrainingFailure] can[Memory.Allocate, Abort.Panic]:
             # Router credit is dead until the mixed answers are available.
             if exploring:
                 explore_rows(rows.scores, awake, choice, seed, step, rows.credit)

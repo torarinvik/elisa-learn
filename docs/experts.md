@@ -188,6 +188,19 @@ The same static signal handler mixes answers and computes router credit
 for both dense and heterogeneous groups. Input signals are summed back
 into the original row order after all backward calls succeed.
 
+For one optimizer update across several equally sized batches, call
+`Routing::accumulate_routed_group` with a nonempty view of `RoutedRows`
+and a writable `u64` usage counter per member. Supply independent output
+buffers for each batch. The call reuses one grouped workspace, advances
+the exploration step per batch and applies the same gradient share to
+each. On success, usage counts selected rows across the whole window,
+including zero for inactive members. Apply the block-specific optimizer
+and check for a pause between windows.
+
+The call checks all batch shapes before training. A tape limit or block
+failure during execution can leave partial outputs and gradients. Discard
+that window's gradients and usage before retrying.
+
 Use `Routing::train_routed_group_controlled` to supply a cancellation
 handler. The active tape limit and stack considerations of
 `Experts::train_group` apply after selection. See the two distinct tape
