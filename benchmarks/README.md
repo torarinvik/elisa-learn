@@ -16,7 +16,8 @@ the same reference used by the ordinary benchmark.
 Each sample records process CPU and calling-thread CPU inside the
 selected Elisa call in nanoseconds. Argument conversion, result handling,
 timer overhead and CPU on other threads count against the allowance.
-The residual is an upper bound on Python CPU. The command checks one
+The residual is an upper bound on Python CPU. Process CPU advances in ticks
+(1 µs on macOS), so each sample also charges one tick to the host. The command checks one
 crossing of the expected entry per sample, reports both ceilings, and
 fails if any sample exceeds the selected ceiling. Keep the default
 workload sizes for comparisons. Stateful dispatch starts with packed

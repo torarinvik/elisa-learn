@@ -129,12 +129,20 @@ class ObjectiveBudget(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 outside_percent(100, native, calls)
 
+    def test_a_coarse_process_clock_charges_its_tick_to_the_host(self):
+        # A 1 µs process clock can read less than the nanosecond thread clock inside Elisa.
+        self.assertAlmostEqual(outside_percent(2209000, 2209250, 1, resolution=1000), 100 * 750 / 2210000)
+        self.assertEqual(outside_percent(9000, 9000, 1, resolution=1000), 10)
+        for native, resolution in ((2210001, 1000), (2209250, 0), (100, -1)):
+            with self.assertRaises(RuntimeError):
+                outside_percent(2209000, native, 1, resolution=resolution)
+
     def run_gate(self, limit, native, entry=b"apply"):
         clock = Mock()
         clock.learn_calls.side_effect = [0, 1, 1, 2]
         clock.learn_elapsed.side_effect = [0, native, native, native + 10000]
         clock.learn_entry.return_value = entry
-        budget = Budget(clock, limit)
+        budget = Budget(clock, limit, resolution=0)
         with patch("benchmarks._cpu_budget.process_time_ns", side_effect=[0, 10000, 10000, 20000]), redirect_stdout(StringIO()):
             budget.check("example", "apply", lambda: None, 2)
         return budget.passed
@@ -151,7 +159,7 @@ class ObjectiveBudget(unittest.TestCase):
         clock.learn_elapsed.side_effect = [0, 100]
         clock.learn_process_elapsed.side_effect = [0, 9900]
         clock.learn_entry.return_value = b"apply"
-        budget = Budget(clock, 5, process_interval=True)
+        budget = Budget(clock, 5, process_interval=True, resolution=0)
         output = StringIO()
         with patch("benchmarks._cpu_budget.process_time_ns", side_effect=[0, 10000]), redirect_stdout(output):
             budget.check("parallel", "apply", lambda: None, 1)
@@ -168,7 +176,7 @@ class ObjectiveBudget(unittest.TestCase):
             clock.learn_worker_tasks.side_effect = [4, 4 + tasks]
             clock.learn_worker_elapsed.side_effect = [800, 800 + worker]
             clock.learn_entry.return_value = b"apply"
-            budget = Budget(clock, limit, process_interval=True, worker_cpu=True)
+            budget = Budget(clock, limit, process_interval=True, worker_cpu=True, resolution=0)
             with patch("benchmarks._cpu_budget.process_time_ns", side_effect=[0, 10000]), redirect_stdout(StringIO()):
                 budget.check("parallel", "apply", lambda: None, 1)
             return budget.passed
@@ -241,7 +249,7 @@ class SequenceBudget(unittest.TestCase):
             clock.learn_elapsed.side_effect = [0, 9600]
             clock.learn_process_elapsed.side_effect = [0, 9800]
             clock.learn_entry.return_value = b"train_sequence"
-            budget = Budget(clock, 5, process_interval=True)
+            budget = Budget(clock, 5, process_interval=True, resolution=0)
             with patch("benchmarks._cpu_budget.process_time_ns", side_effect=[0, 10000]), redirect_stdout(StringIO()):
                 if calls == 6:
                     budget.check("epoch", "train_sequence", lambda: None, 1, expected_calls=6)

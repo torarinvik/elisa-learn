@@ -6,7 +6,7 @@ import sys
 import sysconfig
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
-from time import process_time_ns
+from time import get_clock_info, process_time_ns
 
 # Credit only timed native bodies. Unattributed threads, wrapper work and
 # outer instrumentation stay in the conservative outside-Elisa residual.
@@ -224,14 +224,27 @@ def load_binding(directory, obj, source_text, module, entries, *, profile_bindin
     return extension, ctypes.CDLL(str(binary))
 
 
-def outside_percent(total, native, calls, *, expected=1):
-    if expected < 1 or calls != expected or not 0 < native <= total:
+# Process CPU advances in ticks (1 µs on macOS) while the thread clock counts nanoseconds,
+# so a call that stays almost entirely in Elisa can read a little more native than process time.
+PROCESS_RESOLUTION_NS = round(get_clock_info("process_time").resolution * 1e9)
+
+
+def outside_percent(total, native, calls, *, expected=1, resolution=0):
+    """Upper bound on the share outside Elisa when `total` comes from a clock of `resolution` ns.
+
+    The difference of two truncated readings is at most one tick short, so the bound charges
+    that tick to the host and accepts native time up to it.
+    """
+    bound = total + resolution
+    if expected < 1 or calls != expected or resolution < 0 or not 0 < native <= bound:
         raise RuntimeError(f"invalid CPU sample ({calls} calls, {native} native ns, {total} process ns)")
-    return 100 * (total - native) / total
+    return 100 * (bound - native) / bound
 
 
 class Budget:
-    def __init__(self, clock, limit, *, process_interval=False, worker_cpu=False):
+    def __init__(self, clock, limit, *, process_interval=False, worker_cpu=False,
+                 resolution=PROCESS_RESOLUTION_NS):
+        self.resolution = resolution
         self.elapsed = clock.learn_elapsed
         self.calls = clock.learn_calls
         self.elapsed.restype = self.calls.restype = ctypes.c_uint64
@@ -263,13 +276,13 @@ class Budget:
             total = process_time_ns() - start
             native = self.elapsed() - previous
             crossings = self.calls() - count
-            caller = outside_percent(total, native, crossings, expected=expected_calls)
+            caller = outside_percent(total, native, crossings, expected=expected_calls, resolution=self.resolution)
             if self.entry() != entry.encode("ascii"):
                 raise RuntimeError(f"{name} expected {entry}")
             raw.append((total, native))
             if self.process_elapsed is not None:
                 interval = self.process_elapsed() - before
-                intervals.append((interval, outside_percent(total, interval, crossings, expected=expected_calls)))
+                intervals.append((interval, outside_percent(total, interval, crossings, expected=expected_calls, resolution=self.resolution)))
             if self.worker_elapsed is not None:
                 extra = self.worker_elapsed() - prior_cpu
                 tasks = self.worker_tasks() - prior_tasks
@@ -277,7 +290,7 @@ class Budget:
                     raise RuntimeError(f"inconsistent worker CPU accounting {tasks=} {native=} {extra=} {interval=} {total=}")
                 workers.append((tasks, extra, caller))
                 native += extra
-            samples.append(outside_percent(total, native, crossings, expected=expected_calls))
+            samples.append(outside_percent(total, native, crossings, expected=expected_calls, resolution=self.resolution))
         if workers:
             print(f"  {name} (worker tasks, extra native ns, calling-thread residual %) {workers}")
         if intervals:

@@ -38,7 +38,7 @@ ENTRIES = (
 def check_samples(count, samples, budget, crossings):
     from benchmarks._cpu_budget import outside_percent
 
-    shares = [outside_percent(*sample, expected=crossings) for sample in samples]
+    shares = [outside_percent(*sample, expected=crossings, resolution=budget.resolution) for sample in samples]
     peak = max(shares)
     budget.passed &= peak <= budget.limit
     print(f"{count} experts (process ns, native ns, crossings) {samples}")
