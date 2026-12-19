@@ -387,6 +387,16 @@ a time through a static route handler. `result.answers` is a flat FP32
 buffer in route order. `result.input_signals` holds only the requested
 signals, in their corresponding route order, or is `None`.
 
+Native callers can use the same `RouteControl` handler with
+`Routing::train_packed_routes_controlled` or, for flat parameters and a
+single scratch slab, `Routing::train_flat_routes_controlled`. After a pause,
+`Routing::packed_route_suffix(schedule, completed_routes)` borrows the
+remaining batch indices and flags and advances both output views. It
+checks that the prefix ends at an update boundary. Use the returned
+schedule with the same layer state and seed, advance the starting step by
+`completed_routes`, and call `Routing::resume_update` with the completed
+update count. The ordinary packed entries install `AllRoutes`.
+
 For a stable team of plain dense CPU experts using momentum or Adam,
 call `team.prepare_flat_routes()` once before repeated packed training.
 Weights and biases move into a shared FP32 parameter column, with a

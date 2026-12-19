@@ -237,6 +237,27 @@ handler static PauseRoutes(stop: usize, visits: mutable view[u32], checkpoint: m
         checkpoint[1] <- completed_updates
         completed_routes < stop
 
+def packed_pause_seen(stop: usize, visits: view[u32], checkpoint: view[usize]) -> bool:
+    visits[0] == 1 and visits[1] == 0 and visits[2] == (0 if stop == 0 else 1) and checkpoint[0] == stop and checkpoint[1] == stop / 2
+
+def packed_resume_offsets() -> i32 can[Abort.Panic]:
+    answers: mutable f32[3] = [-1.0, -2.0, -3.0]
+    below: mutable f32[2] = [-4.0, -5.0]
+    _ = |answers, below|
+        inputs: f32[2] = [1.0, 2.0]
+        signals: f32[2] = [3.0, 4.0]
+        batches: u32[3] = [1, 0, 1]
+        flags: u8[3] = [4, 1, 5]
+        schedule = Routing::PackedRouteSchedule{inputs: inputs[:], signals: signals[:], batches: batches[:], flags: flags[:],
+                                                answers: answers[:], below: below[:], input_size: 1, answer_size: 1}
+        return 61 if Routing::packed_route_suffix(schedule, 1) != null or Routing::packed_route_suffix(schedule, 3) != null
+        suffix: mutable Routing::PackedRouteSchedule = get Routing::packed_route_suffix(schedule, 2) else return 62
+        return 63 if suffix.batches.len != 1 or suffix.flags[0] != 5 or suffix.inputs[suffix.batches[0].usize()] != 2.0
+        return 64 if suffix.answers.len != 1 or suffix.below.len != 1 or suffix.answers[0] != -3.0 or suffix.below[0] != -5.0
+        suffix.answers[0] <- 8.0
+        suffix.below[0] <- 9.0
+    0 if answers[0] == -1.0 and answers[1] == -2.0 and answers[2] == 8.0 and below[0] == -4.0 and below[1] == 9.0 else 65
+
 def sequence(kept: usize, stop: usize, result: mutable view[f32], use_schedule: bool = false, use_flat: bool = false) -> i32 can[Memory.Allocate, Abort.Panic]:
     requires result.len == 27 and (kept == 1 or kept == 2)
     # Three answers, then expert and router weights, biases and both moments.
@@ -300,7 +321,7 @@ def sequence(kept: usize, stop: usize, result: mutable view[f32], use_schedule: 
                 status = Routing::train_routes_controlled(layers, models, routing, models, routes, choice, Routing::GroupedRows{..grouped, worth: empty[:]}, experts, router, update, 0, 0)
                 return 52 if status != Routing::RouteStatus.Rejected
             return 53 if visits[0] != 0
-        if stop < 3:
+        if stop < 3 and not (use_schedule or use_flat):
             _ =
                 visits: mutable u32[3] = []
                 can Routing::RouteControl with PauseRoutes(stop, visits[:], checkpoint[:]):
@@ -334,12 +355,35 @@ def sequence(kept: usize, stop: usize, result: mutable view[f32], use_schedule: 
                                 workspace = Routing::FlatRouteWorkspace{values: scratch[:], router_gradients: router.gradients, batch: timing.batch,
                                                                         widest: 1, normalization: router.normalization, threads: timing.threads,
                                                                         dt: timing.dt, tau_m: timing.tau_m, tau_r: timing.tau_r}
-                                return 57 if not Routing::train_flat_routes_with_workspace(flat, activations, routing, models, schedule, choice, state, workspace, update, 0, first)
+                                if stop < 3:
+                                    _ = |checkpoint|
+                                        visits: mutable u32[3] = []
+                                        can Routing::RouteControl with PauseRoutes(stop, visits[:], checkpoint[:]):
+                                            status = Routing::train_flat_routes_controlled(flat, activations[:], routing, models, schedule, choice, state, workspace, update, 0, 0)
+                                            return 66 if status != Routing::RouteStatus.Paused
+                                        return 67 if not packed_pause_seen(stop, visits[:], checkpoint[:])
+                                    return 68 if any value in gradients where value != 0.0
+                                    suffix = get Routing::packed_route_suffix(schedule, checkpoint[0]) else return 69
+                                    resumed = Routing::resume_update(update, kept, checkpoint[1])
+                                    return 70 if not Routing::train_flat_routes_with_workspace(flat, activations, routing, models, suffix, choice, state, workspace, resumed, 0, checkpoint[0])
+                                else:
+                                    return 57 if not Routing::train_flat_routes_with_workspace(flat, activations, routing, models, schedule, choice, state, workspace, update, 0, first)
                         values
                     result[3] <- parameters[0]
                     result[7] <- parameters[1]
                     result[4] <- parameters[2]
                     result[8] <- parameters[3]
+                elif stop < 3:
+                    _ = |checkpoint|
+                        visits: mutable u32[3] = []
+                        can Routing::RouteControl with PauseRoutes(stop, visits[:], checkpoint[:]):
+                            status = Routing::train_packed_routes_controlled(layers, models, routing, models, schedule, choice, grouped, experts, router, update, 0, 0)
+                            return 71 if status != Routing::RouteStatus.Paused
+                        return 72 if not packed_pause_seen(stop, visits[:], checkpoint[:])
+                    return 73 if any value in gradients where value != 0.0
+                    suffix = get Routing::packed_route_suffix(schedule, checkpoint[0]) else return 74
+                    resumed = Routing::resume_update(update, kept, checkpoint[1])
+                    return 75 if not Routing::train_packed_routes(layers, models, routing, models, suffix, choice, grouped, experts, router, resumed, 0, checkpoint[0])
                 else:
                     return 54 if not Routing::train_packed_routes(layers, models, routing, models, schedule, choice, grouped, experts, router, update, 0, first)
             else:
@@ -381,6 +425,9 @@ def main() -> i32:
         return status if status != 0
     return 32 if DenseLayer::bias_step(2147483647, 4294967295) != 2147483648.u32()
     return 33 if DenseLayer::bias_step(4294967295, 1) != 2147483648.u32()
+    _ =
+        status = packed_resume_offsets()
+        return status if status != 0
     for kept in 1..<3:
         reference: mutable f32[27] = []
         return 20 if sequence(kept, 3, reference[:]) != 0
@@ -395,11 +442,12 @@ def main() -> i32:
             return 58 if sequence(kept, 3, flat[:], false, true) != 0
             return 59 if any i in 0..<27 where reference[i] != flat[i]
         for stop in 0..<2:
-            resumed: mutable f32[27] = []
-            _ =
-                status = sequence(kept, stop * 2, resumed[:])
-                return status if status != 0
-            return 27 if any i in 0..<27 where reference[i] != resumed[i]
+            for layout in 0..<3:
+                resumed: mutable f32[27] = []
+                _ =
+                    status = sequence(kept, stop * 2, resumed[:], layout == 1, layout == 2)
+                    return status if status != 0
+                return 27 if any i in 0..<27 where reference[i] != resumed[i]
     return 11 if exercise(2, 2, 0.5, 4, 2, true) != 0
     return 12 if exercise(2, 2, 0.5, 3, 2, true) != 0
     for stop in 0..<3:
