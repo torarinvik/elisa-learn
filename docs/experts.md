@@ -403,8 +403,13 @@ checks that the prefix ends at an update boundary. Use the returned
 schedule with the same layer state and seed, advance the starting step by
 `completed_routes`, and call `Routing::resume_update` with the completed
 update count. The ordinary packed entries install `AllRoutes`.
-The scheduled-rate controlled entries also accept a suffix of the rate
-column, starting at `completed_updates`.
+For scheduled rates, call
+`Routing::scheduled_route_suffix(schedule, update, choice.kept, step, completed_routes)`
+using the original schedule, update rule and starting step. The returned
+continuation includes the remaining schedule and rates, the advanced router
+Adam clock and the starting step for the next call. The helper derives the
+update count from the completed prefix, checks the rate column length and
+rejects a checkpoint that would overflow the route step.
 
 For a stable team of plain dense CPU experts using momentum or Adam,
 call `team.prepare_flat_routes()` once before repeated packed training.

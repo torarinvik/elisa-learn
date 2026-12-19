@@ -363,26 +363,38 @@ def sequence(kept: usize, stop: usize, result: mutable view[f32], use_schedule: 
                                                                         widest: 1, normalization: router.normalization, threads: timing.threads,
                                                                         dt: timing.dt, tau_m: timing.tau_m, tau_r: timing.tau_r}
                                 if stop < 3:
-                                    rates: f32[2] = [0.1, 0.1]
+                                    rates: f32[2] = [0.1, 0.2]
                                     _ = |checkpoint|
                                         visits: mutable u32[3] = []
                                         can Routing::RouteControl with PauseRoutes(stop, visits[:], checkpoint[:]):
                                             status =
                                                 if use_rates:
                                                     paced = Routing::ScheduledRouteUpdate{base: update, rates: rates[:], weight_decay: 0.0}
-                                                    Routing::train_flat_routes_scheduled_controlled(flat, activations[:], routing, models, schedule, choice, state, workspace, paced, 0, 0)
+                                                    Routing::train_flat_routes_scheduled_controlled(flat, activations[:], routing, models, schedule, choice, state, workspace, paced, 0, 9)
                                                 else:
                                                     Routing::train_flat_routes_controlled(flat, activations[:], routing, models, schedule, choice, state, workspace, update, 0, 0)
                                             return 66 if status != Routing::RouteStatus.Paused
                                         return 67 if not packed_pause_seen(stop, visits[:], checkpoint[:])
                                     return 68 if any value in gradients where value != 0.0
-                                    suffix = get Routing::packed_route_suffix(schedule, checkpoint[0]) else return 69
-                                    resumed = Routing::resume_update(update, kept, checkpoint[1])
                                     if use_rates:
-                                        paced = Routing::ScheduledRouteUpdate{base: resumed, rates: rates[checkpoint[1]:], weight_decay: 0.0}
-                                        return 76 if not Routing::train_flat_routes_scheduled(flat, activations[:], routing, models, suffix, choice, state, workspace, paced, 0, checkpoint[0])
+                                        paced = Routing::ScheduledRouteUpdate{base: update, rates: rates[:], weight_decay: 0.0}
+                                        return 80 if:
+                                            Routing::scheduled_route_suffix(schedule, paced, kept, 0, 1) != null
+                                            Routing::scheduled_route_suffix(schedule, paced, kept, 0, 3) != null
+                                            Routing::scheduled_route_suffix(schedule, paced, 0, 0, 0) != null
+                                            Routing::scheduled_route_suffix(schedule, paced, kept, 18446744073709551615, 2) != null
+                                            Routing::scheduled_route_suffix(schedule, Routing::ScheduledRouteUpdate{..paced, rates: rates[:1]}, kept, 0, 2) != null
+                                        continuation = get Routing::scheduled_route_suffix(schedule, paced, kept, 9, checkpoint[0]) else return 76
+                                        return 81 if continuation.step != 9 + checkpoint[0]
+                                        return 77 if not Routing::train_flat_routes_scheduled(flat, activations[:], routing, models, continuation.schedule, choice, state, workspace, continuation.update, 0, continuation.step)
                                     else:
+                                        suffix = get Routing::packed_route_suffix(schedule, checkpoint[0]) else return 69
+                                        resumed = Routing::resume_update(update, kept, checkpoint[1])
                                         return 70 if not Routing::train_flat_routes_with_workspace(flat, activations, routing, models, suffix, choice, state, workspace, resumed, 0, checkpoint[0])
+                                elif use_rates:
+                                    rates: f32[2] = [0.1, 0.2]
+                                    paced = Routing::ScheduledRouteUpdate{base: update, rates: rates[:], weight_decay: 0.0}
+                                    return 78 if not Routing::train_flat_routes_scheduled(flat, activations[:], routing, models, schedule, choice, state, workspace, paced, 0, 9)
                                 else:
                                     return 57 if not Routing::train_flat_routes_with_workspace(flat, activations, routing, models, schedule, choice, state, workspace, update, 0, first)
                         values
@@ -456,13 +468,16 @@ def main() -> i32:
             flat: mutable f32[27] = []
             return 58 if sequence(kept, 3, flat[:], false, true) != 0
             return 59 if any i in 0..<27 where reference[i] != flat[i]
+        paced: mutable f32[27] = []
+        return 79 if sequence(kept, 3, paced[:], true, true, true) != 0
         for stop in 0..<2:
             for layout in 0..<4:
                 resumed: mutable f32[27] = []
                 _ =
                     status = sequence(kept, stop * 2, resumed[:], layout == 1, layout >= 2, layout == 3)
                     return status if status != 0
-                return 27 if any i in 0..<27 where reference[i] != resumed[i]
+                expected = paced[:] if layout == 3 else reference[:]
+                return 27 if any i in 0..<27 where expected[i] != resumed[i]
     return 11 if exercise(2, 2, 0.5, 4, 2, true) != 0
     return 12 if exercise(2, 2, 0.5, 3, 2, true) != 0
     for stop in 0..<3:
