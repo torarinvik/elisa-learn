@@ -12,15 +12,48 @@ extend Routing:
             input_size: usize
             answer_size: usize
 
+        struct ScheduledRouteUpdate:
+            base: TeamUpdate
+            rates: view[f32]
+            weight_decay: f32
+
         def train_packed_routes(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], router_layers: darray[DenseLayer::LayerBuffers], router_models: darray[DenseLayer::LayerModel], schedule: PackedRouteSchedule, choice: Choice, grouped: GroupedRows, experts: ExpertWork, router: RouterWork, update: TeamUpdate, seed: usize, step: usize) -> bool can[Memory.Allocate, Abort.Panic]:
             can RouteControl with AllRoutes():
                 return train_packed_routes_controlled(layers, models, router_layers, router_models, schedule, choice, grouped, experts, router, update, seed, step) == RouteStatus.Complete
 
         def train_packed_routes_controlled(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], router_layers: darray[DenseLayer::LayerBuffers], router_models: darray[DenseLayer::LayerModel], schedule: PackedRouteSchedule, choice: Choice, grouped: GroupedRows, experts: ExpertWork, router: RouterWork, update: TeamUpdate, seed: usize, step: usize) -> RouteStatus can[RouteControl, Memory.Allocate, Abort.Panic]:
+            can RoutePace with FixedPace():
+                return train_packed_route_source(layers, models, router_layers, router_models, schedule, choice, grouped, experts, router, update, seed, step)
+
+        def train_packed_routes_scheduled(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], router_layers: darray[DenseLayer::LayerBuffers], router_models: darray[DenseLayer::LayerModel], schedule: PackedRouteSchedule, choice: Choice, grouped: GroupedRows, experts: ExpertWork, router: RouterWork, update: ScheduledRouteUpdate, seed: usize, step: usize) -> bool can[Memory.Allocate, Abort.Panic]:
+            can RouteControl with AllRoutes():
+                return train_packed_routes_scheduled_controlled(layers, models, router_layers, router_models, schedule, choice, grouped, experts, router, update, seed, step) == RouteStatus.Complete
+
+        def train_packed_routes_scheduled_controlled(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], router_layers: darray[DenseLayer::LayerBuffers], router_models: darray[DenseLayer::LayerModel], schedule: PackedRouteSchedule, choice: Choice, grouped: GroupedRows, experts: ExpertWork, router: RouterWork, update: ScheduledRouteUpdate, seed: usize, step: usize) -> RouteStatus can[RouteControl, Memory.Allocate, Abort.Panic]:
+            can RoutePace with ScheduledPace(update.rates, update.weight_decay):
+                return train_packed_route_source(layers, models, router_layers, router_models, schedule, choice, grouped, experts, router, update.base, seed, step)
+
+    private:
+        def train_packed_route_source(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], router_layers: darray[DenseLayer::LayerBuffers], router_models: darray[DenseLayer::LayerModel], schedule: PackedRouteSchedule, choice: Choice, grouped: GroupedRows, experts: ExpertWork, router: RouterWork, update: TeamUpdate, seed: usize, step: usize) -> RouteStatus can[RouteControl, RoutePace, Memory.Allocate, Abort.Panic]:
             shape: RouteSequence = get packed_route_sequence(schedule) else return RouteStatus.Rejected
             can RouteSource with PackedRoutes(&schedule):
                 return train_route_source(layers, models, router_layers, router_models, shape, choice, grouped, experts, router, update, seed, step)
 
+        handler static ScheduledPace(rates: view[f32], decay: f32) for RoutePace:
+            def valid(updates: usize) -> bool:
+                limit: f32 = 3.4028234663852886e38
+                return false if rates.len != updates or not (decay >= 0.0 and decay <= limit)
+                not (any rate in rates where not (rate >= -limit and rate <= limit and rate * decay >= -limit and rate * decay < 1.0))
+
+            def rule(base: Routing::TeamUpdate, position: usize) -> Routing::TeamUpdate:
+                rate = rates[position]
+                # Match the scalar API's separately rounded FP32 decay product.
+                keep: f32 =
+                    decay_product: f32 = rate * decay
+                    (1.0 - decay_product.f64()).f32()
+                Routing::TeamUpdate{..base, eta: rate, weight_keep: keep}
+
+    public:
         # Resume after a complete accumulation group, keeping the original batch catalogue.
         def packed_route_suffix(schedule: PackedRouteSchedule, completed: usize) -> PackedRouteSchedule? can[Abort.Panic]:
             first_signal: usize =
@@ -51,8 +84,12 @@ extend Routing:
                 return train_packed_activations_controlled(layers, activations, router_layers, router_models, schedule, choice, grouped, experts, router, update, seed, step) == RouteStatus.Complete
 
         def train_packed_activations_controlled(layers: darray[DenseLayer::LayerBuffers], activations: view[Activation::Kind], router_layers: darray[DenseLayer::LayerBuffers], router_models: darray[DenseLayer::LayerModel], schedule: PackedRouteSchedule, choice: Choice, grouped: GroupedRows, experts: ExpertWork, router: RouterWork, update: TeamUpdate, seed: usize, step: usize) -> RouteStatus can[RouteControl, Memory.Allocate, Abort.Panic]:
+            can RoutePace with FixedPace():
+                return train_packed_activation_source(layers, activations, router_layers, router_models, schedule, choice, grouped, experts, router, update, seed, step)
+
+        def train_packed_activation_source(layers: darray[DenseLayer::LayerBuffers], activations: view[Activation::Kind], router_layers: darray[DenseLayer::LayerBuffers], router_models: darray[DenseLayer::LayerModel], schedule: PackedRouteSchedule, choice: Choice, grouped: GroupedRows, experts: ExpertWork, router: RouterWork, update: TeamUpdate, seed: usize, step: usize) -> RouteStatus can[RouteControl, RoutePace, Memory.Allocate, Abort.Panic]:
             models: darray[DenseLayer::LayerModel] = get DenseLayer::checked_activation_models(layers, activations) else return RouteStatus.Rejected
-            train_packed_routes_controlled(layers, models, router_layers, router_models, schedule, choice, grouped, experts, router, update, seed, step)
+            train_packed_route_source(layers, models, router_layers, router_models, schedule, choice, grouped, experts, router, update, seed, step)
 
         const RouteUpdate: u8 = 1
         const RouteExplore: u8 = 2

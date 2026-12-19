@@ -235,6 +235,11 @@ from one call to the next. Use `--optimizer momentum` or `--accumulate`
 for the corresponding controls. Select `--layout flat` to gate only
 the flat entry.
 
+Add `--scheduled-rates` to compare a native rate column with one Python
+call per optimizer update. This control includes schedule construction
+and checks answers, input signals, routing and optimizer state after 28
+updates with different rates.
+
 Run `python3 -m benchmarks.teams --sequences --packed-routes --flat-parameters --optimizer adam --cpu-budget 5`
 to measure the public `ExpertNetwork.train_routes` path with prepared
 flat storage. It reports one-time placement separately and includes

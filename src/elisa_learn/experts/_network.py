@@ -200,12 +200,13 @@ class ExpertNetwork:
         """Let the router score these experts, as it did each of them before."""
         self.router = self.router.on(resized(self.router.network, -1, experts))
 
-    def train_routes(self, routes, *, eta):
+    def train_routes(self, routes, *, eta=None):
         """Train dense experts on equally sized TrainingRoute batches in one native call.
 
         Return independent per-route buffers, or flat buffers for PackedTrainingRoutes.
         An update applies all gradients since the previous update. The last route
-        must request an update. Finish pending interactive training first.
+        must request an update. Supply eta or a packed schedule with rates.
+        Finish pending interactive training first.
         """
         return train_routes(self, routes, eta)
 

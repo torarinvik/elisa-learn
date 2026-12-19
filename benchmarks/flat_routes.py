@@ -3,6 +3,7 @@
 import os
 from argparse import ArgumentParser
 from array import array
+from copy import copy
 from hashlib import sha256
 from itertools import chain
 from pathlib import Path
@@ -11,11 +12,12 @@ from time import process_time_ns
 from unittest.mock import patch
 
 from benchmarks import _cpu_budget
-from benchmarks.teams import check_samples, make_team, noise
+from benchmarks.teams import check_samples, make_team, noise, sequence_digest
 from elisa_learn import _cpu
 from elisa_learn.experts import PackedTrainingRoutes, RouteFlags
 
 ENTRIES = ("train_moment_packed_routes", "train_flat_moment_packed_routes")
+RATE_ENTRIES = ("train_flat_routes_with_workspace", "train_flat_routes_scheduled")
 
 
 def packed_layers(layers):
@@ -101,14 +103,70 @@ def measure_layouts(options, selected, budgets):
             raise RuntimeError(f"{count} experts trained differently in the flat representation")
 
 
+def measure_rate_schedules(count, accumulate, optimizer, budget, samples=8):
+    """Compare one native rate column with separate calls over identical groups."""
+    inputs, signals = noise(32 * 3, 1), noise(32 * 2, 5)
+    rates = array("f", (0.001 / (1 + position / 28) for position in range(28)))
+    flags = ([RouteFlags.INPUT_SIGNALS, RouteFlags.EXPLORE | RouteFlags.UPDATE] if accumulate
+             else [RouteFlags.INPUT_SIGNALS | RouteFlags.UPDATE])
+    groups = [0] * len(flags)
+    reports = {"separate": [], "scheduled": []}
+    for sample in range(samples):
+        digests = []
+        order = ("separate", "scheduled") if sample % 2 == 0 else ("scheduled", "separate")
+        for mode in order:
+            team = make_team(count, optimizer)
+            team.prepare_flat_routes()
+            warm = PackedTrainingRoutes(inputs, signals, groups, batch_size=32, flags=flags)
+            team.train_routes(warm, eta=rates[0])
+            previous, calls = budget.elapsed(), budget.calls()
+            start = process_time_ns()
+            if mode == "scheduled":
+                schedule = PackedTrainingRoutes(inputs, signals, groups * len(rates), batch_size=32,
+                                                flags=flags * len(rates), rates=rates)
+                result = team.train_routes(schedule)
+                panels = [result]
+                entry = RATE_ENTRIES[1]
+            else:
+                schedule = PackedTrainingRoutes(inputs, signals, groups, batch_size=32, flags=flags)
+                panels = [team.train_routes(schedule, eta=rate) for rate in rates]
+                entry = RATE_ENTRIES[0]
+            elapsed = process_time_ns() - start
+            reports[mode].append((elapsed, budget.elapsed() - previous, budget.calls() - calls))
+            if budget.entry() != entry.encode():
+                raise RuntimeError(f"expected native {entry}")
+            answers = sum((panel.answers for panel in panels), array("f"))
+            below = sum((panel.input_signals for panel in panels), array("f"))
+            digests.append(sequence_digest(team, [(answers, below)], optimizer))
+        if len(set(digests)) != 1:
+            raise RuntimeError("native rate schedule differs from separate updates")
+    for mode, timings in reports.items():
+        print(f"{count} experts {mode} {digests[0]}")
+        observed = budget if mode == "scheduled" else copy(budget)
+        check_samples(count, timings, observed, 1 if mode == "scheduled" else len(rates))
+    return reports
+
+
 def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--accumulate", action="store_true")
     parser.add_argument("--optimizer", choices=("adam", "momentum"), default="adam")
     parser.add_argument("--layout", choices=("compare", "separate", "flat"), default="compare")
     parser.add_argument("--cpu-budget", type=int, choices=(1, 5))
+    parser.add_argument("--scheduled-rates", action="store_true", help="compare a native rate column with separate calls")
     parser.add_argument("--compiler", default=os.environ.get("ELISAC", "elisac-stage1"))
     options = parser.parse_args()
+    if options.scheduled_rates:
+        if options.cpu_budget is None:
+            parser.error("--scheduled-rates requires --cpu-budget")
+        source = Path(__file__).resolve().parents[1] / "src/cpu.elisa"
+        with TemporaryDirectory() as directory:
+            extension, clock = _cpu_budget.build(options.compiler, directory, source, "_cpu", RATE_ENTRIES)
+            budget = _cpu_budget.Budget(clock, options.cpu_budget)
+            with patch.multiple(_cpu, create=True, **{name: getattr(extension, name) for name in RATE_ENTRIES}):
+                for count in (3, 32, 128, 512):
+                    measure_rate_schedules(count, options.accumulate, options.optimizer, budget)
+        return 0 if budget.passed else 1
     selected = (False, True) if options.layout == "compare" else (options.layout == "flat",)
     if options.cpu_budget is None:
         measure_layouts(options, selected, {})
@@ -127,4 +185,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

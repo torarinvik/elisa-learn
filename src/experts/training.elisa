@@ -138,8 +138,9 @@ extend Routing:
         # Never pause with an outstanding gradient accumulation group.
         def train_routes_controlled(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], router_layers: darray[DenseLayer::LayerBuffers], router_models: darray[DenseLayer::LayerModel], routes: darray[TrainingRoute], choice: Choice, grouped: GroupedRows, experts: ExpertWork, router: RouterWork, update: TeamUpdate, seed: usize, step: usize) -> RouteStatus can[RouteControl, Memory.Allocate, Abort.Panic]:
             shape: RouteSequence = get route_sequence(routes) else return RouteStatus.Rejected
-            can RouteSource with SuppliedRoutes(&routes):
-                return train_route_source(layers, models, router_layers, router_models, shape, choice, grouped, experts, router, update, seed, step)
+            can RoutePace with FixedPace():
+                can RouteSource with SuppliedRoutes(&routes):
+                    return train_route_source(layers, models, router_layers, router_models, shape, choice, grouped, experts, router, update, seed, step)
 
     private:
         struct RouteSequence:
@@ -151,6 +152,17 @@ extend Routing:
 
         effect RouteSource:
             def batch(position: usize, below_start: usize) -> Routing::TrainingRoute
+
+        effect RoutePace:
+            def valid(updates: usize) -> bool
+            def rule(base: Routing::TeamUpdate, position: usize) -> Routing::TeamUpdate
+
+        handler static FixedPace() for RoutePace:
+            def valid(updates: usize) -> bool:
+                true
+
+            def rule(base: Routing::TeamUpdate, position: usize) -> Routing::TeamUpdate:
+                base
 
         handler static SuppliedRoutes(routes: darray[TrainingRoute]&) for RouteSource:
             def batch(position: usize, below_start: usize) -> Routing::TrainingRoute:
@@ -169,7 +181,8 @@ extend Routing:
                     updates <- updates + 1 if route.update
             RouteSequence{count: routes.count, inputs: inputs, answers: answers, below_requested: below_requested, updates: updates}
 
-        def train_route_source(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], router_layers: darray[DenseLayer::LayerBuffers], router_models: darray[DenseLayer::LayerModel], shape: RouteSequence, choice: Choice, grouped: GroupedRows, experts: ExpertWork, router: RouterWork, update: TeamUpdate, seed: usize, step: usize) -> RouteStatus can[RouteControl, RouteSource, Memory.Allocate, Abort.Panic]:
+        def train_route_source(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], router_layers: darray[DenseLayer::LayerBuffers], router_models: darray[DenseLayer::LayerModel], shape: RouteSequence, choice: Choice, grouped: GroupedRows, experts: ExpertWork, router: RouterWork, update: TeamUpdate, seed: usize, step: usize) -> RouteStatus can[RouteControl, RouteSource, RoutePace, Memory.Allocate, Abort.Panic]:
+            return RouteStatus.Rejected if not RoutePace.valid(shape.updates)
             return RouteStatus.Rejected if router.normalization == 0 or router.timing.batch == 0 or router.timing.steps != 1 or router.timing.gates.len != 0
             return RouteStatus.Rejected if router_layers.count == 0 or router_layers[router_layers.count - 1].bias.len != experts.awake.len
             return RouteStatus.Rejected if router.credit.len != router.timing.batch * experts.awake.len or router.rates.len < router.credit.len
@@ -241,11 +254,13 @@ extend Routing:
                     return RouteStatus.Rejected if active == 0
                     reset <- route.update
                     continue if not route.update
-                    if choice.kept > 1:
-                        rule = resume_update(update, choice.kept, completed)
-                        return RouteStatus.Rejected if not DenseLayer::step_block(router_layers, router.gradients, router.normalization, rule.eta, rule.weight_keep, rule.momentum, rule.nesterov, rule.adam)
+                    _ =
+                        pace = RoutePace.rule(update, completed)
+                        if choice.kept > 1:
+                            rule = resume_update(pace, choice.kept, completed)
+                            return RouteStatus.Rejected if not DenseLayer::step_block(router_layers, router.gradients, router.normalization, rule.eta, rule.weight_keep, rule.momentum, rule.nesterov, rule.adam)
+                        return RouteStatus.Rejected if not DenseLayer::step_scheduled_team(layers, team, experts.gradients, experts.steps, pace.eta, pace.weight_keep, pace.momentum, pace.nesterov, pace.adam, experts.pending)
                     completed <- completed + 1
-                    return RouteStatus.Rejected if not DenseLayer::step_scheduled_team(layers, team, experts.gradients, experts.steps, update.eta, update.weight_keep, update.momentum, update.nesterov, update.adam, experts.pending)
                     if update.adam.stepping:
                         steps: mutable view[u32] = experts.steps
                         for member in experts.active[0:active]:

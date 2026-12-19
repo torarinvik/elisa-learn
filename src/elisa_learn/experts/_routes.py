@@ -7,6 +7,7 @@ from itertools import compress
 from operator import ne, not_
 from struct import pack
 
+from .._arguments import _finite_fp32
 from .._credit._buffers import _ZERO, flat, zeros
 from .._descent import AdamClockColumn, _ADAM_STEP_LIMIT, _wanted_moments
 from .._layers import DenseGLE, _ACTIVATIONS, _cpu_backend, _latest_change
@@ -237,8 +238,12 @@ def prepare_flat_routes(self):
 def train_routes(team, routes, eta):
     if team._children or team.router._credit != "reverse":
         raise ValueError("train_routes requires dense experts and reverse credit")
+    packed_routes = isinstance(routes, PackedTrainingRoutes)
+    rates = routes._rates if packed_routes else None
+    if (eta is None) == (rates is None):
+        raise ValueError("supply eta or one learning rate per packed route update")
     result = None
-    if isinstance(routes, PackedTrainingRoutes):
+    if packed_routes:
         batch, packed, below, updates, result = routes._bind(team._inputs, team._outputs)
         route_count = len(routes)
     else:
@@ -251,7 +256,7 @@ def train_routes(team, routes, eta):
     router = team.router
     count, kept = len(team.experts), team._choice["kept"]
     places = batch * kept
-    rate, decay, momentum, nesterov, adam = router._pace(eta)
+    rate, decay, momentum, nesterov, adam = router._pace(eta if rates is None else 0.0)
     update = {"eta": rate, "weight_keep": decay, "momentum": momentum, "nesterov": nesterov, "adam": adam}
     moments = _wanted_moments(momentum, adam)
     stepping = adam["stepping"]
@@ -267,6 +272,14 @@ def train_routes(team, routes, eta):
     flat = team._flat_route_parameters
     use_flat = (entry == "train_moment_packed_routes" and flat is not None
                 and flat[0] is layers and flat[1] == moments)
+    if rates is not None:
+        entry = "train_flat_routes_scheduled" if use_flat else "train_packed_routes_scheduled"
+        if not hasattr(backend, entry):
+            raise RuntimeError("scheduled route rates require a CPU extension with native rate support")
+        if not use_flat:
+            layers, configuration, layout = team._bound(moments)
+        update = {"base": update, "rates": rates,
+                  "weight_decay": _finite_fp32(router._weight_decay, "weight_decay")}
     taken = team._taken
     clocks = None
     column = flat[3] if use_flat and stepping else None
@@ -319,9 +332,9 @@ def train_routes(team, routes, eta):
     team._router_gradients = None
     try:
         if use_flat:
-            trained = backend.train_flat_routes_with_workspace(flat[2], flat[4], router_layers, router_models,
-                                                               packed, team._choice, experts, work, update,
-                                                               team._seed, team._step)
+            train = backend.train_flat_routes_with_workspace if rates is None else getattr(backend, entry)
+            trained = train(flat[2], flat[4], router_layers, router_models, packed, team._choice,
+                            experts, work, update, team._seed, team._step)
         else:
             trained = getattr(backend, entry)(layers, configuration, router_layers, router_models, packed,
                                               team._choice, grouped, experts, work, update, team._seed, team._step)

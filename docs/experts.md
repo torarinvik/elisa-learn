@@ -387,6 +387,13 @@ a time through a static route handler. `result.answers` is a flat FP32
 buffer in route order. `result.input_signals` holds only the requested
 signals, in their corresponding route order, or is `None`.
 
+For a changing learning rate, pass `rates` when constructing
+`PackedTrainingRoutes` and call `team.train_routes(schedule)`. The schedule
+copies one FP32 rate for each route marked `UPDATE`. Elisa checks the full
+rate column and the weight decay before training, then applies each rate
+at the end of its accumulation group while keeping the optimizer clocks
+and exploration order of a single training call.
+
 Native callers can use the same `RouteControl` handler with
 `Routing::train_packed_routes_controlled` or, for flat parameters and a
 single scratch slab, `Routing::train_flat_routes_controlled`. After a pause,
@@ -396,6 +403,8 @@ checks that the prefix ends at an update boundary. Use the returned
 schedule with the same layer state and seed, advance the starting step by
 `completed_routes`, and call `Routing::resume_update` with the completed
 update count. The ordinary packed entries install `AllRoutes`.
+The scheduled-rate controlled entries also accept a suffix of the rate
+column, starting at `completed_updates`.
 
 For a stable team of plain dense CPU experts using momentum or Adam,
 call `team.prepare_flat_routes()` once before repeated packed training.

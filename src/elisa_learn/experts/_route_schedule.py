@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from array import array
 from enum import IntFlag
+from math import isfinite
 from operator import index
 from typing import NamedTuple
 
@@ -35,13 +36,14 @@ class PackedTrainingRoutes:
 
     `batches` selects batch indices from the two flat FP32 catalogues.
     `flags` gives one combination of RouteFlags per route. It defaults to
-    updating after every route. The final route must update.
+    updating after every route. The final route must update. Optional
+    `rates` supplies one FP32 learning rate per update, in update order.
     """
 
     __slots__ = ("_batch_size", "_batches", "_flags", "_inputs", "_largest",
-                 "_requested_input_signals", "_signals", "_updates")
+                 "_requested_input_signals", "_signals", "_updates", "_rates")
 
-    def __init__(self, inputs, signals, batches, *, batch_size, flags=None):
+    def __init__(self, inputs, signals, batches, *, batch_size, flags=None, rates=None):
         batch_size = index(batch_size)
         if batch_size <= 0:
             raise ValueError("batch_size must be positive")
@@ -60,6 +62,12 @@ class PackedTrainingRoutes:
         self._largest = max(batch_ids)
         self._updates = sum(map(encoded.count, _UPDATE_FLAGS))
         self._requested_input_signals = sum(map(encoded.count, _BACKWARD_FLAGS))
+        self._rates = None
+        if rates is not None:
+            rates = array("f", rates)
+            if len(rates) != self._updates or not all(map(isfinite, rates)):
+                raise ValueError("supply one finite learning rate per packed route update")
+            self._rates = memoryview(rates.tobytes()).cast("f")
 
     def __len__(self):
         return len(self._flags)

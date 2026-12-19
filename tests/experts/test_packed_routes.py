@@ -12,6 +12,49 @@ from .test_routes import single_awake_route
 
 
 class PackedRoutesTests(TestCase):
+    def test_scheduled_rates_match_separate_updates(self):
+        values, signals = noise(ROWS * INPUTS), noise(ROWS * OUTPUTS, seed=2)
+        flags = [RouteFlags.INPUT_SIGNALS, RouteFlags.UPDATE | RouteFlags.EXPLORE,
+                 RouteFlags.UPDATE | RouteFlags.INPUT_SIGNALS]
+        for optimizer, use_flat in (({}, False), ({"momentum": 0.8}, True),
+                                    ({"optimizer": "adam"}, False), ({"optimizer": "adam"}, True)):
+            with self.subTest(optimizer=optimizer, use_flat=use_flat):
+                rates = array("f", [0.003, 0.0007])
+                schedule = PackedTrainingRoutes(values, signals, [0, 0, 0], batch_size=ROWS,
+                                                flags=flags, rates=rates)
+                first = PackedTrainingRoutes(values, signals, [0, 0], batch_size=ROWS, flags=flags[:2])
+                last = PackedTrainingRoutes(values, signals, [0], batch_size=ROWS, flags=flags[2:])
+                candidate, reference = (team(weight_decay=0.11, **optimizer) for _ in range(2))
+                if use_flat:
+                    candidate.prepare_flat_routes()
+                expected = [reference.train_routes(part, eta=eta) for part, eta in zip((first, last), rates)]
+                rates[0] = 0.2
+                entry = "train_flat_routes_scheduled" if use_flat else "train_packed_routes_scheduled"
+                with patch.object(_cpu, entry, wraps=getattr(_cpu, entry)) as native:
+                    result = candidate.train_routes(schedule)
+                    native.assert_called_once()
+                self.assertEqual(result.answers, expected[0].answers + expected[1].answers)
+                self.assertEqual(result.input_signals, expected[0].input_signals + expected[1].input_signals)
+                self.assertEqual(candidate.usage, reference.usage)
+                for got, want in zip((*candidate.experts, candidate.router), (*reference.experts, reference.router)):
+                    self.assertEqual(got.network.state_dict(), want.network.state_dict())
+
+    def test_rejects_bad_rate_column_before_the_first_update(self):
+        values, signals = noise(ROWS * INPUTS), noise(ROWS * OUTPUTS, seed=2)
+        with self.assertRaisesRegex(ValueError, "one finite learning rate"):
+            PackedTrainingRoutes(values, signals, [0, 0], batch_size=ROWS, rates=[0.01])
+        with self.assertRaisesRegex(ValueError, "one finite learning rate"):
+            PackedTrainingRoutes(values, signals, [0, 0], batch_size=ROWS, rates=[0.01, float("nan")])
+        schedule = PackedTrainingRoutes(values, signals, [0, 0], batch_size=ROWS, rates=[0.01, 2.0])
+        model = team(weight_decay=0.6)
+        before = parameters(model)
+        with self.assertRaisesRegex(ValueError, "supply eta or one learning rate"):
+            model.train_routes(schedule, eta=0.01)
+        with self.assertRaisesRegex(ValueError, "native route training rejected"):
+            model.train_routes(schedule)
+        self.assertEqual(parameters(model), before)
+        self.assertEqual(model.usage, [0, 0, 0])
+
     def test_packed_routes_preserve_accumulation_order_and_optimizer_state(self):
         values = [noise(ROWS * INPUTS, seed) for seed in (1, 2)]
         signals = [noise(ROWS * OUTPUTS, seed) for seed in (3, 4)]
