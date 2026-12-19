@@ -428,6 +428,9 @@ exact integer counts stored in checkpoints.
 Layer edits and checkpoint restores invalidate the binding of each team
 that uses that network. Changes to unrelated dense networks leave the
 team’s checked binding in place.
+A rejected flat training call retires its gradient scratch. The next call
+uses fresh scratch and can still use the prepared layout if the layer
+bindings are current.
 
 The exposed expert buffers become fixed-size, writable views. Reacquire
 them from the layers after preparation. Older references still point to

@@ -251,7 +251,7 @@ def train_routes(team, routes, eta):
         route_count = len(packed)
     team._check_layout_change()
     backend = _cpu_backend()
-    if result is not None and not hasattr(backend, "train_packed_routes"):
+    if packed_routes and not hasattr(backend, "train_packed_routes"):
         raise RuntimeError("packed route training requires a CPU extension with packed schedule support")
     router = team.router
     count, kept = len(team.experts), team._choice["kept"]
@@ -263,15 +263,10 @@ def train_routes(team, routes, eta):
     layers, _, layout = team._bound(moments, defer_models=True)
     compact, configuration, optional, _ = _route_binding(team, moments)
     router_layers, router_models = router.network._cpu_bindings(1.0)
-    entries = ("train_activation_routes", "train_activation_packed_routes") if compact else (
-        "train_routes", "train_packed_routes")
-    if optional is not None and not any(optional):
-        entries = ("train_moment_routes", "train_moment_packed_routes") if moments else (
-            "train_sgd_routes", "train_sgd_packed_routes")
-    entry = entries[result is not None]
     flat = team._flat_route_parameters
-    use_flat = (entry == "train_moment_packed_routes" and flat is not None
-                and flat[0] is layers and flat[1] == moments)
+    plain = optional is not None and not any(optional)
+    use_flat = (packed_routes and flat is not None and flat[0] is layers
+                and flat[1] == moments and plain)
     if rates is not None:
         entry = "train_flat_routes_scheduled" if use_flat else "train_packed_routes_scheduled"
         if not hasattr(backend, entry):
@@ -280,6 +275,15 @@ def train_routes(team, routes, eta):
             layers, configuration, layout = team._bound(moments)
         update = {"base": update, "rates": rates,
                   "weight_decay": _finite_fp32(router._weight_decay, "weight_decay")}
+    elif use_flat:
+        entry = "train_flat_routes_with_workspace"
+    else:
+        entries = ("train_activation_routes", "train_activation_packed_routes") if compact else (
+            "train_routes", "train_packed_routes")
+        if plain:
+            entries = ("train_moment_routes", "train_moment_packed_routes") if moments else (
+                "train_sgd_routes", "train_sgd_packed_routes")
+        entry = entries[packed_routes]
     taken = team._taken
     clocks = None
     column = flat[3] if use_flat and stepping else None
@@ -331,20 +335,24 @@ def train_routes(team, routes, eta):
     # interrupted sequence may leave partial gradients, so retire them first.
     team._router_gradients = None
     try:
+        train = getattr(backend, entry)
         if use_flat:
-            train = backend.train_flat_routes_with_workspace if rates is None else getattr(backend, entry)
             trained = train(flat[2], flat[4], router_layers, router_models, packed, team._choice,
                             experts, work, update, team._seed, team._step)
         else:
-            trained = getattr(backend, entry)(layers, configuration, router_layers, router_models, packed,
-                                              team._choice, grouped, experts, work, update, team._seed, team._step)
+            trained = train(layers, configuration, router_layers, router_models, packed,
+                            team._choice, grouped, experts, work, update, team._seed, team._step)
         if not trained:
             raise ValueError("native route training rejected the network layout or buffers")
     except BaseException:
-        # Even idle slots can hold gradients from an earlier route in the
-        # interrupted group. Rebuild the full workspace at the next binding.
-        team._bound_at = None
-        team._gradients = empty
+        # A later rejected route can leave gradients in any expert's slot.
+        # The flat layout still owns the same weights and moment columns.
+        if (use_flat and team._flat_route_parameters is flat and team._records is layers
+                and team._gradients is experts["gradients"]):
+            team._gradients = None
+        else:
+            team._bound_at = None
+            team._gradients = empty
         raise
     team._router_gradients = gradients
     team._step += route_count

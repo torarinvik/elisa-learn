@@ -285,12 +285,15 @@ class PackedRoutesTests(TestCase):
                                         flags=[RouteFlags.INPUT_SIGNALS, RouteFlags.UPDATE])
         initial = [array("f", buffer) for buffer in parameters(model)]
         train = _cpu.train_flat_routes_with_workspace
-        clocks = model._flat_route_parameters[3].values
+        prepared = model._flat_route_parameters
+        clocks = prepared[3].values
+        dirty = model._gradients
 
         def truncate(layers, activations, router, models, routes, choice, state, work, *options):
             short = {**work, "values": work["values"][:-1]}
             trained = train(layers, activations, router, models, routes, choice, state, short, *options)
             state["steps"][0] += 9
+            state["gradients"][-1] = 9.0
             return trained
 
         with patch.object(_cpu, "train_flat_routes_with_workspace", side_effect=truncate):
@@ -301,8 +304,33 @@ class PackedRoutesTests(TestCase):
         self.assertEqual(model._step, 0)
         self.assertFalse(any(clocks))
         self.assertEqual([expert.network._adam_steps for expert in model.experts], [0, 0, 0])
-        self.assertEqual(model.train_routes(schedule, eta=0.001),
-                         team(optimizer="adam").train_routes(schedule, eta=0.001))
+        self.assertEqual(dirty[-1], 9.0)
+        with patch.object(_cpu, "train_flat_routes_with_workspace", wraps=train) as retried:
+            self.assertEqual(model.train_routes(schedule, eta=0.001),
+                             team(optimizer="adam").train_routes(schedule, eta=0.001))
+        retried.assert_called_once()
+        self.assertIs(model._flat_route_parameters, prepared)
+        self.assertIs(model._records, prepared[0])
+        self.assertIsNot(model._gradients, dirty)
+
+    def test_flat_retry_rechecks_parameters_replaced_during_rejection(self):
+        prepared, reference = team(optimizer="adam"), team(optimizer="adam")
+        prepared.prepare_flat_routes()
+        schedule = PackedTrainingRoutes(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS, seed=2),
+                                        [0], batch_size=ROWS)
+        layer = prepared.experts[0].network.layers[0]
+
+        def replace_weights(*arguments):
+            layer.weights = array("f", layer.weights)
+            return False
+
+        with patch.object(_cpu, "train_flat_routes_with_workspace", side_effect=replace_weights):
+            with self.assertRaisesRegex(ValueError, "rejected"):
+                prepared.train_routes(schedule, eta=0.001)
+        with patch.object(_cpu, "train_flat_routes_with_workspace", side_effect=AssertionError("stale flat weights")):
+            self.assertEqual(prepared.train_routes(schedule, eta=0.001),
+                             reference.train_routes(schedule, eta=0.001))
+        self.assertEqual(parameters(prepared), parameters(reference))
 
     def test_flat_workspace_rejects_unknown_activation_before_training(self):
         model, route = single_awake_route("adam")

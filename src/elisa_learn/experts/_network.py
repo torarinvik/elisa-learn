@@ -403,8 +403,8 @@ class ExpertNetwork:
                 offsets.append(offsets[-1] + size)
             size = offsets[-1]
             self._parts, self._offsets = parts, offsets
-            if self._gradients is None or len(self._gradients) != size:
-                self._gradients = zeros(size)
+            if self._gradients is not None and len(self._gradients) != size:
+                self._gradients = None
             self._records, self._models = records, models
             self._route_binding = None
             self._widths = widths
@@ -413,6 +413,8 @@ class ExpertNetwork:
             self._compact = [], [], dict(self._team, depths=array("I", [0]) * len(depths))
             self._moment_names, self._moment_buffers = (), []
             self._bound_at = _latest_change[0] if cold_moments else change
+        if self._gradients is None:
+            self._gradients = zeros(self._offsets[-1])
         if moments and self._moment_names != moments:
             self._moment_buffers = [record[name] for record in self._records for name in moments]
             self._moment_names = moments
