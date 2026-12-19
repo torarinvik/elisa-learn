@@ -4,6 +4,7 @@ from array import array
 from types import SimpleNamespace
 import unittest
 
+from elisa_learn._credit._buffers import native_rows
 from elisa_learn.models import BeliefPlanner, Imagined
 
 
@@ -55,3 +56,17 @@ class PlanScoreTests(unittest.TestCase):
         for invalid in (array("d", [0]), array("f", [0, 0])):
             with self.assertRaises(ValueError):
                 planner.scores_into(self.plans, invalid)
+
+
+class NativeRowTests(unittest.TestCase):
+    def test_contiguous_buffer_of_any_shape_is_borrowed_as_it_is(self):
+        grid = memoryview(array("f", range(6))).cast("B").cast("f", (2, 3))
+        self.assertIs(native_rows(grid), grid)
+
+    def test_other_values_become_one_contiguous_row(self):
+        spaced = memoryview(array("f", range(6)))[::2]
+        self.assertEqual(native_rows(spaced).tolist(), [0, 2, 4])
+        self.assertTrue(native_rows(spaced).c_contiguous)
+        self.assertEqual(list(native_rows([[1, 2], [3]])), [1, 2, 3])
+        with self.assertRaises(TypeError):
+            native_rows(array("d", [1]))

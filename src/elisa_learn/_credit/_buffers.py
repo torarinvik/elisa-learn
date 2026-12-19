@@ -46,6 +46,14 @@ def flat(values, name="values"):
     return view if view.ndim == 1 else view.cast("B").cast("f")
 
 
+def native_rows(values, name="values"):
+    """FP32 values for a native view: a C-contiguous FP32 buffer of any shape is borrowed as it
+    is, in row-major order; anything else is made one row by flat."""
+    if type(values) is memoryview and values.format == "f" and values.c_contiguous:
+        return values
+    return flat(values, name)
+
+
 def copied(values):
     """A flat FP32 copy of a buffer, whatever its shape, or of the numbers something holds."""
     if type(values) is array and values.typecode == "f":

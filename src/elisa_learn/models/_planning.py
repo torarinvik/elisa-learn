@@ -7,7 +7,7 @@ from math import sqrt
 from random import Random
 from typing import NamedTuple
 
-from .._credit._buffers import flat
+from .._credit._buffers import native_rows
 from .._layers import _cpu_backend
 from ..estimation._estimators import MixtureEstimator
 
@@ -92,10 +92,10 @@ class BeliefPlanner:
                 values = array("d", self._score(model))
                 if len(values) != count:
                     raise ValueError("score must return one value per plan")
-            forecasts.append(dict(observations=flat(model.observations),
-                                  variances=flat(model.variances),
-                                  rewards=flat(model.rewards),
-                                  ended=flat(model.ended), values=values))
+            forecasts.append(dict(observations=native_rows(model.observations),
+                                  variances=native_rows(model.variances),
+                                  rewards=native_rows(model.rewards),
+                                  ended=native_rows(model.ended), values=values))
         if len(self._discounts) != steps:
             self._discounts = array("d", [0.0]) * steps
         rule = dict(gamma=self.gamma, caution=self.caution, curiosity=self.curiosity, width=width)
