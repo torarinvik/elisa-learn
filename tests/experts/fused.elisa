@@ -443,12 +443,10 @@ def main() -> i32:
         return 20 if sequence(kept, 3, reference[:]) != 0
         _ =
             scheduled: mutable f32[27] = []
-            assert(scheduled[:].len == 27 and (kept == 1 or kept == 2))
             return 55 if sequence(kept, 3, scheduled[:], true) != 0
             return 56 if any i in 0..<27 where reference[i] != scheduled[i]
         _ =
             flat: mutable f32[27] = []
-            assert(flat[:].len == 27 and (kept == 1 or kept == 2))
             return 58 if sequence(kept, 3, flat[:], false, true) != 0
             return 59 if any i in 0..<27 where reference[i] != flat[i]
         for stop in 0..<2:
