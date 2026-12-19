@@ -1,7 +1,8 @@
 extend Routing:
     public:
         # Weight and bias values are consecutive within each layer. Each
-        # supplied moment column has the same offsets as the parameter column.
+        # supplied moment column has the same offsets as the parameter column;
+        # an empty one is kept by no layer, so no velocity is plain SGD.
         struct FlatMomentLayers:
             parameters: mutable view[f32]
             velocity: mutable view[f32]
@@ -26,7 +27,7 @@ extend Routing:
         def flat_moment_buffers(layers: FlatMomentLayers) -> darray[DenseLayer::LayerBuffers]? can[Memory.Allocate, Abort.Panic]:
             return null if:
                 layers.weights.len != layers.biases.len or layers.weights.len != layers.scales.len
-                layers.velocity.len != layers.parameters.len
+                layers.velocity.len != 0 and layers.velocity.len != layers.parameters.len
                 layers.second_moment.len != 0 and layers.second_moment.len != layers.parameters.len
             offset, buffers =
                 for index, weights in layers.weights.enumerate() |offset: mutable usize = 0, buffers: mutable darray[DenseLayer::LayerBuffers] = []| -> (offset, buffers):
@@ -40,8 +41,9 @@ extend Routing:
                                     biases > layers.parameters.len - offset - weights.usize()
                                 split: usize = offset + weights.usize()
                                 (split, split + biases)
+                            velocity = layers.velocity[:0] if layers.velocity.len == 0 else layers.velocity[offset:limit]
                             second = layers.second_moment[:0] if layers.second_moment.len == 0 else layers.second_moment[offset:limit]
-                            (MomentLayer{weights: layers.parameters[offset:split], bias: layers.parameters[split:limit], eta_scale: layers.scales[index], velocity: layers.velocity[offset:limit], second_moment: second}, limit)
+                            (MomentLayer{weights: layers.parameters[offset:split], bias: layers.parameters[split:limit], eta_scale: layers.scales[index], velocity: velocity, second_moment: second}, limit)
                         buffers.push(independent_buffers(moment_layer(layer)))
                         limit
             buffers if offset == layers.parameters.len else null

@@ -16,7 +16,7 @@ class PackedRoutesTests(TestCase):
         values, signals = noise(ROWS * INPUTS), noise(ROWS * OUTPUTS, seed=2)
         flags = [RouteFlags.INPUT_SIGNALS, RouteFlags.UPDATE | RouteFlags.EXPLORE,
                  RouteFlags.UPDATE | RouteFlags.INPUT_SIGNALS]
-        for optimizer, use_flat in (({}, False), ({"momentum": 0.8}, True),
+        for optimizer, use_flat in (({}, False), ({}, True), ({"momentum": 0.8}, True),
                                     ({"optimizer": "adam"}, False), ({"optimizer": "adam"}, True)):
             with self.subTest(optimizer=optimizer, use_flat=use_flat):
                 rates = array("f", [0.003, 0.0007])
@@ -88,7 +88,9 @@ class PackedRoutesTests(TestCase):
         schedule = PackedTrainingRoutes(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS, seed=2),
                                         [0, 0], batch_size=ROWS,
                                         flags=[RouteFlags.INPUT_SIGNALS, RouteFlags.UPDATE])
-        for optimizer in ({"optimizer": "adam"}, {"momentum": 0.8}):
+        for optimizer, unpacked in (({"optimizer": "adam"}, "train_moment_packed_routes"),
+                                    ({"momentum": 0.8}, "train_moment_packed_routes"),
+                                    ({}, "train_sgd_packed_routes")):
             with self.subTest(optimizer=optimizer):
                 prepared, reference = team(**optimizer), team(**optimizer)
                 for model in (prepared, reference):
@@ -118,8 +120,7 @@ class PackedRoutesTests(TestCase):
                 for got, want in zip(prepared.experts, reference.experts, strict=True):
                     self.assertEqual(got.network.state_dict(), want.network.state_dict())
                 network.load_state_dict(network.state_dict())
-                with patch.object(_cpu, "train_moment_packed_routes",
-                                  wraps=_cpu.train_moment_packed_routes) as native:
+                with patch.object(_cpu, unpacked, wraps=getattr(_cpu, unpacked)) as native:
                     self.assertEqual(prepared.train_routes(schedule, eta=0.001),
                                      reference.train_routes(schedule, eta=0.001))
                     # The unpacked reference also used this entry.

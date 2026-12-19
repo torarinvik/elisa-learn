@@ -27,7 +27,8 @@ def pack_route_parameters(layers, records, router_records, router_models, moment
     for record in records:
         parameters.extend(record["weights"])
         parameters.extend(record["bias"])
-        velocity.extend(record["velocity"])
+        if "velocity" in moments:
+            velocity.extend(record["velocity"])
         if "second_moment" in moments:
             second.extend(record["second_moment"])
         weights.append(len(record["weights"]))
@@ -39,8 +40,9 @@ def pack_route_parameters(layers, records, router_records, router_models, moment
     for layer, weight_count, bias_count in zip(layers, weights, biases, strict=True):
         split = offset + weight_count
         end = split + bias_count
-        views = {"weights": parameter_view[offset:split], "bias": parameter_view[split:end],
-                 "velocity": velocity_view[offset:end]}
+        views = {"weights": parameter_view[offset:split], "bias": parameter_view[split:end]}
+        if velocity:
+            views["velocity"] = velocity_view[offset:end]
         if second:
             views["second_moment"] = second_view[offset:end]
         replacements.append((layer, views))

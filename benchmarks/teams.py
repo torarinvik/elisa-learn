@@ -58,6 +58,7 @@ _PACKED_PARAMETERS = ("schedule", "layers", "activations", "router_layers", "rou
 _FLAT_PARAMETERS = ("layers", "schedule", "choice", "state", "work", "update", "activations",
                     "router_layers", "router_models")
 _FLAT_ENTRY = "train_flat_routes_with_workspace"
+SUSTAINED_CALLS = 16
 
 
 def preparation_markers(parameters):
@@ -143,9 +144,9 @@ def sequence_digest(team, results, optimizer):
     return digest.hexdigest()
 
 
-def split_sequence(team, inputs, signals, accumulate, optimizer):
+def split_sequence(team, inputs, signals, accumulate, optimizer, calls=1):
     results = []
-    for _ in range(28):
+    for _ in range(28 * calls):
         # Interactive answers are live and may be overwritten by the next route.
         answers = array("f", team.rows(inputs))
         below = array("f", team.backward(signals, input_signals=True))
@@ -173,48 +174,63 @@ def replace_selected_moment(team, optimizer, index):
 
 
 def measure_sequences(count, accumulate, budget=None, *, binding=None, edit_expert=False, replace_moment=False,
-                      optimizer="sgd", matrix_views=False, packed_routes=False, flat_parameters=False):
+                      optimizer="sgd", matrix_views=False, packed_routes=False, flat_parameters=False,
+                      sustained_calls=SUSTAINED_CALLS):
     inputs, signals = noise(32 * 3, 1), noise(32 * 2, 5)
     reference, team = make_team(count, optimizer), make_team(count, optimizer)
     if flat_parameters:
         before = process_time_ns()
         team.prepare_flat_routes()
         print(f"{count} experts flat placement CPU ns {process_time_ns() - before}")
+    # Flat storage is the sustained form: one unsampled window warms it up,
+    # then each sample covers a window of public calls.
+    calls = sustained_calls if flat_parameters else 1
     samples, durations = [], []
-    for index in range(3):
+    for index in range(4 if flat_parameters else 3):
+        sampled = budget and not (flat_parameters and index == 0)
         if budget:
-            previous, calls = budget.elapsed(), budget.calls()
+            previous, crossings = budget.elapsed(), budget.calls()
         start = perf_counter_ns()
         before = process_time_ns()
         if edit_expert and index:
             edit_selected_expert(team)
         if replace_moment and index:
             replace_selected_moment(team, optimizer, index)
-        values, targets = inputs, signals
-        if matrix_views:
-            values = memoryview(inputs).cast("B").cast("f", (32, 3))
-            targets = memoryview(signals).cast("B").cast("f", (32, 2))
-        if packed_routes:
-            flags = ([RouteFlags.INPUT_SIGNALS, RouteFlags.EXPLORE | RouteFlags.UPDATE] if accumulate
-                     else [RouteFlags.INPUT_SIGNALS | RouteFlags.UPDATE])
-            routes = PackedTrainingRoutes(values, targets, [0] * (28 * len(flags)), batch_size=32, flags=flags * 28)
-            results = team.train_routes(routes, eta=0.001)
-        else:
-            routes = [TrainingRoute(values, targets, input_signals=True, update=not accumulate)]
-            if accumulate:
-                routes.append(TrainingRoute(values, targets, explore=True))
-            results = team.train_routes(routes * 28, eta=0.001)
+        window = []
+        for _ in range(calls):
+            values, targets = inputs, signals
+            if matrix_views:
+                values = memoryview(inputs).cast("B").cast("f", (32, 3))
+                targets = memoryview(signals).cast("B").cast("f", (32, 2))
+            if packed_routes:
+                flags = ([RouteFlags.INPUT_SIGNALS, RouteFlags.EXPLORE | RouteFlags.UPDATE] if accumulate
+                         else [RouteFlags.INPUT_SIGNALS | RouteFlags.UPDATE])
+                routes = PackedTrainingRoutes(values, targets, [0] * (28 * len(flags)), batch_size=32,
+                                              flags=flags * 28)
+            else:
+                routes = [TrainingRoute(values, targets, input_signals=True, update=not accumulate)]
+                if accumulate:
+                    routes.append(TrainingRoute(values, targets, explore=True))
+                routes *= 28
+            window.append((len(routes), team.train_routes(routes, eta=0.001)))
         elapsed = process_time_ns() - before
         durations.append(perf_counter_ns() - start)
-        if packed_routes:
-            answers, below = memoryview(results.answers), memoryview(results.input_signals)
+        results = []
+        for count_of_routes, result in window:
+            if not packed_routes:
+                results += result
+                continue
+            answers, below = memoryview(result.answers), memoryview(result.input_signals)
             signals_stride = 2 if accumulate else 1
-            results = [(answers[position * 64:(position + 1) * 64],
-                        below[(position // signals_stride) * 96:(position // signals_stride + 1) * 96]
-                        if position % signals_stride == 0 else None)
-                       for position in range(len(routes))]
-        if budget:
-            samples.append((elapsed, budget.elapsed() - previous, budget.calls() - calls))
+            results += [(answers[position * 64:(position + 1) * 64],
+                         below[(position // signals_stride) * 96:(position // signals_stride + 1) * 96]
+                         if position % signals_stride == 0 else None)
+                        for position in range(count_of_routes)]
+        if budget and not sampled:
+            warm = (elapsed, budget.elapsed() - previous, budget.calls() - crossings)
+            print(f"{count} experts unsampled warm-up window (process ns, native ns, crossings) {warm}")
+        elif budget:
+            samples.append((elapsed, budget.elapsed() - previous, budget.calls() - crossings))
             if binding is not None:
                 from benchmarks._cpu_budget import (
                     binding_breakdown,
@@ -237,13 +253,13 @@ def measure_sequences(count, accumulate, budget=None, *, binding=None, edit_expe
             edit_selected_expert(reference)
         # The split reference retains the original buffers. Replacement
         # changes identity only and must preserve every optimizer value.
-        expected = split_sequence(reference, inputs, signals, accumulate, optimizer)
+        expected = split_sequence(reference, inputs, signals, accumulate, optimizer, calls)
         if actual != expected:
             raise RuntimeError(f"{count} experts sequence {index + 1} differs from split training")
     if budget:
-        check_samples(count, samples, budget, 1)
+        check_samples(count, samples, budget, calls)
     else:
-        rows = 28 * (64 if accumulate else 32)
+        rows = 28 * calls * (64 if accumulate else 32)
         print(f"{count} experts wall ns {durations}, {rows * 1e9 / median(durations):.1f} rows/s, sha256 {actual}")
     return actual
 
@@ -268,9 +284,8 @@ def main():
         parser.error("--replace-moment requires --optimizer momentum or adam")
     if options.packed_routes and not options.sequences:
         parser.error("--packed-routes requires --sequences")
-    if options.flat_parameters and (not options.packed_routes or options.optimizer == "sgd"
-                                    or options.edit_expert or options.replace_moment):
-        parser.error("--flat-parameters needs packed routes with momentum or Adam and a stable layer layout")
+    if options.flat_parameters and (not options.packed_routes or options.edit_expert or options.replace_moment):
+        parser.error("--flat-parameters needs packed routes and a stable layer layout")
     if options.matrix_views and not options.sequences:
         parser.error("--matrix-views requires --sequences")
     if options.edit_expert and not options.sequences:
@@ -284,7 +299,9 @@ def main():
     if options.sequences:
         benchmark = partial(measure_sequences, edit_expert=options.edit_expert, replace_moment=options.replace_moment,
                             optimizer=options.optimizer, matrix_views=options.matrix_views,
-                            packed_routes=options.packed_routes, flat_parameters=options.flat_parameters)
+                            packed_routes=options.packed_routes, flat_parameters=options.flat_parameters,
+                            # Binding profiles read the clocks of one crossing.
+                            sustained_calls=1 if options.profile_binding else SUSTAINED_CALLS)
         if options.matrix_views:
             print("Repeated matrix views checked against flat arrays")
         if options.replace_moment:

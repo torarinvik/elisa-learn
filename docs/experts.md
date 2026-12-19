@@ -412,10 +412,10 @@ optimizer buffers, and seed.
 remaining schedule when only the views are needed. The ordinary packed
 entries install `AllRoutes`.
 
-For a stable team of plain dense CPU experts using momentum or Adam,
-call `team.prepare_flat_routes()` once before repeated packed training.
-Weights and biases move into a shared FP32 parameter column, with a
-column for each optimizer moment. Preparation retains the activation and
+For a stable team of plain dense CPU experts, whether it trains by plain SGD,
+momentum or Adam, call `team.prepare_flat_routes()` once before repeated
+packed training. Weights and biases move into a shared FP32 parameter
+column, with a column for each optimizer moment the team keeps. Preparation retains the activation and
 gate layout for the first training call. The same `train_routes` method then
 borrows those columns and a read-only activation column in Elisa. It
 also lends one reusable scratch buffer. Elisa divides the scratch into

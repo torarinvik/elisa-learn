@@ -186,7 +186,7 @@ def _retain_adam_clocks(networks):
 
 
 def prepare_flat_routes(self):
-    """Place dense CPU expert state in fixed-size views for packed Adam or momentum training.
+    """Place dense CPU expert state in fixed-size views for packed training.
 
     Reacquire weights, biases and moments from the layers afterward. Any
     outstanding views or arrays keep their original storage.
@@ -198,8 +198,6 @@ def prepare_flat_routes(self):
         raise RuntimeError("flat routes require a CPU extension with native workspace support")
     momentum, _, adam = self.router._rule
     moments = _wanted_moments(momentum, adam)
-    if not moments:
-        raise ValueError("flat routes require momentum or Adam")
     records, _, _ = self._bound(moments, defer_models=True)
     binding = _flat_binding(self, moments)
 

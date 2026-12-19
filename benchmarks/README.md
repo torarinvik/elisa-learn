@@ -253,10 +253,14 @@ updates with different rates.
 
 Run `python3 -m benchmarks.teams --sequences --packed-routes --flat-parameters --optimizer adam --cpu-budget 5`
 to measure the public `ExpertNetwork.train_routes` path with prepared
-flat storage. It reports one-time placement separately and includes
-recurring schedule construction and orchestration in each sample.
-It verifies every sequence against split training and checks the native
-entry by name.
+flat storage, the sustained form of expert training. Plain SGD and
+momentum use the same entry. It reports one-time placement separately.
+One unsampled window of 16 calls warms the team up and is reported; each
+of the next three samples covers a window of 16 calls and must pass on its
+own. Each sample includes recurring schedule construction and
+orchestration. Every window is verified against split training, and the
+native entry is checked by name. With `--profile-binding` the windows
+shrink to one call, since the binding clocks describe a single crossing.
 
 ## Available benchmarks
 
