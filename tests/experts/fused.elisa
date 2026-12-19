@@ -250,6 +250,13 @@ def packed_resume_offsets() -> i32 can[Abort.Panic]:
         flags: u8[3] = [4, 1, 5]
         schedule = Routing::PackedRouteSchedule{inputs: inputs[:], signals: signals[:], batches: batches[:], flags: flags[:],
                                                 answers: answers[:], below: below[:], input_size: 1, answer_size: 1}
+        _ =
+            invalid_batches: u32[3] = [1, 0, 2]
+            return 66 if Routing::packed_route_suffix(Routing::PackedRouteSchedule{..schedule, batches: invalid_batches[:]}, 0) != null
+        _ =
+            invalid_flags: u8[3] = [4, 9, 5]
+            return 67 if Routing::packed_route_suffix(Routing::PackedRouteSchedule{..schedule, flags: invalid_flags[:]}, 0) != null
+        return 68 if Routing::packed_route_suffix(Routing::PackedRouteSchedule{..schedule, below: below[:1]}, 0) != null
         return 61 if Routing::packed_route_suffix(schedule, 1) != null or Routing::packed_route_suffix(schedule, 3) != null
         suffix: mutable Routing::PackedRouteSchedule = get Routing::packed_route_suffix(schedule, 2) else return 62
         return 63 if suffix.batches.len != 1 or suffix.flags[0] != 5 or suffix.inputs[suffix.batches[0].usize()] != 2.0

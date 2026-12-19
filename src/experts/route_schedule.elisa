@@ -105,10 +105,15 @@ extend Routing:
                 schedule.inputs.len / input_size != schedule.signals.len / answer_size
                 schedule.answers.len % answer_size != 0 or schedule.answers.len / answer_size != schedule.flags.len
                 schedule.below.len % input_size != 0 or (schedule.flags[schedule.flags.len - 1] & RouteUpdate) == 0
-                any batch in schedule.batches where batch.usize() >= schedule.inputs.len / input_size
-                any flags in schedule.flags where flags > (RouteUpdate | RouteExplore | RouteInputSignals)
-                (count flags in schedule.flags where (flags & RouteInputSignals) != 0) != schedule.below.len / input_size
-            updates = count flags in schedule.flags where (flags & RouteUpdate) != 0
+            updates, requests =
+                batches = schedule.inputs.len / input_size
+                for position, flags in schedule.flags.enumerate() |updates: mutable usize = 0, requests: mutable usize = 0| -> (updates, requests):
+                    return null if:
+                        schedule.batches[position].usize() >= batches
+                        flags > (RouteUpdate | RouteExplore | RouteInputSignals)
+                    updates <- updates + (1 if (flags & RouteUpdate) != 0 else 0)
+                    requests <- requests + (1 if (flags & RouteInputSignals) != 0 else 0)
+            return null if requests != schedule.below.len / input_size
             RouteSequence{count: schedule.flags.len, inputs: input_size, answers: answer_size, below_requested: schedule.below.len != 0, updates: updates}
 
         handler static PackedRoutes(schedule: PackedRouteSchedule&) for RouteSource:

@@ -19,9 +19,12 @@ class RouteFlags(IntFlag):
     INPUT_SIGNALS = 4
 
 
-_ALL_FLAGS = RouteFlags.UPDATE | RouteFlags.EXPLORE | RouteFlags.INPUT_SIGNALS
-_UPDATE_FLAGS = tuple(value for value in range(_ALL_FLAGS + 1) if value & RouteFlags.UPDATE)
-_BACKWARD_FLAGS = tuple(value for value in range(_ALL_FLAGS + 1) if value & RouteFlags.INPUT_SIGNALS)
+_UPDATE = RouteFlags.UPDATE.value
+_INPUT_SIGNALS = RouteFlags.INPUT_SIGNALS.value
+_ALL_FLAGS = _UPDATE | RouteFlags.EXPLORE.value | _INPUT_SIGNALS
+_UPDATE_FLAGS = tuple(value for value in range(_ALL_FLAGS + 1) if value & _UPDATE)
+_BACKWARD_FLAGS = tuple(value for value in range(_ALL_FLAGS + 1) if value & _INPUT_SIGNALS)
+_DEFAULT_FLAG = bytes([_UPDATE])
 
 
 class PackedRouteResult(NamedTuple):
@@ -48,11 +51,13 @@ class PackedTrainingRoutes:
         if batch_size <= 0:
             raise ValueError("batch_size must be positive")
         batch_ids = array("I", batches)
-        encoded = bytes([RouteFlags.UPDATE]) * len(batch_ids) if flags is None else bytes(flags)
-        if (not batch_ids or len(encoded) != len(batch_ids)
-                or not encoded[-1] & RouteFlags.UPDATE):
+        count = len(batch_ids)
+        encoded = _DEFAULT_FLAG * count if flags is None else bytes(flags)
+        if not count or len(encoded) != count or not encoded[-1] & _UPDATE:
             raise ValueError("supply one flag per route and end with an update")
-        if max(encoded) > _ALL_FLAGS:
+        last = encoded[-1]
+        uniform = flags is None or encoded.count(last) == count
+        if (last if uniform else max(encoded)) > _ALL_FLAGS:
             raise ValueError("unknown packed route flags")
         self._inputs = flat(inputs, "inputs")
         self._signals = flat(signals, "signals")
@@ -60,8 +65,12 @@ class PackedTrainingRoutes:
         self._flags = encoded
         self._batch_size = batch_size
         self._largest = max(batch_ids)
-        self._updates = sum(map(encoded.count, _UPDATE_FLAGS))
-        self._requested_input_signals = sum(map(encoded.count, _BACKWARD_FLAGS))
+        if uniform:
+            self._updates = count
+            self._requested_input_signals = count if last & _INPUT_SIGNALS else 0
+        else:
+            self._updates = sum(map(encoded.count, _UPDATE_FLAGS))
+            self._requested_input_signals = sum(map(encoded.count, _BACKWARD_FLAGS))
         self._rates = None
         if rates is not None:
             rates = array("f", rates)
