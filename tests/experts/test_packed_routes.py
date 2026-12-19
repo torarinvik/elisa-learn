@@ -129,6 +129,21 @@ class PackedRoutesTests(TestCase):
                 prepared.prepare_flat_routes()
                 self.assertIsInstance(network.layers[0].weights, memoryview)
 
+    def test_flat_work_follows_changing_batch_sizes(self):
+        values, signals = noise(ROWS * INPUTS), noise(ROWS * OUTPUTS, seed=2)
+        flags = [RouteFlags.INPUT_SIGNALS | RouteFlags.UPDATE]
+        for optimizer in ({}, {"optimizer": "adam"}):
+            with self.subTest(optimizer=optimizer):
+                prepared, reference = team(**optimizer), team(**optimizer)
+                prepared.prepare_flat_routes()
+                for rows in (ROWS, ROWS // 2, ROWS // 2, ROWS):
+                    schedule = PackedTrainingRoutes(values, signals, [0], batch_size=rows, flags=flags)
+                    self.assertEqual(prepared.train_routes(schedule, eta=0.002),
+                                     reference.train_routes(schedule, eta=0.002))
+                self.assertEqual(prepared.usage, reference.usage)
+                for got, want in zip((*prepared.experts, prepared.router), (*reference.experts, reference.router)):
+                    self.assertEqual(got.network.state_dict(), want.network.state_dict())
+
     def test_first_flat_route_reuses_prepared_binding(self):
         model, route = single_awake_route("adam")
         schedule = PackedTrainingRoutes(route.inputs, route.signals, [0], batch_size=ROWS)

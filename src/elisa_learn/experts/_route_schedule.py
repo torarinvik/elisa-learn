@@ -61,7 +61,8 @@ class PackedTrainingRoutes:
             raise ValueError("unknown packed route flags")
         self._inputs = flat(inputs, "inputs")
         self._signals = flat(signals, "signals")
-        self._batches = memoryview(batch_ids.tobytes()).cast("I")
+        # The column is private to the schedule; lend it read-only.
+        self._batches = memoryview(batch_ids).toreadonly()
         self._flags = encoded
         self._batch_size = batch_size
         self._largest = max(batch_ids)

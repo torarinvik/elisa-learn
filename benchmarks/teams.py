@@ -158,6 +158,22 @@ def split_sequence(team, inputs, signals, accumulate, optimizer, calls=1):
     return sequence_digest(team, results, optimizer)
 
 
+def route_results(window, packed_routes, accumulate):
+    """Per-route answers and requested input signals of a window of public calls."""
+    results = []
+    for count_of_routes, result in window:
+        if not packed_routes:
+            results += result
+            continue
+        answers, below = memoryview(result.answers), memoryview(result.input_signals)
+        signals_stride = 2 if accumulate else 1
+        results += [(answers[position * 64:(position + 1) * 64],
+                     below[(position // signals_stride) * 96:(position // signals_stride + 1) * 96]
+                     if position % signals_stride == 0 else None)
+                    for position in range(count_of_routes)]
+    return results
+
+
 def edit_selected_expert(team):
     layer = team.experts[team._choice["chosen"][0]].network.layers[0]
     layer.activation = "relu" if layer.activation == "tanh" else "tanh"
@@ -183,9 +199,10 @@ def measure_sequences(count, accumulate, budget=None, *, binding=None, edit_expe
         team.prepare_flat_routes()
         print(f"{count} experts flat placement CPU ns {process_time_ns() - before}")
     # Flat storage is the sustained form: one unsampled window warms it up,
-    # then each sample covers a window of public calls.
+    # then each sample covers a window of back-to-back public calls. Their
+    # answers and the final state are checked against split training at the end.
     calls = sustained_calls if flat_parameters else 1
-    samples, durations = [], []
+    samples, durations, sustained = [], [], []
     for index in range(4 if flat_parameters else 3):
         sampled = budget and not (flat_parameters and index == 0)
         if budget:
@@ -215,17 +232,8 @@ def measure_sequences(count, accumulate, budget=None, *, binding=None, edit_expe
             window.append((len(routes), team.train_routes(routes, eta=0.001)))
         elapsed = process_time_ns() - before
         durations.append(perf_counter_ns() - start)
-        results = []
-        for count_of_routes, result in window:
-            if not packed_routes:
-                results += result
-                continue
-            answers, below = memoryview(result.answers), memoryview(result.input_signals)
-            signals_stride = 2 if accumulate else 1
-            results += [(answers[position * 64:(position + 1) * 64],
-                         below[(position // signals_stride) * 96:(position // signals_stride + 1) * 96]
-                         if position % signals_stride == 0 else None)
-                        for position in range(count_of_routes)]
+        if flat_parameters:
+            sustained += window
         if budget and not sampled:
             warm = (elapsed, budget.elapsed() - previous, budget.calls() - crossings)
             print(f"{count} experts unsampled warm-up window (process ns, native ns, crossings) {warm}")
@@ -248,7 +256,9 @@ def measure_sequences(count, accumulate, budget=None, *, binding=None, edit_expe
             entry = _FLAT_ENTRY if flat_parameters else (PACKED_ENTRIES if packed_routes else SEQUENCE_ENTRIES)[optimizer]
             if budget.entry() != entry.encode():
                 raise RuntimeError(f"expected native {entry}")
-        actual = sequence_digest(team, results, optimizer)
+        if flat_parameters:
+            continue
+        actual = sequence_digest(team, route_results(window, packed_routes, accumulate), optimizer)
         if edit_expert and index:
             edit_selected_expert(reference)
         # The split reference retains the original buffers. Replacement
@@ -256,6 +266,10 @@ def measure_sequences(count, accumulate, budget=None, *, binding=None, edit_expe
         expected = split_sequence(reference, inputs, signals, accumulate, optimizer, calls)
         if actual != expected:
             raise RuntimeError(f"{count} experts sequence {index + 1} differs from split training")
+    if flat_parameters:
+        actual = sequence_digest(team, route_results(sustained, packed_routes, accumulate), optimizer)
+        if actual != split_sequence(reference, inputs, signals, accumulate, optimizer, len(sustained)):
+            raise RuntimeError(f"{count} experts sustained windows differ from split training")
     if budget:
         check_samples(count, samples, budget, calls)
     else:

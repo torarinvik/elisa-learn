@@ -135,6 +135,8 @@ class ExpertNetwork:
         self._children = {place: _NestedRoute(expert) for place, expert in enumerate(self.experts)
                           if isinstance(expert, ExpertNetwork)}
         self._bound_at = self._gradients = self._route_binding = self._flat_route_parameters = None
+        # The router's gradient size for its current layer records, and the last flat work record.
+        self._router_gradient_size = self._flat_work = None
         self._moment_names, self._moment_buffers = (), []
         self._expert_binding_revision = None
         if all(type(network) is MultilayerGLE and all(type(layer) is DenseGLE for layer in network._layers)

@@ -304,7 +304,11 @@ def train_routes(team, routes, eta):
     empty = zeros(0)
     gradients = empty
     if kept > 1:
-        size = sum(len(layer["weights"]) + len(layer["bias"]) for layer in router_layers)
+        known = team._router_gradient_size
+        if known is None or known[0] is not router_layers:
+            known = team._router_gradient_size = (
+                router_layers, sum(len(layer["weights"]) + len(layer["bias"]) for layer in router_layers))
+        size = known[1]
         gradients = team._router_gradients
         if gradients is None or len(gradients) != size:
             gradients = zeros(size)
@@ -314,9 +318,16 @@ def train_routes(team, routes, eta):
         # Elisa partitions one slab into the grouped, expert and router views.
         size = (places * (team._inputs + 2 * team._outputs + 1 + team._widest)
                 + kept * below + batch * (router._neurons + count) + (below if kept > 1 else 0))
-        work = {**router._timing, "values": team._kept.take("route_workspace", size),
-                "router_gradients": gradients, "batch": batch, "widest": team._widest,
-                "normalization": router._batch, "threads": router._threads}
+        values = team._kept.take("route_workspace", size)
+        # A stable team lends the same buffers every call, so its record is reused.
+        # Buffers must be the same objects; numbers and timing equal ones.
+        settings = (router._timing, batch, team._widest, router._batch, router._threads)
+        known = team._flat_work
+        if known is None or known[0] is not values or known[1] is not gradients or known[2] != settings:
+            known = team._flat_work = (values, gradients, (dict(router._timing), *settings[1:]), {
+                **router._timing, "values": values, "router_gradients": gradients, "batch": batch,
+                "widest": team._widest, "normalization": router._batch, "threads": router._threads})
+        work = known[3]
     else:
         take = team._kept.take
         grouped = {"inputs": take("inputs", places * team._inputs),
