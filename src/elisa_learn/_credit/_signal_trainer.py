@@ -7,7 +7,7 @@ from copy import copy
 
 from .._arguments import _finite_fp32, _step_parameters, _thread_count, _weight_keep
 from .._descent import _ADAM_STEP_LIMIT, _descent, _wanted_moments
-from .._layers import _cpu_backend, _latest_change, _sequence_buffer
+from .._layers import DenseGLE, _cpu_backend, _latest_change, _sequence_buffer
 from ._buffers import Workspace, flat, frames_view, zeros
 
 CREDITS = ("reverse", "traces")
@@ -85,6 +85,7 @@ class SignalTrainer:
         self._kept = Workspace()
         # The change after which step() last made sure that every layer keeps the moments it needs.
         self._moments_at = None
+        self._moment_layers = None
         self._moment_buffers = ()
         self._neurons = sum(layer.outputs for layer in self.network._layers)
         self._remembers = self._has_memory()
@@ -331,13 +332,22 @@ class SignalTrainer:
         eta, (momentum, nesterov, adam) = _finite_fp32(eta, "eta"), self._rule
         # Clearing an array in place leaves the layer revision unchanged.
         # Retain the required CPU buffers so an empty one restarts from zero.
-        if self._moments_at != _latest_change[0] or not all(self._moment_buffers):
+        change = _latest_change[0]
+        if self._moments_at != change or not all(self._moment_buffers):
             names = _wanted_moments(momentum, adam)
             if names:
-                self.network._start_moments(names)
-                if self.network.device == "cpu":
-                    self._moment_buffers = tuple(getattr(layer, name) for layer in self.network._layers for name in names)
-            self._moments_at = _latest_change[0]
+                network, previous = self.network, self._moments_at
+                layers = network._layers
+                # Changes to other networks do not invalidate these buffers.
+                if not (layers is self._moment_layers and all(self._moment_buffers)
+                        and all(layer._revision <= previous for layer in layers)):
+                    network._start_moments(names)
+                    if network.device == "cpu":
+                        layers = network._layers
+                        self._moment_buffers = tuple(getattr(layer, name) for layer in layers for name in names)
+                        self._moment_layers = layers if all(type(layer) is DenseGLE for layer in layers) else None
+                    change = _latest_change[0]
+            self._moments_at = change
         if adam["stepping"]:
             adam["first_step"] = min(self.network._adam_steps, _ADAM_STEP_LIMIT)
         return eta, _weight_keep(eta, self._weight_decay) if self._weight_decay else 1.0, momentum, nesterov, adam

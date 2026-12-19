@@ -2,6 +2,7 @@
 from array import array
 from random import Random
 import unittest
+from unittest.mock import patch
 
 from elisa_learn import DenseGLE, LoopTrainer, MultilayerGLE, RowTrainer, SignalTrainer, SlowCopy
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
@@ -112,6 +113,20 @@ class ReverseTests(unittest.TestCase):
                     trainer.forward(INPUTS)
                     trainer.learn(0.001, SIGNALS)
                 self.assertEqual(actual.network.state_dict(), expected.network.state_dict())
+
+    def test_only_local_changes_revalidate_optimizer_buffers(self):
+        model, unrelated = network(), network()
+        trainer = SignalTrainer(model, **TIMING, optimizer="adam")
+        trainer._pace(0.001)
+        layer = model.layers[0]
+        with patch.object(model, "_start_moments", wraps=model._start_moments) as start:
+            unrelated.layers[0].activation = "relu"
+            trainer._pace(0.001)
+            start.assert_not_called()
+            layer.velocity = array("f")
+            trainer._pace(0.001)
+            start.assert_called_once()
+            self.assertEqual(len(layer.velocity), len(layer.weights) + len(layer.bias))
 
     def test_the_gradient_is_the_slope_of_the_signalled_rates(self):
         for times, elapsed in ((False, None), (True, None), (False, [0.1, 0.4, 0.2, 0.7, 0.1, 0.3])):
