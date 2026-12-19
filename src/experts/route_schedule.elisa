@@ -17,6 +17,11 @@ extend Routing:
             rates: view[f32]
             weight_decay: f32
 
+        struct FixedRouteContinuation:
+            schedule: PackedRouteSchedule
+            update: TeamUpdate
+            step: usize
+
         struct ScheduledRouteContinuation:
             schedule: PackedRouteSchedule
             update: ScheduledRouteUpdate
@@ -61,31 +66,27 @@ extend Routing:
     public:
         # Resume after a complete accumulation group, keeping the original batch catalogue.
         def packed_route_suffix(schedule: PackedRouteSchedule, completed: usize) -> PackedRouteSchedule? can[Abort.Panic]:
-            first_signal: usize =
-                _ =
-                    shape: RouteSequence = get packed_route_sequence(schedule) else return null
-                    return null if completed >= shape.count or (completed != 0 and (schedule.flags[completed - 1] & RouteUpdate) == 0)
-                requests = count flags in schedule.flags[:completed] where (flags & RouteInputSignals) != 0
-                requests * schedule.input_size
-            packed_suffix_at(schedule, completed, first_signal)
+            prefix: RoutePrefix = get packed_route_prefix(schedule, completed) else return null
+            packed_suffix_at(schedule, completed, prefix.first_signal)
+
+        # Resume using the original fixed rule and its starting step.
+        def fixed_route_suffix(schedule: PackedRouteSchedule, update: TeamUpdate, kept: usize, step: usize, completed: usize) -> FixedRouteContinuation? can[Abort.Panic]:
+            return null if kept == 0 or completed > 0xFFFFFFFFFFFFFFFF.usize() - step
+            prefix: RoutePrefix = get packed_route_prefix(schedule, completed) else return null
+            FixedRouteContinuation{
+                schedule: packed_suffix_at(schedule, completed, prefix.first_signal),
+                update: resume_update(update, kept, prefix.updates),
+                step: step + completed}
 
         # Resume from the original schedule and its starting step. The prefix
         # determines both the next learning rate and the router's Adam clock.
         def scheduled_route_suffix(schedule: PackedRouteSchedule, update: ScheduledRouteUpdate, kept: usize, step: usize, completed: usize) -> ScheduledRouteContinuation? can[Abort.Panic]:
-            return null if kept == 0
-            updates, requests =
-                _ =
-                    shape: RouteSequence = get packed_route_sequence(schedule) else return null
-                    return null if:
-                        completed >= shape.count or update.rates.len != shape.updates
-                        completed > 0xFFFFFFFFFFFFFFFF.usize() - step
-                        completed != 0 and (schedule.flags[completed - 1] & RouteUpdate) == 0
-                for flags in schedule.flags[:completed] |updates: usize = 0, requests: usize = 0| -> (updates, requests):
-                    updates <- updates + (1 if (flags & RouteUpdate) != 0 else 0)
-                    requests <- requests + (1 if (flags & RouteInputSignals) != 0 else 0)
+            return null if kept == 0 or completed > 0xFFFFFFFFFFFFFFFF.usize() - step
+            prefix: RoutePrefix = get packed_route_prefix(schedule, completed) else return null
+            return null if update.rates.len != prefix.total_updates
             ScheduledRouteContinuation{
-                schedule: packed_suffix_at(schedule, completed, requests * schedule.input_size),
-                update: ScheduledRouteUpdate{..update, base: resume_update(update.base, kept, updates), rates: update.rates[updates:]},
+                schedule: packed_suffix_at(schedule, completed, prefix.first_signal),
+                update: ScheduledRouteUpdate{..update, base: resume_update(update.base, kept, prefix.updates), rates: update.rates[prefix.updates:]},
                 step: step + completed}
 
         def train_activation_packed_routes(layers: darray[IndependentLayer], activations: darray[Activation::Kind], router_layers: darray[DenseLayer::LayerBuffers], router_models: darray[DenseLayer::LayerModel], schedule: PackedRouteSchedule, choice: Choice, grouped: GroupedRows, experts: ExpertWork, router: RouterWork, update: TeamUpdate, seed: usize, step: usize) -> bool can[Memory.Allocate, Abort.Panic]:
@@ -102,6 +103,20 @@ extend Routing:
             train_packed_activations(buffers, activations[:], router_layers, router_models, schedule, choice, grouped, experts, router, update, seed, step)
 
     private:
+        struct RoutePrefix:
+            updates: usize
+            total_updates: usize
+            first_signal: usize
+
+        def packed_route_prefix(schedule: PackedRouteSchedule, completed: usize) -> RoutePrefix? can[Abort.Panic]:
+            shape: RouteSequence = get packed_route_sequence(schedule) else return null
+            return null if completed >= shape.count or (completed != 0 and (schedule.flags[completed - 1] & RouteUpdate) == 0)
+            updates, requests =
+                for flags in schedule.flags[:completed] |updates: usize = 0, requests: usize = 0| -> (updates, requests):
+                    updates <- updates + (1 if (flags & RouteUpdate) != 0 else 0)
+                    requests <- requests + (1 if (flags & RouteInputSignals) != 0 else 0)
+            RoutePrefix{updates: updates, total_updates: shape.updates, first_signal: requests * schedule.input_size}
+
         def packed_suffix_at(schedule: PackedRouteSchedule, completed: usize, first_signal: usize) -> PackedRouteSchedule can[Abort.Panic]:
             PackedRouteSchedule{..schedule, batches: schedule.batches[completed:], flags: schedule.flags[completed:],
                                 answers: schedule.answers[completed * schedule.answer_size:], below: schedule.below[first_signal:]}

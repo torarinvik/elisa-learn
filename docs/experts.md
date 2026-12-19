@@ -386,6 +386,8 @@ Elisa checks the whole schedule before training and borrows one batch at
 a time through a static route handler. `result.answers` is a flat FP32
 buffer in route order. `result.input_signals` holds only the requested
 signals, in their corresponding route order, or is `None`.
+Repeated calls can reuse the same packed schedule and receive independent
+result buffers.
 
 For a changing learning rate, pass `rates` when constructing
 `PackedTrainingRoutes` and call `team.train_routes(schedule)`. The schedule
@@ -397,19 +399,18 @@ and exploration order of a single training call.
 Native callers can use the same `RouteControl` handler with
 `Routing::train_packed_routes_controlled` or, for flat parameters and a
 single scratch slab, `Routing::train_flat_routes_controlled`. After a pause,
-`Routing::packed_route_suffix(schedule, completed_routes)` borrows the
-remaining batch indices and flags and advances both output views. It
-checks that the prefix ends at an update boundary. Use the returned
-schedule with the same layer state and seed, advance the starting step by
-`completed_routes`, and call `Routing::resume_update` with the completed
-update count. The ordinary packed entries install `AllRoutes`.
-For scheduled rates, call
+`Routing::fixed_route_suffix(schedule, update, choice.kept, step, completed_routes)`
+uses the original fixed update rule and starting step. For scheduled rates, use
 `Routing::scheduled_route_suffix(schedule, update, choice.kept, step, completed_routes)`
-using the original schedule, update rule and starting step. The returned
-continuation includes the remaining schedule and rates, the advanced router
-Adam clock and the starting step for the next call. The helper derives the
-update count from the completed prefix, checks the rate column length and
-rejects a checkpoint that would overflow the route step.
+with the original rate column. Both helpers validate the schedule and check
+that the completed prefix ends at an update boundary. The continuation
+borrows the remaining batches and output views and supplies the starting
+step for the next call. When the router learns a mixture with Adam, its clock
+advances by the completed update count. Resume with the same layer state,
+optimizer buffers, and seed.
+`Routing::packed_route_suffix(schedule, completed_routes)` provides just the
+remaining schedule when only the views are needed. The ordinary packed
+entries install `AllRoutes`.
 
 For a stable team of plain dense CPU experts using momentum or Adam,
 call `team.prepare_flat_routes()` once before repeated packed training.
