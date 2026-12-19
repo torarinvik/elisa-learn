@@ -387,7 +387,7 @@ export pymodule _cpu:
     fn train_sgd_packed_routes = Routing::train_sgd_packed_routes
     fn train_moment_packed_routes = Routing::train_moment_packed_routes
     fn train_flat_moment_packed_routes = Routing::train_flat_moment_packed_routes
-    fn train_flat_routes_with_workspace = Routing::train_flat_routes_with_workspace
+    fn train_flat_routes_with_workspace = Routing::train_flat_routes_from_views
     fn run_team = DenseLayer::run_team
     fn reverse_sparse_team = DenseLayer::reverse_sparse_team
     fn step_sparse_team = DenseLayer::step_sparse_team

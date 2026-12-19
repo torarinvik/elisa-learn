@@ -26,6 +26,13 @@ extend DenseLayer:
             requires layers.count == activations.count
             [plain_model(layers[index], kind) for index, kind in activations.enumerate()]
 
+        # Foreign buffers must contain exactly one valid enum value per layer.
+        def checked_activation_models(layers: darray[LayerBuffers], activations: view[Activation::Kind]) -> darray[LayerModel]? can[Memory.Allocate, Abort.Panic]:
+            return null if:
+                layers.count != activations.len
+                any kind in activations where kind.usize() > Activation::Kind.Softplus.usize()
+            [plain_model(layers[index], kind) for index, kind in activations.enumerate()]
+
 extend Routing:
     public:
         struct TrainingRoute:

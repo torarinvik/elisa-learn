@@ -66,6 +66,10 @@ class PackedRoutesTests(TestCase):
                     self.assertEqual(prepared.train_routes(schedule, eta=0.001),
                                      reference.train_routes(schedule, eta=0.001))
                     native.assert_called_once()
+                    tags = native.call_args.args[1]
+                    self.assertIsInstance(tags, memoryview)
+                    self.assertTrue(tags.readonly)
+                    self.assertEqual(tags.format, "N")
                 self.assertEqual(previous, initial)
                 self.assertEqual(prepared.usage, reference.usage)
                 for got, want in zip(prepared.experts, reference.experts, strict=True):
@@ -189,6 +193,25 @@ class PackedRoutesTests(TestCase):
         self.assertEqual([expert.network._adam_steps for expert in model.experts], [0, 0, 0])
         self.assertEqual(model.train_routes(schedule, eta=0.001),
                          team(optimizer="adam").train_routes(schedule, eta=0.001))
+
+    def test_flat_workspace_rejects_unknown_activation_before_training(self):
+        model, route = single_awake_route("adam")
+        model.prepare_flat_routes()
+        schedule = PackedTrainingRoutes(route.inputs, route.signals, [0], batch_size=ROWS)
+        initial = [array("f", buffer) for buffer in parameters(model)]
+        train = _cpu.train_flat_routes_with_workspace
+
+        def corrupt(layers, activations, *arguments):
+            raw = memoryview(bytearray(activations)).cast("N")
+            raw[-1] = 255
+            return train(layers, raw, *arguments)
+
+        with patch.object(_cpu, "train_flat_routes_with_workspace", side_effect=corrupt):
+            with self.assertRaisesRegex(ValueError, "rejected"):
+                model.train_routes(schedule, eta=0.001)
+        self.assertEqual(parameters(model), initial)
+        self.assertFalse(any(model.usage))
+        self.assertEqual(model._step, 0)
 
     def test_flat_preparation_rejects_aliases_before_moving_parameters(self):
         model = team(momentum=0.8)

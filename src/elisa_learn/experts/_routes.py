@@ -5,6 +5,7 @@ from bisect import bisect_right
 from dataclasses import dataclass
 from itertools import compress
 from operator import ne, not_
+from struct import pack
 
 from .._credit._buffers import _ZERO, flat, zeros
 from .._descent import AdamClockColumn, _ADAM_STEP_LIMIT, _wanted_moments
@@ -191,7 +192,7 @@ def prepare_flat_routes(self):
     if not moments:
         raise ValueError("flat routes require momentum or Adam")
     records, _, _ = self._bound(moments, defer_models=True)
-    _, _, optional, _ = _route_binding(self, moments)
+    _, activations, optional, _ = _route_binding(self, moments)
     if optional is None or any(optional):
         raise ValueError("flat routes require experts with plain dense layers and no plasticity gates")
 
@@ -199,8 +200,10 @@ def prepare_flat_routes(self):
     retained = old[3] if old is not None and old[3] is not None and old[3].valid else None
     if old is not None and old[0] is records and old[1] == moments:
         if adam["stepping"] and retained is None:
-            self._flat_route_parameters = (*old[:3], _retain_adam_clocks(self._networks.values()))
+            self._flat_route_parameters = (*old[:3], _retain_adam_clocks(self._networks.values()), old[4])
         return
+    # Activation::Kind uses usize storage. Use one read-only native-width column.
+    tags = memoryview(pack(f"@{len(activations)}P", *activations)).cast("N")
     self.router._pace(0.0)
     router_records, router_models = self.router.network._cpu_bindings(1.0)
     layers = (layer for network in self._networks.values() for layer in network._layers)
@@ -208,7 +211,7 @@ def prepare_flat_routes(self):
     records, _, _ = self._bound(moments, defer_models=True)
     if adam["stepping"] and retained is None:
         retained = _retain_adam_clocks(self._networks.values())
-    self._flat_route_parameters = records, moments, flat, retained
+    self._flat_route_parameters = records, moments, flat, retained, tags
     self._forward_valid = False
 
 
@@ -297,7 +300,7 @@ def train_routes(team, routes, eta):
     team._router_gradients = None
     try:
         if use_flat:
-            trained = backend.train_flat_routes_with_workspace(flat[2], configuration, router_layers, router_models,
+            trained = backend.train_flat_routes_with_workspace(flat[2], flat[4], router_layers, router_models,
                                                                packed, team._choice, experts, work, update,
                                                                team._seed, team._step)
         else:

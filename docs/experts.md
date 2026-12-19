@@ -391,8 +391,9 @@ For a stable team of plain dense CPU experts using momentum or Adam,
 call `team.prepare_flat_routes()` once before repeated packed training.
 Weights and biases move into a shared FP32 parameter column, with a
 column for each optimizer moment. The same `train_routes` method then
-passes those columns directly to Elisa and lends one reusable scratch
-buffer. Elisa divides it into the disjoint views needed for each call.
+borrows those columns and a read-only activation column in Elisa. It
+also lends one reusable scratch buffer. Elisa divides the scratch into
+the disjoint views needed for each call.
 For Adam, it also advances a column of expert clocks. After a successful
 sequence the team publishes the column for individual network calls and
 checkpoints. Clocks above the bias-correction cap continue to use the
