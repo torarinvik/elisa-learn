@@ -9,7 +9,7 @@ from struct import pack
 
 from .._credit._buffers import _ZERO, flat, zeros
 from .._descent import AdamClockColumn, _ADAM_STEP_LIMIT, _wanted_moments
-from .._layers import DenseGLE, _ACTIVATIONS, _cpu_backend
+from .._layers import DenseGLE, _ACTIVATIONS, _cpu_backend, _latest_change
 from .._network import MultilayerGLE
 from ._flat_storage import pack_route_parameters
 from ._route_schedule import PackedTrainingRoutes
@@ -164,6 +164,14 @@ def _route_binding(team, moments):
     return team._route_binding
 
 
+def _flat_binding(team, moments):
+    binding = _route_binding(team, moments)
+    optional = binding[2]
+    if optional is None or any(optional):
+        raise ValueError("flat routes require experts with plain dense layers and no plasticity gates")
+    return binding
+
+
 def _retain_adam_clocks(networks):
     if any(type(network) is not MultilayerGLE for network in networks):
         return None
@@ -192,9 +200,7 @@ def prepare_flat_routes(self):
     if not moments:
         raise ValueError("flat routes require momentum or Adam")
     records, _, _ = self._bound(moments, defer_models=True)
-    _, activations, optional, _ = _route_binding(self, moments)
-    if optional is None or any(optional):
-        raise ValueError("flat routes require experts with plain dense layers and no plasticity gates")
+    binding = _flat_binding(self, moments)
 
     old = self._flat_route_parameters
     retained = old[3] if old is not None and old[3] is not None and old[3].valid else None
@@ -202,13 +208,26 @@ def prepare_flat_routes(self):
         if adam["stepping"] and retained is None:
             self._flat_route_parameters = (*old[:3], _retain_adam_clocks(self._networks.values()), old[4])
         return
-    # Activation::Kind uses usize storage. Use one read-only native-width column.
-    tags = memoryview(pack(f"@{len(activations)}P", *activations)).cast("N")
     self.router._pace(0.0)
     router_records, router_models = self.router.network._cpu_bindings(1.0)
-    layers = (layer for network in self._networks.values() for layer in network._layers)
+    if self._bound_at != _latest_change[0]:
+        current_records, _, _ = self._bound(moments, defer_models=True)
+        if current_records is not records:
+            records, binding = current_records, _flat_binding(self, moments)
+    layers = [layer for network in self._networks.values() for layer in network._layers]
+    before_placement = _latest_change[0]
     flat = pack_route_parameters(layers, records, router_records, router_models, moments)
     records, _, _ = self._bound(moments, defer_models=True)
+    # Installing each layer's packed views changes its revision once. Only
+    # those replacements preserve the activation tags and optional buffers.
+    # Other edits go through the normal binding checks.
+    if _latest_change[0] == self._bound_at == before_placement + len(layers):
+        self._route_binding = binding
+    else:
+        binding = _flat_binding(self, moments)
+    # Activation::Kind uses usize storage. Use one read-only native-width column.
+    activations = binding[1]
+    tags = memoryview(pack(f"@{len(activations)}P", *activations)).cast("N")
     if adam["stepping"] and retained is None:
         retained = _retain_adam_clocks(self._networks.values())
     self._flat_route_parameters = records, moments, flat, retained, tags

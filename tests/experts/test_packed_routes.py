@@ -5,7 +5,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from elisa_learn import _cpu
-from elisa_learn.experts import ExpertNetwork, PackedTrainingRoutes, RouteFlags, TrainingRoute
+from elisa_learn.experts import ExpertNetwork, PackedTrainingRoutes, RouteFlags, TrainingRoute, _routes
 
 from .test_network import INPUTS, OUTPUTS, ROWS, noise, parameters, team
 from .test_routes import single_awake_route
@@ -84,6 +84,36 @@ class PackedRoutesTests(TestCase):
                 self.assertEqual(parameters(prepared), parameters(reference))
                 prepared.prepare_flat_routes()
                 self.assertIsInstance(network.layers[0].weights, memoryview)
+
+    def test_first_flat_route_reuses_prepared_binding(self):
+        model, route = single_awake_route("adam")
+        schedule = PackedTrainingRoutes(route.inputs, route.signals, [0], batch_size=ROWS)
+        with patch.object(_routes, "_compact_binding", wraps=_routes._compact_binding) as build_binding:
+            model.prepare_flat_routes()
+            model.train_routes(schedule, eta=0.001)
+            build_binding.assert_called_once()
+
+    def test_flat_preparation_revalidates_tags_after_interleaved_edit(self):
+        model, route = single_awake_route("adam")
+        reference, _ = single_awake_route("adam")
+        schedule = PackedTrainingRoutes(route.inputs, route.signals, [0], batch_size=ROWS)
+        reference.experts[0].network.layers[0].activation = "relu"
+        place_parameters = _routes.pack_route_parameters
+
+        def place_then_edit(*args):
+            flat = place_parameters(*args)
+            model.experts[0].network.layers[0].activation = "relu"
+            return flat
+
+        with patch.object(_routes, "pack_route_parameters", side_effect=place_then_edit):
+            model.prepare_flat_routes()
+        with patch.object(_cpu, "train_flat_routes_with_workspace",
+                          wraps=_cpu.train_flat_routes_with_workspace) as native:
+            self.assertEqual(model.train_routes(schedule, eta=0.001),
+                             reference.train_routes(schedule, eta=0.001))
+            native.assert_called_once()
+            self.assertEqual(native.call_args.args[1][0], 3)
+        self.assertEqual(parameters(model), parameters(reference))
 
     def test_flat_adam_column_publishes_exact_live_clocks(self):
         model, route = single_awake_route("adam")

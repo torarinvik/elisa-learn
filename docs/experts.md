@@ -390,7 +390,8 @@ signals, in their corresponding route order, or is `None`.
 For a stable team of plain dense CPU experts using momentum or Adam,
 call `team.prepare_flat_routes()` once before repeated packed training.
 Weights and biases move into a shared FP32 parameter column, with a
-column for each optimizer moment. The same `train_routes` method then
+column for each optimizer moment. Preparation retains the activation and
+gate layout for the first training call. The same `train_routes` method then
 borrows those columns and a read-only activation column in Elisa. It
 also lends one reusable scratch buffer. Elisa divides the scratch into
 the disjoint views needed for each call.
