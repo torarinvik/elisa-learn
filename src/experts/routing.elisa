@@ -51,13 +51,13 @@ module Routing:
         # A nested team owns its tape, so its width in the outer tape is zero.
         # An empty selection indicates invalid input. A valid batch always routes at least one row.
         def choose_team(scores: view[f32], awake: view[u32], choice: Choice, exploring: bool, seed: usize, step: usize, widths: view[u32], active_indices: mutable view[u32], nested_indices: mutable view[u32]) -> TeamSelection:
-            return TeamSelection{active: 0, nested: 0, rates: 0} if not schedule_fits(awake, widths, active_indices, nested_indices)
+            return TeamSelection{active: 0, nested: 0, rates: 0} if not schedule_fits(awake.len, widths.len, active_indices.len, nested_indices.len)
             return TeamSelection{active: 0, nested: 0, rates: 0} if not choose(scores, awake, choice, exploring, seed, step)
             schedule(choice, widths, active_indices, nested_indices)
 
         # A sustained caller lends one score-sized buffer for the perturbed rankings.
         def explore_team(scores: view[f32], awake: view[u32], choice: Choice, tried: mutable view[f32], seed: usize, step: usize, widths: view[u32], active_indices: mutable view[u32], nested_indices: mutable view[u32]) -> TeamSelection:
-            return TeamSelection{active: 0, nested: 0, rates: 0} if tried.len != scores.len or not schedule_fits(awake, widths, active_indices, nested_indices)
+            return TeamSelection{active: 0, nested: 0, rates: 0} if tried.len != scores.len or not schedule_fits(awake.len, widths.len, active_indices.len, nested_indices.len)
             return TeamSelection{active: 0, nested: 0, rates: 0} if not ready(scores, awake, choice)
             explore_rows(scores, awake, choice, seed, step, tried)
             schedule(choice, widths, active_indices, nested_indices)
@@ -131,8 +131,8 @@ module Routing:
             choose_best(scores, tried, awake, choice)
             list_places(choice.chosen, choice.starts, choice.places)
 
-        def schedule_fits(awake: view[u32], widths: view[u32], active_indices: view[u32], nested_indices: view[u32]) -> bool:
-            widths.len == awake.len and active_indices.len >= awake.len and nested_indices.len >= awake.len
+        def schedule_fits(experts: usize, widths: usize, active_slots: usize, nested_slots: usize) -> bool:
+            widths == experts and active_slots >= experts and nested_slots >= experts
 
         def schedule(choice: Choice, widths: view[u32], active_indices: mutable view[u32], nested_indices: mutable view[u32]) -> TeamSelection:
             count, inner, size = for position, width in widths.enumerate() |active: mutable usize = 0, nested: mutable usize = 0, rates: mutable usize = 0, active_indices, nested_indices| -> (active, nested, rates):
