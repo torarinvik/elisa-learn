@@ -259,6 +259,32 @@ def stopped() -> i32 can[Memory.Allocate, Abort.Panic]:
         return 26 if totals[1] == totals[1] or losses[3] == losses[3] or signals[1] != 1.0
         return 0 if signals[2] == 1.0 and totals[2] == 5.0 and losses[4] == 5.0 and sizes[4] == 5.0 else 27
 
+def mixed() -> i32 can[Memory.Allocate, Abort.Panic]:
+    schedule: mutable Schedule = Schedule{base: 3.0, steps: 0}
+    signals: mutable f32[4] = []
+    totals: mutable f64[2] = []
+    losses: mutable f64[8] = []
+    sizes: mutable f64[8] = []
+    valid: bool = |signals, totals, losses, sizes|
+        fixed = SparseWrite{value: 2.0}
+        terms: Objectives::Term[2] = [Objectives::Term.Stateful(dyn StatefulObjective(&schedule)), Objectives::Term.ReadOnly(dyn SignalObjective(&fixed))]
+        order: usize[4] = [0, 1, 0, 0]
+        weights: f64[4] = [1.0, 2.0, 0.0, 0.5]
+        rates: f32[4] = [1.0, 2.0, 3.0, 4.0]
+        scratch: mutable f32[2] = []
+        report = Objectives::BatchReport{totals: totals[:], losses: losses[:], sizes: sizes[:]}
+        Objectives::add_mixed_batches(terms[:], order[:], weights[:], rates[:], 2, signals[:], scratch[:], report) can[Objectives::Contribution, Memory.Allocate, Abort.Panic]
+    if not valid or schedule.steps != 4:
+        33
+    elif totals[0] != 9.0 or totals[1] != 12.0:
+        34
+    elif signals[0] != 5.0 or signals[1] != 4.0 or signals[2] != 8.0 or signals[3] != 4.0:
+        35
+    elif losses[1] != 2.0 or losses[2] != 0.0 or sizes[2] != 0.0:
+        36
+    else:
+        0
+
 def main() -> i32 can[Memory.Allocate, Abort.Panic]:
     can Objectives::Contribution, Memory.Allocate, Abort.Panic:
         return 1 if indexed() != 0
@@ -270,4 +296,5 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
         return 7 if batches() != 0
         return 8 if stateless_batches(false) != 0
         return 9 if stateless_batches(true) != 0
+        return 10 if mixed() != 0
         return stopped()

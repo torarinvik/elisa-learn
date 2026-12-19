@@ -243,6 +243,20 @@ leaves any earlier writes and state changes in place. See the two input
 types in [the collection test](../tests/objectives/custom.elisa) and the
 moving target in [the training test](../tests/experts/blocks.elisa).
 
+### Mix read-only and stateful objectives
+
+Build a table of `Objectives::Term` values with
+`Objectives::Term.ReadOnly(dyn SignalObjective(&fixed))` and
+`Objectives::Term.Stateful(dyn StatefulObjective(&moving))`. The table
+borrows its receivers. The associated input stays bound to the stateful
+receiver that prepared it. Choose or repeat entries with a native index.
+
+Use `Objectives::add_mixed` for a single batch,
+`Objectives::add_mixed_batches` for consecutive batches, or
+`Experts::TeachMixed` during expert training. The mixed path selects the
+protocol once per active term in each batch. Homogeneous collections can
+use the existing read-only or stateful paths.
+
 ### Process consecutive batches in Elisa
 
 When consecutive equal-size batches share weights, use

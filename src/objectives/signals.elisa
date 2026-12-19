@@ -27,6 +27,10 @@ module Amounts:
 
 module Objectives:
     public:
+        enum Term:
+            ReadOnly(objective: dyn SignalObjective)
+            Stateful(objective: dyn StatefulObjective)
+
         # Return the weighted loss. Each loss in the report is unweighted.
         def add(objectives: view[dyn SignalObjective], order: view[u8], weights: view[f64], rates: view[f32], width: usize, signals: mutable view[f32], scratch: mutable view[f32], losses: mutable view[f64], sizes: mutable view[f64]) -> f64 can[Memory.Allocate, Abort.Panic]:
             return 0.0 / 0.0 if weights.len != order.len
@@ -46,6 +50,11 @@ module Objectives:
             return 0.0 / 0.0 if weights.len != order.len
             return 0.0 / 0.0 if any choice in order where choice >= objectives.len
             can Contribution with Stateful(objectives, order):
+                return accumulate(weights, rates, width, signals, scratch, losses, sizes) can[Memory.Allocate, Abort.Panic]
+
+        def add_mixed(objectives: view[Term], order: view[usize], weights: view[f64], rates: view[f32], width: usize, signals: mutable view[f32], scratch: mutable view[f32], losses: mutable view[f64], sizes: mutable view[f64]) -> f64 can[Memory.Allocate, Abort.Panic]:
+            return 0.0 / 0.0 if weights.len != order.len or any choice in order where choice >= objectives.len
+            can Contribution with Mixed(objectives, order):
                 return accumulate(weights, rates, width, signals, scratch, losses, sizes) can[Memory.Allocate, Abort.Panic]
 
         # One borrowed instance per term, without a selector buffer.
@@ -76,6 +85,11 @@ module Objectives:
         def add_stateful_batches(objectives: view[dyn StatefulObjective], order: view[usize], weights: view[f64], rates: view[f32], width: usize, signals: mutable view[f32], scratch: mutable view[f32], report: BatchReport) -> bool can[Memory.Allocate, Abort.Panic]:
             return false if weights.len != order.len or any choice in order where choice >= objectives.len
             can Contribution with Stateful(objectives, order):
+                return accumulate_batches(weights, rates, width, signals, scratch, report) can[Memory.Allocate, Abort.Panic]
+
+        def add_mixed_batches(objectives: view[Term], order: view[usize], weights: view[f64], rates: view[f32], width: usize, signals: mutable view[f32], scratch: mutable view[f32], report: BatchReport) -> bool can[Memory.Allocate, Abort.Panic]:
+            return false if weights.len != order.len or any choice in order where choice >= objectives.len
+            can Contribution with Mixed(objectives, order):
                 return accumulate_batches(weights, rates, width, signals, scratch, report) can[Memory.Allocate, Abort.Panic]
 
         # A static handler can supply contributions directly for a fixed training plan.
@@ -111,9 +125,20 @@ module Objectives:
 
         handler static Stateful(objectives: view[dyn StatefulObjective], order: view[usize]) for Contribution:
             def apply(index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64:
-                objective = objectives[order[index]]
-                input = objective.prepare(index) can[Memory.Allocate, Abort.Panic]
-                objective.contribute(input, rates, width, weight, signals) can[Memory.Allocate, Abort.Panic]
+                apply_stateful(objectives[order[index]], index, rates, width, weight, signals) can[Memory.Allocate, Abort.Panic]
+
+        handler static Mixed(objectives: view[Term], order: view[usize]) for Contribution:
+            def apply(index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64:
+                match objectives[order[index]]:
+                    Term.ReadOnly(objective):
+                        objective.contribute(index, rates, width, weight, signals) can[Memory.Allocate, Abort.Panic]
+                    Term.Stateful(objective):
+                        apply_stateful(objective, index, rates, width, weight, signals) can[Memory.Allocate, Abort.Panic]
+
+        @inline(always)
+        def apply_stateful(objective: dyn StatefulObjective, index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]:
+            input = objective.prepare(index) can[Memory.Allocate, Abort.Panic]
+            objective.contribute(input, rates, width, weight, signals) can[Memory.Allocate, Abort.Panic]
 
         @inline(always)
         def accumulate(weights: view[f64], rates: view[f32], width: usize, signals: mutable view[f32], scratch: mutable view[f32], losses: mutable view[f64], sizes: mutable view[f64]) -> f64 can[Contribution, Memory.Allocate, Abort.Panic]:
