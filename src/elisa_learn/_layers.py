@@ -4,6 +4,7 @@ import sys
 from array import array
 from itertools import count
 from operator import attrgetter, index
+from weakref import ref
 
 from ._arguments import (_ZERO, _buffer, _check_time_constants, _eta_scale, _matrix, _plasticity, _step_parameters,
                          _time_constants)
@@ -87,7 +88,7 @@ class DenseGLE(InitializedLayer):
     all of them take whole steps.
     """
 
-    __slots__ = ("_revision", "_layout_revision")
+    __slots__ = ("_revision", "_layout_revision", "_binding_owners")
 
     def __init__(self, batch, inputs, outputs, weights, *, bias=None, activation="linear",
                  tau_m=None, tau_r=None, backward_weights=None, aligned_weights=None, eta_scale=1.0,
@@ -163,9 +164,23 @@ class DenseGLE(InitializedLayer):
     def _allocate_moments(self, size, velocity, second):
         self._install_moments(*self._moment_buffers(size, velocity, second))
 
+    def _watch_network_bindings(self, network):
+        owner = ref(network)
+        owners = tuple(active for active in getattr(self, "_binding_owners", ()) if active() is not None)
+        object.__setattr__(self, "_binding_owners", owners if owner in owners else (*owners, owner))
+
+    def _unwatch_network_bindings(self, network):
+        owners = tuple(active for active in getattr(self, "_binding_owners", ())
+                       if (owner := active()) is not None and owner is not network)
+        object.__setattr__(self, "_binding_owners", owners)
+
     def _bindings_changed(self):
         change = next(_CHANGES)
         object.__setattr__(self, "_revision", change)
+        for owner in getattr(self, "_binding_owners", ()):
+            network = owner()
+            if network is not None:
+                network._publish_expert_binding_change(change)
         _latest_change[0] = change
 
     def __repr__(self):

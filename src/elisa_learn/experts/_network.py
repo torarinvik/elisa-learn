@@ -9,9 +9,17 @@ from .._arguments import _finite_fp32, _weight_keep
 from .._credit import RowTrainer
 from .._credit._buffers import Workspace, flat, zeros
 from .._descent import _ADAM_STEP_LIMIT, _descent, _wanted_moments
-from .._layers import _cpu_backend, _latest_change
+from .._layers import DenseGLE, _cpu_backend, _latest_change
+from .._network import MultilayerGLE
 from ..plasticity import resized
 from ._routes import prepare_flat_routes, refresh_route_binding, restore_cleared_moments, train_routes
+
+
+class _ExpertBindingRevision:
+    __slots__ = ("mark", "__weakref__")
+
+    def __init__(self):
+        self.mark = 0
 
 
 class _NestedRoute:
@@ -128,6 +136,12 @@ class ExpertNetwork:
                           if isinstance(expert, ExpertNetwork)}
         self._bound_at = self._gradients = self._route_binding = self._flat_route_parameters = None
         self._moment_names, self._moment_buffers = (), []
+        self._expert_binding_revision = None
+        if all(type(network) is MultilayerGLE and all(type(layer) is DenseGLE for layer in network._layers)
+               for network in self._networks.values()):
+            self._expert_binding_revision = _ExpertBindingRevision()
+            for network in self._networks.values():
+                network._watch_expert_bindings(self._expert_binding_revision)
 
     @property
     def work(self):
@@ -362,7 +376,11 @@ class ExpertNetwork:
             restore_cleared_moments(self, moments)
         change = _latest_change[0]
         if self._bound_at is not None and self._bound_at != change:
-            change = self._refresh_experts(change, () if initialize else moments)
+            revision = self._expert_binding_revision
+            if revision is not None and revision.mark <= self._bound_at:
+                self._bound_at = change
+            else:
+                change = self._refresh_experts(change, () if initialize else moments)
         if self._bound_at != change:
             records, models = [], None if defer_models else []
             widths = array("I", [0]) * len(self.experts)

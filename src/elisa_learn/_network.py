@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from operator import index
 from types import SimpleNamespace
 from typing import Optional
+from weakref import ref
 
 from ._arguments import (_alignment, _buffer, _check_time_constants, _eta_scale, _finite_fp32, _step_parameters,
                          _thread_count, _weight_keep)
@@ -81,6 +82,8 @@ class _CpuBinding:
 
 class MultilayerGLE(NetworkWorkflow, BlockMethods):
     """A chain of dense layers with staggered, one-step feedback at each connection."""
+
+    __slots__ = ("_expert_binding_watchers",)
 
     _bound: Optional[_CpuBinding] = None
     _initial_layout = None
@@ -418,20 +421,49 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
             "f", (steps, batch, recorded_width))
         return (loss, captured) if supervised else captured
 
+    def __setattr__(self, name, value):
+        if name == "_layers" and getattr(self, "_expert_binding_watchers", None) is not None:
+            for layer in self._layers:
+                layer._unwatch_network_bindings(self)
+            object.__setattr__(self, name, value)
+            for layer in value:
+                layer._watch_network_bindings(self)
+            # Incoming layers may predate the current team binding.
+            value[0]._bindings_changed()
+        else:
+            object.__setattr__(self, name, value)
+
+    def _watch_expert_bindings(self, revision):
+        watchers = getattr(self, "_expert_binding_watchers", None)
+        target = ref(revision)
+        if watchers is None:
+            self._expert_binding_watchers = (target,)
+            for layer in self._layers:
+                layer._watch_network_bindings(self)
+            return
+        watchers = tuple(live for live in watchers if live() is not None)
+        self._expert_binding_watchers = watchers if target in watchers else (*watchers, target)
+
+    def _publish_expert_binding_change(self, change):
+        for watcher in self._expert_binding_watchers:
+            revision = watcher()
+            if revision is not None:
+                revision.mark = change
+
     def _replace_cpu_layers(self, other):
         # Both caches own the previous layers. Only the incoming constructor
         # checks can be reused, subject to the usual revision and size checks.
+        watched = getattr(self, "_expert_binding_watchers", None) is not None
         self._layers = other._layers
         self._initial_layout = other._initial_layout
         self._bound = None
+        if not watched:
+            self._layers[0]._bindings_changed()
 
     def _take_over(self, other):
         """Become the CPU network `other`, whose layers may have other widths."""
         self._replace_cpu_layers(other)
         self._steps, self._adam_steps = other._steps, other._adam_steps
-        # A team tracks changes by layer revision. The incoming layers may
-        # predate its last binding, so publish the replacement explicitly.
-        self._layers[0]._bindings_changed()
         self._block_learner = BlockLearner(self)
 
     def _start_moments(self, names):

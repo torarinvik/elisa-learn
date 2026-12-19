@@ -115,6 +115,43 @@ class PackedRoutesTests(TestCase):
             self.assertEqual(native.call_args.args[1][0], 3)
         self.assertEqual(parameters(model), parameters(reference))
 
+    def test_unrelated_layer_edits_keep_prepared_routes_bound(self):
+        model, route = single_awake_route("adam")
+        unrelated, _ = single_awake_route("adam")
+        model.prepare_flat_routes()
+        schedule = PackedTrainingRoutes(route.inputs, route.signals, [0], batch_size=ROWS)
+        unrelated.experts[0].network.layers[0].activation = "relu"
+        with patch.object(model, "_refresh_experts", wraps=model._refresh_experts) as refresh:
+            model.train_routes(schedule, eta=0.001)
+            refresh.assert_not_called()
+
+    def test_shared_network_changes_refresh_every_team(self):
+        first, route = single_awake_route("adam")
+        shared = first.experts[0].network
+        other, _ = single_awake_route("adam")
+        second = ExpertNetwork([shared, *(expert.network for expert in other.experts[1:])],
+                               other.router.network, keep=1, optimizer="adam")
+        schedule = PackedTrainingRoutes(route.inputs, route.signals, [0], batch_size=ROWS)
+        for model in (first, second):
+            model.train_routes(schedule, eta=0.001)
+
+        previous = shared.layers[0]
+        shared.load_state_dict(shared.state_dict())
+        for model in (first, second):
+            with patch.object(model, "_refresh_experts", wraps=model._refresh_experts) as refresh:
+                model.train_routes(schedule, eta=0.001)
+                refresh.assert_called_once()
+
+        previous.activation = "relu"
+        with patch.object(first, "_refresh_experts", wraps=first._refresh_experts) as refresh:
+            first.train_routes(schedule, eta=0.001)
+            refresh.assert_not_called()
+
+        shared.layers[0].activation = "relu"
+        with patch.object(second, "_refresh_experts", wraps=second._refresh_experts) as refresh:
+            second.train_routes(schedule, eta=0.001)
+            refresh.assert_called_once()
+
     def test_flat_adam_column_publishes_exact_live_clocks(self):
         model, route = single_awake_route("adam")
         network = model.experts[0].network

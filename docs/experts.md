@@ -400,6 +400,10 @@ sequence the team publishes the column for individual network calls and
 checkpoints. Clocks above the bias-correction cap continue to use the
 exact integer counts stored in checkpoints.
 
+Layer edits and checkpoint restores invalidate the binding of each team
+that uses that network. Changes to unrelated dense networks leave the
+team’s checked binding in place.
+
 The exposed expert buffers become fixed-size, writable views. Reacquire
 them from the layers after preparation. Older references still point to
 the previous storage. In-place writes through the current views are live.
