@@ -63,6 +63,16 @@ module Objectives:
             losses: mutable view[f64]
             sizes: mutable view[f64]
 
+        def add_all_batches(objectives: view[dyn SignalObjective], weights: view[f64], rates: view[f32], width: usize, signals: mutable view[f32], scratch: mutable view[f32], report: BatchReport) -> bool can[Memory.Allocate, Abort.Panic]:
+            return false if weights.len != objectives.len
+            can Contribution with Declared(objectives):
+                return accumulate_batches(weights, rates, width, signals, scratch, report) can[Memory.Allocate, Abort.Panic]
+
+        def add_indexed_batches(objectives: view[dyn SignalObjective], order: view[usize], weights: view[f64], rates: view[f32], width: usize, signals: mutable view[f32], scratch: mutable view[f32], report: BatchReport) -> bool can[Memory.Allocate, Abort.Panic]:
+            return false if weights.len != order.len or any choice in order where choice >= objectives.len
+            can Contribution with Indexed(objectives, order):
+                return accumulate_batches(weights, rates, width, signals, scratch, report) can[Memory.Allocate, Abort.Panic]
+
         def add_stateful_batches(objectives: view[dyn StatefulObjective], order: view[usize], weights: view[f64], rates: view[f32], width: usize, signals: mutable view[f32], scratch: mutable view[f32], report: BatchReport) -> bool can[Memory.Allocate, Abort.Panic]:
             return false if weights.len != order.len or any choice in order where choice >= objectives.len
             can Contribution with Stateful(objectives, order):

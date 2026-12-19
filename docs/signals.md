@@ -245,10 +245,13 @@ moving target in [the training test](../tests/experts/blocks.elisa).
 
 ### Process consecutive batches in Elisa
 
-Use `Objectives::add_stateful_batches` when the same order and weights
-apply to consecutive batches of equal size. Pack rates and signals in
-batch order. Lend a scratch buffer the size of **one** batch. The receiver
-state carries forward, while the term index starts at zero in each batch.
+When consecutive equal-size batches share weights, use
+`Objectives::add_all_batches` for stateless objectives in declaration order
+or `Objectives::add_indexed_batches` to select or repeat stateless instances.
+Use `Objectives::add_stateful_batches` for stateful receivers, whose state
+carries forward. All three calls pack the reports in batch order, use the
+caller's rates and signals in that same order, and borrow scratch the size of
+**one** batch. The term index starts at zero in each batch.
 
 Supply an `Objectives::BatchReport` with one total per batch. For example,
 four batches of three terms need four totals, twelve losses and twelve

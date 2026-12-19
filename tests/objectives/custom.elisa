@@ -171,6 +171,45 @@ def stateful() -> i32 can[Memory.Allocate, Abort.Panic]:
     else:
         0
 
+def stateless_batches(use_order: bool) -> i32 can[Memory.Allocate, Abort.Panic]:
+    signals: mutable f32[4] = [1.0, 1.0, 1.0, 1.0]
+    totals: mutable f64[2] = [1.0, 1.0]
+    losses: mutable f64[8] = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+    sizes: mutable f64[8] = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+    accepted: bool = |signals, totals, losses, sizes|
+        values: f32[4] = [3.0, 4.0, 5.0, 6.0]
+        configured = Configured{values: values[:]}
+        sparse = SparseWrite{value: 2.0}
+        terms: array[dyn SignalObjective, 4] =
+            [dyn SignalObjective(&configured), dyn SignalObjective(&configured), dyn SignalObjective(&sparse), dyn SignalObjective(&configured)]
+        order: usize[4] = [0, 0, 2, 0]
+        weights: f64[4] = [2.0, 0.0, 0.5, 3.0]
+        rates: f32[4] = [1.0, 2.0, 3.0, 4.0]
+        scratch: mutable f32[2] = [8.0, 9.0]
+        report = Objectives::BatchReport{totals: totals[:], losses: losses[:], sizes: sizes[:]}
+        invalid: bool = |signals, scratch|
+            admitted: bool = |signals, scratch|
+                if use_order:
+                    invalid_order: usize[4] = [0, 4, 2, 0]
+                    Objectives::add_indexed_batches(terms[:], invalid_order[:], weights[:], rates[:], 2, signals[:], scratch[:], report) can[Objectives::Contribution, Memory.Allocate, Abort.Panic]
+                else:
+                    Objectives::add_all_batches(terms[:3], weights[:], rates[:], 2, signals[:], scratch[:], report) can[Objectives::Contribution, Memory.Allocate, Abort.Panic]
+            admitted or scratch[0] != 8.0 or signals[0] != 1.0 or report.totals[0] != 1.0
+        if invalid:
+            false
+        elif use_order:
+            Objectives::add_indexed_batches(terms[:], order[:], weights[:], rates[:], 2, signals[:], scratch[:], report) can[Objectives::Contribution, Memory.Allocate, Abort.Panic]
+        else:
+            Objectives::add_all_batches(terms[:], weights[:], rates[:], 2, signals[:], scratch[:], report) can[Objectives::Contribution, Memory.Allocate, Abort.Panic]
+    if not accepted:
+        28
+    else:
+        for batch in 0..<2 |status: i32 = 0| -> status:
+            return 29 if totals[batch] != 25.0 or signals[batch * 2] != 25.0 or signals[batch * 2 + 1] != 2.0
+            start = batch * 4
+            return 30 if losses[start] != 3.0 or losses[start + 1] != 0.0 or losses[start + 2] != 2.0 or losses[start + 3] != 6.0
+            return 31 if sizes[start] != sqrt(18.0) or sizes[start + 1] != 0.0 or sizes[start + 2] != sqrt(0.5) or sizes[start + 3] != sqrt(162.0)
+
 def batches() -> i32 can[Memory.Allocate, Abort.Panic]:
     schedule: mutable Schedule = Schedule{base: 3.0, steps: 0}
     position: mutable Position = Position{calls: 0}
@@ -229,4 +268,6 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
         return 5 if reordered(257) != 0
         return 6 if stateful() != 0
         return 7 if batches() != 0
+        return 8 if stateless_batches(false) != 0
+        return 9 if stateless_batches(true) != 0
         return stopped()
