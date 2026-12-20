@@ -13,6 +13,12 @@ headers, Stage1 (`ELISAC`) and its matching `ELISA_RUNTIME_OBJ`.
 It builds a temporary optimized extension and checks results against
 the same reference used by the ordinary benchmark.
 
+The objective CPU gate also compares two single-call `RowTrainer.fit`
+runs over 512 examples in batches of six. One requests 24 epochs. The other
+requests up to 32 and stops after 23 epochs without a qualifying improvement.
+Both must finish 24 epochs with identical losses, model state and Adam
+step counts. Each policy has its own native entry and CPU samples.
+
 Each sample records the calling thread's CPU around the control and inside
 the selected Elisa call, both on the calling thread's CPU clock, and the
 process CPU around the control. Argument conversion, result handling, timer
