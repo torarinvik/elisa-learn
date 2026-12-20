@@ -2,8 +2,9 @@
 from array import array
 from random import Random
 import unittest
+from unittest.mock import patch
 
-from elisa_learn import MultilayerGLE, RowTrainer, SignalTrainer
+from elisa_learn import MultilayerGLE, RowTrainer, SignalTrainer, _cpu
 from elisa_learn.plasticity import (ContextAdapters, Controls, LearnedPlasticity, NeuronPlasticity,
                                                  PlasticityRegulator, Protection, TraceTimescales)
 
@@ -177,6 +178,44 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(adapters.tables[1][16:32], adapters.tables[1][32:])
         with self.assertRaisesRegex(ValueError, "contexts"):
             adapters.gates([3])
+
+    def test_invalid_context_copy_cannot_resize_tables(self):
+        adapters = ContextAdapters(RowTrainer(network(2, 4, 1)), 2)
+        before = {layer: table[:] for layer, table in adapters.tables.items()}
+        for source, target in ((-1, 0), (0, -1), (2, 0), (0, 2)):
+            with self.assertRaises(ValueError):
+                adapters.copy_context(source, target)
+            self.assertEqual(adapters.tables, before)
+
+    def test_failed_gather_preserves_previous_context_selection(self):
+        adapters = ContextAdapters(RowTrainer(network(2, 4, 1)), 2)
+        adapters.gates([1])
+        adapters.tables[0].pop()
+        with self.assertRaises(ValueError):
+            adapters.gates([0])
+        self.assertEqual(list(adapters._rows), [1])
+
+    def test_native_adapter_rejections_are_reported(self):
+        trainer = RowTrainer(network(2, 4, 1))
+        adapters = ContextAdapters(trainer, 2)
+        trainer.rows([1, 2], gates=adapters.gates([1]))
+        trainer.backward([1])
+        with patch.object(_cpu, "gather_rows", return_value=False), self.assertRaises(ValueError):
+            adapters.gates([0])
+        self.assertEqual(list(adapters._rows), [1])
+        with patch.object(_cpu, "put_back_rows", return_value=False), self.assertRaises(ValueError):
+            adapters.learn(0.1)
+
+    def test_credit_must_match_context_batch_before_updating(self):
+        trainer = RowTrainer(network(2, 4, 1))
+        adapters = ContextAdapters(trainer, 2)
+        trainer.rows([1, 2, 3, 4], gates=adapters.gates([0, 1]))
+        trainer.backward([1, 1])
+        adapters.gates([0])
+        with self.assertRaisesRegex(ValueError, "gate signals"):
+            adapters.learn(0.1)
+        for table in adapters.tables.values():
+            self.assertEqual(set(table), {1.0})
 
     def test_only_the_layers_named_adapt(self):
         adapters = ContextAdapters(RowTrainer(network(2, 4, 1)), 2, layers=[-1])

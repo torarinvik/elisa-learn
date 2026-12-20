@@ -24,30 +24,47 @@ class ContextAdapters:
         if contexts < 1 or not chosen:
             raise ValueError("ContextAdapters need contexts, and layers to fit to them")
         self._trainer, self._contexts = trainer, int(contexts)
-        self.tables = {layer: array("f", [1.0]) * (self._contexts * sizes[layer]) for layer in chosen}
+        self._widths = {layer: sizes[layer] for layer in chosen}
+        self.tables = {layer: array("f", [1.0]) * (self._contexts * width) for layer, width in self._widths.items()}
         self._rows = array("I")
+
+    def _check_tables(self):
+        for layer, width in self._widths.items():
+            if layer not in self.tables or len(self.tables[layer]) != self._contexts * width:
+                raise ValueError("gate table must contain one complete row per context")
 
     def gates(self, contexts):
         """The gates for rows in these contexts, for the trainer's forward() or rows()."""
         rows = array("I", contexts)
         if not rows or max(rows) >= self._contexts:
             raise ValueError("contexts must number those the adapters have")
-        self._rows = rows
+        self._check_tables()
         gates = {}
-        for layer, table in self.tables.items():
-            gates[layer] = zeros(len(rows) * (len(table) // self._contexts))
-            _cpu_backend().gather_rows(table, rows, 1, gates[layer])
+        for layer, width in self._widths.items():
+            table = self.tables[layer]
+            gates[layer] = zeros(len(rows) * width)
+            if not _cpu_backend().gather_rows(table, rows, 1, gates[layer]):
+                raise ValueError("gate table does not match the requested contexts")
+        self._rows = rows
         return gates
 
     def learn(self, eta):
         """Move the gates along what the trainer's latest backward() asked of them, averaged over the rows."""
-        for layer, table in self.tables.items():
+        self._check_tables()
+        for layer, width in self._widths.items():
+            table = self.tables[layer]
             asked = self._trainer.gate_signals(layer)
+            if not self._rows or len(asked) != len(self._rows) * width:
+                raise ValueError("gate signals must match the most recent context rows")
             _cpu_backend().scale_values(asked, eta / len(self._rows))
-            _cpu_backend().put_back_rows(asked, self._rows, 1, array("f"), table)
+            if not _cpu_backend().put_back_rows(asked, self._rows, 1, array("f"), table):
+                raise ValueError("gate table does not match the requested contexts")
 
     def copy_context(self, source, target):
         """Start one context from what another learned."""
-        for table in self.tables.values():
-            width = len(table) // self._contexts
+        if not (0 <= source < self._contexts and 0 <= target < self._contexts):
+            raise ValueError("source and target must name existing contexts")
+        self._check_tables()
+        for layer, width in self._widths.items():
+            table = self.tables[layer]
             table[target * width:(target + 1) * width] = table[source * width:(source + 1) * width]
