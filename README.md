@@ -618,6 +618,13 @@ entries, `Softmax::weights_in_place` writes unnormalized weights and returns
 their sum. It returns `null` without writing if no score is finite or if
 any score is NaN or positive infinity.
 
+For a scalar affine fit, `LeastSquares::fit_scalar` in
+`estimation/centered_fit.elisa` takes aligned, nonempty FP64 columns and
+one scratch element per row. It writes the slope and offset only on
+success. Constant inputs select zero slope and the mean target. A zero
+variance for distinct inputs signals numeric failure. Compile with
+`-fstrict-fp` to preserve the rounding of intermediate statistics.
+
 For mixtures stored as log probabilities, include `estimation/log_mixture.elisa`.
 `LogMixture::mix_losses` consumes one finite nonnegative loss per component and
 a separate scratch row. It updates the normalized log weights only on success.

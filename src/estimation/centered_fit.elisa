@@ -8,6 +8,30 @@ error CenteredFitError:
 
 extend LeastSquares:
     public:
+        # Fit y = slope * x + offset. Reuse one scratch value per observation.
+        # Constant inputs select the mean target. A vanished nonconstant
+        # variance is a numeric error. Publish both coefficients together.
+        def fit_scalar(inputs: view[f64], targets: view[f64], partials: mutable view[f64], coefficients: mutable view[f64]) -> void error[CenteredFitError] can[Abort.Panic]:
+            raise CenteredFitError.Shape if:
+                inputs.len == 0 or inputs.len != targets.len
+                partials.len < inputs.len or coefficients.len != 2
+            slope, offset = |partials|
+                center: f64 = get (Centering::mean(inputs, partials) can Abort.Panic) else raise CenteredFitError.Numeric
+                response: f64 = get (Centering::mean(targets, partials) can Abort.Panic) else raise CenteredFitError.Numeric
+                if all value in inputs where value == inputs[0]:
+                    (0.0, response)
+                else:
+                    factor: f64 = |partials|
+                        variance: f64 = get (Centering::squared_deviations(inputs, center, partials) can Abort.Panic) else raise CenteredFitError.Numeric
+                        raise CenteredFitError.Numeric if variance == 0.0
+                        covariance: f64 = get (Centering::centered_dot(inputs, targets, center, response, partials) can Abort.Panic) else raise CenteredFitError.Numeric
+                        covariance / variance
+                    intercept: f64 = response - factor * center
+                    raise CenteredFitError.Numeric if factor - factor != 0.0 or intercept - intercept != 0.0
+                    (factor, intercept)
+            coefficients[0] <- slope
+            coefficients[1] <- offset
+
         # Fit slopes after subtracting each input and target column's mean.
         # The centered design is written directly into the Jacobi workspace.
         def solve_centered(design: view[f64], targets: view[f64], columns: usize, cutoff: f64, solution: mutable view[f64]) -> i64 error[CenteredFitError] can[Memory.Allocate, Abort.Panic]:

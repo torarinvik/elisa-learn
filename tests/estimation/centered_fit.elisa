@@ -49,7 +49,39 @@ def polynomial() -> bool can[Memory.Allocate, Abort.Panic]:
             error _: false
     projected and (all row in 0..<3 where fabs(output[row] + 3.0 - targets[row]) < 1e-12)
 
+def scalar() -> bool:
+    result: mutable f64[2] = []
+    short: bool = |result|
+        inputs: darray[f64] = [1.0, 2.0, 3.0, 3.0, 1e-300, 2e-300]
+        targets: darray[f64] = [5.0, 7.0, 9.0]
+        scratch: mutable f64[3] = []
+        _ = |scratch, result|
+            exact: bool = |scratch, result|
+                catch (LeastSquares::fit_scalar(inputs[:3], targets[:], scratch[:], result[:]) can Abort.Panic):
+                    _: true
+                    error _: false
+            return false if not exact or result[0] != 2.0 or result[1] != 3.0
+        _ = |scratch, result|
+            constant: bool = |scratch, result|
+                catch (LeastSquares::fit_scalar(inputs[2:4], targets[:2], scratch[:], result[:]) can Abort.Panic):
+                    _: true
+                    error _: false
+            return false if not constant or result[0] != 0.0 or result[1] != 6.0
+        _ = |scratch, result|
+            underflow: bool = |scratch, result|
+                catch (LeastSquares::fit_scalar(inputs[4:], targets[:2], scratch[:], result[:]) can Abort.Panic):
+                    _: false
+                    CenteredFitError.Numeric: true
+                    error _: false
+            return false if not underflow
+        catch (LeastSquares::fit_scalar(inputs[:3], targets[:], scratch[:2], result[:]) can Abort.Panic):
+            _: false
+            CenteredFitError.Shape: true
+            error _: false
+    short and result[0] == 0.0 and result[1] == 6.0
+
 def main() -> i32:
+    return 5 if not (scalar() can Abort.Panic)
     return 1 if not (centering() can Abort.Panic)
     return 2 if not (fitting() can[Memory.Allocate, Abort.Panic])
     return 4 if not (polynomial() can[Memory.Allocate, Abort.Panic])

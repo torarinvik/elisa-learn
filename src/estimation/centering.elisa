@@ -3,6 +3,8 @@ Center row-major FP64 columns using a floating-point expansion for each mean.
 The expansion sums the rounded input/count terms and requires strict FP evaluation.
 """
 
+include "std:elisacore_math.elisa"
+
 module Centering:
     public:
         # Reuse one partial per row across columns. Refuse nonfinite inputs or differences.
@@ -23,10 +25,23 @@ module Centering:
 
         # Match the sum of rounded FP64 products under strict FP evaluation.
         def dot(left: view[f64], right: view[f64], partials: mutable view[f64]) -> f64? can[Abort.Panic]:
+            centered_dot(left, right, 0.0, 0.0, partials) can Abort.Panic
+
+        # Preserve power-function rounding for scalar fits whose coefficients
+        # are serialized. Squaring by multiplication can differ by an ulp.
+        def squared_deviations(values: view[f64], center: f64, partials: mutable view[f64]) -> f64? can[Abort.Panic]:
+            return null if partials.len < values.len
+            count: usize =
+                for value in values |partials, used: mutable usize = 0| -> used:
+                    used <- get (insert(pow(value - center, 2.0), used, partials) can Abort.Panic) else return null
+            rounded(partials[:count]) can Abort.Panic
+
+        # Accumulate rounded products without materializing centered columns.
+        def centered_dot(left: view[f64], right: view[f64], left_mean: f64, right_mean: f64, partials: mutable view[f64]) -> f64? can[Abort.Panic]:
             return null if left.len != right.len or partials.len < left.len
             count: usize =
                 for index, value in left.enumerate() |partials, used: mutable usize = 0| -> used:
-                    used <- get (insert(value * right[index], used, partials) can Abort.Panic) else return null
+                    used <- get (insert((value - left_mean) * (right[index] - right_mean), used, partials) can Abort.Panic) else return null
             rounded(partials[:count]) can Abort.Panic
 
         def mean(values: view[f64], partials: mutable view[f64]) -> f64? can[Abort.Panic]:
