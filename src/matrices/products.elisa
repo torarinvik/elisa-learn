@@ -26,16 +26,28 @@ module MatrixProducts:
         # The fewest positions worth taking four runs at a time.
         const NARROWEST: usize = 4
 
+        # Bound the final offset of each axis before multiplying. A zero
+        # factor stride broadcasts a single run or row of scales.
+        def fits(shape: RunShape, run_count: usize, width: usize, totals: usize, rows: usize, scales: usize) -> bool:
+            return true if run_count == 0 or shape.row_count == 0 or width == 0
+            return false if:
+                totals < width or rows < width or scales == 0
+                run_count > 1 and shape.total_stride < width
+                run_count >= RUNS and width >= NARROWEST and shape.row_stride < width
+                shape.total_stride > 0 and run_count - 1 > (totals - width) / shape.total_stride
+                shape.row_stride > 0 and shape.row_count - 1 > (rows - width) / shape.row_stride
+                shape.scale_stride > 0 and run_count - 1 > (scales - 1) / shape.scale_stride
+            shape.scale_step == 0 or shape.row_count - 1 <= (scales - 1 - (run_count - 1) * shape.scale_stride) / shape.scale_step
+
         """
         Adds every row to the first `width` positions of `run_count` runs. The
         rows go some at a time, so that every run finds them in the nearest
         cache.
         """
         def add_rows(totals: mutable view[f32], rows: view[f32], scales: view[f32], shape: RunShape, run_count: usize, width: usize) -> void:
-            for chunk in 0..<(shape.row_count + CACHED_ROWS - 1) / CACHED_ROWS:
-                first: usize = chunk * CACHED_ROWS
-                left: usize = shape.row_count - first
-                add_few_rows(totals, rows[first * shape.row_stride:rows.len], scales[first * shape.scale_step:scales.len], RunShape{..shape, row_count: left if left < CACHED_ROWS else CACHED_ROWS}, run_count, width)
+            return if run_count == 0 or width == 0 or shape.row_count == 0
+            panic("invalid matrix product layout") if not fits(shape, run_count, width, totals.len, rows.len, scales.len)
+            add_chunks(totals, rows, scales, shape, run_count, width)
 
         # As `add_rows`, by the system's library if it is quicker at so much work, or else on as many of `threads` threads as the work is worth.
         def add_rows_fast(totals: mutable view[f32], rows: view[f32], scales: view[f32], shape: RunShape, run_count: usize, width: usize, threads: usize) -> void can[Unsafe.PointerCast]:
@@ -49,13 +61,15 @@ module MatrixProducts:
 
         # As `add_rows`, sharing the runs out over as many of `threads` threads as the work is worth.
         def add_rows_on_threads(totals: mutable view[f32], rows: view[f32], scales: view[f32], shape: RunShape, run_count: usize, width: usize, threads: usize) -> void can[Unsafe.PointerCast]:
+            return if run_count == 0 or width == 0 or shape.row_count == 0
+            panic("invalid matrix product layout") if not fits(shape, run_count, width, totals.len, rows.len, scales.len)
             used: usize =
                 fewest: usize =
                     worthwhile: usize = run_count * shape.row_count * width / THREAD_WORK
                     run_count / RUNS if run_count / RUNS < worthwhile else worthwhile
                 threads if threads < fewest else fewest
             if used < 2:
-                add_rows(totals, rows, scales, shape, run_count, width)
+                add_chunks(totals, rows, scales, shape, run_count, width)
             else:
                 region work_scope:
                     work: RunWork = RunWork{totals: totals, rows: rows, scales: scales, shape: shape, run_count: run_count, width: width, share: (run_count / RUNS + used * SHARES - 1) / (used * SHARES) * RUNS}
@@ -166,8 +180,14 @@ module MatrixProducts:
                 first: usize = work.share * share.position
                 count: usize = work.share if work.run_count - first > work.share else work.run_count - first
                 totals: mutable view[f32] = work.totals
-                add_rows(totals[first * work.shape.total_stride:totals.len], work.rows, work.scales[first * work.shape.scale_stride:work.scales.len], work.shape, count, work.width)
+                add_chunks(totals[first * work.shape.total_stride:totals.len], work.rows, work.scales[first * work.shape.scale_stride:work.scales.len], work.shape, count, work.width)
             0
+
+        def add_chunks(totals: mutable view[f32], rows: view[f32], scales: view[f32], shape: RunShape, run_count: usize, width: usize) -> void:
+            for chunk in 0..<(1 + (shape.row_count - 1) / CACHED_ROWS):
+                first: usize = chunk * CACHED_ROWS
+                left: usize = shape.row_count - first
+                add_few_rows(totals, rows[first * shape.row_stride:rows.len], scales[first * shape.scale_step:scales.len], RunShape{..shape, row_count: left if left < CACHED_ROWS else CACHED_ROWS}, run_count, width)
 
         def add_few_rows(totals: mutable view[f32], rows: view[f32], scales: view[f32], shape: RunShape, run_count: usize, width: usize) -> void:
             requires shape.row_count <= CACHED_ROWS
@@ -179,9 +199,23 @@ module MatrixProducts:
                     add_packed_piece(totals, rows, scales, shape, grouped, piece * LANES, 0)
             else:
                 for group in 0..<grouped:
+                    assert(NARROWEST <= width and width <= shape.total_stride and width <= shape.row_stride)
                     add_rows_to_four(totals[group * RUNS * shape.total_stride:(group * RUNS + RUNS - 1) * shape.total_stride + width], rows, scales[group * RUNS * shape.scale_stride:scales.len], shape, width)
             for run in RUNS * grouped..<run_count:
-                Matrices::add_scaled_rows(totals[run * shape.total_stride:run * shape.total_stride + width], rows, scales[run * shape.scale_stride:scales.len], shape.row_stride, shape.scale_step, shape.row_count)
+                target: mutable view[f32] = totals[run * shape.total_stride:run * shape.total_stride + width]
+                factors = scales[run * shape.scale_stride:]
+                assert(shape.row_count == 0 or (shape.row_count - 1) * shape.row_stride + target.len <= rows.len)
+                assert(shape.row_count == 0 or (shape.row_count - 1) * shape.scale_step < factors.len)
+                Matrices::add_scaled_rows(target, rows, factors, shape.row_stride, shape.scale_step, shape.row_count)
+
+        # Check the actual views after slicing a packed or strided group.
+        @inline(always)
+        def checked_piece[Lanes: usize, Size: usize](totals: mutable view[f32], rows: view[f32], scales: view[f32], shape: RunShape, start: usize, first_stored: usize) -> void:
+            requires Size == RUNS * Lanes
+            assert(3 * shape.total_stride + start + Lanes <= totals.len)
+            assert(shape.row_count == 0 or (shape.row_count - 1) * shape.row_stride + start + Lanes <= rows.len)
+            assert(shape.row_count == 0 or 3 * shape.scale_stride + (shape.row_count - 1) * shape.scale_step < scales.len)
+            add_piece[Lanes, Size](totals, rows, scales, shape, start, first_stored)
 
         # Adds every row to the positions from `start` of all the runs, as `add_piece` does, from a copy that holds those positions of the rows alone.
         def add_packed_piece(totals: mutable view[f32], rows: view[f32], scales: view[f32], shape: RunShape, groups: usize, start: usize, first_stored: usize) -> void:
@@ -189,7 +223,7 @@ module MatrixProducts:
             copied: mutable f32[COPIED] = zeroed
             copy_piece(rows, shape, start, copied[0:COPIED])
             for group in 0..<groups:
-                add_piece[16, 64](totals[group * RUNS * shape.total_stride + start:(group * RUNS + RUNS - 1) * shape.total_stride + start + LANES], copied[0:COPIED], scales[group * RUNS * shape.scale_stride:scales.len], RunShape{..shape, row_stride: LANES}, 0, first_stored)
+                checked_piece[16, 64](totals[group * RUNS * shape.total_stride + start:(group * RUNS + RUNS - 1) * shape.total_stride + start + LANES], copied[0:COPIED], scales[group * RUNS * shape.scale_stride:scales.len], RunShape{..shape, row_stride: LANES}, 0, first_stored)
 
         @inline(always)
         def copy_piece(rows: view[f32], shape: RunShape, start: usize, copied: mutable view[f32]) -> void:
@@ -210,6 +244,6 @@ module MatrixProducts:
             requires Lanes <= width
             requires Size == RUNS * Lanes
             if width % Lanes != 0:
-                add_piece[Lanes, Size](totals, rows, scales, shape, width - Lanes, Lanes - width % Lanes)
+                checked_piece[Lanes, Size](totals, rows, scales, shape, width - Lanes, Lanes - width % Lanes)
             for piece in 0..<width / Lanes:
-                add_piece[Lanes, Size](totals, rows, scales, shape, piece * Lanes, 0)
+                checked_piece[Lanes, Size](totals, rows, scales, shape, piece * Lanes, 0)

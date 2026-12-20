@@ -23,7 +23,9 @@ extend Matrices:
             grouped: usize = row_count / 4 if totals.len >= SHORTEST_JOINED_ROW else 0
             for group in 0..<grouped:
                 row: usize = 4 * group
-                add_four_scaled_rows(totals, rows[row * row_stride:(row + 3) * row_stride + totals.len], row_stride, scales[row * scale_stride], scales[(row + 1) * scale_stride], scales[(row + 2) * scale_stride], scales[(row + 3) * scale_stride])
+                group_rows = rows[row * row_stride:(row + 3) * row_stride + totals.len]
+                assert(3 * row_stride + totals.len <= group_rows.len)
+                add_four_scaled_rows(totals, group_rows, row_stride, scales[row * scale_stride], scales[(row + 1) * scale_stride], scales[(row + 2) * scale_stride], scales[(row + 3) * scale_stride])
             for row in 4 * grouped..<row_count:
                 scale: f32 = scales[row * scale_stride]
                 offset: usize = row * row_stride
@@ -67,13 +69,24 @@ extend Matrices:
         # Adds each weight's and then each bias's gradient, summed over the rows.
         def gather_gradient(inputs: view[f32], credits: view[f32], outputs: usize, gradient: mutable view[f32], threads: usize = 1) -> void:
             requires outputs > 0
+            panic("invalid gradient output count") if outputs == 0 or credits.len % outputs != 0
             rows: usize = credits.len / outputs
             return if rows == 0
-            width: usize = inputs.len / rows
-            if width > 0:
-                gather_weights(inputs, credits, outputs, gradient[0:outputs * width], threads)
+            bias: mutable view[f32] = |gradient|
+                offset =
+                    width = inputs.len / rows
+                    panic("incomplete gradient input row") if inputs.len % rows != 0
+                    panic("short gradient buffer") if gradient.len < outputs or width > (gradient.len - outputs) / outputs
+                    outputs * width
+                if offset > 0:
+                    weights: mutable view[f32] = gradient[:offset]
+                    assert(outputs > 0 and weights.len % outputs == 0)
+                    gather_weights(inputs, credits, outputs, weights, threads)
+                gradient[offset:offset + outputs]
             for row in 0..<rows:
-                add_row(credits[row * outputs:(row + 1) * outputs], gradient[outputs * width:outputs * width + outputs])
+                source = credits[row * outputs:(row + 1) * outputs]
+                assert(source.len == bias.len)
+                add_row(source, bias)
 
         # Adds each weight's gradient, summed over the rows.
         def gather_weights(inputs: view[f32], credits: view[f32], outputs: usize, gradient: mutable view[f32], threads: usize = 1) -> void:

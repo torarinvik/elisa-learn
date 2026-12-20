@@ -10,7 +10,10 @@ On macOS the system matrix library handles large products when every
 dimension and leading stride fits its signed 32-bit interface. Before
 calling Accelerate, Elisa checks the last accessible element of each
 matrix, accounting for padding and transposition. Other layouts use
-the native row kernels. Run `make test-native-matrices` to check these
+the native row kernels. `MatrixProducts::fits` checks strided row, scale
+and output extents without overflowing offset calculations. The serial
+and threaded row entry points reject invalid layouts before writing.
+Zero scale strides broadcast a factor across runs or terms. Run `make test-native-matrices` to check these
 bounds and the padded multiplication example.
 
 The CPU backend runs a chunk in Elisa. A layer with enough work spreads

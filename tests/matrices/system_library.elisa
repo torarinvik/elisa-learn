@@ -50,7 +50,48 @@ def empty_dimensions() -> i32:
         Matrices::gather_gradient(empty, drives[:], 2, gradient[:])
     0 if gradient[0] == 5.0 and gradient[1] == 8.0 else 20
 
-def main() -> i32 can[Unsafe.PointerCast, Abort.Panic]:
+def layouts() -> i32:
+    shape = MatrixProducts::RunShape{total_stride: 6, row_stride: 7, row_count: 3, scale_stride: 1, scale_step: 4}
+    return 21 if not MatrixProducts::fits(shape, 4, 5, 23, 19, 12)
+    return 22 if MatrixProducts::fits(shape, 4, 5, 22, 19, 12)
+    return 23 if MatrixProducts::fits(shape, 4, 5, 23, 18, 12)
+    return 24 if MatrixProducts::fits(shape, 4, 5, 23, 19, 11)
+    return 25 if MatrixProducts::fits(MatrixProducts::RunShape{..shape, scale_step: 0xFFFFFFFFFFFFFFFF.usize()}, 4, 5, 23, 19, 12)
+    return 26 if not MatrixProducts::fits(MatrixProducts::RunShape{..shape, scale_step: 0, scale_stride: 0}, 4, 5, 23, 19, 1)
+    0 if MatrixProducts::fits(shape, 0, 5, 0, 0, 0) else 27
+
+def padded(width: usize, terms: usize, runs: usize) -> i32 can[Memory.Allocate, Abort.Panic]:
+    stride = width + 2
+    rows: darray[f32] = [(index % 7 + 1).f32() for index in 0..<stride * terms]
+    scales: darray[f32] = [(index % 5 + 1).f32() for index in 0..<terms * runs]
+    totals: mutable darray[f32] = [1.0 for _ in 0..<stride * runs]
+    shape = MatrixProducts::RunShape{total_stride: stride, row_stride: stride, row_count: terms, scale_stride: 1, scale_step: runs}
+    MatrixProducts::add_rows(totals[:], rows[:], scales[:], shape, runs, width)
+    for index, value in totals.enumerate():
+        expected: f32 =
+            column = index % stride
+            if column >= width:
+                1.0
+            else:
+                for term in 0..<terms |total: f32 = 1.0| -> total:
+                    total <- total + rows[term * stride + column] * scales[term * runs + index / stride]
+        return 28 if value != expected
+    0
+
+def gradient_rows() -> i32:
+    inputs: f32[4] = [1.0, 2.0, 3.0, 4.0]
+    credits: f32[4] = [2.0, 3.0, 4.0, 5.0]
+    gradient: mutable f32[7] = []
+    Matrices::gather_gradient(inputs[:], credits[:], 2, gradient[:])
+    return 29 if gradient[0] != 14.0 or gradient[1] != 20.0 or gradient[2] != 18.0 or gradient[3] != 26.0
+    0 if gradient[4] == 6.0 and gradient[5] == 8.0 and gradient[6] == 0.0 else 30
+
+def main() -> i32 can[Unsafe.PointerCast, Abort.Panic, Memory.Allocate]:
+    return 31 if layouts() != 0
+    return 32 if padded(3, 5, 5) != 0
+    return 33 if padded(7, 5, 5) != 0
+    return 34 if padded(17, 129, 9) != 0
+    return 35 if gradient_rows() != 0
     status: i32 =
         values: f32[7] = [1.0, 2.0, 3.0, 0.0, 4.0, 5.0, 6.0]
         totals: mutable f32[5] = [1.0, 1.0, 9.0, 1.0, 1.0]
