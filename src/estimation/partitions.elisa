@@ -1,0 +1,115 @@
+# Cutting ordered measurements into intervals by their labels.
+#
+# Observations come ordered by a measured number, each with a label, an index below
+# `classes`. A cut falls between two different measured numbers and is scored by how
+# many observations the commonest label on each side accounts for; equally accurate
+# cuts are ranked by the purity of the two sides where that is asked for, and
+# otherwise the lowest cut stands. Among equally common labels the one seen first in
+# the observations at hand stands. Refining cuts the interval whose best cut gains
+# the most, until no interval can be cut or the intervals asked for are reached.
+
+# Validate inputs with well_formed before calling best_split or refine.
+# Provide a positive class count and disjoint output buffers.
+module Partitions:
+    public:
+        # The most observations one call reads: squared counts stay exact in a double.
+        const MaxObservations: usize = 67108864
+
+        # A cut before the observation at `position`, the commonest label on each side and the
+        # observations those two account for; `position` is nought where nothing can be cut.
+        struct Split:
+            position: i64
+            lower: i64
+            upper: i64
+            score: i64
+
+        # Whether the measurements are finite and ordered and the labels are below `classes`.
+        def well_formed(values: view[f64], labels: view[i64], classes: usize) -> bool can[Abort.Panic]:
+            return false if:
+                values.len != labels.len or values.len > MaxObservations
+                any label in labels where label < 0 or label.usize() >= classes
+                any value in values where not (value - value == 0.0)
+            not (any position in 1..<values.len where values[position - 1] > values[position])
+
+        # The best cut of the observations, labels seen first in all of them standing among equals.
+        def best_split(values: view[f64], labels: view[i64], classes: usize, purity: bool) -> Split can[Memory.Allocate, Abort.Panic]:
+            requires values.len == labels.len
+            first: darray[i64] = first_seen(labels, classes)
+            for position in 1..<values.len |left: mutable darray[i64] = [0 for _ in 0..<classes], right: mutable darray[i64] = counted(labels, classes), tie: mutable f64 = 0.0, best: mutable Split = Split{position: 0, lower: -1, upper: -1, score: -1}| -> best:
+                left[labels[position - 1]] <- left[labels[position - 1]] + 1
+                right[labels[position - 1]] <- right[labels[position - 1]] - 1
+                continue if values[position - 1] == values[position]
+                best, tie <-
+                    lower: i64 = commonest(left, first)
+                    upper: i64 = commonest(right, first)
+                    ranked: f64 = side_purity(left) + side_purity(right) if purity else 0.0
+                    if left[lower] + right[upper] > best.score or (left[lower] + right[upper] == best.score and ranked > tie):
+                        (Split{position: position.i64(), lower: lower, upper: upper, score: left[lower] + right[upper]}, ranked)
+                    else:
+                        (best, tie)
+
+        # Refine one interval into at most `starts.len`, writing where each begins and the commonest
+        # label inside it, labels seen first in the interval standing among equals; returns how many.
+        def refine(values: view[f64], labels: view[i64], classes: usize, purity: bool, starts: mutable view[i64], commonest_labels: mutable view[i64]) -> i64 can[Memory.Allocate, Abort.Panic]:
+            requires values.len == labels.len and values.len > 0
+            requires starts.len > 0 and commonest_labels.len == starts.len
+            starts[0] <- 0
+            intervals: usize =
+                for _ in 1..<starts.len |starts, intervals: mutable usize = 1| -> intervals:
+                    cut: Refinement = best_refinement(values, labels, classes, purity, starts[0:intervals])
+                    break if cut.interval < 0
+                    for offset in 0..<(intervals - cut.interval.usize() - 1) |starts|:
+                        starts[intervals - offset] <- starts[intervals - offset - 1]
+                    starts[cut.interval + 1] <- cut.middle
+                    intervals <- intervals + 1
+            for interval in 0..<intervals |commonest_labels|:
+                commonest_labels[interval] <-
+                    counts, first =
+                        inside: view[i64] = labels[starts[interval].usize():interval_end(starts[0:intervals], interval, labels.len)]
+                        (counted(inside, classes), first_seen(inside, classes))
+                    commonest(counts, first)
+            intervals.i64()
+
+    private:
+        # The interval whose best cut gains the most over leaving it whole, and where it is cut.
+        struct Refinement:
+            interval: i64
+            middle: i64
+
+        def interval_end(starts: view[i64], interval: usize, observations: usize) -> usize can[Abort.Panic]:
+            starts[interval + 1].usize() if interval + 1 < starts.len else observations
+
+        def first_seen(labels: view[i64], classes: usize) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            for position in 0..<labels.len |first: mutable darray[i64] = [labels.len.i64() for _ in 0..<classes]| -> first:
+                first[labels[position]] <- position.i64() if first[labels[position]] > position.i64() else first[labels[position]]
+
+        def counted(labels: view[i64], classes: usize) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            for label in labels |counts: mutable darray[i64] = [0 for _ in 0..<classes]| -> counts:
+                counts[label] <- counts[label] + 1
+
+        # The commonest label that occurs, the one seen first among equals.
+        def commonest(counts: darray[i64]&, first: darray[i64]&) -> i64 can[Abort.Panic]:
+            for label in 0..<counts.count |best: mutable i64 = -1| -> best:
+                best <- label.i64() if counts[label] > 0 and (best < 0 or counts[label] > counts[best] or (counts[label] == counts[best] and first[label] < first[best])) else best
+
+        # The sum of squared counts over their sum: how much one side keeps to few labels.
+        def side_purity(counts: darray[i64]&) -> f64 can[Abort.Panic]:
+            (squares + count * count for count in counts with squares: i64 = 0).f64() / (total + count for count in counts with total: i64 = 0).f64()
+
+        def best_refinement(values: view[f64], labels: view[i64], classes: usize, purity: bool, starts: view[i64]) -> Refinement can[Memory.Allocate, Abort.Panic]:
+            requires values.len == labels.len
+            for interval in 0..<starts.len |gain: mutable i64 = -1, chosen: mutable Refinement = Refinement{interval: -1, middle: 0}| -> chosen:
+                chosen, gain <-
+                    start: usize = starts[interval].usize()
+                    split, whole =
+                        stop = interval_end(starts, interval, labels.len)
+                        inside: view[i64] = labels[start:stop]
+                        kept: i64 =
+                            counts: darray[i64] = counted(inside, classes)
+                            first = first_seen(inside, classes)
+                            counts[commonest(counts, first)]
+                        (best_split(values[start:stop], labels[start:stop], classes, purity) if kept.usize() < inside.len else Split{position: 0, lower: -1, upper: -1, score: -1}, kept)
+                    if split.position > 0 and split.score - whole > gain:
+                        (Refinement{interval: interval.i64(), middle: start.i64() + split.position}, split.score - whole)
+                    else:
+                        (chosen, gain)

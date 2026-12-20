@@ -610,7 +610,8 @@ Use `estimation/linear.elisa` for Cholesky factorization and solving,
 `estimation/centered_fit.elisa` for centered regression,
 `estimation/polynomial.elisa` for monomial evaluation, polynomial fitting and
 projection, `estimation/softmax.elisa` for scaled score differences, weights
-and log normalizers, and `objectives/grouping.elisa` for reproducible shuffling.
+and log normalizers, `estimation/partitions.elisa` for fitting ordered labels
+to intervals, and `objectives/grouping.elisa` for reproducible shuffling.
 Include these files by their paths relative to `src` and call their public
 module functions. For log scores with negative infinity marking excluded
 entries, `Softmax::weights_in_place` writes unnormalized weights and returns

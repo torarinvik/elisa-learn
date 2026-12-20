@@ -1,0 +1,18 @@
+include "../../src/estimation/partitions.elisa"
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    _ =
+        values: f64[4] = [1.0, 1.0, 2.0, 3.0]
+        labels: i64[4] = [1, 1, 0, 0]
+        return 1 if not Partitions::well_formed(values[:], labels[:], 2)
+        return 2 if Partitions::well_formed(values[:], labels[:], 1)
+        return 3 if Partitions::well_formed(values[:], labels[1:], 2)
+        _ =
+            split = Partitions::best_split(values[:], labels[:], 2, true)
+            return 4 if split.position != 2 or split.lower != 1 or split.upper != 0 or split.score != 4
+        _ =
+            starts: mutable i64[2] = []
+            modes: mutable i64[2] = []
+            return 5 if Partitions::refine(values[:], labels[:], 2, false, starts[:], modes[:]) != 2
+            return 6 if starts[0] != 0 or starts[1] != 2 or modes[0] != 1 or modes[1] != 0
+    0
