@@ -3,6 +3,20 @@
 Each benchmark runs from the repository root as a module, with the devices
 to compare as its arguments.
 
+## Context adaptation
+
+Run `python3 -m benchmarks.learning.context_budget --cpu-budget 10` with the
+same compiler and runtime as the objective benchmarks below. Limits of 5
+and 1 are also supported. Each sample fits 128 consecutive batches of 32
+rows at one hidden width (48 or 256), using seed 5 and a fixed stream
+of FP32 observations, targets and unsigned context indices. Data generation
+is outside the sample. Each timed call includes validation, binding,
+workspace allocation, gathering, inference, objective evaluation, reverse
+credit, gate updates and loss construction. One warm-up precedes four
+measured windows. The separate row API supplies a numerical reference
+with 768 verified crossings per window. Its final gate tables must agree
+with the one-call path.
+
 ## CPU budgets for objective batches
 
 Run `python3 -m benchmarks.objectives --cpu-budget 10` for public objective

@@ -4,6 +4,7 @@ from array import array
 from random import Random
 
 from elisa_learn.estimation import ChangeDetector
+from elisa_learn.objectives import SquaredError
 from elisa_learn.plasticity import ContextAdapters, Importance, Protection, Rehearsal
 
 from .harness import Benchmark, explained, learner, lesson, random_function
@@ -42,6 +43,16 @@ def conflict(way):
         protection = Protection(trainer, strength=3000.0) if way == "protected" else None
         gates = ContextAdapters(trainer, 2) if way == "gates" else None
         for context in (0, 1):
+            if gates and context:
+                for first in range(0, lessons, 100):
+                    done = min(lessons, first + 100)
+                    rows = (done - first) * BATCH
+                    inputs, targets = world.rows(context, rows)
+                    with meter.learning():
+                        gates.fit(inputs, targets, array("I", [context]) * rows, SquaredError(), batch=BATCH, eta=0.1)
+                    if done % 100 == 0:
+                        meter.score(min(well(world, trainer, place, gates=gates) for place in (0, 1)), done * BATCH)
+                continue
             for done in range(1, lessons + 1):
                 inputs, targets = world.rows(context)
                 with meter.learning():
@@ -50,13 +61,10 @@ def conflict(way):
                         if context:
                             old = kept.sample(BATCH)
                             inputs, targets = inputs + old["inputs"], targets + old["targets"]
-                    if gates and context:
-                        gates_only(trainer, gates, inputs, targets, context)
-                    else:
-                        packed = gates.packed_gates([context] * BATCH) if gates else None
-                        lesson(trainer, inputs, targets, 0.003, gates=packed)
-                        if protection is not None:
-                            protection.pull(0.003)
+                    packed = gates.packed_gates([context] * BATCH) if gates else None
+                    lesson(trainer, inputs, targets, 0.003, gates=packed)
+                    if protection is not None:
+                        protection.pull(0.003)
                 if context and done % 100 == 0:
                     meter.score(min(well(world, trainer, place, gates=gates) for place in (0, 1)), done * BATCH)
             if protection is not None and not context:
@@ -70,16 +78,6 @@ def conflict(way):
         meter.answer(lambda: trainer.rows(inputs))
         meter.holds(trainer.network)
     return arm
-
-
-def gates_only(trainer, gates, inputs, targets, context):
-    """Fit a context by its gates, and leave the weights to the others."""
-    signals = trainer.rows(inputs, gates=gates.packed_gates([context] * BATCH))[:]
-    for place, target in enumerate(targets):
-        signals[place] = target - signals[place]
-    trainer.backward(signals)
-    gates.learn(0.1)
-    trainer._gradients = None
 
 
 class RuleKeeper:
