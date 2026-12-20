@@ -16,7 +16,11 @@ from benchmarks.teams import check_samples, make_team, noise, sequence_digest
 from elisa_learn import _cpu
 from elisa_learn.experts import PackedTrainingRoutes, RouteFlags
 
-ENTRIES = ("train_moment_packed_routes", "train_flat_moment_packed_routes")
+ENTRIES = {
+    "separate": "train_moment_packed_routes",
+    "flat": "train_flat_moment_packed_routes",
+    "retained": "train_retained_routes",
+}
 RATE_ENTRIES = ("train_flat_routes_with_workspace", "train_flat_routes_scheduled")
 
 
@@ -38,7 +42,7 @@ def packed_layers(layers):
 
 def prepare(team, schedule):
     """Obtain the public trainer's native workspaces without running an optimizer step."""
-    with patch.object(_cpu, ENTRIES[0], return_value=True) as capture:
+    with patch.object(_cpu, ENTRIES["separate"], return_value=True) as capture:
         team.train_routes(schedule, eta=0.001)
     return capture.call_args.args
 
@@ -57,7 +61,7 @@ def result_digest(layers, flat, router, choice, experts, result):
     return digest.hexdigest()
 
 
-def measure(count, accumulate, flat, optimizer, budget=None):
+def measure(count, accumulate, layout, optimizer, budget=None):
     values, signals = noise(32 * 3, 1), noise(32 * 2, 5)
     flags = ([RouteFlags.INPUT_SIGNALS, RouteFlags.EXPLORE | RouteFlags.UPDATE] if accumulate
              else [RouteFlags.INPUT_SIGNALS | RouteFlags.UPDATE])
@@ -65,17 +69,19 @@ def measure(count, accumulate, flat, optimizer, budget=None):
     start = process_time_ns()
     team = make_team(count, optimizer)
     layers, activations, router, models, _, choice, grouped, experts, work, update, seed, step = prepare(team, schedule)
+    flat = layout == "flat"
     if flat:
         layers = packed_layers(layers)
+    parameters = _cpu.retain_routes(layers) if layout == "retained" else layers
     setup = process_time_ns() - start
-    native = getattr(_cpu, ENTRIES[flat])
+    native = getattr(_cpu, ENTRIES[layout])
     samples, durations = [], []
     for _ in range(3):
         if budget:
             previous, calls = budget.elapsed(), budget.calls()
         start = process_time_ns()
         _, packed, _, updates, result = schedule._bind(3, 2)
-        if not native(layers, activations, router, models, packed, choice, grouped, experts, work,
+        if not native(parameters, activations, router, models, packed, choice, grouped, experts, work,
                       update, seed, step):
             raise RuntimeError("native training rejected the route or the optimizer layout")
         step += len(schedule)
@@ -85,10 +91,12 @@ def measure(count, accumulate, flat, optimizer, budget=None):
         durations.append(elapsed)
         if budget:
             samples.append((elapsed, budget.elapsed() - previous, budget.calls() - calls))
-            if budget.entry() != ENTRIES[flat].encode():
+            if budget.entry() != ENTRIES[layout].encode():
                 raise RuntimeError("unexpected native training entry")
+    if layout == "retained":
+        _cpu.release_routes(parameters)
     digest = result_digest(layers, flat, router, choice, experts, result)
-    print(f"{count} experts, flat={flat}, setup ns {setup}, CPU ns {durations}, sha256 {digest}")
+    print(f"{count} experts, layout={layout}, setup ns {setup}, CPU ns {durations}, sha256 {digest}")
     if budget:
         check_samples(count, samples, budget, 1)
     return digest
@@ -97,10 +105,10 @@ def measure(count, accumulate, flat, optimizer, budget=None):
 def measure_layouts(options, selected, budgets):
     for count in (3, 32, 128, 512):
         order = selected if count in (3, 128) else selected[::-1]
-        digests = [measure(count, options.accumulate, flat, options.optimizer, budgets.get(flat))
-                   for flat in order]
+        digests = [measure(count, options.accumulate, layout, options.optimizer, budgets.get(layout))
+                   for layout in order]
         if len(set(digests)) > 1:
-            raise RuntimeError(f"{count} experts trained differently in the flat representation")
+            raise RuntimeError(f"{count} experts trained differently across parameter layouts")
 
 
 def measure_rate_schedules(count, accumulate, optimizer, budget, samples=8):
@@ -151,7 +159,7 @@ def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--accumulate", action="store_true")
     parser.add_argument("--optimizer", choices=("adam", "momentum"), default="adam")
-    parser.add_argument("--layout", choices=("compare", "separate", "flat"), default="compare")
+    parser.add_argument("--layout", choices=("compare", *ENTRIES), default="compare")
     parser.add_argument("--cpu-budget", type=int, choices=(1, 5, 10))
     parser.add_argument("--scheduled-rates", action="store_true", help="compare a native rate column with separate calls")
     parser.add_argument("--compiler", default=os.environ.get("ELISAC", "elisac-stage1"))
@@ -167,19 +175,20 @@ def main():
                 for count in (3, 32, 128, 512):
                     measure_rate_schedules(count, options.accumulate, options.optimizer, budget)
         return 0 if budget.passed else 1
-    selected = (False, True) if options.layout == "compare" else (options.layout == "flat",)
+    selected = tuple(ENTRIES) if options.layout == "compare" else (options.layout,)
     if options.cpu_budget is None:
         measure_layouts(options, selected, {})
         return
     source = Path(__file__).resolve().parents[1] / "src/cpu.elisa"
-    entries = tuple(ENTRIES[flat] for flat in selected)
+    entries = tuple(ENTRIES[layout] for layout in selected)
     with TemporaryDirectory() as directory:
         extension, clock = _cpu_budget.build(options.compiler, directory, source, "_cpu", entries)
-        budgets = {flat: _cpu_budget.Budget(clock, options.cpu_budget) for flat in selected}
-        with patch.multiple(_cpu, **{name: getattr(extension, name) for name in entries}):
+        budgets = {layout: _cpu_budget.Budget(clock, options.cpu_budget) for layout in selected}
+        bindings = entries + (("retain_routes", "release_routes") if "retained" in selected else ())
+        with patch.multiple(_cpu, **{name: getattr(extension, name) for name in bindings}):
             measure_layouts(options, selected, budgets)
-        for flat, budget in budgets.items():
-            print(f"{'flat' if flat else 'separate'} parameter gate {'passed' if budget.passed else 'failed'}")
+        for layout, budget in budgets.items():
+            print(f"{layout} parameter gate {'passed' if budget.passed else 'failed'}")
         if not all(budget.passed for budget in budgets.values()):
             raise SystemExit(1)
 

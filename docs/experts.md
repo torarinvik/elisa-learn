@@ -412,6 +412,23 @@ optimizer buffers, and seed.
 remaining schedule when only the views are needed. The ordinary packed
 entries install `AllRoutes`.
 
+To keep a separate array for each layer, bind plain dense CPU experts
+once for a sequence of packed calls with momentum or Adam and reverse
+credit. Each call takes one rate for its entire schedule.
+
+```python
+with team.retain_route_parameters():
+    for schedule in schedules:
+        team.train_routes(schedule, eta=0.001)
+```
+
+Elisa holds the array buffers for the scope. In-place edits are live.
+Resizing a held array raises `BufferError`. Changing team membership or
+switching to flat storage requires leaving the scope first. Replacing a
+layer buffer invalidates the binding, so a subsequent call rejects the
+change. Exiting the scope releases the buffers even on an exception.
+Schedules must use storage disjoint from writable expert parameters.
+
 For a stable team of plain dense CPU experts and a plain dense router, whose
 layers may differ only in their activations, whether it trains by plain SGD,
 momentum or Adam, call `team.prepare_flat_routes()` once before repeated

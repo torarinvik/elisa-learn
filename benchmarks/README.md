@@ -268,14 +268,16 @@ two binding intervals use calling-thread CPU time and count in full
 against the selected budget. Use the ordinary gate for comparisons
 without the extra clocks.
 
-Compare separate per-layer buffers with a flat native parameter layout using
+Compare freshly bound layers, retained per-layer buffers and flat storage using
 `python3 -m benchmarks.flat_routes --cpu-budget 5`. The control checks the
-same schedule, Adam steps, routing and optimizer updates across both layouts.
+same schedule, Adam steps, routing and optimizer updates across all three layouts.
 It reports model setup separately and includes output allocation and recurring
 binding work in each timed call. The flat entry reuses caller-owned storage
 from one call to the next. Use `--optimizer momentum` or `--accumulate`
 for the corresponding controls. Select `--layout flat` to gate only
-the flat entry.
+the flat entry or `--layout retained` to measure the separate buffers held
+by Elisa. Binding the retained buffers is part of setup. The calls include
+schedule binding and the native check for aliases with the retained buffers.
 
 Add `--scheduled-rates` to compare a native rate column with one Python
 call per optimizer update. This control includes schedule construction

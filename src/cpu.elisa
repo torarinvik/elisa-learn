@@ -246,7 +246,36 @@ def route_biases(storage: RouteParameters&) -> view[u32]:
 def route_scales(storage: RouteParameters&) -> view[f32]:
     storage.scales
 
+# Keep only the descriptors in our region. The exporting class pins each
+# individual layer buffer until the prepared binding is released.
+struct RetainedLayer[@python]:
+    weights: mutable view[f32] @python
+    bias: mutable view[f32] @python
+    eta_scale: f32
+    velocity: mutable view[f32] @python
+    second_moment: mutable view[f32] @python
+
+struct RetainedRoutes[@python]:
+    memory: owned region
+    layers: mutable darray[RetainedLayer[python]] @memory
+
+def retain_routes[@r](layers: view[RetainedLayer[r]] @r) -> RetainedRoutes[r] can[Memory.Allocate, Abort.Panic]:
+    region memory(4096)
+    kept: mutable darray[RetainedLayer[r]] @memory = [layer for layer in layers]
+    RetainedRoutes{memory: move memory, layers: kept}
+
+def release_routes[@r](bound: RetainedRoutes[r]) -> void can[Memory.Release]:
+    destroy bound
+
+def train_retained_routes[@r](bound: RetainedRoutes[r]&, activations: darray[Activation::Kind], router_layers: darray[DenseLayer::LayerBuffers], router_models: darray[DenseLayer::LayerModel], schedule: Routing::PackedRouteSchedule, choice: Routing::Choice, grouped: Routing::GroupedRows, experts: Routing::ExpertWork, router: Routing::RouterWork, update: Routing::TeamUpdate, seed: usize, step: usize) -> bool can[Memory.Allocate, Abort.Panic]:
+    layers = [Routing::MomentLayer{weights: layer.weights, bias: layer.bias, eta_scale: layer.eta_scale, velocity: layer.velocity, second_moment: layer.second_moment} for layer in bound.layers]
+    Routing::train_moment_packed_routes(layers, activations, router_layers, router_models, schedule, choice, grouped, experts, router, update, seed, step)
+
 export pymodule _cpu:
+    class RetainedRoutes = RetainedRoutes
+    fn retain_routes
+    fn release_routes
+    fn train_retained_routes
     class RouteParameters = RouteParameters
     fn pack_route_parameters
     fn route_parameters

@@ -2,6 +2,7 @@
 
 from array import array
 from bisect import bisect_right
+from contextlib import contextmanager
 from dataclasses import dataclass
 from itertools import compress
 from operator import ne, not_
@@ -213,6 +214,30 @@ def _retain_adam_clocks(networks):
     return column
 
 
+@contextmanager
+def retain_route_parameters(self):
+    """Pin separate CPU moment layers for repeated fixed-rate packed calls."""
+    self._check_layout_change()
+    if self._flat_route_parameters is not None:
+        raise ValueError("route parameters are already prepared")
+    if self._children or self.router._credit != "reverse":
+        raise ValueError("retained routes require dense experts and reverse credit")
+    momentum, _, adam = self.router._rule
+    moments = _wanted_moments(momentum, adam)
+    if not moments:
+        raise ValueError("retained moment layers require momentum or Adam")
+    records, _, _ = self._bound(moments, defer_models=True)
+    binding = _flat_binding(self, moments)
+    backend = _cpu_backend()
+    bound = backend.retain_routes(records)
+    self._retained_routes = records, binding, bound
+    try:
+        yield self
+    finally:
+        self._retained_routes = None
+        backend.release_routes(bound)
+
+
 def prepare_flat_routes(self):
     """Place dense CPU expert state in fixed-size views for packed training.
 
@@ -279,7 +304,7 @@ def train_routes(team, routes, eta):
     else:
         batch, packed, below, updates = _pack(routes, team._inputs, team._outputs)
         route_count = len(packed)
-    team._check_layout_change()
+    team._check_layout_change(training=True)
     backend = _cpu_backend()
     if packed_routes and not hasattr(backend, "train_packed_routes"):
         raise RuntimeError("packed route training requires a CPU extension with packed schedule support")
@@ -318,6 +343,11 @@ def train_routes(team, routes, eta):
             entries = ("train_moment_routes", "train_moment_packed_routes") if moments else (
                 "train_sgd_routes", "train_sgd_packed_routes")
         entry = entries[packed_routes]
+    retained = team._retained_routes
+    if retained is not None:
+        if retained[0] is not layers or retained[1] is not binding or entry != "train_moment_packed_routes":
+            raise ValueError("retained routes require unchanged layers and fixed-rate packed training")
+        entry = "train_retained_routes"
     taken = team._taken
     clocks = None
     column = flat[3] if use_flat and stepping else None
@@ -385,7 +415,7 @@ def train_routes(team, routes, eta):
             trained = train(flat[2], flat[4], router_layers, router_kinds, packed, team._choice,
                             experts, work, update, team._seed, team._step)
         else:
-            trained = train(layers, configuration, router_layers, router_models, packed,
+            trained = train(layers if retained is None else retained[2], configuration, router_layers, router_models, packed,
                             team._choice, grouped, experts, work, update, team._seed, team._step)
         if not trained:
             raise ValueError("native route training rejected the network layout or buffers")

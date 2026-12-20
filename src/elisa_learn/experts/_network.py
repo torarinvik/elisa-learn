@@ -12,46 +12,10 @@ from .._descent import _ADAM_STEP_LIMIT, _descent, _wanted_moments
 from .._layers import DenseGLE, _cpu_backend, _latest_change
 from .._network import MultilayerGLE
 from ..plasticity import resized
-from ._routes import prepare_flat_routes, refresh_route_binding, restore_cleared_moments, train_routes
-
-
-class _ExpertBindingRevision:
-    __slots__ = ("mark", "__weakref__")
-
-    def __init__(self):
-        self.mark = 0
-
-
-class _NestedRoute:
-    """One child owns both the latest forward pass and any pending update at its slot."""
-
-    __slots__ = ("owner", "generation")
-
-    def __init__(self, owner):
-        self.owner = owner
-        self.generation = None
-
-
-class _PendingUpdates:
-    """Reusable native schedule for credit spanning several forward passes."""
-
-    def __init__(self, count):
-        self.starts = array("I", [0]) * (count + 1)
-        self.records = []
-        self.depths = array("I", [0]) * count
-        self.layout = dict(starts=self.starts)
-        self.active = memoryview(array("I", [0]) * count)
-        self.nested = memoryview(array("I", [0]) * count)
-        self.counts = None
-
-    def remember(self, team, gradients):
-        backend = _cpu_backend()
-        schedule = backend.schedule_team if gradients else backend.schedule_routers
-        counts = schedule(team["depths"], team["starts"], self.counts is None,
-                          self.starts, self.active, self.nested)
-        if not counts["active"]:
-            raise ValueError("the expert schedule must match the network layout")
-        self.counts = counts
+from ._route_schedule import _ExpertBindingRevision, _NestedRoute, _PendingUpdates
+from ._routes import (
+    prepare_flat_routes, refresh_route_binding, restore_cleared_moments, retain_route_parameters, train_routes,
+)
 
 
 class ExpertNetwork:
@@ -134,6 +98,7 @@ class ExpertNetwork:
         self._forward_valid = False
         self._children = {place: _NestedRoute(expert) for place, expert in enumerate(self.experts)
                           if isinstance(expert, ExpertNetwork)}
+        self._retained_routes = None
         self._bound_at = self._gradients = self._route_binding = self._flat_route_parameters = None
         # The router's gradient size and its flat activation kinds for its current layer
         # records, and the last flat work record.
@@ -169,7 +134,9 @@ class ExpertNetwork:
     def wake(self, expert):
         self._awake[expert] = 1
 
-    def _check_layout_change(self):
+    def _check_layout_change(self, *, training=False):
+        if not training and self._retained_routes is not None:
+            raise ValueError("release retained route parameters before changing layout")
         if self._router_taught or self._taught or (self._pending is not None and self._pending.counts is not None):
             raise RuntimeError("call step() before changing a team with pending gradients")
 
@@ -217,6 +184,7 @@ class ExpertNetwork:
         return train_routes(self, routes, eta)
 
     prepare_flat_routes = prepare_flat_routes
+    retain_route_parameters = retain_route_parameters
 
     def _fit_choice(self, places):
         if len(self._choice["chosen"]) != places or len(self._choice["places"]) != places:

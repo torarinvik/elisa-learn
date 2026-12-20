@@ -13,6 +13,58 @@ from .test_routes import single_awake_route
 
 
 class PackedRoutesTests(TestCase):
+    def test_retained_routes_use_original_buffers_and_release_on_exit(self):
+        schedule = PackedTrainingRoutes(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS, seed=2),
+                                        [0, 0], batch_size=ROWS,
+                                        flags=[RouteFlags.INPUT_SIGNALS, RouteFlags.UPDATE])
+        for options in ({"optimizer": "adam"}, {"momentum": 0.8}):
+            with self.subTest(options=options):
+                model, reference = team(**options), team(**options)
+                weights = model.experts[0].network.layers[0].weights
+                with model.retain_route_parameters():
+                    with self.assertRaisesRegex(ValueError, "release retained"):
+                        model.split(0)
+                    with self.assertRaisesRegex(ValueError, "release retained"):
+                        model.remove(0)
+                    with self.assertRaises(BufferError):
+                        weights.append(0.0)
+                    weights[0] = reference.experts[0].network.layers[0].weights[0] = 0.125
+                    with patch.object(_cpu, "train_retained_routes", wraps=_cpu.train_retained_routes) as train:
+                        for _ in range(3):
+                            self.assertEqual(model.train_routes(schedule, eta=0.001),
+                                             reference.train_routes(schedule, eta=0.001))
+                        self.assertEqual(train.call_count, 3)
+                    self.assertIs(weights, model.experts[0].network.layers[0].weights)
+                    for got, want in zip(model.experts, reference.experts, strict=True):
+                        self.assertEqual(got.network.state_dict(), want.network.state_dict())
+                weights.append(0.0)
+                weights.pop()
+
+    def test_retained_routes_reject_replaced_buffers_and_release_on_error(self):
+        model = team(optimizer="adam")
+        layer = model.experts[0].network.layers[0]
+        old = layer.weights
+        schedule = PackedTrainingRoutes(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS), [0], batch_size=ROWS)
+        with self.assertRaisesRegex(ValueError, "unchanged layers"):
+            with model.retain_route_parameters():
+                layer.weights = old[:]
+                model.train_routes(schedule, eta=0.001)
+        old.append(0.0)
+        self.assertEqual(model._step, 0)
+        model.train_routes(schedule, eta=0.001)
+
+    def test_retained_parameters_cannot_also_supply_inputs(self):
+        model = team(optimizer="adam")
+        weights = model.experts[0].network.layers[0].weights
+        rows = len(weights) // INPUTS
+        schedule = PackedTrainingRoutes(weights, noise(rows * OUTPUTS), [0], batch_size=rows)
+        before = weights[:]
+        with model.retain_route_parameters():
+            with self.assertRaises(ValueError):
+                model.train_routes(schedule, eta=0.001)
+        self.assertEqual(weights, before)
+        self.assertEqual(model._step, 0)
+
     def test_prepared_columns_lend_native_storage_to_layers(self):
         for options in ({}, {"momentum": 0.8}, {"optimizer": "adam"}):
             with self.subTest(options=options):

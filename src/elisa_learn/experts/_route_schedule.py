@@ -9,6 +9,7 @@ from operator import index
 from typing import NamedTuple
 
 from .._credit._buffers import flat, zeros
+from .._layers import _cpu_backend
 
 
 class RouteFlags(IntFlag):
@@ -97,3 +98,42 @@ class PackedTrainingRoutes:
                     "answer_size": answer_size}
         result = PackedRouteResult(answers, below or None)
         return self._batch_size, schedule, input_size if below else 0, self._updates, result
+
+
+class _ExpertBindingRevision:
+    __slots__ = ("mark", "__weakref__")
+
+    def __init__(self):
+        self.mark = 0
+
+
+class _NestedRoute:
+    """One child owns both the latest forward pass and any pending update at its slot."""
+
+    __slots__ = ("owner", "generation")
+
+    def __init__(self, owner):
+        self.owner = owner
+        self.generation = None
+
+
+class _PendingUpdates:
+    """Reusable native schedule for credit spanning several forward passes."""
+
+    def __init__(self, count):
+        self.starts = array("I", [0]) * (count + 1)
+        self.records = []
+        self.depths = array("I", [0]) * count
+        self.layout = dict(starts=self.starts)
+        self.active = memoryview(array("I", [0]) * count)
+        self.nested = memoryview(array("I", [0]) * count)
+        self.counts = None
+
+    def remember(self, team, gradients):
+        backend = _cpu_backend()
+        schedule = backend.schedule_team if gradients else backend.schedule_routers
+        counts = schedule(team["depths"], team["starts"], self.counts is None,
+                          self.starts, self.active, self.nested)
+        if not counts["active"]:
+            raise ValueError("the expert schedule must match the network layout")
+        self.counts = counts
