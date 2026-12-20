@@ -235,12 +235,16 @@ def _measure_windows(count, accumulate, team, reference, budget, optimizer, flat
     stable = flat_parameters or retained_parameters
     calls = sustained_calls if stable else 1
     entry = _sequence_entry(optimizer, packed_routes, flat_parameters, retained_parameters)
+    if budget:
+        entry_calls = getattr(budget.clock, f"learn_calls_{entry}")
+        entry_calls.restype = ctypes.c_uint64
     # Both stable layouts use the same warm-up and sustained public calls.
     samples, durations, sustained = [], [], []
     warmups = WARM_UP_WINDOWS if stable else 0
     for index in range(warmups + 3):
         sampled = budget and index >= warmups
         if budget:
+            initial = entry_calls()
             previous, crossings = budget.elapsed(), budget.calls()
         start = perf_counter_ns()
         before = process_time_ns()
@@ -288,8 +292,10 @@ def _measure_windows(count, accumulate, team, reference, budget, optimizer, flat
                 print(f"{count} experts sequence {index + 1} preparation ns "
                       f"{('setup', *parameters, 'overlap and final setup')} {phases}")
                 print(f"{count} experts sequence {index + 1} (binding preparation ns, cleanup ns, residual ns) {costs}")
-            if budget.entry() != entry.encode():
-                raise RuntimeError(f"expected native {entry}")
+            observed = entry_calls() - initial
+            if budget.entry() != entry.encode() or observed != calls:
+                raise RuntimeError(f"expected native {entry} {calls} times, measured {observed}")
+            print(f"{count} experts sequence {index + 1} {entry} crossings {observed}")
         if stable:
             continue
         actual = sequence_digest(team, route_results(window, packed_routes, accumulate), optimizer)

@@ -90,6 +90,8 @@ class ObjectiveBudget(unittest.TestCase):
         budget = Mock()
         budget.elapsed.return_value = 0
         budget.calls.side_effect = range(0, 4 * (WARM_UP_WINDOWS + 3), 2)
+        counter = budget.clock.learn_calls_train_retained_routes
+        counter.side_effect = range(0, 4 * (WARM_UP_WINDOWS + 3), 2)
         budget.entry.return_value = b"train_retained_routes"
         with patch("benchmarks.teams.check_samples") as check, redirect_stdout(StringIO()):
             measure_sequences(3, False, budget, optimizer="adam", packed_routes=True,
@@ -98,6 +100,13 @@ class ObjectiveBudget(unittest.TestCase):
         self.assertEqual((count, len(samples), crossings, form), (3, 3, 2, None))
         self.assertIs(observed, budget)
         self.assertEqual([sample[2] for sample in samples], [2, 2, 2])
+        # Correct total and final entry, but the first call used another function.
+        budget.calls.side_effect = range(0, 4 * (WARM_UP_WINDOWS + 3), 2)
+        counter.side_effect = range(2 * (WARM_UP_WINDOWS + 3))
+        with self.assertRaisesRegex(RuntimeError, "2 times, measured 1"), redirect_stdout(StringIO()):
+            measure_sequences(3, False, budget, optimizer="adam", packed_routes=True,
+                              retained_parameters=True, sustained_calls=2)
+        counter.side_effect = range(2 * (WARM_UP_WINDOWS + 3))
         budget.entry.return_value = b"train_flat_routes_with_workspace"
         budget.calls.side_effect = None
         budget.calls.return_value = 0
