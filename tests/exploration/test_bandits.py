@@ -1,6 +1,9 @@
 """Choosing among options by how they turn out."""
 from array import array
-from copy import deepcopy
+from concurrent.futures import ThreadPoolExecutor
+from copy import copy, deepcopy
+from pickle import dumps, loads
+from threading import Barrier
 from random import Random
 import unittest
 
@@ -319,6 +322,60 @@ class TunerTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "already"):
             old.report(2)
         self.assertEqual(sum(first.counts), 1)
+
+    def test_copies_share_one_feedback_opportunity(self):
+        policy = UCB(1)
+        decision = Tuner({"only": 1}, policy).decide()
+        other = copy(decision)
+        other.report(6)
+        with self.assertRaisesRegex(RuntimeError, "already"):
+            decision.report(9)
+        self.assertEqual(policy.counts, [1])
+        self.assertEqual(policy.mean(0), 6)
+
+    def test_failed_learning_cannot_repeat_a_partial_update(self):
+        class FailingPolicy(UCB):
+            def learn(self, *args, **kwargs):
+                super().learn(*args, **kwargs)
+                raise ValueError("after update")
+
+        policy = FailingPolicy(1)
+        decision = Tuner({"only": 1}, policy).decide()
+        with self.assertRaisesRegex(ValueError, "after update"):
+            decision.report(6)
+        with self.assertRaisesRegex(RuntimeError, "already"):
+            decision.report(9)
+        self.assertEqual(policy.counts, [1])
+
+    def test_restored_choice_credits_only_the_restored_policy(self):
+        tuner = Tuner({"only": 1}, UCB(1))
+        tuner.choose()
+        for restored in (deepcopy(tuner), loads(dumps(tuner))):
+            restored.report(3)
+            self.assertEqual(restored.bandit.counts, [1])
+            self.assertEqual(tuner.bandit.counts, [0])
+        tuner.report(7)
+        self.assertEqual(tuner.bandit.mean(0), 7)
+
+    def test_concurrent_reports_credit_one_reward(self):
+        policy = UCB(1)
+        decision = Tuner({"only": 1}, policy).decide()
+        start = Barrier(2, timeout=5)
+
+        def report(score):
+            start.wait()
+            try:
+                decision.report(score)
+            except RuntimeError as error:
+                self.assertIn("already", str(error))
+                return 0
+            return score
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(report, (3, 7)))
+        self.assertEqual(results.count(0), 1)
+        self.assertEqual(policy.counts, [1])
+        self.assertEqual(policy.mean(0), sum(results))
 
     def test_latest_choice_keeps_numeric_context_and_policy(self):
         original = LinearBandit(1, 2)

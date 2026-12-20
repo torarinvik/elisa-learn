@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from functools import partial
 from math import inf, log, sqrt
 from random import Random
+from threading import Lock
 
 from .._layers import _cpu_backend
 
@@ -240,18 +241,35 @@ class LinearBandit(Bandit):
 class Decision:
     """A tuner's option and the policy that should receive its feedback."""
 
-    __slots__ = ("name", "settings", "_policy", "_arm", "_context")
+    __slots__ = ("name", "settings", "_policy", "_arm", "_context", "_lock")
 
     def __init__(self, name, settings, policy, arm, context):
         self.name, self.settings = name, settings
         self._policy, self._arm, self._context = policy, arm, context
+        self._lock = Lock()
+
+    def __copy__(self):
+        return self
+
+    def __getstate__(self):
+        # Preserve the original slot layout for checkpoints without a lock.
+        with self._lock:
+            return None, {key: getattr(self, key) for key in Decision.__slots__ if key != "_lock"}
+
+    def __setstate__(self, state):
+        _, fields = state
+        for key, value in fields.items():
+            setattr(self, key, value)
+        self._lock = Lock()
 
     def report(self, score: float, *, cost: float = 0.0) -> None:
         """Credit this choice once, even if a different policy is now active."""
-        policy = self._policy
-        if policy is None:
-            raise RuntimeError("this decision has already received feedback")
-        self._policy = None
+        with self._lock:
+            policy = self._policy
+            if policy is None:
+                raise RuntimeError("this decision has already received feedback")
+            self._policy = None
+        # Custom policies may call back into the tuner. Never hold the lock across learn().
         policy.learn(self._arm, score, cost=cost, context=self._context)
 
 

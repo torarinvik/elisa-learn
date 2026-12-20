@@ -96,7 +96,12 @@ For delayed or out-of-order feedback, keep the result of
 `decision.settings`, then call `decision.report(score, cost=cost)` once.
 Feedback goes to the policy that made the choice even if the tuner now
 uses another one. The simpler `choose()` and `report()` pair keeps only
-the latest choice. Reporting twice raises `RuntimeError`.
+the latest choice. A shallow copy refers to the same decision.
+Only one caller can report it, even if two threads race. Further reports
+raise `RuntimeError`, including after a custom policy raises during learning.
+Deep-copying or restoring a tuner from a checkpoint gives it an independent
+policy and pending choice. Synchronize access to the policy itself
+when reporting different decisions concurrently.
 `LinearBandit` snapshots the context at decision time. Custom bandits
 can override `decision_context` to snapshot their own mutable inputs.
 
