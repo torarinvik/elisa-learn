@@ -203,6 +203,18 @@ def audit(seed, contexts):
                 **comparisons)
 
 
+# A forecast control is stateless, and a sustained caller repeats it. CPython specializes
+# a function's bytecode only after several calls: the first few calls of the adapter's
+# Python take several times as long as later ones (up to 10 µs against 1-2 µs at 512
+# actions), so each control runs this many ungated calls before its samples.
+SUSTAINED_CALLS = 64
+
+
+def sustain(call):
+    for _ in range(SUSTAINED_CALLS):
+        call()
+
+
 def measure_menu(budget, extension, *, independent=False):
     from elisa_learn import _cpu
 
@@ -216,39 +228,39 @@ def measure_menu(budget, extension, *, independent=False):
     layout = "independent" if independent else "composed"
     for action in range(count if independent else 1):
         adapter.update(snapshot, action, range(8))
-    # Packed forecasts and reusable arrays come first: tuples of variances and forecast objects are
-    # conversions of `predict_into`, and a snapshot captured for every call one of the direct form.
+    # Reusable arrays filled from live activity are the sustained form, measured first. Fresh
+    # packed arrays, tuples of variances, forecast objects and a snapshot captured for every call
+    # are conversions of it.
+    expected = tuple(adapter.predict(snapshot, actions=(i,))[0] for i in range(count))
+    packed = (array("d", (v for row in expected for v in row.features)), array("d", (row.variance for row in expected)))
+    native = f"{layout} predict_into actions={count}"
+    entry = "ridge_independent_f32" if independent else "ridge_forecast"
+    means, variances = (array("d", [float("nan")]) * len(values) for values in packed)
+    with patch.object(_cpu, entry, getattr(extension, entry)):
+        sustain(lambda: adapter.predict_into(means, variances))
+        budget.check(native, entry, lambda: adapter.predict_into(means, variances), 5)
+    if (means, variances) != packed:
+        raise RuntimeError(f"{layout} reusable forecasts diverged from scalar forecasts")
     for method in (adapter.predict_packed, adapter.uncertainty, adapter.predict):
         entry = "ridge_forecast"
         if independent:
             entry = "ridge_independent" if method == adapter.uncertainty else "ridge_independent_f32"
         label = f"{layout} {method.__name__} actions={count}"
-        scalar = adapter.predict if method == adapter.predict_packed else method
-        expected = tuple(scalar(snapshot, actions=(i,))[0] for i in range(count))
-        if method == adapter.predict_packed:
-            expected = packed = (array("d", (v for row in expected for v in row.features)),
-                                 array("d", (row.variance for row in expected)))
+        reference = packed if method == adapter.predict_packed else tuple(method(snapshot, actions=(i,))[0] for i in range(count))
         durations = []
         for _ in range(5):
             start = perf_counter_ns()
             result = method(snapshot)
             durations.append(perf_counter_ns() - start)
-            if result != expected:
+            if result != reference:
                 raise RuntimeError(f"{label} diverged from scalar forecasts")
         print(f"  {label} installed wall ns {durations}, {1e9 * count / median(durations):.1f} actions/s")
         samples = []
-        form = None if method == adapter.predict_packed else ("conversion", f"{layout} predict_into actions={count}")
         with patch.object(_cpu, entry, getattr(extension, entry)):
-            budget.check(label, entry, lambda: samples.append(method(snapshot)), 5, form=form)
-        if any(result != expected for result in samples):
+            sustain(lambda: method(snapshot))
+            budget.check(label, entry, lambda: samples.append(method(snapshot)), 5, form=("conversion", native))
+        if any(result != reference for result in samples):
             raise RuntimeError(f"instrumentation changed {label}")
-        if method == adapter.predict_packed:
-            means, variances = (array("d", [float("nan")]) * len(values) for values in expected)
-            with patch.object(_cpu, entry, getattr(extension, entry)):
-                budget.check(f"{layout} predict_into actions={count}", entry,
-                             lambda: adapter.predict_into(means, variances), 5)
-            if (means, variances) != expected:
-                raise RuntimeError(f"{layout} reusable forecasts diverged from scalar forecasts")
 
     # A fresh capture replaces the packed readout the earlier snapshot shares, so these run last.
     if independent:
@@ -256,13 +268,12 @@ def measure_menu(budget, extension, *, independent=False):
         for mode, run in (("direct", adapter.predict_packed),
                           ("fresh", lambda: adapter.predict_packed(adapter.capture()))):
             fresh = []
-            form = None if mode == "direct" else ("conversion", f"independent direct predict_packed actions={count}")
             with patch.object(_cpu, entry, getattr(extension, entry)):
+                sustain(run)
                 budget.check(f"independent {mode} predict_packed actions={count}", entry,
-                             lambda: fresh.append(run()), 5, form=form)
+                             lambda: fresh.append(run()), 5, form=("conversion", native))
             if any(result != packed for result in fresh):
                 raise RuntimeError(f"{mode} forecasts diverged from scalar forecasts")
-
 
 
 def main():

@@ -114,15 +114,16 @@ forecasts separately on 512 actions. The composed case shares a learned
 factor. The independent case learns one factor per action. Both compare
 all results against single-action calls. Each timed sample uses cached
 coefficients and includes snapshot checks and result construction.
-Variance tuples and forecast objects are conversions of `predict_into`,
-which is measured first.
-Two more independent packed controls read live activity on every call.
-The fresh control constructs a public snapshot and is a conversion of the
-direct control, which calls `predict_packed()` with no snapshot and
-includes both layer copies.
-Both require the native FP32 readout entry. Each layout also tests
-`predict_into` from live activity with reusable double arrays and compares
-the outputs to the scalar reference. The ridge control above
+The sustained form is `predict_into` from live activity with reusable
+double arrays, measured first and compared to the scalar reference.
+Fresh packed arrays, variance tuples and forecast objects are conversions
+of it, and so are two more independent packed controls that read live
+activity on every call: the direct control calls `predict_packed()` with
+no snapshot and includes both layer copies, and the fresh control
+constructs a public snapshot as well. Both require the native FP32
+readout entry. The controls are stateless, so each runs 64 ungated calls
+before its samples: CPython specializes the adapter's bytecode only after
+several calls, and the first few cost several times as much as later ones. The ridge control above
 measures the solve after an update.
 
 Checkpointed CPU successor training compares action lists with pre-encoded
