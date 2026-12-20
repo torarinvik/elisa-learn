@@ -134,5 +134,9 @@ extend Amounts:
 
     private:
         def columns_fit(narrow: view[f32], narrow_width: usize, wide: view[f32], wide_width: usize, first: usize) -> bool:
-            return false if narrow_width == 0 or wide_width == 0 or first + narrow_width > wide_width
-            narrow.len % narrow_width == 0 and wide.len == narrow.len / narrow_width * wide_width
+            # Compare remaining space and row counts without overflowing offsets or sizes.
+            return false if:
+                narrow_width == 0 or narrow_width > wide_width
+                first > wide_width - narrow_width
+                narrow.len % narrow_width != 0 or wide.len % wide_width != 0
+            narrow.len / narrow_width == wide.len / wide_width
