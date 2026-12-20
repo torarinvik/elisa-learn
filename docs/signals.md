@@ -92,6 +92,10 @@ the latest mean loss after the last batch, including a partial batch.
 Returning false stops before the next shuffle. The function returns the
 completed count and leaves the rest of the loss buffer untouched.
 A rejected batch returns `null`. Earlier updates are not rolled back.
+The row trainer checks workspace sizes before allocation and rejects
+incomplete row copies before yielding a batch. Adam's correction step
+saturates at 2³¹ across epochs, so long runs cannot wrap back to the
+initial correction.
 
 For ordered context training, install a static `DenseLayer::BatchControl`
 handler around `DenseLayer::fit_contexts_controlled`. The arguments match

@@ -71,9 +71,13 @@ extend DenseLayer:
                 return null if practice.rows > count
                 [place.u32() for place in 0..<count]
             room: mutable darray[f32] = []
-            room <- room.resize(desk_size(layers, practice.rows, inputs.len / order.count, targets.len / order.count))
             completed: usize? =
-                desk: Desk = laid_out(layers, room[0:room.count], practice.rows, inputs.len / order.count, targets.len / order.count)
+                desk: Desk = |room|
+                    layout: DeskLayout = get desk_layout(layers, practice.rows, inputs.len / order.count, targets.len / order.count) else return null
+                    room <- room.resize(layout.total)
+                    storage: mutable view[f32] = room[:]
+                    return null if storage.len != layout.total
+                    laid_out(storage, layout)
                 practise_rounds(layers, models, Examples{inputs: inputs, targets: targets, order: order[0:order.count]}, desk, goal, practice, pace, losses)
             completed
 
@@ -187,16 +191,40 @@ extend DenseLayer:
             return null if count - 1 > 0xFFFFFFFF.usize() or targets.len % count != 0
             count
 
-        def desk_size(layers: darray[LayerBuffers], rows: usize, read: usize, wanted: usize) -> usize:
-            rows * (read + wanted + neuron_count(layers) + layers[layers.count - 1].bias.len) + parameter_count(layers)
+        struct DeskLayout:
+            targets: usize
+            rates: usize
+            signals: usize
+            gradients: usize
+            total: usize
 
-        def laid_out(layers: darray[LayerBuffers], room: mutable view[f32], rows: usize, read: usize, wanted: usize) -> Desk:
-            requires layers.count > 0 and room.len == desk_size(layers, rows, read, wanted)
-            first_target: usize = rows * read
-            first_rate: usize = first_target + rows * wanted
-            first_signal: usize = first_rate + rows * neuron_count(layers)
-            first_gradient: usize = first_signal + rows * layers[layers.count - 1].bias.len
-            Desk{inputs: room[0:first_target], targets: room[first_target:first_rate], rates: room[first_rate:first_signal], signals: room[first_signal:first_gradient], gradients: room[first_gradient:room.len], nothing: room[room.len:room.len]}
+        # Compute offsets once, before allocation. Account for the byte size
+        # even when the element count itself would fit.
+        def desk_layout(layers: darray[LayerBuffers], rows: usize, read: usize, wanted: usize) -> DeskLayout?:
+            return null if rows == 0 or layers.count == 0
+            neurons, parameters, per_row =
+                limit: usize = 0xFFFFFFFFFFFFFFFF.usize() / size_of(f32)
+                return null if read > limit or wanted > limit
+                neurons, parameters =
+                    for layer in layers |units: usize = 0, weights: usize = 0| -> (units, weights):
+                        return null if layer.weights.len > limit - weights or layer.bias.len > limit - weights - layer.weights.len
+                        units <- units + layer.bias.len
+                        weights <- weights + layer.weights.len + layer.bias.len
+                (neurons, parameters, (limit - parameters) / rows)
+            targets, rates, signals, gradients =
+                outputs = layers[layers.count - 1].bias.len
+                return null if read + wanted + neurons + outputs > per_row
+                targets = rows * read
+                rates = targets + rows * wanted
+                signals = rates + rows * neurons
+                (targets, rates, signals, signals + rows * outputs)
+            DeskLayout{targets: targets, rates: rates, signals: signals, gradients: gradients, total: gradients + parameters}
+
+        def laid_out(room: mutable view[f32], layout: DeskLayout) -> Desk:
+            requires room.len == layout.total
+            Desk{inputs: room[:layout.targets], targets: room[layout.targets:layout.rates],
+                 rates: room[layout.rates:layout.signals], signals: room[layout.signals:layout.gradients],
+                 gradients: room[layout.gradients:], nothing: room[room.len:]}
 
         # Puts the examples in an order that is as likely as any other.
         def shuffle(order: mutable view[u32], seed: usize, round: usize) -> void:
@@ -210,21 +238,24 @@ extend DenseLayer:
         # Past so many steps every correction that Adam makes for its first ones has vanished.
         const MOST_ADAM_STEPS: u32 = 2147483648
 
+        def batch_count(count: usize, rows: usize) -> usize:
+            0 if count == 0 or rows == 0 else 1 + (count - 1) / rows
+
         def practise_rounds(layers: darray[LayerBuffers], models: darray[LayerModel], examples: Examples, desk: Desk, goal: Goal, practice: Practice, pace: Pace, losses: mutable view[f64]) -> usize? can[EpochControl, Memory.Allocate, Abort.Panic]:
-            for round in 0..<losses.len |steps: u32 = 0|:
+            for round in 0..<losses.len |adam: AdamRule = pace.adam, count: usize = batch_count(examples.order.len, practice.rows)|:
                 if practice.shuffled:
                     shuffle(examples.order, practice.seed, round)
-                losses[round] <- practise_round(layers, models, examples, desk, goal, practice, Pace{..pace, adam: later_step(pace.adam, steps)})
+                losses[round] <- practise_round(layers, models, examples, desk, goal, practice, Pace{..pace, adam: adam})
                 return null if losses[round] != losses[round]
                 return round + 1 if not EpochControl.proceed(round + 1, losses[round])
-                steps <- steps + ((examples.order.len + practice.rows - 1) / practice.rows).u32()
+                adam <- later_step(adam, min(count, MOST_ADAM_STEPS.usize()).u32())
             losses.len
 
         # Goes through the examples once and returns their mean loss, or no number where something does not fit.
         def practise_round(layers: darray[LayerBuffers], models: darray[LayerModel], examples: Examples, desk: Desk, goal: Goal, practice: Practice, pace: Pace) -> f64:
             total: mutable f64 = 0.0
-            _ = learn_batches(Learned{layers: layers, models: models, desk: desk, goal: goal, practice: practice, pace: pace, examples: examples.order.len}, examples, &total)
-            total
+            completed = learn_batches(Learned{layers: layers, models: models, desk: desk, goal: goal, practice: practice, pace: pace, examples: examples.order.len}, examples, &total)
+            total if completed == batch_count(examples.order.len, practice.rows) else 0.0 / 0.0
 
         # Learns from the round's batches; returns how many it learned from before it stopped.
         def learn_batches(learned: Learned, examples: Examples, total: mutable f64&) -> usize:
@@ -238,12 +269,14 @@ extend DenseLayer:
         """
         def batches(examples: Examples, desk: Desk, rows: usize) -> usize can Generators::Generate[Batch, usize]:
             return 0 if examples.order.len == 0
-            for step in 0..<(examples.order.len + rows - 1) / rows |handed: usize = 0| -> handed:
+            for step in 0..<batch_count(examples.order.len, rows) |handed: usize = 0| -> handed:
                 handed <- handed + 1
                 places: view[u32] =
                     first: usize = step * rows
-                    examples.order[first:min(first + rows, examples.order.len)]
-                Generators::Generate[Batch, usize].yield(Batch{step: step, places: places, inputs: brought(examples.inputs, places, examples.order.len, desk.inputs), targets: brought(examples.targets, places, examples.order.len, desk.targets)})
+                    examples.order[first:first + min(rows, examples.order.len - first)]
+                inputs: view[f32] = get brought(examples.inputs, places, examples.order.len, desk.inputs) else return step
+                targets: view[f32] = get brought(examples.targets, places, examples.order.len, desk.targets) else return step
+                Generators::Generate[Batch, usize].yield(Batch{step: step, places: places, inputs: inputs, targets: targets})
 
         # What every step of a round learns with.
         struct Learned:
@@ -286,10 +319,13 @@ extend DenseLayer:
             loss
 
         # Brings the rows at some places together, and returns where they are.
-        def brought(values: view[f32], places: view[u32], rows: usize, room: mutable view[f32]) -> view[f32]:
+        def brought(values: view[f32], places: view[u32], rows: usize, room: mutable view[f32]) -> view[f32]?:
             requires rows > 0
-            for position in 0..<places.len |width: usize = values.len / rows|:
-                Matrices::copy_row(values[places[position].usize() * width:(places[position].usize() + 1) * width], room[position * width:(position + 1) * width])
+            for position, place in places.enumerate() |width: usize = values.len / rows|:
+                source = values[place.usize() * width:(place.usize() + 1) * width]
+                destination: mutable view[f32] = room[position * width:(position + 1) * width]
+                return null if source.len != width or source.len != destination.len
+                Matrices::copy_row(source, destination)
             room[0:places.len * (values.len / rows)]
 
         # Adds to `signals` what the goal asks of the rates, and returns its loss.

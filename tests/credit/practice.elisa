@@ -69,6 +69,12 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
             return 6 if DenseLayer::practise(malformed, models, inputs[:], targets[:], goal, practice, pace, losses[:])
             return 7 if DenseLayer::practise(layers, models, inputs[:], targets[:2], goal, practice, pace, losses[:])
             return 8 if losses[0] != -1.0 or layers[0].weights[0] != 1.0 or malformed[0].weights[0] != 1.0
+        _ =
+            # Advancing across epochs must keep a saturated Adam clock saturated.
+            reached =
+                almost = DenseLayer::AdamRule{..pace.adam, first_step: 2147483646}
+                DenseLayer::later_step(almost, 2)
+            return 18 if reached.first_step != 2147483648 or DenseLayer::later_step(reached, 2147483648).first_step != 2147483648
         can DenseLayer::EpochControl with ObserveEpochs(observed[:]):
             completed: usize = get DenseLayer::practise_controlled(layers, models, inputs[:], targets[:], goal, practice, pace, losses[:]) else return 1
             return 2 if completed != 2
