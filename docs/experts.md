@@ -401,7 +401,11 @@ For a changing learning rate, pass `rates` when constructing
 copies one FP32 rate for each route marked `UPDATE`. Elisa checks the full
 rate column and the weight decay before training, then applies each rate
 at the end of its accumulation group while keeping the optimizer clocks
-and exploration order of a single training call.
+and exploration order of a single training call. With prepared flat
+parameters the Python binding shares the same workspace and update
+conversion for both modes. An empty internal rate column selects the
+fixed handler once per call. A supplied public schedule must still have
+one rate per update.
 
 Native callers can use the same `RouteControl` handler with
 `Routing::train_packed_routes_controlled` or, for flat parameters and a

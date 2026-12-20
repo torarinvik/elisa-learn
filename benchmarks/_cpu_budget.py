@@ -130,6 +130,12 @@ def instrument(source, module, entries, *, profile_binding=False, preparation_ma
         i = matches[0]
         clocks += (f"static _Thread_local uint64_t count_{entry};\n"
                    f"uint64_t learn_calls_{entry}(void) {{ return count_{entry}; }}\n")
+        if module == "_cpu" and entry == "train_flat_routes_with_workspace":
+            # Count the rate column passed to the native call, independently of the caller's mode.
+            if "&arg8_value," not in lines[i] or "ScheduledRouteUpdate arg8_value" not in source:
+                raise ValueError("cannot identify the flat training update")
+            clocks += ("static _Thread_local uint64_t scheduled_rates;\n"
+                       "uint64_t learn_scheduled_rates(void) { return scheduled_rates; }\n")
         # These row adapters inspect Python objects. Count each crossing,
         # but charge even the Elisa loop to the host.
         # These wrappers allocate and publish Python storage. Only their
@@ -171,6 +177,8 @@ def instrument(source, module, entries, *, profile_binding=False, preparation_ma
         lines[i] = ("    uint64_t started = thread_ns();\n" + lines[i]
                     + f'    elapsed += {finish} - started; ++count_{entry}; ++calls; last_entry = "{entry}";\n'
                     + ("    preparation = started - preparation;\n" if profile_binding else ""))
+        if module == "_cpu" and entry == "train_flat_routes_with_workspace":
+            lines[i] += "    scheduled_rates += arg8_value.rates.len;\n"
         if worker_cpu:
             lines[i] = ("    learn_in_kernel = 1;\n" + lines[i] + "    learn_in_kernel = 0;\n")
         if process_interval:

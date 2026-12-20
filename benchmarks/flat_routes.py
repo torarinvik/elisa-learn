@@ -21,7 +21,7 @@ ENTRIES = {
     "flat": "train_flat_moment_packed_routes",
     "retained": "train_retained_routes",
 }
-RATE_ENTRIES = ("train_flat_routes_with_workspace", "train_flat_routes_scheduled")
+RATE_ENTRIES = ("train_flat_routes_with_workspace",)
 
 
 def packed_layers(layers):
@@ -129,10 +129,12 @@ def measure_rate_schedules(count, accumulate, optimizer, budget, samples=8):
             team.prepare_flat_routes()
             warm = PackedTrainingRoutes(inputs, signals, groups, batch_size=32, flags=flags)
             team.train_routes(warm, eta=rates[0])
-            entry = RATE_ENTRIES[1] if mode == "scheduled" else RATE_ENTRIES[0]
+            entry = RATE_ENTRIES[0]
             counter = getattr(budget.clock, f"learn_calls_{entry}")
             counter.restype = ctypes.c_uint64
-            initial = counter()
+            rate_count = budget.clock.learn_scheduled_rates
+            rate_count.restype = ctypes.c_uint64
+            initial, initial_rates = counter(), rate_count()
             previous, calls = budget.elapsed(), budget.calls()
             start = process_time_ns()
             if mode == "scheduled":
@@ -148,7 +150,10 @@ def measure_rate_schedules(count, accumulate, optimizer, budget, samples=8):
             measured = counter() - initial
             if budget.entry() != entry.encode() or measured != (1 if mode == "scheduled" else len(rates)):
                 raise RuntimeError(f"unexpected crossing count for {entry}: {measured}")
-            print(f"{count} experts sample {sample + 1} {entry} crossings {measured}")
+            supplied = rate_count() - initial_rates
+            if supplied != (len(rates) if mode == "scheduled" else 0):
+                raise RuntimeError(f"unexpected scheduled rate count: {supplied}")
+            print(f"{count} experts sample {sample + 1} {entry} crossings {measured} rates {supplied}")
             answers = sum((panel.answers for panel in panels), array("f"))
             below = sum((panel.input_signals for panel in panels), array("f"))
             digests.append(sequence_digest(team, [(answers, below)], optimizer))

@@ -299,6 +299,9 @@ def prepare_flat_routes(self):
     self._forward_valid = False
 
 
+_NO_RATES = memoryview(b"").cast("f")
+
+
 def train_routes(team, routes, eta):
     if team._children or team.router._credit != "reverse":
         raise ValueError("train_routes requires dense experts and reverse credit")
@@ -335,16 +338,14 @@ def train_routes(team, routes, eta):
                 and flat[1] == moments and plain)
     router_kinds = _router_activations(team, router_layers) if use_flat else None
     use_flat = router_kinds is not None
-    if rates is not None:
-        entry = "train_flat_routes_scheduled" if use_flat else "train_packed_routes_scheduled"
+    if use_flat or rates is not None:
+        entry = "train_flat_routes_with_workspace" if use_flat else "train_packed_routes_scheduled"
         if not hasattr(backend, entry):
-            raise RuntimeError("scheduled route rates require a CPU extension with native rate support")
+            raise RuntimeError("packed training requires native workspace or scheduled rate support")
         if not use_flat:
             layers, configuration, layout = team._bound(moments)
-        update = {"base": update, "rates": rates,
-                  "weight_decay": _finite_fp32(router._weight_decay, "weight_decay")}
-    elif use_flat:
-        entry = "train_flat_routes_with_workspace"
+        update = {"base": update, "rates": _NO_RATES if rates is None else rates,
+                  "weight_decay": 0.0 if rates is None else _finite_fp32(router._weight_decay, "weight_decay")}
     else:
         entries = ("train_activation_routes", "train_activation_packed_routes") if compact else (
             "train_routes", "train_packed_routes")

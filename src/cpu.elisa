@@ -271,6 +271,13 @@ def train_retained_routes[@r](bound: RetainedRoutes[r]&, activations: darray[Act
     layers = [Routing::MomentLayer{weights: layer.weights, bias: layer.bias, eta_scale: layer.eta_scale, velocity: layer.velocity, second_moment: layer.second_moment} for layer in bound.layers]
     Routing::train_moment_packed_routes(layers, activations, router_layers, router_models, schedule, choice, grouped, experts, router, update, seed, step)
 
+# A fixed update has no rate column. Select the static pace once per window.
+def train_flat_routes_with_workspace(layers: Routing::FlatMomentLayers, activations: view[Activation::Kind], router_layers: darray[DenseLayer::LayerBuffers], router_activations: view[Activation::Kind], schedule: Routing::PackedRouteSchedule, choice: Routing::Choice, state: Routing::FlatExpertState, work: Routing::FlatRouteWorkspace, update: Routing::ScheduledRouteUpdate, seed: usize, step: usize) -> bool can[Memory.Allocate, Abort.Panic]:
+    if update.rates.len == 0:
+        Routing::train_flat_routes_from_views(layers, activations, router_layers, router_activations, schedule, choice, state, work, update.base, seed, step)
+    else:
+        Routing::train_flat_routes_scheduled(layers, activations, router_layers, router_activations, schedule, choice, state, work, update, seed, step)
+
 export pymodule _cpu:
     class RetainedRoutes = RetainedRoutes
     fn retain_routes
@@ -449,9 +456,8 @@ export pymodule _cpu:
     fn train_sgd_packed_routes = Routing::train_sgd_packed_routes
     fn train_moment_packed_routes = Routing::train_moment_packed_routes
     fn train_flat_moment_packed_routes = Routing::train_flat_moment_packed_routes
-    fn train_flat_routes_with_workspace = Routing::train_flat_routes_from_views
+    fn train_flat_routes_with_workspace
     fn train_packed_routes_scheduled = Routing::train_packed_routes_scheduled
-    fn train_flat_routes_scheduled = Routing::train_flat_routes_scheduled
     fn run_team = DenseLayer::run_team
     fn reverse_sparse_team = DenseLayer::reverse_sparse_team
     fn step_sparse_team = DenseLayer::step_sparse_team

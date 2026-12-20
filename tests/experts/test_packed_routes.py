@@ -125,7 +125,7 @@ class PackedRoutesTests(TestCase):
                     candidate.prepare_flat_routes()
                 expected = [reference.train_routes(part, eta=eta) for part, eta in zip((first, last), rates)]
                 rates[0] = 0.2
-                entry = "train_flat_routes_scheduled" if use_flat else "train_packed_routes_scheduled"
+                entry = "train_flat_routes_with_workspace" if use_flat else "train_packed_routes_scheduled"
                 with patch.object(_cpu, entry, wraps=getattr(_cpu, entry)) as native:
                     result = candidate.train_routes(schedule)
                     native.assert_called_once()
