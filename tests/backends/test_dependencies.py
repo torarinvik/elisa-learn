@@ -12,18 +12,26 @@ SOURCE = ROOT / "src"
 
 def import_roots(source: str, filename: str = "<sample>") -> set[str]:
     names = set()
+    loaders = {"import_module", "__import__"}
+    calls: list[ast.Call] = []
     for node in ast.walk(ast.parse(source, filename)):
         if isinstance(node, ast.Import):
             names.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
             names.add(node.module)
-        elif isinstance(node, ast.Call) and node.args:
-            function = node.func
-            if ((isinstance(function, ast.Attribute) and function.attr == "import_module")
-                    or (isinstance(function, ast.Name) and function.id in {"import_module", "__import__"})):
-                module = node.args[0]
-                if isinstance(module, ast.Constant) and isinstance(module.value, str):
-                    names.add(module.value)
+            if node.module in {"importlib", "builtins"}:
+                loaders.update(alias.asname for alias in node.names
+                               if alias.asname and alias.name in {"import_module", "__import__"})
+        elif isinstance(node, ast.Call):
+            calls.append(node)
+    for call in calls:
+        function = call.func
+        if not ((isinstance(function, ast.Name) and function.id in loaders)
+                or (isinstance(function, ast.Attribute) and function.attr in {"import_module", "__import__"})):
+            continue
+        module = call.args[0] if call.args else next((kw.value for kw in call.keywords if kw.arg == "name"), None)
+        if isinstance(module, ast.Constant) and isinstance(module.value, str):
+            names.add(module.value)
     return {name.split(".")[0] for name in names}
 
 
@@ -99,6 +107,10 @@ def example():
     importlib.import_module("third.submodule")
     import_module("fourth")
     __import__("fifth")
+    from importlib import import_module as load
+    load(name="sixth.submodule")
+    builtins.__import__("seventh")
     from .local import value
 """
-        self.assertEqual(import_roots(source), {"first", "second", "third", "fourth", "fifth"})
+        self.assertEqual(import_roots(source), {"first", "second", "third", "fourth", "fifth",
+                                                "importlib", "sixth", "seventh"})
