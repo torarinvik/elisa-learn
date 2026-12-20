@@ -40,6 +40,8 @@ class BeliefPlanner:
         self._random = Random(seed)
         self._discounts = array("d")
         self._empty = array("d")
+        # The scoring rule as last passed to Elisa, rebuilt when a setting or the width changes.
+        self._rule = ((), None)
 
     def predict(self, action=None, dt: float = 1.0) -> None:
         """Tell every model what is being done."""
@@ -79,26 +81,30 @@ class BeliefPlanner:
         if not count or not isinstance(totals, array) or totals.typecode != "d" or len(totals) != count:
             raise ValueError("provide a double array with one score per plan")
         imagined = [model.imagine(plans) for model in self.models]
-        steps, candidates, width = imagined[0].observations.shape
+        frames = imagined[0].observations.shape
+        steps, candidates, width = frames
         if candidates != count:
             raise ValueError("each candidate needs a forecast")
+        rows, score, values = frames[:2], self._score, self._empty
         forecasts = []
         for model in imagined:
-            if (model.observations.shape != (steps, count, width) or model.variances.shape != (steps, count, width)
-                    or model.rewards.shape != (steps, count) or model.ended.shape != (steps, count)):
+            observations, variances, rewards, ended = model.observations, model.variances, model.rewards, model.ended
+            if (observations.shape != frames or variances.shape != frames
+                    or rewards.shape != rows or ended.shape != rows):
                 raise ValueError("models must agree on forecast dimensions")
-            values = self._empty
-            if self._score is not None:
-                values = array("d", self._score(model))
+            if score is not None:
+                values = array("d", score(model))
                 if len(values) != count:
                     raise ValueError("score must return one value per plan")
-            forecasts.append(dict(observations=native_rows(model.observations),
-                                  variances=native_rows(model.variances),
-                                  rewards=native_rows(model.rewards),
-                                  ended=native_rows(model.ended), values=values))
+            forecasts.append(dict(observations=native_rows(observations), variances=native_rows(variances),
+                                  rewards=native_rows(rewards), ended=native_rows(ended), values=values))
         if len(self._discounts) != steps:
             self._discounts = array("d", [0.0]) * steps
-        rule = dict(gamma=self.gamma, caution=self.caution, curiosity=self.curiosity, width=width)
+        settings = (self.gamma, self.caution, self.curiosity, width)
+        known, rule = self._rule
+        if known != settings:
+            rule = dict(gamma=settings[0], caution=settings[1], curiosity=settings[2], width=width)
+            self._rule = settings, rule
         if not _cpu_backend().plan_scores(forecasts, self.belief._trust, rule, self._discounts, totals):
             raise ValueError("forecast dimensions do not match the plans")
 

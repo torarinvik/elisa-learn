@@ -34,6 +34,14 @@ class PlanScoreTests(unittest.TestCase):
         self.assertEqual(output.tolist(), [7, 0.75])
         self.assertEqual(planner.scores(self.plans), output.tolist())
 
+    def test_changed_settings_reach_the_next_scores(self):
+        planner = BeliefPlanner([self.first, self.second], gamma=0.5, caution=0.25, curiosity=3)
+        planner.scores(self.plans)
+        planner.gamma, planner.caution, planner.curiosity = 0.9, 0.0, 0.0
+        fresh = BeliefPlanner([self.first, self.second], gamma=0.9)
+        fresh.belief._trust[:] = planner.belief._trust
+        self.assertEqual(planner.scores(self.plans), fresh.scores(self.plans))
+
     def test_custom_value_replaces_reward_once_per_model_and_keeps_caution(self):
         calls = []
 
