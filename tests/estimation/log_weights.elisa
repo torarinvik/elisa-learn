@@ -1,0 +1,18 @@
+include "../../src/estimation/log_weights.elisa"
+
+def invalid(value: f64) -> bool:
+    value != value
+
+def main() -> i32:
+    _ =
+        absent: f64 = log(0.0)
+        return 1 if LogWeights::add(absent, absent) != absent or LogWeights::add(absent, -4.0) != -4.0
+        return 2 if LogWeights::checked_add(-4.0, absent, 1e-8) != -4.0
+    return 3 if LogWeights::add_present(1000.0, 1000.0) != 1000.0 + log(2.0)
+    return 4 if not invalid(LogWeights::checked_add(1e16, 1e16, 1e-8))
+    return 5 if not invalid(LogWeights::checked_product(1e16, 1.0, 1.0))
+    return 6 if LogWeights::checked_product(1e16, 1.0, 1.01) != 1e16
+    return 7 if not invalid(LogWeights::checked_product(1.0, 1e-18, 1e-19))
+    return 8 if not invalid(LogWeights::checked_product(1e308, 1e308, 1e-8))
+    return 9 if not invalid(LogWeights::checked_product(0.0, 0.0, 0.0))
+    0

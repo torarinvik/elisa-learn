@@ -637,6 +637,14 @@ success. Constant inputs select zero slope and the mean target. A zero
 variance for distinct inputs signals numeric failure. Compile with
 `-fstrict-fp` to preserve the rounding of intermediate statistics.
 
+For unnormalized log weights, include `estimation/log_weights.elisa` and
+compile with `-fstrict-fp`. `LogWeights::add_present` combines two finite
+log weights. `add` and `checked_add` also accept negative infinity for
+zero mass. `checked_product` takes finite log weights. Both checked
+operations take a positive absolute tolerance in log units and return NaN
+on overflow or when the final addition loses at least that much precision.
+This local bound excludes errors in the inputs and transcendental functions.
+
 For mixtures stored as log probabilities, include `estimation/log_mixture.elisa`.
 `LogMixture::mix_losses` consumes one finite nonnegative loss per component and
 a separate scratch row. It updates the normalized log weights only on success.

@@ -1,0 +1,47 @@
+extern exp(x: f64) -> f64
+extern log(x: f64) -> f64
+extern log1p(x: f64) -> f64
+
+# Compile with strict FP. Checked operations return NaN on precision loss.
+module LogWeights:
+    private:
+        # TwoSum recovers the residual for the sum of finite log weights.
+        @inline(always)
+        def rounded_sum(x: f64, y: f64, tolerance: f64) -> f64:
+            result: f64 = x + y
+            return log(-1.0) if result - result != 0.0
+            # Below 2^26 the half-ulp is at most 2^-28.
+            return result if tolerance >= 7.450580596923828e-9 and result > -67108864.0 and result < 67108864.0
+            residual: f64 =
+                virtual: f64 = result - x
+                (x - (result - virtual)) + (y - virtual)
+            log(-1.0) if residual != residual or residual >= tolerance or residual <= -tolerance else result
+
+    public:
+        # Both operands represent positive mass.
+        @inline(always)
+        def add_present(x: f64, y: f64) -> f64:
+            x + log1p(exp(y - x)) if x >= y else y + log1p(exp(x - y))
+
+        @inline(always)
+        def add(x: f64, y: f64) -> f64:
+            return y if x == log(0.0)
+            return x if y == log(0.0)
+            add_present(x, y)
+
+        # Bound the rounding of the final addition, excluding libm error.
+        @inline(always)
+        def checked_add(x: f64, y: f64, tolerance: f64) -> f64:
+            return log(-1.0) if not (tolerance > 0.0)
+            return y if x == log(0.0)
+            return x if y == log(0.0)
+            larger: f64 = x if x >= y else y
+            correction: f64 =
+                smaller: f64 = y if x >= y else x
+                log1p(exp(smaller - larger))
+            rounded_sum(larger, correction, tolerance)
+
+        @inline(always)
+        def checked_product(x: f64, y: f64, tolerance: f64) -> f64:
+            return log(-1.0) if not (tolerance > 0.0)
+            rounded_sum(x, y, tolerance)
