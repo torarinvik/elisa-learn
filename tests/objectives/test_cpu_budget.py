@@ -197,7 +197,7 @@ class ObjectiveBudget(unittest.TestCase):
                 budget.check("packed", "apply", lambda: None, 2)
                 budget.check("unpacked", "apply", lambda: None, 2, form=("conversion", "packed"))
             self.assertIs(budget.passed, passed)
-            self.assertIn("unpacked outside Elisa 90.000", output.getvalue())
+            self.assertIn("unpacked outside Elisa 90.000–90.000%, 1 measured", output.getvalue())
             self.assertIn(f"conversion of packed, selected 5% {passed}", output.getvalue())
 
     def test_a_bound_control_names_a_native_control_measured_once(self) -> None:

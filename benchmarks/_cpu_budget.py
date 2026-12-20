@@ -342,7 +342,7 @@ class Budget:
               f"at {warm_up:.3f}%")
         peak = max(samples)
         crossings_label = "one crossing" if expected_calls == 1 else f"{expected_calls} crossings"
-        print(f"  {name} outside Elisa {min(samples):.3f}–{peak:.3f}%, {repeats} samples, {crossings_label} each, "
+        print(f"  {name} outside Elisa {min(samples):.3f}–{peak:.3f}%, {len(samples)} measured, {crossings_label} each, "
               f"10% {peak <= 10}, 5% {peak <= 5}, 1% {peak <= 1}, {self.record(name, peak, form)}")
 
     def bindable(self, name: str, form: tuple[str, str] | None) -> None:
