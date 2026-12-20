@@ -17,6 +17,7 @@ extend Experts:
 
         def train(block: dyn TrainableBlock, inputs: view[f32], answers: mutable view[f32], signals: mutable view[f32], share: f32, below: mutable view[f32]) -> void error[TrainingFailure] can[SupplySignals, Memory.Allocate, Abort.Panic]:
             raise TrainingFailure.InvalidSignals if answers.len != signals.len
+            raise TrainingFailure.InvalidBackward if not finite_share(share)
             tape = try block.forward(inputs, answers)
             raise TrainingFailure.InvalidSignals if not (SupplySignals.request(answers, signals) can[Memory.Allocate, Abort.Panic])
             raise TrainingFailure.InvalidBackward if not block.backward(tape, inputs, signals, share, below)
@@ -41,7 +42,9 @@ extend Experts:
                     rows == 0 or inputs.len == 0 or inputs.len % rows != 0
                     answers.len == 0 or answers.len % rows != 0
                 raise TrainingFailure.InvalidSignals if answers.len != signals.len
-                raise TrainingFailure.InvalidBackward if below.len != 0 and below.len != inputs.len
+                raise TrainingFailure.InvalidBackward if:
+                    below.len != 0 and below.len != inputs.len
+                    not finite_share(share)
                 GroupLayout{starts: starts, inputs: inputs.len / rows, outputs: answers.len / rows, below: below.len / rows}
             raise TrainingFailure.InvalidSignals if not GroupControl.proceed(0)
             group: TrainingGroup = TrainingGroup{layout: layout, inputs: inputs, answers: answers, signals: signals, share: share, below: below}

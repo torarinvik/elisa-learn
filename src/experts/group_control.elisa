@@ -1,5 +1,9 @@
 module Experts:
     public:
+        @inline(always)
+        def finite_share(share: f32) -> bool:
+            share > -1.0 / 0.0 and share < 1.0 / 0.0
+
         effect GroupControl:
             def proceed(completed_rows: usize) -> bool
 

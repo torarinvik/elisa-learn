@@ -134,7 +134,7 @@ def heterogeneous(stop: usize, capacity: u32) -> i32 can[Memory.Allocate, Abort.
     expected: f32[6] = [-2.0, 0.0, 2.0, -0.5, 0.0, 0.5]
     0 if correct and not (any index, value in credit.enumerate() where value != expected[index]) else 7
 
-def routed(block: mutable DenseLayer::Fused&, starts: mutable view[u32], capacity: usize, explore: bool = false, stop: usize = 4) -> i32 can[Memory.Allocate, Abort.Panic]:
+def routed(block: mutable DenseLayer::Fused&, starts: mutable view[u32], capacity: usize, explore: bool = false, stop: usize = 4, share: f32 = 0.5) -> i32 can[Memory.Allocate, Abort.Panic]:
     chosen: mutable u32[2] = []
     places: mutable u32[2] = []
     shares: mutable f32[2] = []
@@ -156,11 +156,16 @@ def routed(block: mutable DenseLayer::Fused&, starts: mutable view[u32], capacit
     if stop <= 3:
         calls: mutable u32[3] = []
         can Experts::GroupControl with LimitRows(stop, calls[:]):
-            result: i32 = catch Routing::train_routed_controlled(block, choice, awake[:], rows, grouped, 0.5, explore, 0, 0):
+            result: i32 = catch Routing::train_routed_controlled(block, choice, awake[:], rows, grouped, share, explore, 0, 0):
                 ok: 0
                 TrainingFailure.InvalidForward: 1
                 TrainingFailure.InvalidSignals: 2
                 TrainingFailure.InvalidBackward: 3
+            if result == 3:
+                return 13 if any call in calls where call != 0
+                return 14 if any value in credit where value != 1.0
+                return 15 if any value in gathered where value != 0.0
+                return result
             return 9 if calls[0] != 1 or calls[1] != (1 if stop >= 1 else 0) or calls[2] != (1 if stop >= 2 else 0)
             if stop < 3:
                 return 10 if answers[0] != 1.0 or below[0] != 1.0 or requested[0] != 0.0 or requested[1] != 0.0
@@ -169,7 +174,7 @@ def routed(block: mutable DenseLayer::Fused&, starts: mutable view[u32], capacit
                 return result
             return result if result != 0
     else:
-        result: i32 = catch Routing::train_routed(block, choice, awake[:], rows, grouped, 0.5, explore, 0, 0):
+        result: i32 = catch Routing::train_routed(block, choice, awake[:], rows, grouped, share, explore, 0, 0):
             ok: 0
             TrainingFailure.InvalidForward: 1
             TrainingFailure.InvalidSignals: 2
@@ -203,6 +208,8 @@ def exercise(length: usize, capacity: usize, share: f32, stop: usize = 4, rate_c
         for limit in 0..<3:
             return 18 if routed(&block, starts[:], 2, false, limit.usize()) != 2
             return 19 if routed(&block, starts[:], 2, true, limit.usize()) != 2
+        return 20 if routed(&block, starts[:], 2, true, 3, 0.0 / 0.0) != 3
+        return 21 if routed(&block, starts[:], 2, true, 3, 0.0) != 3
         return 16 if routed(&block, starts[:], 1) != 2
         return 17 if routed(&block, starts[:], 2) != 0
         return routed(&block, starts[:], 2, true, stop)

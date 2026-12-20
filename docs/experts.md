@@ -102,8 +102,13 @@ buffers disjoint and live for the call.
 Install a static `Experts::SupplySignals` handler to turn the answers into
 signals. The handler must overwrite the signal buffer. Returning false
 stops training before backward. A block accumulates parameter gradients
-scaled by `share` and writes unscaled input signals to `below`. The caller
-controls when to apply the accumulated gradients. A failed backward pass
+scaled by `share` and writes unscaled input signals to `below`. Both
+`Experts::train` and `Experts::train_group` reject a nonfinite share with
+`InvalidBackward` before forwarding or requesting signals. Zero is permitted
+for these custom blocks, so they can propagate input signals without adding
+parameter gradients. Fused and routed training require a finite, nonzero
+share. Routed training checks it before selection writes to the workspace.
+The caller controls when to apply the accumulated gradients. A failed backward pass
 does not roll back writes already made by a block.
 
 For the [native objective collection](signals.md), include its dependencies

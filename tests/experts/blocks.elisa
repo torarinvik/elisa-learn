@@ -15,7 +15,7 @@ impl SignalObjective for Target:
         signals[0] <- difference * weight
         (difference * difference).f64() / 2.0
 
-def exercise(length: usize, order_index: u8, capacity: usize) -> i32 can[Memory.Allocate, Abort.Panic]:
+def exercise(length: usize, order_index: u8, capacity: usize, share: f32 = 0.5) -> i32 can[Memory.Allocate, Abort.Panic]:
     scale: mutable Scale = Scale{factor: 2.0, gradient: 0.0}
     inputs: darray[f32] = [3.0]
     answers: mutable darray[f32] = [0.0]
@@ -29,12 +29,14 @@ def exercise(length: usize, order_index: u8, capacity: usize) -> i32 can[Memory.
     losses: mutable darray[f64] = [0.0]
     sizes: mutable darray[f64] = [0.0]
     can Experts::SupplySignals with Experts::Teach(objectives[:], order[:], weights[:], 1, scratch[:], losses[:], sizes[:]):
-        result: i32 = catch Experts::train(dyn TrainableBlock(&scale), inputs[0:length], answers[:], signals[:], 0.5, below[0:capacity]):
+        result: i32 = catch Experts::train(dyn TrainableBlock(&scale), inputs[0:length], answers[:], signals[:], share, below[0:capacity]):
             ok: 0 if below[0] == 4.0 and losses[0] == 8.0 and sizes[0] == 2.0 else 1
             TrainingFailure.InvalidForward: 2
             TrainingFailure.InvalidSignals: 3
             TrainingFailure.InvalidBackward: 4
-        return (0 if scale.gradient == 3.0 else 5) if result == 0 else (result if scale.gradient == 0.0 else 6)
+        if result == 4 and capacity == 1:
+            return 7 if answers[0] != 0.0 or signals[0] != 7.0 or below[0] != 0.0
+        return (0 if scale.gradient == 6.0 * share else 5) if result == 0 else (result if scale.gradient == 0.0 else 6)
 
 
 def check_teaching() -> i32 can[Memory.Allocate, Abort.Panic, Experts::SupplySignals]:
@@ -161,7 +163,7 @@ handler static RowBudget(stop: usize, checks: mutable view[u32]) for Experts::Gr
         checks[completed_rows] <- checks[completed_rows] + 1
         completed_rows < stop
 
-def controlled(stop: usize, max_active: u32) -> i32 can[Memory.Allocate, Abort.Panic]:
+def controlled(stop: usize, max_active: u32, share: f32 = 0.5, reject_share: bool = false) -> i32 can[Memory.Allocate, Abort.Panic]:
     left: mutable Scale = Scale{factor: 2.0, gradient: 0.0}
     idle: mutable Scale = Scale{factor: 3.0, gradient: 0.0}
     right: mutable Bias = Bias{value: 4.0, gradient: 0.0}
@@ -175,20 +177,20 @@ def controlled(stop: usize, max_active: u32) -> i32 can[Memory.Allocate, Abort.P
     below: mutable f32[2] = []
     can Experts::SupplySignals with Coupled(true, calls[:]):
         can Experts::GroupControl with RowBudget(stop, checks[:]):
-            result: i32 = catch Experts::train_group_controlled(members[:], starts[:], inputs[:], answers[:], signals[:], 0.5, below[:], max_active) can[Memory.Allocate, Abort.Panic]:
+            result: i32 = catch Experts::train_group_controlled(members[:], starts[:], inputs[:], answers[:], signals[:], share, below[:], max_active) can[Memory.Allocate, Abort.Panic]:
                 ok: 0
                 TrainingFailure.InvalidForward: 1
                 TrainingFailure.InvalidSignals: 2
                 TrainingFailure.InvalidBackward: 3
-            if max_active < 2:
-                return 7 if result != 1 or calls[0] != 0 or any check in checks where check != 0
+            if max_active < 2 or reject_share:
+                return 7 if result != (3 if reject_share else 1) or calls[0] != 0 or any check in checks where check != 0
                 return 8 if any answer in answers where answer != 0.0
                 return 9 if left.gradient != 0.0 or right.gradient != 0.0 else 0
             return 1 if checks[0] != 1 or checks[1] != (1 if stop >= 1 else 0) or checks[2] != (1 if stop >= 2 else 0)
             return 2 if answers[0] != (6.0 if stop >= 1 else 0.0) or answers[1] != (9.0 if stop >= 2 else 0.0)
             return 3 if idle.gradient != 0.0
             if stop > 2:
-                return 0 if result == 0 and calls[0] == 1 and left.gradient == 4.5 and right.gradient == -1.5 else 4
+                return 0 if result == 0 and calls[0] == 1 and left.gradient == 9.0 * share and right.gradient == -3.0 * share else 4
             return 5 if below[0] != 0.0 or below[1] != 0.0
             return 0 if result == 2 and calls[0] == 0 and left.gradient == 0.0 and right.gradient == 0.0 else 6
 
@@ -261,6 +263,10 @@ def deep_group(count: usize, stride: usize, rows_per_member: usize, max_active: 
 
 def main() -> i32 can[Memory.Allocate, Abort.Panic]:
     can Memory.Allocate, Abort.Panic, Experts::SupplySignals, Experts::GroupControl, Objectives::Contribution:
+        for share in [0.0 / 0.0, 1.0 / 0.0, -1.0 / 0.0]:
+            return 23 if exercise(1, 0, 1, share.f32()) != 4
+            return 24 if controlled(3, 2, share.f32(), true) != 0
+        return 25 if exercise(1, 0, 1, 0.0) != 0 or controlled(3, 2, 0.0) != 0
         return 19 if controlled(3, 0) != 0 or controlled(3, 1) != 0
         return 18 if partial_failure(true) != 0 or partial_failure(false) != 0
         return 21 if deep_group(64, 4, 8, 15) != 0

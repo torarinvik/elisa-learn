@@ -17,12 +17,12 @@ extend Routing:
 
         # The caller lends the grouped workspace and retains the accumulated gradients.
         def train_routed(block: mutable DenseLayer::Fused&, choice: Choice, awake: view[u32], rows: RoutedRows, grouped: GroupedRows, share: f32, exploring: bool, seed: usize, step: usize) -> void error[TrainingFailure] can[Memory.Allocate, Abort.Panic]:
-            try prepare_routed(block.team.depths.len, choice, awake, rows, grouped, exploring, seed, step) can[Memory.Allocate, Abort.Panic]
+            try prepare_routed(block.team.depths.len, choice, awake, rows, grouped, share, exploring, seed, step) can[Memory.Allocate, Abort.Panic]
             can Experts::GroupControl with Experts::Uninterrupted():
                 try train_selected(block, choice, rows, grouped, share) can[Memory.Allocate, Abort.Panic]
 
         def train_routed_controlled(block: mutable DenseLayer::Fused&, choice: Choice, awake: view[u32], rows: RoutedRows, grouped: GroupedRows, share: f32, exploring: bool, seed: usize, step: usize) -> void error[TrainingFailure] can[Experts::GroupControl, Memory.Allocate, Abort.Panic]:
-            try prepare_routed(block.team.depths.len, choice, awake, rows, grouped, exploring, seed, step) can[Memory.Allocate, Abort.Panic]
+            try prepare_routed(block.team.depths.len, choice, awake, rows, grouped, share, exploring, seed, step) can[Memory.Allocate, Abort.Panic]
             try train_selected(block, choice, rows, grouped, share) can[Memory.Allocate, Abort.Panic]
 
         # Route once, then dispatch once per active block in each direction.
@@ -31,8 +31,7 @@ extend Routing:
                 try train_routed_group_controlled(blocks, choice, awake, rows, grouped, share, exploring, seed, step, max_active) can[Memory.Allocate, Abort.Panic]
 
         def train_routed_group_controlled(blocks: view[dyn TrainableBlock], choice: Choice, awake: view[u32], rows: RoutedRows, grouped: GroupedRows, share: f32, exploring: bool, seed: usize, step: usize, max_active: u32 = 4294967295) -> void error[TrainingFailure] can[Experts::GroupControl, Memory.Allocate, Abort.Panic]:
-            raise TrainingFailure.InvalidBackward if share == 0.0 or not (share > -1.0 / 0.0 and share < 1.0 / 0.0)
-            try prepare_routed(blocks.len, choice, awake, rows, grouped, exploring, seed, step) can[Memory.Allocate, Abort.Panic]
+            try prepare_routed(blocks.len, choice, awake, rows, grouped, share, exploring, seed, step) can[Memory.Allocate, Abort.Panic]
             try train_selected_group(blocks, choice, rows, grouped, share, max_active) can[Memory.Allocate, Abort.Panic]
 
         # One optimizer window. Check every batch before touching accumulated gradients.
@@ -41,7 +40,7 @@ extend Routing:
                 try accumulate_routed_group_controlled(blocks, choice, awake, batches, grouped, usage, share, exploring, seed, step, max_active) can[Memory.Allocate, Abort.Panic]
 
         def accumulate_routed_group_controlled(blocks: view[dyn TrainableBlock], choice: Choice, awake: view[u32], batches: view[RoutedRows], grouped: GroupedRows, usage: mutable view[u64], share: f32, exploring: bool, seed: usize, step: usize, max_active: u32 = 4294967295) -> void error[TrainingFailure] can[Experts::GroupControl, Memory.Allocate, Abort.Panic]:
-            raise TrainingFailure.InvalidBackward if share == 0.0 or not (share > -1.0 / 0.0 and share < 1.0 / 0.0)
+            raise TrainingFailure.InvalidBackward if share == 0.0 or not Experts::finite_share(share)
             raise TrainingFailure.InvalidForward if:
                 batches.len == 0 or usage.len != blocks.len
                 not ready(batches[0].scores, awake, choice) or blocks.len != awake.len
@@ -73,7 +72,8 @@ extend Routing:
             try restore_input_signals(choice, rows, grouped)
 
         @inline(always)
-        def prepare_routed(members: usize, choice: Choice, awake: view[u32], rows: RoutedRows, grouped: GroupedRows, exploring: bool, seed: usize, step: usize) -> void error[TrainingFailure] can[Memory.Allocate, Abort.Panic]:
+        def prepare_routed(members: usize, choice: Choice, awake: view[u32], rows: RoutedRows, grouped: GroupedRows, share: f32, exploring: bool, seed: usize, step: usize) -> void error[TrainingFailure] can[Memory.Allocate, Abort.Panic]:
+            raise TrainingFailure.InvalidBackward if share == 0.0 or not Experts::finite_share(share)
             raise TrainingFailure.InvalidForward if:
                 not ready(rows.scores, awake, choice)
                 members != awake.len
