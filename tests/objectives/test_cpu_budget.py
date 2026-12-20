@@ -47,6 +47,16 @@ class ObjectiveBudget(unittest.TestCase):
         # Each measured window processes 28 batches of 32 rows in a median of 2 ms.
         self.assertIn(f"wall ns {durations}, 448000.0 rows/s", output.getvalue())
 
+    def test_retained_layout_releases_buffers_when_training_is_rejected(self):
+        from benchmarks import flat_routes
+        from elisa_learn import _cpu
+
+        with patch.object(_cpu, "train_retained_routes", return_value=False) as train, \
+                patch.object(_cpu, "release_routes", wraps=_cpu.release_routes) as release:
+            with self.assertRaisesRegex(RuntimeError, "native training rejected"):
+                flat_routes.measure(3, False, "retained", "adam")
+            release.assert_called_once_with(train.call_args.args[0])
+
     def test_retained_training_checks_its_own_entry_and_every_window(self):
         from benchmarks.teams import WARM_UP_WINDOWS, measure_sequences
 

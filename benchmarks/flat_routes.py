@@ -73,28 +73,30 @@ def measure(count, accumulate, layout, optimizer, budget=None):
     if flat:
         layers = packed_layers(layers)
     parameters = _cpu.retain_routes(layers) if layout == "retained" else layers
-    setup = process_time_ns() - start
-    native = getattr(_cpu, ENTRIES[layout])
-    samples, durations = [], []
-    for _ in range(3):
-        if budget:
-            previous, calls = budget.elapsed(), budget.calls()
-        start = process_time_ns()
-        _, packed, _, updates, result = schedule._bind(3, 2)
-        if not native(parameters, activations, router, models, packed, choice, grouped, experts, work,
-                      update, seed, step):
-            raise RuntimeError("native training rejected the route or the optimizer layout")
-        step += len(schedule)
-        if update["adam"]["stepping"]:
-            update["adam"]["first_step"] += updates
-        elapsed = process_time_ns() - start
-        durations.append(elapsed)
-        if budget:
-            samples.append((elapsed, budget.elapsed() - previous, budget.calls() - calls))
-            if budget.entry() != ENTRIES[layout].encode():
-                raise RuntimeError("unexpected native training entry")
-    if layout == "retained":
-        _cpu.release_routes(parameters)
+    try:
+        setup = process_time_ns() - start
+        native = getattr(_cpu, ENTRIES[layout])
+        samples, durations = [], []
+        for _ in range(3):
+            if budget:
+                previous, calls = budget.elapsed(), budget.calls()
+            start = process_time_ns()
+            _, packed, _, updates, result = schedule._bind(3, 2)
+            if not native(parameters, activations, router, models, packed, choice, grouped, experts, work,
+                          update, seed, step):
+                raise RuntimeError("native training rejected the route or the optimizer layout")
+            step += len(schedule)
+            if update["adam"]["stepping"]:
+                update["adam"]["first_step"] += updates
+            elapsed = process_time_ns() - start
+            durations.append(elapsed)
+            if budget:
+                samples.append((elapsed, budget.elapsed() - previous, budget.calls() - calls))
+                if budget.entry() != ENTRIES[layout].encode():
+                    raise RuntimeError("unexpected native training entry")
+    finally:
+        if layout == "retained":
+            _cpu.release_routes(parameters)
     digest = result_digest(layers, flat, router, choice, experts, result)
     print(f"{count} experts, layout={layout}, setup ns {setup}, CPU ns {durations}, sha256 {digest}")
     if budget:
