@@ -11,6 +11,22 @@ def main() -> i32 can[Abort.Panic]:
             return 4 if (Softmax::weights(scores[:], scores[1], 2.0, output[:]) can Abort.Panic) != 2.0
             return 5 if output[0] != 0.0 or output[1] != 1.0 or output[2] != 1.0
         return 6 if (Softmax::log_normalizer(scores[:], scores[1], 2.0) can Abort.Panic) != log(2.0)
+    _ =
+        masked: mutable f64[4] = [log(0.0), -4.0, -3.0, -3.0]
+        return 8 if (get (Softmax::weights_in_place(masked[:]) can Abort.Panic) else 0.0) != (exp(-1.0) + 1.0) + 1.0
+        return 9 if masked[0] != 0.0 or masked[1] != exp(-1.0) or masked[2] != 1.0 or masked[3] != 1.0
+    _ =
+        invalid: mutable f64[2] = [log(0.0), log(0.0)]
+        return 16 if (Softmax::weights_in_place(invalid[:0]) can Abort.Panic) != null
+        return 10 if (Softmax::weights_in_place(invalid[:]) can Abort.Panic) != null
+        return 11 if invalid[0] != log(0.0) or invalid[1] != log(0.0)
+        invalid[0] <- 7.0
+        invalid[1] <- 0.0 / 0.0
+        return 12 if (Softmax::weights_in_place(invalid[:]) can Abort.Panic) != null
+        return 13 if invalid[0] != 7.0 or invalid[1] == invalid[1]
+        invalid[1] <- 1.0 / 0.0
+        return 14 if (Softmax::weights_in_place(invalid[:]) can Abort.Panic) != null
+        return 15 if invalid[0] != 7.0 or invalid[1] != 1.0 / 0.0
     actual =
         ordinary: f64[2] = [3.0, 1.0]
         Softmax::log_normalizer(ordinary[:], 3.0, 0.5) can Abort.Panic

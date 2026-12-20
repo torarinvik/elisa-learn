@@ -30,7 +30,19 @@ module Softmax:
                 output[index] <- weight(score, maximum, scale)
                 total += output[index]
 
-    private:
+        # At unit scale negative infinity masks an entry. Leave the buffer
+        # unchanged on NaN, positive infinity or absence of a finite score.
+        def weights_in_place(scores: mutable view[f64]) -> f64? can[Abort.Panic]:
+            maximum =
+                for score in scores |best: mutable f64 = log(0.0)| -> best:
+                    return null if score != score
+                    best <- score if score > best
+            return null if maximum - maximum != 0.0
+            for index, score in scores.enumerate() |scores, total: mutable f64 = 0.0| -> total:
+                scores[index] <- weight(score, maximum, 1.0)
+                total += scores[index]
+
+        # For fused consumers that obtain individual scores from a larger record.
         @inline(always)
         def weight(score: f64, maximum: f64, scale: f64) -> f64:
             1.0 if score == maximum else exp(centered(score, maximum, scale))

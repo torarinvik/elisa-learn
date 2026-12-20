@@ -611,8 +611,11 @@ Use `estimation/linear.elisa` for Cholesky factorization and solving,
 `estimation/polynomial.elisa` for monomial evaluation, polynomial fitting and
 projection, `estimation/softmax.elisa` for scaled score differences, weights
 and log normalizers, and `objectives/grouping.elisa` for reproducible shuffling.
-Include these files
-by their paths relative to `src` and call their public module functions.
+Include these files by their paths relative to `src` and call their public
+module functions. For log scores with negative infinity marking excluded
+entries, `Softmax::weights_in_place` writes unnormalized weights and returns
+their sum. It returns `null` without writing if no score is finite or if
+any score is NaN or positive infinity.
 The Python wheel does not supply this source tree.
 
 ## Test and benchmark
