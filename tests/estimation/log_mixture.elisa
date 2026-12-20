@@ -1,0 +1,36 @@
+include "../../src/estimation/log_mixture.elisa"
+
+def main() -> i32 can[Abort.Panic]:
+    _ =
+        weights: mutable f64[3] = [0.0, log(0.0), log(0.0)]
+        LogMixture::spread(weights[:], 0.5) can Abort.Panic
+        return 1 if weights[0] != log(0.5) or weights[1] != log(0.25) or weights[2] != log(0.25)
+    _ =
+        weights: mutable f64[2] = [0.0, log(0.0)]
+        _ = |weights|
+            work: mutable f64[2] = []
+            _ = |weights, work|
+                losses: f64[2] = [1e300, 0.0]
+                catch LogMixture::mix_losses(losses[:], weights[:], work[:]) can Abort.Panic:
+                    loss:
+                        return 2 if loss != 1e300
+                        0
+                    error _:
+                        return 3
+            _ = |weights, work|
+                invalid: f64[2] = [1.0, -1.0]
+                catch LogMixture::mix_losses(invalid[:], weights[:], work[:]) can Abort.Panic:
+                    _:
+                        return 4
+                    error failure:
+                        return 5 if failure != LogMixtureError.InvalidLoss
+                        0
+        return 6 if weights[0] != 0.0 or weights[1] != log(0.0)
+    _ =
+        invalid: mutable f64[2] = [0.0, 0.0 / 0.0]
+        rejected = |invalid|
+            catch LogMixture::normalize(invalid[:]) can Abort.Panic:
+                _: false
+                error failure: failure == LogMixtureError.InvalidPrior
+        return 7 if not rejected or invalid[0] != 0.0
+    0

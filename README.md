@@ -618,6 +618,13 @@ entries, `Softmax::weights_in_place` writes unnormalized weights and returns
 their sum. It returns `null` without writing if no score is finite or if
 any score is NaN or positive infinity.
 
+For mixtures stored as log probabilities, include `estimation/log_mixture.elisa`.
+`LogMixture::mix_losses` consumes one finite nonnegative loss per component and
+a separate scratch row. It updates the normalized log weights only on success.
+For fixed-share sequences, validate the prior with `checked_mass`, call
+`spread` with a share in [0, 1) before each observation, add the observed log
+likelihoods and call `normalize` to recover the negative log evidence.
+
 For temperature calibration, include `estimation/temperature.elisa`.
 `Temperature::losses` accepts flat row-major logits, one group label per
 row, one group index per column, the number of groups and a temperature

@@ -1,0 +1,71 @@
+include "./softmax.elisa"
+
+error LogMixtureError:
+    InvalidPrior
+    InvalidLoss
+    NoMass
+
+# Normalized log probabilities, with negative infinity representing zero mass.
+module LogMixture:
+    private:
+        def finite(value: f64) -> bool:
+            value - value == 0.0
+
+        def top(values: view[f64]) -> f64:
+            for value in values |peak: mutable f64 = log(0.0)| -> peak:
+                peak <- value if value > peak
+
+    public:
+        # Redistribute a fraction of each component's mass over its alternatives.
+        # The caller validates the distribution and share once before a sequence.
+        def spread(weights: mutable view[f64], share: f64) -> void can[Abort.Panic]:
+            if share > 0.0 and weights.len > 1:
+                other: f64 = share / (weights.len.i64() - 1).f64()
+                for index, weight in weights.enumerate() |weights|:
+                    weights[index] <-
+                        mass: f64 = exp(weight)
+                        log((1.0 - share) * mass + other * (1.0 - mass))
+
+        # Subtract log evidence in place and return its negative.
+        def normalize(weights: mutable view[f64]) -> f64 error[LogMixtureError] can[Abort.Panic]:
+            peak: f64 = top(weights)
+            raise LogMixtureError.NoMass if not finite(peak)
+            assert(weights.len > 0)
+            normalizer: f64 = Softmax::log_normalizer(weights, peak, 1.0) can Abort.Panic
+            raise LogMixtureError.InvalidPrior if not finite(normalizer)
+            for index, weight in weights.enumerate() |weights|:
+                weights[index] <- (weight - peak) - normalizer
+            -peak - normalizer
+
+        def checked_mass(weights: view[f64]) -> f64 error[LogMixtureError]:
+            total =
+                for weight in weights |mass: mutable f64 = 0.0| -> mass:
+                    raise LogMixtureError.InvalidPrior if not (weight <= 0.0)
+                    mass += exp(weight)
+            raise LogMixtureError.InvalidPrior if total < 0.999999999 or total > 1.000000001
+            total
+
+        # All components score the same observed event. Carry the resulting
+        # log weights into the next call, without switching or resetting.
+        def mix_losses(losses: view[f64], weights: mutable view[f64], work: mutable view[f64]) -> f64 error[LogMixtureError] can[Abort.Panic]:
+            raise LogMixtureError.InvalidPrior if:
+                weights.len == 0 or weights.len != losses.len or work.len != weights.len
+            surprise = |work|
+                # Center before subtracting. A large common loss must not
+                # erase the relative evidence in the existing posterior.
+                least =
+                    for index, loss in losses.enumerate() |best: mutable f64 = 1.7976931348623157e308| -> best:
+                        raise LogMixtureError.InvalidLoss if not (loss >= 0.0 and finite(loss))
+                        best <- loss if finite(weights[index]) and loss < best
+                for index, weight in weights.enumerate() |work|:
+                    work[index] <- weight - (losses[index] - least) if finite(weight) else weight
+                excess = |work|
+                    mass = try checked_mass(weights)
+                    (try normalize(work) can Abort.Panic) + log(mass)
+                least + (excess if excess > 0.0 else 0.0)
+            raise LogMixtureError.InvalidLoss if not finite(surprise)
+            for index, weight in work.enumerate():
+                raise LogMixtureError.InvalidLoss if finite(weights[index]) and not finite(weight)
+            for index, weight in work.enumerate() |weights|:
+                weights[index] <- weight
+            surprise
