@@ -284,6 +284,8 @@ Run `python3 -m benchmarks.teams --sequences --packed-routes --flat-parameters -
 to measure the public `ExpertNetwork.train_routes` path with prepared
 flat storage, the sustained form of expert training. Plain SGD and
 momentum use the same entry. It reports one-time placement separately.
+Garbage that building the teams leaves is collected with setup, so the
+cycle collector's first pass does not land in a window by chance.
 Eight unsampled windows of 16 calls warm the team up and are reported:
 a fresh team's calls run slower, in Elisa and in Python, until training
 settles. Each of the next three samples covers a window of 16

@@ -1,6 +1,7 @@
 """Measure a fixed sparse training workload as the number of available experts grows."""
 
 import ctypes
+import gc
 import os
 from argparse import ArgumentParser
 from array import array
@@ -207,6 +208,9 @@ def measure_sequences(count, accumulate, budget=None, *, binding=None, edit_expe
         before = process_time_ns()
         team.prepare_flat_routes()
         print(f"{count} experts flat placement CPU ns {process_time_ns() - before}")
+        # Building two teams leaves garbage that Python's cycle collector would
+        # clear at a point set by setup, not by training; clear it with setup.
+        gc.collect()
     # Flat storage is the sustained form: unsampled windows warm it up,
     # then each sample covers a window of back-to-back public calls. Their
     # answers and the final state are checked against split training at the end.
