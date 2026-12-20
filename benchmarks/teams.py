@@ -5,6 +5,7 @@ import gc
 import os
 from argparse import ArgumentParser
 from array import array
+from contextlib import nullcontext
 from functools import partial
 from hashlib import sha256
 from pathlib import Path
@@ -199,24 +200,44 @@ def replace_selected_moment(team, optimizer, index):
     setattr(layer, name, current[:])
 
 
-def measure_sequences(count, accumulate, budget=None, *, binding=None, edit_expert=False, replace_moment=False,
-                      optimizer="sgd", matrix_views=False, packed_routes=False, flat_parameters=False,
-                      sustained_calls=SUSTAINED_CALLS, form=None, name=None):
-    inputs, signals = noise(32 * 3, 1), noise(32 * 2, 5)
-    reference, team = make_team(count, optimizer), make_team(count, optimizer)
+_RETAINED_ENTRY = "train_retained_routes"
+
+
+def _sequence_entry(optimizer, packed_routes, flat_parameters, retained_parameters):
+    if retained_parameters:
+        return _RETAINED_ENTRY
     if flat_parameters:
-        before = process_time_ns()
+        return _FLAT_ENTRY
+    return (PACKED_ENTRIES if packed_routes else SEQUENCE_ENTRIES)[optimizer]
+
+
+def measure_sequences(count, accumulate, budget=None, *, optimizer="sgd", flat_parameters=False,
+                      retained_parameters=False, **options):
+    reference, team = make_team(count, optimizer), make_team(count, optimizer)
+    stable = flat_parameters or retained_parameters
+    before = process_time_ns()
+    if flat_parameters:
         team.prepare_flat_routes()
-        print(f"{count} experts flat placement CPU ns {process_time_ns() - before}")
-        # Building two teams leaves garbage that Python's cycle collector would
-        # clear at a point set by setup, not by training; clear it with setup.
-        gc.collect()
-    # Flat storage is the sustained form: unsampled windows warm it up,
-    # then each sample covers a window of back-to-back public calls. Their
-    # answers and the final state are checked against split training at the end.
-    calls = sustained_calls if flat_parameters else 1
+    with team.retain_route_parameters() if retained_parameters else nullcontext():
+        if stable:
+            layout = "flat placement" if flat_parameters else "retained binding"
+            print(f"{count} experts {layout} CPU ns {process_time_ns() - before}")
+            gc.collect()
+        return _measure_windows(count, accumulate, team, reference, budget, optimizer, flat_parameters,
+                                retained_parameters, **options)
+
+
+def _measure_windows(count, accumulate, team, reference, budget, optimizer, flat_parameters,
+                     retained_parameters, *, binding=None, edit_expert=False, replace_moment=False,
+                     matrix_views=False, packed_routes=False, sustained_calls=SUSTAINED_CALLS,
+                     form=None, name=None):
+    inputs, signals = noise(32 * 3, 1), noise(32 * 2, 5)
+    stable = flat_parameters or retained_parameters
+    calls = sustained_calls if stable else 1
+    entry = _sequence_entry(optimizer, packed_routes, flat_parameters, retained_parameters)
+    # Both stable layouts use the same warm-up and sustained public calls.
     samples, durations, sustained = [], [], []
-    warmups = WARM_UP_WINDOWS if flat_parameters else 0
+    warmups = WARM_UP_WINDOWS if stable else 0
     for index in range(warmups + 3):
         sampled = budget and index >= warmups
         if budget:
@@ -246,7 +267,7 @@ def measure_sequences(count, accumulate, budget=None, *, binding=None, edit_expe
             window.append((len(routes), team.train_routes(routes, eta=0.001)))
         elapsed = process_time_ns() - before
         durations.append(perf_counter_ns() - start)
-        if flat_parameters:
+        if stable:
             sustained += window
         if budget and not sampled:
             warm = (elapsed, budget.elapsed() - previous, budget.calls() - crossings)
@@ -267,10 +288,9 @@ def measure_sequences(count, accumulate, budget=None, *, binding=None, edit_expe
                 print(f"{count} experts sequence {index + 1} preparation ns "
                       f"{('setup', *parameters, 'overlap and final setup')} {phases}")
                 print(f"{count} experts sequence {index + 1} (binding preparation ns, cleanup ns, residual ns) {costs}")
-            entry = _FLAT_ENTRY if flat_parameters else (PACKED_ENTRIES if packed_routes else SEQUENCE_ENTRIES)[optimizer]
             if budget.entry() != entry.encode():
                 raise RuntimeError(f"expected native {entry}")
-        if flat_parameters:
+        if stable:
             continue
         actual = sequence_digest(team, route_results(window, packed_routes, accumulate), optimizer)
         if edit_expert and index:
@@ -280,7 +300,7 @@ def measure_sequences(count, accumulate, budget=None, *, binding=None, edit_expe
         expected = split_sequence(reference, inputs, signals, accumulate, optimizer, calls)
         if actual != expected:
             raise RuntimeError(f"{count} experts sequence {index + 1} differs from split training")
-    if flat_parameters:
+    if stable:
         actual = sequence_digest(team, route_results(sustained, packed_routes, accumulate), optimizer)
         if actual != split_sequence(reference, inputs, signals, accumulate, optimizer, len(sustained)):
             raise RuntimeError(f"{count} experts sustained windows differ from split training")
@@ -302,6 +322,7 @@ def main():
     parser.add_argument("--matrix-views", action="store_true", help="borrow repeated contiguous FP32 matrices")
     parser.add_argument("--packed-routes", action="store_true", help="submit the sequence as an indexed batch catalogue")
     parser.add_argument("--flat-parameters", action="store_true", help="place expert state in flat native columns once")
+    parser.add_argument("--retained-parameters", action="store_true", help="pin separate moment layers once")
     parser.add_argument("--edit-expert", action="store_true", help="change a selected expert between sequences")
     parser.add_argument("--replace-moment", action="store_true", help="replace a selected expert's optimizer buffer")
     parser.add_argument("--optimizer", choices=SEQUENCE_ENTRIES, default="sgd")
@@ -314,6 +335,11 @@ def main():
         parser.error("--packed-routes requires --sequences")
     if options.flat_parameters and (not options.packed_routes or options.edit_expert or options.replace_moment):
         parser.error("--flat-parameters needs packed routes and a stable layer layout")
+    if options.retained_parameters and (
+        options.flat_parameters or not options.packed_routes or options.edit_expert or options.replace_moment
+        or options.profile_binding or options.optimizer == "sgd"
+    ):
+        parser.error("--retained-parameters requires stable packed momentum or Adam routes without binding profiling")
     if options.matrix_views and not options.sequences:
         parser.error("--matrix-views requires --sequences")
     if options.edit_expert and not options.sequences:
@@ -328,23 +354,24 @@ def main():
         benchmark = partial(measure_sequences, edit_expert=options.edit_expert, replace_moment=options.replace_moment,
                             optimizer=options.optimizer, matrix_views=options.matrix_views,
                             packed_routes=options.packed_routes, flat_parameters=options.flat_parameters,
+                            retained_parameters=options.retained_parameters,
                             # Binding profiles read the clocks of one crossing.
                             sustained_calls=1 if options.profile_binding else SUSTAINED_CALLS)
         if options.matrix_views:
             print("Repeated matrix views checked against flat arrays")
         if options.replace_moment:
             print("Replacing selected optimizer storage before sequences 2 and 3")
-        entries = (_FLAT_ENTRY if options.flat_parameters else
-                   (PACKED_ENTRIES if options.packed_routes else SEQUENCE_ENTRIES)[options.optimizer],)
+        entries = (_sequence_entry(options.optimizer, options.packed_routes, options.flat_parameters,
+                                   options.retained_parameters),)
         print(f"Optimizer {options.optimizer}, expected native entry {entries[0]}")
     controls = {size: benchmark(size, options.accumulate) for size in (3, 32, 128, 512)}
     if not options.cpu_budget:
         return
-    # A sustained caller trains packed routes on flat storage. Every other mode is gated through
+    # Both stable storage modes are gated directly. Other modes are gated through
     # that form for the same sizes: training step by step is a single step of it, unpacked
     # sequences a conversion, and edits between sequences a setup. A binding profile is a diagnostic
     # of its own mode and is gated on it.
-    bound = None if options.flat_parameters or options.profile_binding else (
+    bound = None if options.flat_parameters or options.retained_parameters or options.profile_binding else (
         "setup" if options.edit_expert or options.replace_moment else "conversion" if options.sequences else "single step")
     flat = partial(measure_sequences, optimizer=options.optimizer if options.sequences else "sgd",
                    packed_routes=True, flat_parameters=True)
@@ -365,7 +392,8 @@ def main():
             clock.learn_offset.restype = ctypes.c_uint64
             clock.learn_preparation.restype = clock.learn_cleanup.restype = ctypes.c_uint64
         budget = _cpu_budget.Budget(clock, options.cpu_budget)
-        with patch.multiple(_cpu, **{name: getattr(extension, name) for name in entries}):
+        bindings = entries + (("retain_routes", "release_routes") if options.retained_parameters else ())
+        with patch.multiple(_cpu, **{name: getattr(extension, name) for name in bindings}):
             for size, expected in natives.items():
                 if flat(size, options.accumulate, budget, name=flat_name(size)) != expected:
                     raise RuntimeError(f"instrumentation changed the flat digest for {size} experts")

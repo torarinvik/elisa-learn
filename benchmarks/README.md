@@ -284,6 +284,14 @@ call per optimizer update. This control includes schedule construction
 and checks answers, input signals, routing and optimizer state after 28
 updates with different rates.
 
+Use `python3 -m benchmarks.teams --sequences --packed-routes --retained-parameters --optimizer adam --cpu-budget 10`
+to measure the public API with separate arrays pinned for the duration of
+training. Momentum is also supported. Each measured window includes
+construction of packed schedules, public dispatch, result buffers, updates
+and clock publication. The command gates the retained entry directly.
+It reports the one-time binding cost separately. Use `--accumulate` to
+test two routes per optimizer update.
+
 Run `python3 -m benchmarks.teams --sequences --packed-routes --flat-parameters --optimizer adam --cpu-budget 5`
 to measure the public `ExpertNetwork.train_routes` path with prepared
 flat storage, the sustained form of expert training. Plain SGD and

@@ -47,6 +47,27 @@ class ObjectiveBudget(unittest.TestCase):
         # Each measured window processes 28 batches of 32 rows in a median of 2 ms.
         self.assertIn(f"wall ns {durations}, 448000.0 rows/s", output.getvalue())
 
+    def test_retained_training_checks_its_own_entry_and_every_window(self):
+        from benchmarks.teams import WARM_UP_WINDOWS, measure_sequences
+
+        budget = Mock()
+        budget.elapsed.return_value = 0
+        budget.calls.side_effect = range(0, 4 * (WARM_UP_WINDOWS + 3), 2)
+        budget.entry.return_value = b"train_retained_routes"
+        with patch("benchmarks.teams.check_samples") as check, redirect_stdout(StringIO()):
+            measure_sequences(3, False, budget, optimizer="adam", packed_routes=True,
+                              retained_parameters=True, sustained_calls=2)
+        count, samples, observed, crossings, form, _ = check.call_args.args
+        self.assertEqual((count, len(samples), crossings, form), (3, 3, 2, None))
+        self.assertIs(observed, budget)
+        self.assertEqual([sample[2] for sample in samples], [2, 2, 2])
+        budget.entry.return_value = b"train_flat_routes_with_workspace"
+        budget.calls.side_effect = None
+        budget.calls.return_value = 0
+        with self.assertRaisesRegex(RuntimeError, "expected native train_retained_routes"), redirect_stdout(StringIO()):
+            measure_sequences(3, False, budget, optimizer="adam", packed_routes=True,
+                              retained_parameters=True, sustained_calls=1)
+
     def test_wraps_only_the_expected_call(self):
         call = "    bool native_result = elisa_pymodule_example_apply(value);\n"
         wrapper = "prepare();\n" + call + "report();\n"
