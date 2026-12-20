@@ -598,6 +598,20 @@ Use `network.layers` to inspect weights, rates, and feedback. CPU layers
 are live. GPU layers are detached snapshots taken when you access the
 property.
 
+## Native interfaces for downstream projects
+
+Learn can train and run models independently of Elisa Agent. Applications
+own their observation streams, routing decisions, replay selection and model
+admission policies. Learn provides the reusable numerical operations.
+
+Pass the source distribution's `src` directory as an Elisa include directory.
+Use `estimation/linear.elisa` for Cholesky factorization and solving,
+`estimation/least_squares.elisa` for minimum-norm fits,
+`estimation/centered_fit.elisa` for centered regression and
+`objectives/grouping.elisa` for reproducible shuffling. Include these files
+by their paths relative to `src` and call their public module functions.
+The Python wheel does not supply this source tree.
+
 ## Test and benchmark
 
 Run `make test` for the CPU suite. Build the GPU backend first, then set
