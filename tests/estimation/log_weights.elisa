@@ -3,7 +3,7 @@ include "../../src/estimation/log_weights.elisa"
 def invalid(value: f64) -> bool:
     value != value
 
-def main() -> i32:
+def main() -> i32 can[Abort.Panic]:
     _ =
         absent: f64 = log(0.0)
         return 1 if LogWeights::add(absent, absent) != absent or LogWeights::add(absent, -4.0) != -4.0
@@ -15,4 +15,9 @@ def main() -> i32:
     return 7 if not invalid(LogWeights::checked_product(1.0, 1e-18, 1e-19))
     return 8 if not invalid(LogWeights::checked_product(1e308, 1e308, 1e-8))
     return 9 if not invalid(LogWeights::checked_product(0.0, 0.0, 0.0))
+    can Abort.Panic:
+        samples: f64[5] = [log(0.0), -1e308, 1e308, -log(0.0), log(-1.0)]
+        return 10 if not LogWeights::valid(samples[0:0]) or not LogWeights::valid(samples[0:1])
+        return 11 if not LogWeights::valid(samples[0:3])
+        return 12 if LogWeights::valid(samples[0:4]) or LogWeights::valid(samples[4:5])
     0

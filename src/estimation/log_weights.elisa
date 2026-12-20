@@ -18,6 +18,11 @@ module LogWeights:
             log(-1.0) if residual != residual or residual >= tolerance or residual <= -tolerance else result
 
     public:
+        # Negative infinity denotes zero mass. No normalization is required.
+        @inline(always)
+        def valid(rows: view[f64]) -> bool can[Abort.Panic]:
+            all value in rows where value < -log(0.0)
+
         # Both operands represent positive mass.
         @inline(always)
         def add_present(x: f64, y: f64) -> f64:
