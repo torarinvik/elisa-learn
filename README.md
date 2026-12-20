@@ -625,6 +625,15 @@ For fixed-share sequences, validate the prior with `checked_mass`, call
 `spread` with a share in [0, 1) before each observation, add the observed log
 likelihoods and call `normalize` to recover the negative log evidence.
 
+To accumulate mutual information in nats, start with zero and call
+`LogMixture::add_information(gain, log_priors, log_likelihoods, peak)`
+once per outcome. Supply normalized log priors and one conditional log
+probability per component in the same order. The caller computes `peak`,
+the largest sum of a log prior and its log likelihood, while scoring.
+Use negative infinity for zero probability. An outcome with no joint mass
+leaves the accumulator unchanged. The function allocates no workspace
+and assumes the caller has validated the distributions.
+
 For temperature calibration, include `estimation/temperature.elisa`.
 `Temperature::losses` accepts flat row-major logits, one group label per
 row, one group index per column, the number of groups and a temperature

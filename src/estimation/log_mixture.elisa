@@ -11,6 +11,10 @@ module LogMixture:
         def finite(value: f64) -> bool:
             value - value == 0.0
 
+        @inline(always)
+        def zero_mass(log_probability: f64) -> bool:
+            log_probability < 0.0 and not finite(log_probability)
+
         def top(values: view[f64]) -> f64:
             for value in values |peak: mutable f64 = log(0.0)| -> peak:
                 peak <- value if value > peak
@@ -36,6 +40,23 @@ module LogMixture:
             for index, weight in weights.enumerate() |weights|:
                 weights[index] <- (weight - peak) - normalizer
             -peak - normalizer
+
+        # Add one outcome's contribution to mutual information in nats.
+        # The caller supplies normalized log priors and the largest log joint
+        # from scoring the components. Preserve component order across outcomes.
+        @inline(always)
+        def add_information(gain: f64, log_priors: view[f64], log_likelihoods: view[f64], peak: f64) -> f64 can[Abort.Panic]:
+            requires log_priors.len == log_likelihoods.len
+            return gain if zero_mass(peak)
+            evidence =
+                mass =
+                    for index, likelihood in log_likelihoods.enumerate() |mass: mutable f64 = 0.0| -> mass:
+                        mass += Softmax::weight(log_priors[index] + likelihood, peak, 1.0)
+                peak + log(mass)
+            for index, likelihood in log_likelihoods.enumerate() |total: mutable f64 = gain| -> total:
+                # A zero likelihood contributes zero, including when its log
+                # would otherwise multiply zero by negative infinity.
+                total += exp(log_priors[index] + likelihood) * (likelihood - evidence) if not zero_mass(likelihood)
 
         def checked_mass(weights: view[f64]) -> f64 error[LogMixtureError]:
             total =

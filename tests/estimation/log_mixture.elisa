@@ -33,4 +33,28 @@ def main() -> i32 can[Abort.Panic]:
                 _: false
                 error failure: failure == LogMixtureError.InvalidPrior
         return 7 if not rejected or invalid[0] != 0.0
+    _ =
+        priors: f64[3] = [log(0.5), log(0.5), log(0.0)]
+        _ =
+            gain =
+                certain: f64[3] = [0.0, log(0.0), 0.0]
+                LogMixture::add_information(0.0, priors[:], certain[:], priors[0]) can Abort.Panic
+            return 8 if gain != -0.5 * priors[0]
+        _ =
+            equal: f64[3] = [log(0.5), log(0.5), 0.0]
+            return 9 if (LogMixture::add_information(1.0, priors[:], equal[:], priors[0] + equal[0]) can Abort.Panic) != 1.0
+        _ =
+            absent: f64[3] = [log(0.0), log(0.0), 0.0]
+            return 10 if (LogMixture::add_information(2.0, priors[:], absent[:], log(0.0)) can Abort.Panic) != 2.0
+    _ =
+        gain =
+            priors: mutable f64[3] = [1e300, 1e300, log(0.0)]
+            catch LogMixture::normalize(priors[:]) can Abort.Panic:
+                _: 0
+                error _:
+                    return 11
+            return 12 if priors[0] != -log(2.0) or priors[1] != priors[0] or priors[2] != log(0.0)
+            rare: f64[3] = [-700.0, log(0.0), 0.0]
+            LogMixture::add_information(0.0, priors[:], rare[:], priors[0] + rare[0]) can Abort.Panic
+        return 13 if not (gain > 0.0 and gain < exp(-700.0))
     0
