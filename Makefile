@@ -44,6 +44,12 @@ test-native-experts:
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_fused_experts tests/experts/fused.elisa
 	./build/test_fused_experts
 
+.PHONY: test-native-rows
+test-native-rows:
+	mkdir -p build
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_practice tests/credit/practice.elisa
+	./build/test_practice
+
 .PHONY: test-native-objectives
 test-native-objectives:
 	mkdir -p build

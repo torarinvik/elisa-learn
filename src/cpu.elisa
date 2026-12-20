@@ -322,6 +322,7 @@ export pymodule _cpu:
     fn reverse_block = DenseLayer::reverse_block
     fn step_block = DenseLayer::step_block
     fn practise = DenseLayer::practise
+    fn practise_until = DenseLayer::practise_until
     fn add_sampled_objectives = Objectives::add_sampled
     fn decorrelate_blocks = Representations::decorrelate_blocks
     fn snapshot_replay = Grouping::snapshot_replay

@@ -1,0 +1,34 @@
+include "../../src/credit/rows.elisa"
+
+handler static ObserveEpochs(observed: mutable view[f64]) for DenseLayer::EpochControl:
+    def proceed(completed: usize, loss: f64) -> bool:
+        observed[completed - 1] <- loss
+        completed < 2
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    losses: mutable darray[f64] = [-1.0, -1.0, -1.0]
+    observed: mutable darray[f64] = [-2.0, -2.0, -2.0]
+    _ =
+        weights: mutable darray[f32] = [1.0]
+        bias: mutable darray[f32] = [0.0]
+        empty: mutable darray[f32] = []
+        layers: darray[DenseLayer::LayerBuffers] = [
+            DenseLayer::LayerBuffers{
+                weights: weights[:], bias: bias[:], eta_scale: 1.0,
+                soma: empty[:], error_state: empty[:], rates: empty[:], errors: empty[:],
+                feedback: empty[:], velocity: empty[:], second_moment: empty[:], plasticity: empty[:]
+            }]
+        models: darray[DenseLayer::LayerModel] = []
+        inputs: darray[f32] = [1.0, 1.0, 1.0]
+        targets: darray[f32] = [0.0, 0.0, 0.0]
+        goal = DenseLayer::Goal{aim: DenseLayer::Aim.Squared, weight: 1.0, precision: empty[:], floor: 0.0, even: 0.0, parts: 1, any_right: false}
+        practice = DenseLayer::Practice{rows: 2, count: 1, shuffled: false, seed: 0, threads: 1}
+        pace =
+            adam = DenseLayer::AdamRule{stepping: false, second_decay: 0.0, epsilon: 0.0, first_step: 0}
+            DenseLayer::Pace{eta: 0.1, weight_keep: 1.0, momentum: 0.0, nesterov: false, adam: adam}
+        can DenseLayer::EpochControl with ObserveEpochs(observed[:]):
+            completed: usize = get DenseLayer::practise_controlled(layers, models, inputs[:], targets[:], goal, practice, pace, losses[:]) else return 1
+            return 2 if completed != 2
+    return 3 if losses[0] != observed[0] or losses[1] != observed[1]
+    return 4 if losses[1] >= losses[0] or losses[1] < 0.0
+    5 if losses[2] != -1.0 or observed[2] != -2.0 else 0

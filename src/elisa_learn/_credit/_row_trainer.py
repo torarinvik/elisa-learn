@@ -6,6 +6,7 @@ from array import array
 from operator import index
 
 from .._layers import _cpu_backend
+from .._workflow import _min_delta
 from ._buffers import flat
 from ._signal_trainer import SignalTrainer
 
@@ -78,13 +79,16 @@ class RowTrainer(SignalTrainer):
             _cpu_backend().scale_values(below, 1.0 / self._share)
         return below
 
-    def fit(self, inputs, targets, objective, *, eta, epochs=1, batch=32, shuffled=True, seed=0):
+    def fit(self, inputs, targets, objective, *, eta, epochs=1, batch=32, shuffled=True, seed=0,
+            patience=None, min_delta=0.0):
         """Learn from many examples in one call, and return each epoch's mean loss.
 
         Every step learns from `batch` of the rows in `inputs`, and an epoch
         goes through all of them, in a new order each time. objective is one
         of elisa_learn.objectives that compares outputs with
         what they should have been, which `targets` gives for every row.
+        Stop after `patience` epochs without improving the best training
+        loss by more than `min_delta`. Keep the last completed epoch.
         """
         goal, inputs, targets = objective._goal(), flat(inputs, "inputs"), flat(targets, "targets")
         examples, left = divmod(len(inputs), self._inputs)
@@ -93,13 +97,26 @@ class RowTrainer(SignalTrainer):
             raise ValueError("epochs and batch must be at least 1")
         if self._credit != "reverse":
             raise ValueError("fit() reverses its blocks, so it takes credit='reverse'")
+        min_delta = _min_delta(min_delta)
+        if patience is not None:
+            patience = index(patience)
+            if patience < 1:
+                raise ValueError("patience must be at least 1")
         network, pace, losses = self.network, self._pace(eta), array("d", bytes(8 * epochs))
         practice = dict(rows=min(batch, examples), count=self._batch, shuffled=bool(shuffled), seed=seed,
                         threads=self._threads)
-        if left or not _cpu_backend().practise(*network._cpu_bindings(self._timing["dt"]), inputs, targets, goal,
-                                               practice, dict(zip(_PACE, pace)), losses):
+        if left:
+            raise ValueError("inputs must be whole rows")
+        backend = _cpu_backend()
+        args = (*network._cpu_bindings(self._timing["dt"]), inputs, targets, goal, practice, dict(zip(_PACE, pace)), losses)
+        if patience is None or patience >= epochs:
+            completed = epochs if backend.practise(*args) else None
+        else:
+            completed = backend.practise_until(*args, patience, min_delta)
+        if completed is None:
             raise ValueError("inputs and targets must be whole rows that match the network and the objective")
-        steps = epochs * -(-examples // practice["rows"])
+        del losses[completed:]
+        steps = completed * -(-examples // practice["rows"])
         network._steps += steps
         network._adam_steps += steps * pace[-1]["stepping"]
         return losses

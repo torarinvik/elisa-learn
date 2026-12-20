@@ -77,6 +77,23 @@ them at a time, and `fit()` returns each epoch's mean loss. Any objective
 that says [what the outputs should say](#ready-made-objectives) will do,
 except `QuantileError`.
 
+For early stopping, pass `patience=5, min_delta=0.001` to `rows.fit`.
+The first completed epoch sets the baseline. Each later mean training loss
+must beat the best by more than `min_delta` to restart the patience count.
+Five consecutive misses end this example. The returned losses and optimizer
+steps cover exactly the completed epochs. The network keeps its final
+parameters. Python receives the result in one call, even when training
+stops early.
+
+Native callers can include `src/credit/rows.elisa` and install a static
+`DenseLayer::EpochControl` handler around `DenseLayer::practise_controlled`.
+Its `proceed(completed, loss)` receives the number of complete epochs and
+the latest mean loss after the last batch, including a partial batch.
+Returning false stops before the next shuffle. The function returns the
+completed count and leaves the rest of the loss buffer untouched.
+A rejected batch returns `null`. Earlier updates are not rolled back.
+Run `make test-native-rows` for a standalone example.
+
 `LoopTrainer(network, feedback, ...)` takes a mapping from inputs to
 outputs. An input that is not a number is filled in with the output it is
 mapped to, as it was one step before. Give the network NaN for an input

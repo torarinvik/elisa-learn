@@ -103,6 +103,51 @@ class PracticeTests(unittest.TestCase):
             self.assertEqual(custom.network._steps, direct.network._steps)
             self.assertEqual(custom.network._adam_steps, direct.network._adam_steps)
 
+    def test_stopping_matches_a_fixed_prefix_including_partial_batches(self):
+        from unittest.mock import patch
+        from elisa_learn import _cpu
+
+        targets = self.numbers(EXAMPLES)
+        for options in ({}, {"momentum": 0.8}, {"optimizer": "adam"}):
+            with self.subTest(options=options):
+                fixed, stopped = (RowTrainer(network(1), **options) for _ in range(2))
+                args = self.inputs, targets, SquaredError()
+                settings = dict(eta=0.001, batch=6, seed=19)
+                expected = fixed.fit(*args, epochs=4, **settings)
+                with patch.object(_cpu, "practise_until", wraps=_cpu.practise_until) as train:
+                    actual = stopped.fit(*args, epochs=15, patience=3, min_delta=100, **settings)
+                    train.assert_called_once()
+                self.assertEqual(actual, expected)
+                self.assertEqual(stopped.network._steps, 16)
+                self.assertEqual(stopped.network.state_dict(), fixed.network.state_dict())
+                self.assertEqual(stopped.fit(*args, epochs=2, **settings), fixed.fit(*args, epochs=2, **settings))
+
+    def test_patience_resets_only_after_a_sufficient_improvement(self):
+        targets = self.numbers(EXAMPLES)
+        settings = dict(eta=0.01, batch=6, epochs=30, seed=8)
+        args = self.inputs, targets, SquaredError()
+        losses = RowTrainer(network(1)).fit(*args, **settings)
+        delta = (losses[0] - losses[-1]) / 5
+        best = 0
+        for epoch, loss in enumerate(losses):
+            if loss < losses[best] - delta:
+                best = epoch
+            if epoch - best == 3:
+                break
+        self.assertGreater(best, 0)
+        self.assertLess(epoch + 1, len(losses))
+        actual = RowTrainer(network(1)).fit(*args, patience=3, min_delta=delta, **settings)
+        self.assertEqual(actual, losses[:epoch + 1])
+
+    def test_invalid_stopping_policy_leaves_parameters_untouched(self):
+        trainer = RowTrainer(network(1), optimizer="adam")
+        before = trainer.network.state_dict()
+        for options in (dict(patience=0), dict(patience=-1), dict(min_delta=-1),
+                        dict(min_delta=float("nan")), dict(min_delta=float("inf"))):
+            with self.assertRaises(ValueError):
+                trainer.fit(self.inputs, self.numbers(EXAMPLES), SquaredError(), eta=0.01, **options)
+        self.assertEqual(trainer.network.state_dict(), before)
+
     def test_steps_are_those_taken_one_at_a_time(self):
         for options in (dict(), dict(momentum=0.9, nesterov=True, weight_decay=0.01), dict(optimizer="adam")):
             with self.subTest(**options):

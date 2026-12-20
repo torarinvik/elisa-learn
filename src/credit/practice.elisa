@@ -50,19 +50,51 @@ extend DenseLayer:
         them. The network must answer every row on its own.
         """
         def practise(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], targets: view[f32], goal: Goal, practice: Practice, pace: Pace, losses: mutable view[f64]) -> bool:
-            return false if layers.count == 0 or practice.rows == 0 or not examples_fit(layers[0], inputs, targets) or practice.rows > inputs.len / width_read(layers[0])
+            can EpochControl with AllEpochs():
+                completed: usize = get practise_controlled(layers, models, inputs, targets, goal, practice, pace, losses) else return false
+                return completed == losses.len
+
+        effect EpochControl:
+            def proceed(completed: usize, loss: f64) -> bool
+
+        def practise_until(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], targets: view[f32], goal: Goal, practice: Practice, pace: Pace, losses: mutable view[f64], patience: usize, min_delta: f64) -> usize?:
+            return null if patience == 0 or not (min_delta >= 0.0 and min_delta < 1.0 / 0.0)
+            best: mutable BestEpoch = BestEpoch{completed: 0, loss: 0.0}
+            can EpochControl with StopOnPlateau(&best, patience, min_delta):
+                return practise_controlled(layers, models, inputs, targets, goal, practice, pace, losses)
+
+        # Report only completed epochs. A rejected batch has no successful result.
+        def practise_controlled(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], targets: view[f32], goal: Goal, practice: Practice, pace: Pace, losses: mutable view[f64]) -> usize? can[EpochControl, Memory.Allocate, Abort.Panic]:
+            return null if:
+                layers.count == 0 or practice.rows == 0
+                not examples_fit(layers[0], inputs, targets)
+                practice.rows > inputs.len / width_read(layers[0])
             order: mutable darray[u32] = [place.u32() for place in 0..<inputs.len / width_read(layers[0])]
             room: mutable darray[f32] = []
             room <- room.resize(desk_size(layers, practice.rows, inputs.len / order.count, targets.len / order.count))
-            all_fit: bool =
+            completed: usize? =
                 desk: Desk = laid_out(layers, room[0:room.count], practice.rows, inputs.len / order.count, targets.len / order.count)
                 practise_rounds(layers, models, Examples{inputs: inputs, targets: targets, order: order[0:order.count]}, desk, goal, practice, pace, losses)
-            all_fit
+            completed
 
         def later_step(adam: AdamRule, steps: u32) -> AdamRule:
             AdamRule{..adam, first_step: MOST_ADAM_STEPS if steps >= MOST_ADAM_STEPS or adam.first_step >= MOST_ADAM_STEPS - steps else adam.first_step + steps}
 
     private:
+        handler static AllEpochs() for EpochControl:
+            def proceed(completed: usize, loss: f64) -> bool:
+                true
+
+        struct BestEpoch:
+            completed: usize
+            loss: f64
+
+        handler static StopOnPlateau(best: mutable BestEpoch&, patience: usize, min_delta: f64) for EpochControl:
+            def proceed(completed: usize, loss: f64) -> bool:
+                if best[0].completed == 0 or loss < best[0].loss - min_delta:
+                    best[0] <- BestEpoch{completed: completed, loss: loss}
+                completed - best[0].completed < patience
+
         struct Examples:
             inputs: view[f32]
             targets: view[f32]
@@ -117,14 +149,15 @@ extend DenseLayer:
         # Past so many steps every correction that Adam makes for its first ones has vanished.
         const MOST_ADAM_STEPS: u32 = 2147483648
 
-        def practise_rounds(layers: darray[LayerBuffers], models: darray[LayerModel], examples: Examples, desk: Desk, goal: Goal, practice: Practice, pace: Pace, losses: mutable view[f64]) -> bool:
+        def practise_rounds(layers: darray[LayerBuffers], models: darray[LayerModel], examples: Examples, desk: Desk, goal: Goal, practice: Practice, pace: Pace, losses: mutable view[f64]) -> usize? can[EpochControl, Memory.Allocate, Abort.Panic]:
             for round in 0..<losses.len |steps: u32 = 0|:
                 if practice.shuffled:
                     shuffle(examples.order, practice.seed, round)
                 losses[round] <- practise_round(layers, models, examples, desk, goal, practice, Pace{..pace, adam: later_step(pace.adam, steps)})
-                return false if losses[round] != losses[round]
+                return null if losses[round] != losses[round]
+                return round + 1 if not EpochControl.proceed(round + 1, losses[round])
                 steps <- steps + ((examples.order.len + practice.rows - 1) / practice.rows).u32()
-            true
+            losses.len
 
         # Goes through the examples once and returns their mean loss, or no number where something does not fit.
         def practise_round(layers: darray[LayerBuffers], models: darray[LayerModel], examples: Examples, desk: Desk, goal: Goal, practice: Practice, pace: Pace) -> f64:
