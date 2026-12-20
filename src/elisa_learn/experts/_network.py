@@ -138,6 +138,9 @@ class ExpertNetwork:
         # The router's gradient size for its current layer records, and the last flat work record.
         self._router_gradient_size = self._flat_work = None
         self._moment_names, self._moment_buffers = (), []
+        # The last moment list found to hold only nonempty memoryviews. The list is
+        # replaced, never edited, so its identity keeps the finding.
+        self._unclearable_moments = None
         self._expert_binding_revision = None
         if all(type(network) is MultilayerGLE and all(type(layer) is DenseGLE for layer in network._layers)
                for network in self._networks.values()):
@@ -375,8 +378,12 @@ class ExpertNetwork:
         if initialize and not cold_moments:
             for network in self._networks.values():
                 network._start_moments(moments)
-        elif moments and not all(self._moment_buffers):
-            restore_cleared_moments(self, moments)
+        elif moments and self._moment_buffers is not self._unclearable_moments:
+            if not all(self._moment_buffers):
+                restore_cleared_moments(self, moments)
+            elif all(type(buffer) is memoryview for buffer in self._moment_buffers):
+                # A memoryview's length is fixed, so these buffers cannot be emptied in place.
+                self._unclearable_moments = self._moment_buffers
         change = _latest_change[0]
         if self._bound_at is not None and self._bound_at != change:
             revision = self._expert_binding_revision
