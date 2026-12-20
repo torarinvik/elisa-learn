@@ -132,8 +132,8 @@ def main():
     parser.add_argument("--cpu-budget", type=int, choices=(1, 5, 10), default=5)
     parser.add_argument("--compiler", default=os.environ.get("ELISAC", "elisac-stage1"))
     args = parser.parse_args()
-    if args.repeats < 1:
-        parser.error("repeats must be positive")
+    if args.repeats < 2:
+        parser.error("--repeats must include a warm-up and at least one measured sample")
     from benchmarks import _cpu_budget
 
     # The installed backend supplies the reference state of every control.

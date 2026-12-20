@@ -26,7 +26,8 @@ crossing of the expected entry per sample, reports both ceilings, and
 fails if any sample exceeds the selected ceiling. The first run of each
 control warms up lazily bound symbols and caches: it is printed and its
 crossings are checked, but it is not gated. Keep the default
-workload sizes for comparisons. Stateful dispatch starts with packed
+workload sizes for comparisons. For objectives, stateful dispatch and estimation,
+`--repeats` includes the warm-up and must be at least two in CPU budget mode. Stateful dispatch starts with packed
 arrays and measures only that interface.
 
 A control that is not itself a sustained native workload names the native

@@ -132,6 +132,8 @@ def main():
     parser.add_argument("--cpu-budget", type=int, choices=(1, 5, 10))
     parser.add_argument("--compiler", default=os.environ.get("ELISAC", "elisac-stage1"))
     args = parser.parse_args()
+    if args.cpu_budget and args.repeats < 2:
+        parser.error("--repeats must include a warm-up and at least one measured sample")
     if min(args.rows, args.repeats) < 1:
         parser.error("rows and repeats must be positive")
     if not args.cpu_budget:

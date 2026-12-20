@@ -79,6 +79,8 @@ def main():
     parser.add_argument("--repeats", type=int, default=20)
     parser.add_argument("--cpu-budget", type=int, choices=(1, 5, 10))
     args = parser.parse_args()
+    if args.cpu_budget and args.repeats < 2:
+        parser.error("--repeats must include a warm-up and at least one measured sample")
     if min(args.rows, args.batches, args.repeats) < 1:
         parser.error("rows, batches and repeats must be positive")
     with TemporaryDirectory() as directory:

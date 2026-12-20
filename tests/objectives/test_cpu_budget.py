@@ -1,6 +1,6 @@
 """The CPU gate includes conversion and rejects missing or misrouted native work."""
 import unittest
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from io import StringIO
 from unittest.mock import Mock, patch
 
@@ -23,6 +23,19 @@ def clocks(times):
 
 
 class ObjectiveBudget(unittest.TestCase):
+    def test_budget_commands_require_a_measured_sample_before_building(self):
+        from benchmarks import estimation, objectives, stateful
+
+        for command in (estimation, objectives, stateful):
+            argv = [command.__name__, "--cpu-budget", "10", "--repeats", "1"]
+            with self.subTest(command=command.__name__), patch("sys.argv", argv):
+                with redirect_stderr(StringIO()) as error, patch("benchmarks._cpu_budget.build") as build:
+                    with self.assertRaises(SystemExit) as result:
+                        command.main()
+                self.assertEqual(result.exception.code, 2)
+                self.assertIn("at least one measured sample", error.getvalue())
+                build.assert_not_called()
+
     def test_flat_team_throughput_excludes_warmup_windows(self):
         from benchmarks.teams import WARM_UP_WINDOWS, measure_sequences
 
