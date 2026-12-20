@@ -284,11 +284,12 @@ Run `python3 -m benchmarks.teams --sequences --packed-routes --flat-parameters -
 to measure the public `ExpertNetwork.train_routes` path with prepared
 flat storage, the sustained form of expert training. Plain SGD and
 momentum use the same entry. It reports one-time placement separately.
-One unsampled window of 16 calls warms the team up and is reported; each
-of the next three samples covers a window of 16 back-to-back calls and
-must pass on its own. Each sample includes recurring schedule
+Eight unsampled windows of 16 calls warm the team up and are reported:
+a fresh team's calls run slower, in Elisa and in Python, until training
+settles. Each of the next three samples covers a window of 16
+back-to-back calls and must pass on its own. Each sample includes recurring schedule
 construction and orchestration. Every answer, requested input signal and
-the final state of all 64 calls are verified against split training after
+the final state of all 176 calls are verified against split training after
 the last window, and the native entry is checked by name. With `--profile-binding` the windows
 shrink to one call, since the binding clocks describe a single crossing.
 

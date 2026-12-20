@@ -63,6 +63,11 @@ _FLAT_PARAMETERS = ("layers", "schedule", "choice", "state", "work", "update", "
                     "router_layers", "router_activations")
 _FLAT_ENTRY = "train_flat_routes_with_workspace"
 SUSTAINED_CALLS = 16
+# A fresh team's first windows of flat training run slower than later ones, on the native
+# and the Python side alike, before the loop settles: 3 experts took 434, 386 and 348 µs a
+# call in its first three sampled windows, against 182 µs once settled. The sustained form
+# is gated once this many windows have run.
+WARM_UP_WINDOWS = 8
 
 
 def preparation_markers(parameters):
@@ -202,13 +207,13 @@ def measure_sequences(count, accumulate, budget=None, *, binding=None, edit_expe
         before = process_time_ns()
         team.prepare_flat_routes()
         print(f"{count} experts flat placement CPU ns {process_time_ns() - before}")
-    # Flat storage is the sustained form: one unsampled window warms it up,
+    # Flat storage is the sustained form: unsampled windows warm it up,
     # then each sample covers a window of back-to-back public calls. Their
     # answers and the final state are checked against split training at the end.
     calls = sustained_calls if flat_parameters else 1
     samples, durations, sustained = [], [], []
-    for index in range(4 if flat_parameters else 3):
-        sampled = budget and not (flat_parameters and index == 0)
+    for index in range(WARM_UP_WINDOWS + 3 if flat_parameters else 3):
+        sampled = budget and not (flat_parameters and index < WARM_UP_WINDOWS)
         if budget:
             previous, crossings = budget.elapsed(), budget.calls()
         start = perf_counter_ns()
