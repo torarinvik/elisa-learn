@@ -222,7 +222,39 @@ def publish_targets(length: usize, result: py::Object) -> usize error[ReplayTarg
     return 0 if PyList_Append(result, storage) != 0
     count
 
+@python_lend
+def route_parameters(storage: mutable RouteParameters&) -> mutable view[f32]:
+    storage.parameters
+
+@python_lend
+def route_velocity(storage: mutable RouteParameters&) -> mutable view[f32]:
+    storage.velocity
+
+@python_lend
+def route_second_moment(storage: mutable RouteParameters&) -> mutable view[f32]:
+    storage.second_moment
+
+@python_lend
+def route_weights(storage: RouteParameters&) -> view[u32]:
+    storage.weights
+
+@python_lend
+def route_biases(storage: RouteParameters&) -> view[u32]:
+    storage.biases
+
+@python_lend
+def route_scales(storage: RouteParameters&) -> view[f32]:
+    storage.scales
+
 export pymodule _cpu:
+    class RouteParameters = RouteParameters
+    fn pack_route_parameters
+    fn route_parameters
+    fn route_velocity
+    fn route_second_moment
+    fn route_weights
+    fn route_biases
+    fn route_scales
     fn snapshot_fp32_slabs
     fn copy_replay_input
     fn fresh_prediction_targets

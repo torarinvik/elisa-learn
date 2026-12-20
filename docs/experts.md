@@ -415,8 +415,11 @@ entries install `AllRoutes`.
 For a stable team of plain dense CPU experts and a plain dense router, whose
 layers may differ only in their activations, whether it trains by plain SGD,
 momentum or Adam, call `team.prepare_flat_routes()` once before repeated
-packed training. Preparation refuses a router with richer layers. Weights and biases move into a shared FP32 parameter
-column, with a column for each optimizer moment the team keeps. Preparation retains the activation and
+packed training. Preparation refuses a router with richer layers. Elisa packs
+the weights and biases into a shared FP32 column and keeps a column for each
+optimizer moment. A native `RouteParameters` value owns the storage. Each
+lent view keeps that storage alive, even after the team is gone. Layer
+sizes and learning-rate scales are read-only. Preparation retains the activation and
 gate layout for the first training call. The same `train_routes` method then
 borrows those columns and a read-only activation column in Elisa. It
 also lends one reusable scratch buffer. Elisa divides the scratch into

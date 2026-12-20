@@ -3,6 +3,8 @@
 from array import array
 from itertools import chain
 
+from .._layers import _cpu_backend
+
 
 def pack_route_parameters(layers, records, router_records, router_models, moments):
     # Moving an aliased parameter into a private slab would silently break the
@@ -22,33 +24,27 @@ def pack_route_parameters(layers, records, router_records, router_models, moment
                     raise ValueError("flat routes require independent expert and router buffers")
                 seen.add(identity)
 
-    parameters, velocity, second = array("f"), array("f"), array("f")
-    weights, biases, scales = array("I"), array("I"), array("f")
-    for record in records:
-        parameters.extend(record["weights"])
-        parameters.extend(record["bias"])
-        if "velocity" in moments:
-            velocity.extend(record["velocity"])
-        if "second_moment" in moments:
-            second.extend(record["second_moment"])
-        weights.append(len(record["weights"]))
-        biases.append(len(record["bias"]))
-        scales.append(record["eta_scale"])
-
-    parameter_view, velocity_view, second_view = map(memoryview, (parameters, velocity, second))
+    backend = _cpu_backend()
+    storage = backend.pack_route_parameters(records, "velocity" in moments, "second_moment" in moments)
+    parameter_view = backend.route_parameters(storage)
+    velocity_view = backend.route_velocity(storage)
+    second_view = backend.route_second_moment(storage)
+    weights = backend.route_weights(storage)
+    biases = backend.route_biases(storage)
+    scales = backend.route_scales(storage)
     offset, replacements = 0, []
     for layer, weight_count, bias_count in zip(layers, weights, biases, strict=True):
         split = offset + weight_count
         end = split + bias_count
         views = {"weights": parameter_view[offset:split], "bias": parameter_view[split:end]}
-        if velocity:
+        if velocity_view:
             views["velocity"] = velocity_view[offset:end]
-        if second:
+        if second_view:
             views["second_moment"] = second_view[offset:end]
         replacements.append((layer, views))
         offset = end
 
     for layer, views in replacements:
         layer._install_packed_views(views)
-    return {"parameters": parameters, "velocity": velocity, "second_moment": second,
+    return {"parameters": parameter_view, "velocity": velocity_view, "second_moment": second_view,
             "weights": weights, "biases": biases, "scales": scales}

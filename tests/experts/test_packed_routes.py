@@ -13,6 +13,37 @@ from .test_routes import single_awake_route
 
 
 class PackedRoutesTests(TestCase):
+    def test_prepared_columns_lend_native_storage_to_layers(self):
+        for options in ({}, {"momentum": 0.8}, {"optimizer": "adam"}):
+            with self.subTest(options=options):
+                model = team(**options)
+                layer = model.experts[0].network.layers[0]
+                original = layer.weights
+                before = original[0]
+                model.prepare_flat_routes()
+                columns = model._flat_route_parameters[2]
+                for name in ("weights", "biases", "scales"):
+                    self.assertTrue(columns[name].readonly)
+                for name in ("parameters", "velocity", "second_moment"):
+                    self.assertFalse(columns[name].readonly)
+                view = layer.weights[:]
+                view[0] = before + 1
+                self.assertEqual(columns["parameters"][0], view[0])
+                self.assertEqual(original[0], before)
+                columns["parameters"][0] = 0.25
+                del model, layer, columns
+                self.assertEqual(view[0], 0.25)
+                view[0] = 0.5
+                self.assertEqual(view[0], 0.5)
+
+    def test_native_placement_rejects_incomplete_moment_columns(self):
+        model = team()
+        records, _, _ = model._bound((), defer_models=True)
+        with self.assertRaises(_cpu.RouteParameterError):
+            _cpu.pack_route_parameters(records, True, True)
+        with self.assertRaises(_cpu.RouteParameterError):
+            _cpu.pack_route_parameters(records, False, True)
+
     def test_scheduled_rates_match_separate_updates(self):
         values, signals = noise(ROWS * INPUTS), noise(ROWS * OUTPUTS, seed=2)
         flags = [RouteFlags.INPUT_SIGNALS, RouteFlags.UPDATE | RouteFlags.EXPLORE,
