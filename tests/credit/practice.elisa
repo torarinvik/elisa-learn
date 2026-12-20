@@ -26,6 +26,14 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
         pace =
             adam = DenseLayer::AdamRule{stepping: false, second_decay: 0.0, epsilon: 0.0, first_step: 0}
             DenseLayer::Pace{eta: 0.1, weight_keep: 1.0, momentum: 0.0, nesterov: false, adam: adam}
+        _ =
+            uneven: mutable darray[f32] = [1.0, 1.0, 1.0]
+            offsets: mutable darray[f32] = [0.0, 0.0]
+            base = layers[0]
+            malformed: darray[DenseLayer::LayerBuffers] = [DenseLayer::LayerBuffers{..base, weights: uneven[:], bias: offsets[:]}]
+            return 6 if DenseLayer::practise(malformed, models, inputs[:], targets[:], goal, practice, pace, losses[:])
+            return 7 if DenseLayer::practise(layers, models, inputs[:], targets[:2], goal, practice, pace, losses[:])
+            return 8 if losses[0] != -1.0 or layers[0].weights[0] != 1.0 or malformed[0].weights[0] != 1.0
         can DenseLayer::EpochControl with ObserveEpochs(observed[:]):
             completed: usize = get DenseLayer::practise_controlled(layers, models, inputs[:], targets[:], goal, practice, pace, losses[:]) else return 1
             return 2 if completed != 2
