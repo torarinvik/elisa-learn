@@ -97,14 +97,8 @@ module Routing:
 
         # Adds to the signals at the router's scores what the mixed answers ask of them.
         def credit_shares(choice: Choice, worth: view[f32], signals: mutable view[f32], experts: usize) -> bool:
-            return false if worth.len != choice.shares.len or not choice_fits(signals.len, experts, choice)
-            for row in 0..<signals.len / experts:
-                places: usize = row * choice.kept
-                mean: f32 = Matrices::dot_product(choice.shares[places:places + choice.kept], worth[places:places + choice.kept])
-                for place in places..<places + choice.kept:
-                    score: usize = row * experts + choice.chosen[place].usize()
-                    signals[score] <- signals[score] + choice.shares[place] * (worth[place] - mean)
-            true
+            return false if not valid_selection(signals.len, experts, choice)
+            credit_selected(choice, worth, signals, experts)
 
         """
         Adds to the signals at the router's scores what each row's reward, less the
@@ -113,8 +107,8 @@ module Routing:
         """
         def credit_rewards(scores: view[f32], choice: Choice, rewards: view[f32], lesson: Lesson, signals: mutable view[f32]) -> f64:
             experts: usize = lesson.awake.len
-            return 0.0 / 0.0 if not choice_fits(scores.len, experts, choice) or signals.len != scores.len
-            return 0.0 / 0.0 if lesson.costs.len != experts or rewards.len * experts != scores.len
+            return 0.0 / 0.0 if signals.len != scores.len or not valid_selection(scores.len, experts, choice)
+            return 0.0 / 0.0 if lesson.costs.len != experts or rewards.len != scores.len / experts
             likely: mutable darray[f32] = []
             likely <- likely.resize(experts)
             credit_rows(scores, choice, rewards, lesson, likely[0:experts], signals)
@@ -151,6 +145,22 @@ module Routing:
         def choice_fits(scores: usize, experts: usize, choice: Choice) -> bool:
             return false if experts == 0 or scores == 0 or scores % experts != 0 or choice.kept > experts
             choice.chosen.len == scores / experts * choice.kept
+
+        # Public credit calls may receive choices made outside the router.
+        def valid_selection(scores: usize, experts: usize, choice: Choice) -> bool:
+            return false if choice.kept == 0 or not choice_fits(scores, experts, choice)
+            not (any expert in choice.chosen where expert.usize() >= experts)
+
+        # Fused training already selected these indices from the active experts.
+        def credit_selected(choice: Choice, worth: view[f32], signals: mutable view[f32], experts: usize) -> bool:
+            return false if worth.len != choice.shares.len or choice.shares.len != choice.chosen.len
+            for row in 0..<signals.len / experts:
+                places: usize = row * choice.kept
+                mean: f32 = Matrices::dot_product(choice.shares[places:places + choice.kept], worth[places:places + choice.kept])
+                for place in places..<places + choice.kept:
+                    score: usize = row * experts + choice.chosen[place].usize()
+                    signals[score] <- signals[score] + choice.shares[place] * (worth[place] - mean)
+            true
 
         def rows_fit(values: view[f32], places: view[u32], kept: usize, rows: view[f32], share_count: usize = 0) -> bool:
             return false if places.len == 0 or kept == 0 or rows.len == 0 or rows.len % places.len != 0
@@ -251,6 +261,7 @@ module Routing:
 
         # Turns scores into their softmax, where a lone one is all there is.
         def soften(scores: mutable view[f32]) -> void:
+            return if scores.len == 0
             if scores.len == 1:
                 scores[0] <- 1.0
             else:

@@ -177,6 +177,14 @@ as exploration scratch, so keep it separate from scores. The call replaces
 answers and router credit, and accumulates expert parameter gradients.
 The caller still runs the router and applies optimizer updates.
 
+When supplying choices directly to `Routing::credit_shares` or
+`Routing::credit_rewards`, keep at least one expert per row and use
+zero-based expert indices within each row. Both calls check all indices
+before adding to the signals. Share credit requires one share and one
+worth per choice. Reward credit requires one cost per expert and one
+reward per row. On a shape or index error, share credit returns `false`
+and reward credit returns NaN. Both leave the signals unchanged.
+
 For a mix of custom blocks, pass a `view[dyn TrainableBlock]` as the
 first argument to `Routing::train_routed_group`. Its order matches the
 score columns and awake mask. The remaining arguments are the same as

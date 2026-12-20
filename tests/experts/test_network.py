@@ -1,5 +1,6 @@
 """Networks of experts: what runs, what learns, and what it costs."""
 from array import array
+from math import isnan
 from random import Random
 import unittest
 from unittest.mock import patch
@@ -202,6 +203,28 @@ class NestedForwardTests(unittest.TestCase):
 
 
 class SparseBindingTests(unittest.TestCase):
+    def test_public_credit_validates_all_rows_before_writing(self):
+        scores = array("f", [1, 2, 3, 4])
+        rewards = array("f", [1, 2])
+        lesson = dict(awake=array("I", [1, 1]), costs=array("f", [0, 0]), baseline=0.0, entropy=0.0)
+        for kept, indices in ((2, [0, 1, 0, 2]), (1, [2, 0]), (0, [])):
+            with self.subTest(kept=kept, indices=indices):
+                shares = array("f", [0.5]) * len(indices)
+                choice = dict(chosen=array("I", indices), kept=kept, shares=shares,
+                              starts=array("I"), places=array("I"))
+                signals = scores[:]
+                self.assertFalse(_cpu.credit_shares(choice, scores[:len(indices)], signals, 2))
+                self.assertEqual(signals, scores)
+                self.assertTrue(isnan(_cpu.credit_rewards(scores, choice, rewards, lesson, signals)))
+                self.assertEqual(signals, scores)
+
+    def test_share_credit_requires_one_share_per_choice(self):
+        choice = dict(chosen=array("I", [0, 1]), kept=2, shares=array("f", [0.5]),
+                      starts=array("I"), places=array("I"))
+        signals = array("f", [1, 2])
+        self.assertFalse(_cpu.credit_shares(choice, array("f", [3]), signals, 2))
+        self.assertEqual(list(signals), [1, 2])
+
     def test_share_indices_checked_before_any_write(self):
         places = array("I", [0, 3])
         rows = array("f", [2, 4])
