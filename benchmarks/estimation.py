@@ -97,9 +97,9 @@ def bandit(kind, steps=16384, arms=16, features=4):
     return policy.prepare_batch(rewards, draws, choices, **extra), lambda: (choices.tolist(), policy.counts)
 
 
-# Each control is one public batched call at the sizes of benchmarks/prediction and
-# benchmarks/bandits: its name, the native entry it must cross into
-# exactly once, and a builder of the call and of the state that call leaves behind.
+# Each control is one public batched call at the sizes of benchmarks/prediction.
+# Specify its name, the native entry it must cross into exactly once,
+# and a builder of the call and of the state that call leaves behind.
 CONTROLS = (
     *((f"Kalman filtering, width {width} x 2,048 steps", "kalman_filter_sequence", partial(kalman, width))
       for width in (2, 8)),

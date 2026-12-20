@@ -43,7 +43,7 @@ Run `python3 -m benchmarks.estimation --cpu-budget 5` with the same build
 requirements. It measures the batched public calls of Kalman filtering,
 particle walks, categorical prediction and smoothing, mixture trust, plan
 scores and the UCB, Thompson and linear bandits, at the sizes of
-`benchmarks/prediction` and `benchmarks/bandits`. Each control runs once on the
+`benchmarks/prediction` (including `bandits.py`). Each control runs once on the
 installed extension for its reference state, then 32 times unmeasured on
 the instrumented one before its samples, as a sustained caller would.
 
