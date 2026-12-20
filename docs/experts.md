@@ -197,9 +197,16 @@ each. On success, usage counts selected rows across the whole window,
 including zero for inactive members. Apply the block-specific optimizer
 and check for a pause between windows.
 
-The call checks all batch shapes before training. A tape limit or block
-failure during execution can leave partial outputs and gradients. Discard
-that window's gradients and usage before retrying.
+For cooperative cancellation inside a window, install a static
+`Experts::GroupControl` handler and call
+`Routing::accumulate_routed_group_controlled` with the same arguments.
+Completed row counts restart at zero for each batch. Returning false
+raises `TrainingFailure.InvalidSignals`. The default entry always proceeds.
+
+Both entries check every batch shape before training. Usage counts include
+only completed batches once the first batch succeeds. Cancellation, a tape
+limit or a block failure can leave partial outputs and gradients. Discard
+the window's gradients and usage before retrying.
 
 Use `Routing::train_routed_group_controlled` to supply a cancellation
 handler. The active tape limit and stack considerations of

@@ -37,6 +37,10 @@ extend Routing:
 
         # One optimizer window. Check every batch before touching accumulated gradients.
         def accumulate_routed_group(blocks: view[dyn TrainableBlock], choice: Choice, awake: view[u32], batches: view[RoutedRows], grouped: GroupedRows, usage: mutable view[u64], share: f32, exploring: bool, seed: usize, step: usize, max_active: u32 = 4294967295) -> void error[TrainingFailure] can[Memory.Allocate, Abort.Panic]:
+            can Experts::GroupControl with Experts::Uninterrupted():
+                try accumulate_routed_group_controlled(blocks, choice, awake, batches, grouped, usage, share, exploring, seed, step, max_active) can[Memory.Allocate, Abort.Panic]
+
+        def accumulate_routed_group_controlled(blocks: view[dyn TrainableBlock], choice: Choice, awake: view[u32], batches: view[RoutedRows], grouped: GroupedRows, usage: mutable view[u64], share: f32, exploring: bool, seed: usize, step: usize, max_active: u32 = 4294967295) -> void error[TrainingFailure] can[Experts::GroupControl, Memory.Allocate, Abort.Panic]:
             raise TrainingFailure.InvalidBackward if share == 0.0 or not (share > -1.0 / 0.0 and share < 1.0 / 0.0)
             raise TrainingFailure.InvalidForward if:
                 batches.len == 0 or usage.len != blocks.len
@@ -49,12 +53,11 @@ extend Routing:
             for rows in batches:
                 raise TrainingFailure.InvalidForward if rows.scores.len != batches[0].scores.len
                 try validate_rows(choice, awake, rows, grouped)
-            can Experts::GroupControl with Experts::Uninterrupted():
-                for index, rows in batches.enumerate():
-                    try select_rows(choice, awake, rows, grouped, exploring, seed, step + index) can[Memory.Allocate, Abort.Panic]
-                    try train_selected_group(blocks, choice, rows, grouped, share, max_active) can[Memory.Allocate, Abort.Panic]
-                    for member, start in choice.starts[:blocks.len].enumerate():
-                        usage[member] <- (0.u64() if index == 0 else usage[member]) + (choice.starts[member + 1] - start).u64()
+            for index, rows in batches.enumerate():
+                try select_rows(choice, awake, rows, grouped, exploring, seed, step + index) can[Memory.Allocate, Abort.Panic]
+                try train_selected_group(blocks, choice, rows, grouped, share, max_active) can[Memory.Allocate, Abort.Panic]
+                for member, start in choice.starts[:blocks.len].enumerate():
+                    usage[member] <- (0.u64() if index == 0 else usage[member]) + (choice.starts[member + 1] - start).u64()
 
     private:
         @inline(always)

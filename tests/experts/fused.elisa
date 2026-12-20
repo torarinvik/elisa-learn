@@ -25,14 +25,20 @@ handler static LimitRows(stop: usize, calls: mutable view[u32]) for Experts::Gro
         calls[completed_rows] <- calls[completed_rows] + 1
         completed_rows < stop
 
-def accumulation(malformed: bool) -> i32 can[Memory.Allocate, Abort.Panic]:
+handler static FirstBatch(starts: mutable view[u32]) for Experts::GroupControl:
+    def proceed(completed_rows: usize) -> bool:
+        if completed_rows == 0:
+            starts[0] <- starts[0] + 1
+        starts[0] == 1
+
+def accumulation(malformed: bool, cancel: bool = false) -> i32 can[Memory.Allocate, Abort.Panic]:
     left: mutable Scale = Scale{factor: 2.0, gradient: 0.0}
     right: mutable Bias = Bias{value: 4.0, gradient: 0.0}
     usage: mutable u64[2] = [7, 9]
     answers: mutable f32[2] = []
     below: mutable f32[2] = []
     _ = |left, right, usage, answers, below|
-        result: i32 =
+        _ =
             members: array[dyn TrainableBlock, 2] = [dyn TrainableBlock(&left), dyn TrainableBlock(&right)]
             chosen: mutable u32[1] = []
             places: mutable u32[1] = []
@@ -53,12 +59,24 @@ def accumulation(malformed: bool) -> i32 can[Memory.Allocate, Abort.Panic]:
             gradients: mutable f32[1] = []
             worth: mutable f32[1] = []
             grouped = Routing::GroupedRows{inputs: gathered[:], answers: outputs[:], signals: requested[:], below: gradients[:], worth: worth[:]}
-            catch Routing::accumulate_routed_group(members[:], choice, awake[:], batches[:], grouped, usage[:], 0.5, false, 0, 0, 1):
-                ok: 0
-                TrainingFailure.InvalidForward: 1
-                TrainingFailure.InvalidSignals: 2
-                TrainingFailure.InvalidBackward: 3
-        return 1 if result != (2 if malformed else 0)
+            if cancel:
+                starts_seen: mutable u32[1] = []
+                can Experts::GroupControl with FirstBatch(starts_seen[:]):
+                    status: i32 = catch Routing::accumulate_routed_group_controlled(members[:], choice, awake[:], batches[:], grouped, usage[:], 0.5, false, 0, 0, 1):
+                        ok: 0
+                        TrainingFailure.InvalidForward: 1
+                        TrainingFailure.InvalidSignals: 2
+                        TrainingFailure.InvalidBackward: 3
+                    return 1 if status != 2
+            else:
+                status: i32 = catch Routing::accumulate_routed_group(members[:], choice, awake[:], batches[:], grouped, usage[:], 0.5, false, 0, 0, 1):
+                    ok: 0
+                    TrainingFailure.InvalidForward: 1
+                    TrainingFailure.InvalidSignals: 2
+                    TrainingFailure.InvalidBackward: 3
+                return 1 if status != (2 if malformed else 0)
+    if cancel:
+        return 0 if usage[0] == 1 and usage[1] == 0 and left.gradient == 4.0 and right.gradient == 0.0 and answers[0] == 4.0 and answers[1] == 0.0 else 4
     if malformed:
         return 0 if left.gradient == 0.0 and right.gradient == 0.0 and answers[0] == 0.0 and usage[0] == 7 and usage[1] == 9 else 2
     0 if usage[0] == 1 and usage[1] == 1 and left.gradient == 4.0 and right.gradient == -1.0 and answers[0] == 4.0 and answers[1] == 9.0 and below[0] == 8.0 and below[1] == -2.0 else 3
@@ -471,7 +489,7 @@ def main() -> i32:
     for stop in 0..<7:
         status = heterogeneous(stop, 2)
         return 40 + status if status != 0
-    return 49 if accumulation(false) != 0 or accumulation(true) != 0
+    return 49 if accumulation(false) != 0 or accumulation(true) != 0 or accumulation(false, true) != 0
     return 48 if heterogeneous(6, 1) != 0
     _ =
         status = accumulated_usage()
