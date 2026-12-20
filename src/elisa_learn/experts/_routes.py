@@ -173,6 +173,23 @@ def _flat_binding(team, moments):
     return binding
 
 
+def _kind_column(kinds):
+    # Activation::Kind uses usize storage. Use one read-only native-width column.
+    return memoryview(pack(f"@{len(kinds)}P", *kinds)).cast("N")
+
+
+def _router_activations(team, router_layers):
+    """The router's activation kinds for flat routes, or None when a layer is more than plain.
+
+    Every layer edit gives the router new records, so the column is kept for those records.
+    """
+    known = team._router_activations
+    if known is None or known[0] is not router_layers:
+        binding = _compact_binding((team.router.network,), ())
+        known = team._router_activations = router_layers, None if binding is None else _kind_column(binding[1])
+    return known[1]
+
+
 def _retain_adam_clocks(networks):
     if any(type(network) is not MultilayerGLE for network in networks):
         return None
@@ -188,8 +205,10 @@ def _retain_adam_clocks(networks):
 def prepare_flat_routes(self):
     """Place dense CPU expert state in fixed-size views for packed training.
 
-    Reacquire weights, biases and moments from the layers afterward. Any
-    outstanding views or arrays keep their original storage.
+    Flat training needs plain dense experts and router layers, which may
+    differ only in their activations. Reacquire weights, biases and moments
+    from the layers afterward. Any outstanding views or arrays keep their
+    original storage.
     """
     self._check_layout_change()
     if self._children or self.router._credit != "reverse":
@@ -209,6 +228,8 @@ def prepare_flat_routes(self):
         return
     self.router._pace(0.0)
     router_records, router_models = self.router.network._cpu_bindings(1.0)
+    if _router_activations(self, router_records) is None:
+        raise ValueError("flat routes require a router with plain dense layers")
     if self._bound_at != _latest_change[0]:
         current_records, _, _ = self._bound(moments, defer_models=True)
         if current_records is not records:
@@ -224,9 +245,7 @@ def prepare_flat_routes(self):
         self._route_binding = binding
     else:
         binding = _flat_binding(self, moments)
-    # Activation::Kind uses usize storage. Use one read-only native-width column.
-    activations = binding[1]
-    tags = memoryview(pack(f"@{len(activations)}P", *activations)).cast("N")
+    tags = _kind_column(binding[1])
     if adam["stepping"] and retained is None:
         retained = _retain_adam_clocks(self._networks.values())
     self._flat_route_parameters = records, moments, flat, retained, tags
@@ -265,6 +284,8 @@ def train_routes(team, routes, eta):
     plain = optional is not None and not any(optional)
     use_flat = (packed_routes and flat is not None and flat[0] is layers
                 and flat[1] == moments and plain)
+    router_kinds = _router_activations(team, router_layers) if use_flat else None
+    use_flat = router_kinds is not None
     if rates is not None:
         entry = "train_flat_routes_scheduled" if use_flat else "train_packed_routes_scheduled"
         if not hasattr(backend, entry):
@@ -346,7 +367,7 @@ def train_routes(team, routes, eta):
     try:
         train = getattr(backend, entry)
         if use_flat:
-            trained = train(flat[2], flat[4], router_layers, router_models, packed, team._choice,
+            trained = train(flat[2], flat[4], router_layers, router_kinds, packed, team._choice,
                             experts, work, update, team._seed, team._step)
         else:
             trained = train(layers, configuration, router_layers, router_models, packed,

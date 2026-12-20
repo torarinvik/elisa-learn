@@ -1,6 +1,7 @@
 """Packed expert schedules use the same optimizer and route order as object batches."""
 
 from array import array
+from struct import pack
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -150,7 +151,10 @@ class PackedRoutesTests(TestCase):
         with patch.object(_routes, "_compact_binding", wraps=_routes._compact_binding) as build_binding:
             model.prepare_flat_routes()
             model.train_routes(schedule, eta=0.001)
-            build_binding.assert_called_once()
+            # Once for the experts and once for the router's activation column.
+            built = [call.args[0] for call in build_binding.call_args_list]
+            self.assertEqual(len(built), 2)
+            self.assertEqual(built.count((model.router.network,)), 1)
 
     def test_flat_preparation_revalidates_tags_after_interleaved_edit(self):
         model, route = single_awake_route("adam")
@@ -366,6 +370,37 @@ class PackedRoutesTests(TestCase):
         self.assertEqual(parameters(model), initial)
         self.assertFalse(any(model.usage))
         self.assertEqual(model._step, 0)
+
+    def test_flat_workspace_rejects_bad_router_activations_before_training(self):
+        train = _cpu.train_flat_routes_with_workspace
+        for name, corrupt_kinds in (("short", lambda kinds: kinds.tolist()[:-1]),
+                                    ("unknown", lambda kinds: kinds.tolist()[:-1] + [255])):
+            with self.subTest(name):
+                model, route = single_awake_route("adam")
+                model.prepare_flat_routes()
+                schedule = PackedTrainingRoutes(route.inputs, route.signals, [0], batch_size=ROWS)
+                initial = [array("f", buffer) for buffer in parameters(model)]
+
+                def corrupt(layers, activations, router, kinds, *arguments):
+                    values = corrupt_kinds(kinds)
+                    changed = memoryview(pack(f"@{len(values)}P", *values)).cast("N")
+                    return train(layers, activations, router, changed, *arguments)
+
+                with patch.object(_cpu, "train_flat_routes_with_workspace", side_effect=corrupt):
+                    with self.assertRaisesRegex(ValueError, "rejected"):
+                        model.train_routes(schedule, eta=0.001)
+                self.assertEqual(parameters(model), initial)
+                self.assertFalse(any(model.usage))
+
+    def test_flat_preparation_refuses_a_router_with_richer_layers(self):
+        model = team(optimizer="adam")
+        initial = [array("f", buffer) for buffer in parameters(model)]
+        layer = model.router.network.layers[0]
+        layer.tau_m = array("f", [2.0]) * len(layer.bias)
+        with self.assertRaisesRegex(ValueError, "router with plain dense layers"):
+            model.prepare_flat_routes()
+        self.assertIsNone(model._flat_route_parameters)
+        self.assertEqual(parameters(model), initial)
 
     def test_flat_preparation_rejects_aliases_before_moving_parameters(self):
         model = team(momentum=0.8)

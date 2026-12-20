@@ -412,9 +412,10 @@ optimizer buffers, and seed.
 remaining schedule when only the views are needed. The ordinary packed
 entries install `AllRoutes`.
 
-For a stable team of plain dense CPU experts, whether it trains by plain SGD,
+For a stable team of plain dense CPU experts and a plain dense router, whose
+layers may differ only in their activations, whether it trains by plain SGD,
 momentum or Adam, call `team.prepare_flat_routes()` once before repeated
-packed training. Weights and biases move into a shared FP32 parameter
+packed training. Preparation refuses a router with richer layers. Weights and biases move into a shared FP32 parameter
 column, with a column for each optimizer moment the team keeps. Preparation retains the activation and
 gate layout for the first training call. The same `train_routes` method then
 borrows those columns and a read-only activation column in Elisa. It
@@ -513,8 +514,10 @@ by its biases. The first and second moments use the same offsets in separate
 columns. Momentum supplies an empty second-moment column. Supply one weight
 count, bias count and learning-rate scale per layer. The native entry derives
 the layer views, checks the complete layout, and updates the original buffers
-in place. The packed route schedule and the router retain their existing
-interfaces.
+in place. The packed route schedule retains its existing interface. The router
+keeps its layer records and gives its models as one activation kind per layer,
+from which Elisa builds plain models and refuses a column of the wrong length
+or an unknown kind.
 
 `Routing::train_flat_routes_with_workspace` accepts the same flat parameters
 and schedule, plus a reusable FP32 workspace and separately owned gradients

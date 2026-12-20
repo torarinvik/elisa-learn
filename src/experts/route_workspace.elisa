@@ -23,27 +23,27 @@ extend Routing:
             active: mutable view[u32]
             nested: mutable view[u32]
 
-        def train_flat_routes_with_workspace(layers: FlatMomentLayers, activations: darray[Activation::Kind], router_layers: darray[DenseLayer::LayerBuffers], router_models: darray[DenseLayer::LayerModel], schedule: PackedRouteSchedule, choice: Choice, state: FlatExpertState, work: FlatRouteWorkspace, update: TeamUpdate, seed: usize, step: usize) -> bool can[Memory.Allocate, Abort.Panic]:
-            train_flat_routes_from_views(layers, activations[:], router_layers, router_models, schedule, choice, state, work, update, seed, step)
+        def train_flat_routes_with_workspace(layers: FlatMomentLayers, activations: darray[Activation::Kind], router_layers: darray[DenseLayer::LayerBuffers], router_activations: view[Activation::Kind], schedule: PackedRouteSchedule, choice: Choice, state: FlatExpertState, work: FlatRouteWorkspace, update: TeamUpdate, seed: usize, step: usize) -> bool can[Memory.Allocate, Abort.Panic]:
+            train_flat_routes_from_views(layers, activations[:], router_layers, router_activations, schedule, choice, state, work, update, seed, step)
 
-        def train_flat_routes_from_views(layers: FlatMomentLayers, activations: view[Activation::Kind], router_layers: darray[DenseLayer::LayerBuffers], router_models: darray[DenseLayer::LayerModel], schedule: PackedRouteSchedule, choice: Choice, state: FlatExpertState, work: FlatRouteWorkspace, update: TeamUpdate, seed: usize, step: usize) -> bool can[Memory.Allocate, Abort.Panic]:
+        def train_flat_routes_from_views(layers: FlatMomentLayers, activations: view[Activation::Kind], router_layers: darray[DenseLayer::LayerBuffers], router_activations: view[Activation::Kind], schedule: PackedRouteSchedule, choice: Choice, state: FlatExpertState, work: FlatRouteWorkspace, update: TeamUpdate, seed: usize, step: usize) -> bool can[Memory.Allocate, Abort.Panic]:
             can RouteControl with AllRoutes():
-                return train_flat_routes_controlled(layers, activations, router_layers, router_models, schedule, choice, state, work, update, seed, step) == RouteStatus.Complete
+                return train_flat_routes_controlled(layers, activations, router_layers, router_activations, schedule, choice, state, work, update, seed, step) == RouteStatus.Complete
 
-        def train_flat_routes_controlled(layers: FlatMomentLayers, activations: view[Activation::Kind], router_layers: darray[DenseLayer::LayerBuffers], router_models: darray[DenseLayer::LayerModel], schedule: PackedRouteSchedule, choice: Choice, state: FlatExpertState, work: FlatRouteWorkspace, update: TeamUpdate, seed: usize, step: usize) -> RouteStatus can[RouteControl, Memory.Allocate, Abort.Panic]:
+        def train_flat_routes_controlled(layers: FlatMomentLayers, activations: view[Activation::Kind], router_layers: darray[DenseLayer::LayerBuffers], router_activations: view[Activation::Kind], schedule: PackedRouteSchedule, choice: Choice, state: FlatExpertState, work: FlatRouteWorkspace, update: TeamUpdate, seed: usize, step: usize) -> RouteStatus can[RouteControl, Memory.Allocate, Abort.Panic]:
             can RoutePace with FixedPace():
-                return train_flat_workspace_source(layers, activations, router_layers, router_models, schedule, choice, state, work, update, seed, step)
+                return train_flat_workspace_source(layers, activations, router_layers, router_activations, schedule, choice, state, work, update, seed, step)
 
-        def train_flat_routes_scheduled(layers: FlatMomentLayers, activations: view[Activation::Kind], router_layers: darray[DenseLayer::LayerBuffers], router_models: darray[DenseLayer::LayerModel], schedule: PackedRouteSchedule, choice: Choice, state: FlatExpertState, work: FlatRouteWorkspace, update: ScheduledRouteUpdate, seed: usize, step: usize) -> bool can[Memory.Allocate, Abort.Panic]:
+        def train_flat_routes_scheduled(layers: FlatMomentLayers, activations: view[Activation::Kind], router_layers: darray[DenseLayer::LayerBuffers], router_activations: view[Activation::Kind], schedule: PackedRouteSchedule, choice: Choice, state: FlatExpertState, work: FlatRouteWorkspace, update: ScheduledRouteUpdate, seed: usize, step: usize) -> bool can[Memory.Allocate, Abort.Panic]:
             can RouteControl with AllRoutes():
-                return train_flat_routes_scheduled_controlled(layers, activations, router_layers, router_models, schedule, choice, state, work, update, seed, step) == RouteStatus.Complete
+                return train_flat_routes_scheduled_controlled(layers, activations, router_layers, router_activations, schedule, choice, state, work, update, seed, step) == RouteStatus.Complete
 
-        def train_flat_routes_scheduled_controlled(layers: FlatMomentLayers, activations: view[Activation::Kind], router_layers: darray[DenseLayer::LayerBuffers], router_models: darray[DenseLayer::LayerModel], schedule: PackedRouteSchedule, choice: Choice, state: FlatExpertState, work: FlatRouteWorkspace, update: ScheduledRouteUpdate, seed: usize, step: usize) -> RouteStatus can[RouteControl, Memory.Allocate, Abort.Panic]:
+        def train_flat_routes_scheduled_controlled(layers: FlatMomentLayers, activations: view[Activation::Kind], router_layers: darray[DenseLayer::LayerBuffers], router_activations: view[Activation::Kind], schedule: PackedRouteSchedule, choice: Choice, state: FlatExpertState, work: FlatRouteWorkspace, update: ScheduledRouteUpdate, seed: usize, step: usize) -> RouteStatus can[RouteControl, Memory.Allocate, Abort.Panic]:
             can RoutePace with ScheduledPace(update.rates, update.weight_decay):
-                return train_flat_workspace_source(layers, activations, router_layers, router_models, schedule, choice, state, work, update.base, seed, step)
+                return train_flat_workspace_source(layers, activations, router_layers, router_activations, schedule, choice, state, work, update.base, seed, step)
 
     private:
-        def train_flat_workspace_source(layers: FlatMomentLayers, activations: view[Activation::Kind], router_layers: darray[DenseLayer::LayerBuffers], router_models: darray[DenseLayer::LayerModel], schedule: PackedRouteSchedule, choice: Choice, state: FlatExpertState, work: FlatRouteWorkspace, update: TeamUpdate, seed: usize, step: usize) -> RouteStatus can[RouteControl, RoutePace, Memory.Allocate, Abort.Panic]:
+        def train_flat_workspace_source(layers: FlatMomentLayers, activations: view[Activation::Kind], router_layers: darray[DenseLayer::LayerBuffers], router_activations: view[Activation::Kind], schedule: PackedRouteSchedule, choice: Choice, state: FlatExpertState, work: FlatRouteWorkspace, update: TeamUpdate, seed: usize, step: usize) -> RouteStatus can[RouteControl, RoutePace, Memory.Allocate, Abort.Panic]:
             return RouteStatus.Rejected if work.batch == 0 or choice.kept == 0
             grouped, experts, router =
                 values = work.values
@@ -61,6 +61,8 @@ extend Routing:
                             pending: state.pending, active: state.active, nested: state.nested},
                  RouterWork{timing: timing, normalization: work.normalization, rates: values[ends[5]:ends[6]],
                             gradients: work.router_gradients, credit: values[ends[6]:ends[7]], below: values[ends[7]:ends[8]]})
+            # A flat route takes a plain router as one activation kind per layer, like its experts.
+            router_models: darray[DenseLayer::LayerModel] = get DenseLayer::checked_activation_models(router_layers, router_activations) else return RouteStatus.Rejected
             train_flat_packed_source(layers, activations, router_layers, router_models, schedule, choice, grouped, experts, router, update, seed, step)
 
         def route_scratch_ends(capacity: usize, schedule: PackedRouteSchedule&, choice: Choice&, work: FlatRouteWorkspace&, count: usize, router_neurons: usize, below: usize) -> usize[9]? can[Abort.Panic]:
