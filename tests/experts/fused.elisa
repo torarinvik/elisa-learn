@@ -354,6 +354,8 @@ def sequence(kept: usize, stop: usize, result: mutable view[f32], use_schedule: 
                             scales: f32[2] = [1.0, 1.0]
                             flat = Routing::FlatMomentLayers{parameters: values[:], velocity: result[11:15], second_moment: result[19:23], weights: sizes[:], biases: sizes[:], scales: scales[:]}
                             activations: darray[Activation::Kind] = [Activation::Kind.Linear, Activation::Kind.Linear]
+                            # The router is plain: one Linear kind for its one layer.
+                            router_activations: darray[Activation::Kind] = [Activation::Kind.Linear]
                             state = Routing::FlatExpertState{depths: experts.depths, awake: experts.awake, gradients: experts.gradients,
                                                              steps: experts.steps, usage: experts.usage, pending: experts.pending,
                                                              active: experts.active, nested: experts.nested}
@@ -370,9 +372,9 @@ def sequence(kept: usize, stop: usize, result: mutable view[f32], use_schedule: 
                                             status =
                                                 if use_rates:
                                                     paced = Routing::ScheduledRouteUpdate{base: update, rates: rates[:], weight_decay: 0.0}
-                                                    Routing::train_flat_routes_scheduled_controlled(flat, activations[:], routing, models, schedule, choice, state, workspace, paced, 0, 9)
+                                                    Routing::train_flat_routes_scheduled_controlled(flat, activations[:], routing, router_activations[:], schedule, choice, state, workspace, paced, 0, 9)
                                                 else:
-                                                    Routing::train_flat_routes_controlled(flat, activations[:], routing, models, schedule, choice, state, workspace, update, 0, 9)
+                                                    Routing::train_flat_routes_controlled(flat, activations[:], routing, router_activations[:], schedule, choice, state, workspace, update, 0, 9)
                                             return 66 if status != Routing::RouteStatus.Paused
                                         return 67 if not packed_pause_seen(stop, visits[:], checkpoint[:])
                                     return 68 if any value in gradients where value != 0.0
@@ -386,7 +388,7 @@ def sequence(kept: usize, stop: usize, result: mutable view[f32], use_schedule: 
                                             Routing::scheduled_route_suffix(schedule, Routing::ScheduledRouteUpdate{..paced, rates: rates[:1]}, kept, 0, 2) != null
                                         continuation = get Routing::scheduled_route_suffix(schedule, paced, kept, 9, checkpoint[0]) else return 76
                                         return 81 if continuation.step != 9 + checkpoint[0]
-                                        return 77 if not Routing::train_flat_routes_scheduled(flat, activations[:], routing, models, continuation.schedule, choice, state, workspace, continuation.update, 0, continuation.step)
+                                        return 77 if not Routing::train_flat_routes_scheduled(flat, activations[:], routing, router_activations[:], continuation.schedule, choice, state, workspace, continuation.update, 0, continuation.step)
                                     else:
                                         return 82 if:
                                             Routing::fixed_route_suffix(schedule, update, kept, 0, 1) != null
@@ -396,13 +398,15 @@ def sequence(kept: usize, stop: usize, result: mutable view[f32], use_schedule: 
                                         continuation = get Routing::fixed_route_suffix(schedule, update, kept, 9, checkpoint[0]) else return 69
                                         return 83 if continuation.step != 9 + checkpoint[0]
                                         return 84 if continuation.update.adam.first_step != (update.adam.first_step + (checkpoint[1] if kept > 1 else 0).u32())
-                                        return 70 if not Routing::train_flat_routes_with_workspace(flat, activations, routing, models, continuation.schedule, choice, state, workspace, continuation.update, 0, continuation.step)
+                                        return 70 if not Routing::train_flat_routes_with_workspace(flat, activations, routing, router_activations[:], continuation.schedule, choice, state, workspace, continuation.update, 0, continuation.step)
                                 elif use_rates:
                                     rates: f32[2] = [0.1, 0.2]
                                     paced = Routing::ScheduledRouteUpdate{base: update, rates: rates[:], weight_decay: 0.0}
-                                    return 78 if not Routing::train_flat_routes_scheduled(flat, activations[:], routing, models, schedule, choice, state, workspace, paced, 0, 9)
+                                    return 78 if not Routing::train_flat_routes_scheduled(flat, activations[:], routing, router_activations[:], schedule, choice, state, workspace, paced, 0, 9)
                                 else:
-                                    return 57 if not Routing::train_flat_routes_with_workspace(flat, activations, routing, models, schedule, choice, state, workspace, update, 0, 9)
+                                    # A router column of the wrong length is refused before any training.
+                                    return 85 if Routing::train_flat_routes_with_workspace(flat, activations, routing, router_activations[0:0], schedule, choice, state, workspace, update, 0, 9)
+                                    return 57 if not Routing::train_flat_routes_with_workspace(flat, activations, routing, router_activations[:], schedule, choice, state, workspace, update, 0, 9)
                         values
                     result[3] <- parameters[0]
                     result[7] <- parameters[1]
