@@ -1,0 +1,17 @@
+include "../../src/estimation/softmax.elisa"
+
+def main() -> i32 can[Abort.Panic]:
+    _ =
+        scores: f64[3] = [-1e308, 1e308, 1e308]
+        _ =
+            output: mutable f64[3] = []
+            return 1 if Softmax::centered(scores[0], scores[1], 0.5) != -1e308
+            return 2 if (Softmax::weights(scores[:], scores[1], 0.0, output[:]) can Abort.Panic) != 3.0
+            return 3 if not (all weight in output where weight == 1.0)
+            return 4 if (Softmax::weights(scores[:], scores[1], 2.0, output[:]) can Abort.Panic) != 2.0
+            return 5 if output[0] != 0.0 or output[1] != 1.0 or output[2] != 1.0
+        return 6 if (Softmax::log_normalizer(scores[:], scores[1], 2.0) can Abort.Panic) != log(2.0)
+    actual =
+        ordinary: f64[2] = [3.0, 1.0]
+        Softmax::log_normalizer(ordinary[:], 3.0, 0.5) can Abort.Panic
+    0 if actual == log(1.0 + exp(-1.0)) else 7

@@ -1,0 +1,36 @@
+extern exp(x: f64) -> f64
+extern log(x: f64) -> f64
+
+# Finite scores with a known maximum and finite nonnegative inverse temperature.
+# Keep logits relative to the maximum even when their absolute scale overflows.
+module Softmax:
+    public:
+        @inline(always)
+        def centered(score: f64, maximum: f64, scale: f64) -> f64:
+            difference: f64 = score - maximum
+            if scale == 0.0:
+                0.0
+            elif difference - difference == 0.0 or scale >= 1.0:
+                scale * difference
+            else:
+                # The difference overflowed but scaling first can still recover it.
+                scale * score - scale * maximum
+
+        def log_normalizer(scores: view[f64], maximum: f64, scale: f64) -> f64 can[Abort.Panic]:
+            requires scores.len > 0
+            mass: f64 =
+                for score in scores |total: mutable f64 = 0.0| -> total:
+                    total += weight(score, maximum, scale)
+            log(mass)
+
+        # Write unnormalized weights and return their sum for a fused consumer.
+        def weights(scores: view[f64], maximum: f64, scale: f64, output: mutable view[f64]) -> f64 can[Abort.Panic]:
+            requires scores.len == output.len
+            for index, score in scores.enumerate() |output, total: mutable f64 = 0.0| -> total:
+                output[index] <- weight(score, maximum, scale)
+                total += output[index]
+
+    private:
+        @inline(always)
+        def weight(score: f64, maximum: f64, scale: f64) -> f64:
+            1.0 if score == maximum else exp(centered(score, maximum, scale))

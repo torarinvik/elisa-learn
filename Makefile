@@ -21,6 +21,8 @@ test-native-estimation:
 	./build/test_estimation
 	"$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit exe -o build/test_centered_fit tests/estimation/centered_fit.elisa
 	./build/test_centered_fit
+	"$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit exe -o build/test_softmax tests/estimation/softmax.elisa
+	./build/test_softmax
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_particles tests/estimation/particles.elisa
 	./build/test_particles
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_mixtures tests/estimation/mixtures.elisa
