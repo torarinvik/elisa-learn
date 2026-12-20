@@ -1,6 +1,6 @@
 """The CPU gate includes conversion and rejects missing or misrouted native work."""
 import unittest
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 from io import StringIO
 from unittest.mock import Mock, patch
 
@@ -10,7 +10,16 @@ from benchmarks._cpu_budget import (
     instrument,
     outside_percent,
     preparation_intervals,
+    thread_outside_percent,
 )
+
+
+@contextmanager
+def clocks(times):
+    """Make the process and calling-thread clocks read the same instants."""
+    with patch("benchmarks._cpu_budget.process_time_ns", side_effect=list(times)), \
+            patch("benchmarks._cpu_budget.thread_time_ns", side_effect=list(times)):
+        yield
 
 
 class ObjectiveBudget(unittest.TestCase):
@@ -137,13 +146,25 @@ class ObjectiveBudget(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 outside_percent(2209000, native, 1, resolution=resolution)
 
+    def test_the_thread_clock_needs_no_tick_and_charges_other_threads_to_the_host(self):
+        # 82 µs of calling-thread CPU, 81 µs of it native: the process clock's 1 µs ticks add nothing.
+        self.assertAlmostEqual(thread_outside_percent(82000, 81000, 82000), 100 * 1000 / 82000)
+        self.assertAlmostEqual(thread_outside_percent(82000, 81000, 81000), 100 * 1000 / 82000)
+        # CPU on other threads that no worker accounts for is charged as read.
+        self.assertAlmostEqual(thread_outside_percent(82000, 81000, 90000), 100 * 9000 / 90000)
+        # Worker tasks are credited, and only process CPU beyond them is charged.
+        self.assertAlmostEqual(thread_outside_percent(82000, 81000, 150000, 60000), 100 * 9000 / 150000)
+        for native, workers in ((0, 0), (82001, 0), (81000, -1)):
+            with self.assertRaises(RuntimeError):
+                thread_outside_percent(82000, native, 82000, workers)
+
     def run_gate(self, limit, native, entry=b"apply"):
         clock = Mock()
         clock.learn_calls.side_effect = [0, 1, 1, 2]
         clock.learn_elapsed.side_effect = [0, native, native, 2 * native]
         clock.learn_entry.return_value = entry
         budget = Budget(clock, limit, resolution=0)
-        with patch("benchmarks._cpu_budget.process_time_ns", side_effect=[0, 10000, 10000, 20000]), redirect_stdout(StringIO()):
+        with clocks([0, 10000, 10000, 20000]), redirect_stdout(StringIO()):
             budget.check("example", "apply", lambda: None, 2)
         return budget.passed
 
@@ -165,7 +186,7 @@ class ObjectiveBudget(unittest.TestCase):
                                            for value in (totals[index], totals[index + 1])]
         clock.learn_entry.return_value = b"apply"
         times = [value for index in range(len(samples)) for value in (index * 10000, (index + 1) * 10000)]
-        self.process_times = patch("benchmarks._cpu_budget.process_time_ns", side_effect=times)
+        self.process_times = clocks(times)
         return Budget(clock, 5, resolution=0)
 
     def test_a_bound_control_passes_only_through_its_native_control(self) -> None:
@@ -203,7 +224,7 @@ class ObjectiveBudget(unittest.TestCase):
         clock.learn_entry.return_value = b"apply"
         budget = Budget(clock, 5, process_interval=True, resolution=0)
         output = StringIO()
-        with patch("benchmarks._cpu_budget.process_time_ns", side_effect=[0, 10000, 10000, 20000]), redirect_stdout(output):
+        with clocks([0, 10000, 10000, 20000]), redirect_stdout(output):
             budget.check("parallel", "apply", lambda: None, 2)
         self.assertFalse(budget.passed)
         self.assertIn("outside interval 1.000", output.getvalue())
@@ -219,7 +240,11 @@ class ObjectiveBudget(unittest.TestCase):
             clock.learn_worker_elapsed.side_effect = [800, 800 + worker, 800 + worker, 800 + 2 * worker]
             clock.learn_entry.return_value = b"apply"
             budget = Budget(clock, limit, process_interval=True, worker_cpu=True, resolution=0)
-            with patch("benchmarks._cpu_budget.process_time_ns", side_effect=[0, 10000, 10000, 20000]), redirect_stdout(StringIO()):
+            # The process spends 10 µs a call; the workers' part of it is not the calling thread's.
+            caller = 10000 - worker
+            with patch("benchmarks._cpu_budget.process_time_ns", side_effect=[0, 10000, 10000, 20000]), \
+                    patch("benchmarks._cpu_budget.thread_time_ns", side_effect=[0, caller, caller, 2 * caller]), \
+                    redirect_stdout(StringIO()):
                 budget.check("parallel", "apply", lambda: None, 2)
             return budget.passed
 
@@ -240,12 +265,12 @@ class ObjectiveBudget(unittest.TestCase):
         clock.learn_elapsed.side_effect = [0, 1000, 1000, 10900]
         clock.learn_entry.return_value = b"apply"
         budget = Budget(clock, 5, resolution=0)
-        with patch("benchmarks._cpu_budget.process_time_ns", side_effect=[0, 10000, 10000, 20000]), \
+        with clocks([0, 10000, 10000, 20000]), \
                 redirect_stdout(StringIO()) as output:
             budget.check("example", "apply", lambda: runs.append(len(runs)), 2)
         self.assertEqual(runs, [0, 1])
         self.assertTrue(budget.passed)
-        self.assertIn("[(10000, 1000), (10000, 9900)], the first a warm-up at 90.000%", output.getvalue())
+        self.assertIn("[(10000, 10000, 1000), (10000, 10000, 9900)], the first a warm-up at 90.000%", output.getvalue())
         with self.assertRaises(ValueError):
             budget.check("single", "apply", lambda: None, 1)
 
@@ -308,7 +333,7 @@ class SequenceBudget(unittest.TestCase):
             clock.learn_process_elapsed.side_effect = [0, 9800, 9800, 19600]
             clock.learn_entry.return_value = b"train_sequence"
             budget = Budget(clock, 5, process_interval=True, resolution=0)
-            with patch("benchmarks._cpu_budget.process_time_ns", side_effect=[0, 10000, 10000, 20000]), redirect_stdout(StringIO()):
+            with clocks([0, 10000, 10000, 20000]), redirect_stdout(StringIO()):
                 if calls == 6:
                     budget.check("epoch", "train_sequence", lambda: None, 2, expected_calls=6)
                     self.assertTrue(budget.passed)

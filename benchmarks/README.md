@@ -13,11 +13,15 @@ headers, Stage1 (`ELISAC`) and its matching `ELISA_RUNTIME_OBJ`.
 It builds a temporary optimized extension and checks results against
 the same reference used by the ordinary benchmark.
 
-Each sample records process CPU and calling-thread CPU inside the
-selected Elisa call in nanoseconds. Argument conversion, result handling,
-timer overhead and CPU on other threads count against the allowance.
-The residual is an upper bound on Python CPU. Process CPU advances in ticks
-(1 µs on macOS), so each sample also charges one tick to the host. The command checks one
+Each sample records the calling thread's CPU around the control and inside
+the selected Elisa call, both on the calling thread's CPU clock, and the
+process CPU around the control. Argument conversion, result handling, timer
+overhead and process CPU beyond the calling thread and accounted worker tasks
+count against the allowance. The residual is an upper bound on Python CPU,
+except that CPU on other threads below one tick of the process clock (1 µs on
+macOS) can go unseen; the calling thread's clock resolves 42 ns there, so a
+single call of tens of microseconds is gated without charging the coarser
+clock's tick to it. The command checks one
 crossing of the expected entry per sample, reports both ceilings, and
 fails if any sample exceeds the selected ceiling. The first run of each
 control warms up lazily bound symbols and caches: it is printed and its

@@ -7,7 +7,7 @@ import sysconfig
 from importlib.util import module_from_spec, spec_from_file_location
 from collections.abc import Callable
 from pathlib import Path
-from time import get_clock_info, process_time_ns
+from time import get_clock_info, process_time_ns, thread_time_ns
 
 # A control that is not a sustained native workload passes through the native control a
 # sustained caller uses instead: a reference implementation, a conversion of Python
@@ -247,6 +247,20 @@ def outside_percent(total, native, calls, *, expected=1, resolution=0):
     return 100 * (bound - native) / bound
 
 
+def thread_outside_percent(thread_total, native, process_total, workers=0):
+    """Share outside Elisa, read on the calling thread's clock that also times native bodies.
+
+    ``native`` is the calling thread's time inside native bodies and ``workers`` the native
+    time of worker tasks. Process CPU beyond the calling thread and its workers is charged to
+    the host as read; the process clock's tick bounds how much of it can go unseen.
+    """
+    if not 0 < native <= thread_total or workers < 0:
+        raise RuntimeError(f"invalid CPU sample ({native} native ns, {thread_total} thread ns)")
+    unattributed = max(0, process_total - thread_total - workers)
+    cpu = thread_total + workers + unattributed
+    return 100 * (thread_total - native + unattributed) / cpu
+
+
 class Budget:
     def __init__(self, clock, limit, *, process_interval=False, worker_cpu=False,
                  resolution=PROCESS_RESOLUTION_NS):
@@ -290,26 +304,29 @@ class Budget:
                 before = self.process_elapsed()
             if self.worker_elapsed is not None:
                 prior_cpu, prior_tasks = self.worker_elapsed(), self.worker_tasks()
+            # The thread interval encloses the process interval.
+            thread_start = thread_time_ns()
             start = process_time_ns()
             run()
             total = process_time_ns() - start
+            thread_total = thread_time_ns() - thread_start
             native = self.elapsed() - previous
             crossings = self.calls() - count
             caller = outside_percent(total, native, crossings, expected=expected_calls, resolution=self.resolution)
             if self.entry() != entry.encode("ascii"):
                 raise RuntimeError(f"{name} expected {entry}")
-            raw.append((total, native))
+            raw.append((total, thread_total, native))
             if self.process_elapsed is not None:
                 interval = self.process_elapsed() - before
                 intervals.append((interval, outside_percent(total, interval, crossings, expected=expected_calls, resolution=self.resolution)))
+            extra = 0
             if self.worker_elapsed is not None:
                 extra = self.worker_elapsed() - prior_cpu
                 tasks = self.worker_tasks() - prior_tasks
                 if extra < 0 or tasks < 0 or (not tasks and extra) or (extra and native + extra > interval):
                     raise RuntimeError(f"inconsistent worker CPU accounting {tasks=} {native=} {extra=} {interval=} {total=}")
                 workers.append((tasks, extra, caller))
-                native += extra
-            samples.append(outside_percent(total, native, crossings, expected=expected_calls, resolution=self.resolution))
+            samples.append(thread_outside_percent(thread_total, native, total, extra))
         if workers:
             print(f"  {name} (worker tasks, extra native ns, calling-thread residual %) {workers}")
         if intervals:
@@ -317,7 +334,7 @@ class Budget:
             print(f"  {name} all-thread CPU during call ns {durations}, "
                   f"outside interval {min(outside):.3f}–{max(outside):.3f}% (diagnostic)")
         warm_up = samples.pop(0)
-        print(f"  {name} {entry} (process ns, calling-thread native ns) {raw}, the first a warm-up "
+        print(f"  {name} {entry} (process ns, calling-thread ns, calling-thread native ns) {raw}, the first a warm-up "
               f"at {warm_up:.3f}%")
         peak = max(samples)
         crossings_label = "one crossing" if expected_calls == 1 else f"{expected_calls} crossings"
