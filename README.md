@@ -630,7 +630,9 @@ An empty selection uses all columns. Supply one group index per selected
 column and space for one binary64 result per row and group. Selection
 widens only the scores it reads. Negative infinity masks a score. Each row
 needs finite mass. Empty groups receive zero probability or negative
-infinity in log mode. Discard the entire output on error.
+infinity in log mode. For FP32 inputs and probability outputs, use
+`Temperature::probabilities_f32_into`. It rounds each completed group
+sum once after binary64 accumulation. Discard the entire output on error.
 
 The Python wheel does not supply this source tree.
 

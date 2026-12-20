@@ -39,49 +39,86 @@ module Temperature:
 
         # An empty selection denotes all columns in their original order.
         def selected_into[T](logits: view[T], width: usize, columns: view[i64], groups: view[i64], output: mutable view[f64], entries: i64, temperature: f64, logarithmic: bool) -> void error[TemperatureError] can[Memory.Allocate, Abort.Panic]:
+            try validate_selection(logits.len, width, columns, groups, output.len, entries, temperature) can Abort.Panic
+            return if logits.len == 0
+            workspace: mutable darray[f64] = [0.0 for _ in 0..<(entries.usize() if logarithmic else 0)]
+            consecutive = has_consecutive(groups) can Abort.Panic
+            selected: mutable darray[f64] = [0.0 for _ in groups]
+            for row in 0..<(logits.len / width) |workspace, output, selected|:
+                gather(logits[row * width:(row + 1) * width], columns, selected[:]) can Abort.Panic
+                start = row * entries.usize()
+                if logarithmic:
+                    try log_groups(selected[:], groups, temperature, workspace[:], output[start:start + entries.usize()]) can Abort.Panic
+                else:
+                    try probabilities(selected[:], groups, consecutive, temperature, output[start:start + entries.usize()]) can Abort.Panic
+
+        # Round only the completed group sums, never individual contributions.
+        def probabilities_f32_into(logits: view[f32], width: usize, columns: view[i64], groups: view[i64], output: mutable view[f32], entries: i64, temperature: f64) -> void error[TemperatureError] can[Memory.Allocate, Abort.Panic]:
+            try validate_selection(logits.len, width, columns, groups, output.len, entries, temperature) can Abort.Panic
+            return if logits.len == 0
+            consecutive = has_consecutive(groups) can Abort.Panic
+            selected: mutable darray[f64] = [0.0 for _ in groups]
+            sums: mutable darray[f64] = [0.0 for _ in 0..<entries]
+            for row in 0..<(logits.len / width) |selected, sums, output|:
+                gather(logits[row * width:(row + 1) * width], columns, selected[:]) can Abort.Panic
+                try probabilities(selected[:], groups, consecutive, temperature, sums[:]) can Abort.Panic
+                start = row * entries.usize()
+                for index, value in sums.enumerate() |output|:
+                    output[start + index] <- value.f32()
+
+    private:
+        def validate_selection(length: usize, width: usize, columns: view[i64], groups: view[i64], capacity: usize, entries: i64, temperature: f64) -> void error[TemperatureError] can[Abort.Panic]:
             raise TemperatureError.Shape if:
                 entries <= 0 or width == 0 or groups.len == 0
                 (width if columns.len == 0 else columns.len) != groups.len
-                logits.len % width != 0 or output.len % entries.usize() != 0
-                logits.len / width != output.len / entries.usize()
+                length % width != 0 or capacity % entries.usize() != 0
+                length / width != capacity / entries.usize()
             raise TemperatureError.Numeric if not (temperature > 0.0 and temperature < -log(0.0))
             for group in groups:
                 raise TemperatureError.Label if group < 0 or group >= entries
             for column in columns:
                 raise TemperatureError.Label if column < 0 or column.usize() >= width
-            return if logits.len == 0
-            workspace: mutable darray[f64] = [0.0 for _ in 0..<(entries.usize() if logarithmic else groups.len)]
-            selected: mutable darray[f64] = [0.0 for _ in groups]
-            for row in 0..<(logits.len / width) |workspace, output, selected|:
-                source = logits[row * width:(row + 1) * width]
-                if columns.len == 0:
-                    for index, value in source.enumerate() |selected|:
-                        selected[index] <- value.f64()
-                else:
-                    for index, column in columns.enumerate() |selected|:
-                        selected[index] <- source[column].f64()
-                values = selected[:]
-                start = row * entries.usize()
-                if logarithmic:
-                    try log_groups(values, groups, temperature, workspace[:], output[start:start + entries.usize()]) can Abort.Panic
-                else:
-                    try probabilities(values, groups, temperature, workspace[:], output[start:start + entries.usize()]) can Abort.Panic
 
-    private:
-        def probabilities(values: view[f64], groups: view[i64], temperature: f64, weights: mutable view[f64], output: mutable view[f64]) -> void error[TemperatureError] can[Abort.Panic]:
+        @inline(always)
+        def gather[T](source: view[T], columns: view[i64], selected: mutable view[f64]) -> void can[Abort.Panic]:
+            if columns.len == 0:
+                for index, value in source.enumerate() |selected|:
+                    selected[index] <- value.f64()
+            else:
+                for index, column in columns.enumerate() |selected|:
+                    selected[index] <- source[column].f64()
+
+        def has_consecutive(groups: view[i64]) -> bool can[Abort.Panic]:
+            for index in 1..<groups.len:
+                return true if groups[index] == groups[index - 1]
+            false
+
+        def probabilities(weights: mutable view[f64], groups: view[i64], consecutive: bool, temperature: f64, output: mutable view[f64]) -> void error[TemperatureError] can[Abort.Panic]:
             total = |weights|
                 maximum =
-                    for value in values |best: mutable f64 = log(0.0)| -> best:
+                    for value in weights |best: mutable f64 = log(0.0)| -> best:
                         raise TemperatureError.Numeric if value != value
                         best <- value if value > best
                 raise TemperatureError.Numeric if maximum - maximum != 0.0
-                for index, value in values.enumerate() |weights, total: mutable f64 = 0.0| -> total:
-                    weights[index] <- mass(value, maximum, temperature)
+                for index in 0..<weights.len |weights, total: mutable f64 = 0.0| -> total:
+                    weights[index] <- mass(weights[index], maximum, temperature)
                     total += weights[index]
             for index in 0..<output.len |output|:
                 output[index] <- 0.0
-            for index, group in groups.enumerate() |output|:
-                output[group] += weights[index] / total
+            if not consecutive:
+                for index, group in groups.enumerate() |output|:
+                    output[group] += weights[index] / total
+                return
+            # Keep consecutive contributions in a register. Resume from the
+            # previous sum when a group reappears later in the row.
+            while first < groups.len |output, first: mutable usize = 0|:
+                group = groups[first]
+                end, mass_sum =
+                    while index < groups.len and groups[index] == group |index: mutable usize = first, subtotal: mutable f64 = output[group]| -> (index, subtotal):
+                        subtotal += weights[index] / total
+                        index += 1
+                first <- end
+                output[group] <- mass_sum
 
         # Center each group independently to preserve log probabilities even
         # when its entire mass underflows relative to the global maximum.

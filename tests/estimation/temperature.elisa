@@ -43,7 +43,17 @@ def selected_rows(logarithmic: bool) -> bool can[Memory.Allocate, Abort.Panic]:
     else:
         output[0] == 1.0 and output[1] == 0.0 and output[2] == 0.0 and output[3] == 1.0 / 3.0 and output[4] == 2.0 / 3.0 and output[5] == 0.0
 
+def rounded_rows() -> bool can[Memory.Allocate, Abort.Panic]:
+    logits: f32[6] = [0.0, 2.0, 0.0, 0.0, 3.0, -2000.0]
+    columns: i64[2] = [2, 0]
+    groups: i64[2] = [1, 0]
+    output: mutable f32[4] = []
+    catch (Temperature::probabilities_f32_into(logits[:], 3, columns[:], groups[:], output[:], 2, 1.0) can[Memory.Allocate, Abort.Panic]):
+        _: output[0] == 0.5 and output[1] == 0.5 and output[2] == 1.0 and output[3] == 0.0
+        error _: false
+
 def main() -> i32:
+    return 6 if not (rounded_rows() can[Memory.Allocate, Abort.Panic])
     return 1 if not (grouped() can[Memory.Allocate, Abort.Panic])
     return 2 if not (recovers_mean() can[Memory.Allocate, Abort.Panic])
     return 3 if not (rejects_missing_group() can[Memory.Allocate, Abort.Panic])
