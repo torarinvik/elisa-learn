@@ -71,16 +71,16 @@ Two additional controls time five consecutive calls to `fit` on packed
 sequences. Each call trains for two epochs on one CPU thread. A native call seeds
 and generates the permutation. A second call applies the same order and
 repetition to both input and target frames directly into the training
-chunk. The gate checks all six native crossings per fit, the losses and
-the final checkpoint.
+chunk. The third trains the sequence. The gate checks two calls to each
+entry per fit, the losses and the final checkpoint.
 The first call includes initial binding and has a separate allocation control.
 
 Two host gathering controls start each sample with kept FP32 examples and
 32 different packed index schedules. They include allocation of the first
 output pair, snapshotting and checking each schedule, and gathering both
-frames and targets. The expected 96 crossings cover three calls per
-schedule. These controls measure the host preparation path only. They
-do not exercise device transfers or GPU execution.
+frames and targets. The gate verifies 32 validation calls and 64 gathers
+per sample. These controls measure host preparation only. They do not
+exercise device transfers or GPU execution.
 
 Four replay controls alternate two distinct packed schedules for 16 calls
 per sample. Each call snapshots mutable input or shares a complete immutable
@@ -328,7 +328,7 @@ shrink to one call, since the binding clocks describe a single crossing.
 | `python3 -m benchmarks.stateful` | Build the native benchmark with Stage1 (`--compiler` or `ELISAC`). Compare direct and dynamic dispatch for three stateful terms per batch. Checks all outputs before timing. Set `--rows`, `--batches` and `--repeats` to vary the workload. One extension call runs all batches with prepacked input and one batch of scratch. |
 | `python3 -m benchmarks.objectives` | Compare CPU signal batches and individual objectives with identical inputs. Use `--rows` and `--repeats` to change the workload. The separate timing pass includes validation, packing, reports and timer overhead outside the extension. Time inside the extension includes Python binding work, so this measure alone cannot certify the Python CPU budget. |
 | `python3 -m benchmarks.devices cpu metal` | Training on each device, here the CPU and Metal; name `cuda` or `rocm` for those backends. `--sweep` compares batch sizes, and `--phases` times each phase of a GPU's training step. |
-| `python3 -m benchmarks.population cpu --cpu-budget 10` | Two shuffled CPU epochs with held blocks and repeated frames. Checks full and split passes against the installed backend, including losses, final state, crossings, allocation peaks and CPU per sample. |
+| `python3 -m benchmarks.population cpu --cpu-budget 10` | Two shuffled CPU epochs with held blocks and repeated frames. Checks full and split passes against the installed backend, including losses, final state, separate counts for shuffles, chunk gathers and updates, allocation peaks and CPU per sample. |
 | `python3 -m benchmarks.population cpu cuda` | A population against the number of networks trained together. |
 | `python3 -m benchmarks.compare_torch cpu cuda` | The library beside the same training step in PyTorch, eager, compiled and, on CUDA, as one graph per chunk, and how far each one's weights end up from the library's. It needs PyTorch. |
 | `python3 -m benchmarks.compare_backprop --device cuda` | A whole-sequence block update beside backpropagation through time in PyTorch, on one GPU. It needs PyTorch. |

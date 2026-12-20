@@ -128,6 +128,8 @@ def instrument(source, module, entries, *, profile_binding=False, preparation_ma
         if len(matches) != 1:
             raise ValueError(f"cannot identify a unique native call for {entry}")
         i = matches[0]
+        clocks += (f"static _Thread_local uint64_t count_{entry};\n"
+                   f"uint64_t learn_calls_{entry}(void) {{ return count_{entry}; }}\n")
         # These row adapters inspect Python objects. Count each crossing,
         # but charge even the Elisa loop to the host.
         # These wrappers allocate and publish Python storage. Only their
@@ -139,7 +141,7 @@ def instrument(source, module, entries, *, profile_binding=False, preparation_ma
         if host_rows or internal:
             if profile_binding:
                 raise ValueError("row classification is charged entirely to the host")
-            lines[i] = f'    ++calls; last_entry = "{entry}";\n' + lines[i]
+            lines[i] = f'    ++count_{entry};\n    ++calls; last_entry = "{entry}";\n' + lines[i]
             continue
         finish = "thread_ns()"
         if profile_binding:
@@ -167,7 +169,7 @@ def instrument(source, module, entries, *, profile_binding=False, preparation_ma
                             + f"static PyObject *{name}_body{args} {{\n")
             finish = "(cleanup = thread_ns())"
         lines[i] = ("    uint64_t started = thread_ns();\n" + lines[i]
-                    + f'    elapsed += {finish} - started; ++calls; last_entry = "{entry}";\n'
+                    + f'    elapsed += {finish} - started; ++count_{entry}; ++calls; last_entry = "{entry}";\n'
                     + ("    preparation = started - preparation;\n" if profile_binding else ""))
         if worker_cpu:
             lines[i] = ("    learn_in_kernel = 1;\n" + lines[i] + "    learn_in_kernel = 0;\n")
@@ -266,6 +268,7 @@ def thread_outside_percent(thread_total, native, process_total, workers=0):
 class Budget:
     def __init__(self, clock, limit, *, process_interval=False, worker_cpu=False,
                  resolution=PROCESS_RESOLUTION_NS):
+        self.clock = clock
         self.resolution = resolution
         self.elapsed = clock.learn_elapsed
         self.calls = clock.learn_calls
@@ -285,13 +288,23 @@ class Budget:
         self.native_peaks: dict[str, float] = {}
         self.native_counts: dict[str, int] = {}
 
-    def check(self, name: str, entry: str, run: Callable[[], object], repeats: int, *, expected_calls: int = 1,
+    def check(self, name: str, entry: str, run: Callable[[], object], repeats: int, *, expected_calls: int | dict[str, int] = 1,
               form: tuple[str, str] | None = None) -> None:
         """Gate `run`, or, with `form=(kind, native)`, gate it through the native control `native`.
 
         The native control must already be measured under exactly that name.
         """
         self.bindable(name, form)
+        schedule = expected_calls if isinstance(expected_calls, dict) else {}
+        counters = {}
+        if isinstance(expected_calls, dict):
+            if entry not in schedule or any(type(n) is not int or n < 1 for n in schedule.values()):
+                raise ValueError("expected positive crossing counts including the final entry")
+            for kernel in schedule:
+                counter = getattr(self.clock, f"learn_calls_{kernel}")
+                counter.restype = ctypes.c_uint64
+                counters[kernel] = counter
+            expected_calls = sum(schedule.values())
         samples = []
         raw, intervals, workers = [], [], []
         # The first call of a control resolves lazily bound symbols and meets cold caches once.
@@ -299,6 +312,7 @@ class Budget:
         if repeats < 2:
             raise ValueError("a gated control needs a warm-up run and at least one sample")
         for _ in range(repeats):
+            initial = {kernel: read() for kernel, read in counters.items()}
             previous, count = self.elapsed(), self.calls()
             if self.process_elapsed is not None:
                 before = self.process_elapsed()
@@ -315,6 +329,10 @@ class Budget:
             caller = outside_percent(total, native, crossings, expected=expected_calls, resolution=self.resolution)
             if self.entry() != entry.encode("ascii"):
                 raise RuntimeError(f"{name} expected {entry}")
+            if counters:
+                actual = {kernel: read() - initial[kernel] for kernel, read in counters.items()}
+                if actual != schedule:
+                    raise RuntimeError(f"{name} expected crossings {schedule}, observed {actual}")
             raw.append((total, thread_total, native))
             if self.process_elapsed is not None:
                 interval = self.process_elapsed() - before
@@ -331,6 +349,8 @@ class Budget:
                     raise RuntimeError(f"inconsistent worker CPU accounting {tasks=} {native=} {extra=} {thread_total=} {total=}")
                 workers.append((tasks, extra, caller))
             samples.append(thread_outside_percent(thread_total, native, total, extra))
+        if schedule:
+            print(f"  {name} verified crossings per sample {schedule}")
         if workers:
             print(f"  {name} (worker tasks, extra native ns, calling-thread residual %) {workers}")
         if intervals:

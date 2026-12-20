@@ -13,6 +13,7 @@ from time import perf_counter, perf_counter_ns
 import tracemalloc
 from unittest.mock import patch
 
+from benchmarks.learning.preparation import _EXAMPLE_ENTRIES, _FIT_ENTRIES, measure_examples, measure_fit
 from elisa_learn import DenseGLE, MultilayerGLE
 
 
@@ -62,7 +63,7 @@ def worker_source(source, directory):
               "slab, buffer_dimensions(buffer.strides)[0].uintptr())")
     if text.count(marker) != 1:
         raise ValueError("missing or ambiguous FP32 slab copy")
-    buffers.write_text(text.replace(marker, "        learn_start_target()\n" + marker + "\n        learn_finish_target()"))
+    buffers.write_text(text.replace(marker, "        learn_start_target()\n" + marker + "\n    learn_finish_target()"))
     return binding
 
 
@@ -175,92 +176,6 @@ def measure(batch, widths, steps=128, *, supervised=False, vectorized=False, pac
           f"{(total - native.totaltime - normalization.totaltime) * 1000:.3f} ms")
 
 
-_FIT_ENTRIES = ("epoch_order_from_seed", "shuffled_chunk", "train_sequence")
-
-
-def measure_fit(batch, widths, steps, budget, extension):
-    """Include preparation of both sides of every shuffled, repeated epoch."""
-    from elisa_learn import _cpu
-
-    random = Random(177)
-
-    def frames(width):
-        data = array("f", (random.uniform(-.1, .1) for _ in range(steps * batch * width)))
-        return memoryview(data.tobytes()).cast("f", (steps, batch, width))
-
-    inputs, targets = frames(widths[0]), frames(widths[-1])
-
-    def run(model):
-        return model.fit(inputs, targets, dt=.25, tau_m=2., tau_r=1., eta=.0001, threads=1,
-                         epochs=2, shuffle=True, hold=2, seed=177, repeat=3)
-
-    reference, measured, traced = (MultilayerGLE.from_widths(batch, widths, seed=177) for _ in range(3))
-    expected, results, durations = [], [], []
-    for _ in range(5):
-        start = perf_counter_ns()
-        expected.append(run(reference))
-        durations.append(perf_counter_ns() - start)
-    label = f"shuffled fit {batch=} {widths=} {steps=}"
-    with patch.multiple(_cpu, **{entry: getattr(extension, entry) for entry in _FIT_ENTRIES}):
-        # Each epoch generates one order, gathers the pair, and trains.
-        budget.check(label, "train_sequence", lambda: results.append(run(measured)), len(expected), expected_calls=6)
-    if results != expected or measured.state_dict() != reference.state_dict():
-        raise RuntimeError(f"instrumentation changed {label} losses or network state")
-    tracemalloc.start()
-    try:
-        first = run(traced)
-        peak = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
-    if first != expected[0]:
-        raise RuntimeError(f"allocation tracing changed {label} losses")
-    print(f"  {label} installed wall ns {durations}, {6e9 * batch * steps / median(durations):.1f} rows/s, "
-          f"first fit peak traced bytes {peak}")
-
-
-_EXAMPLE_ENTRIES = ("valid_examples", "gather_examples")
-
-
-def measure_examples(steps, inputs, outputs, sequences, batch, budget, extension):
-    """Time the host path for kept examples, including the index snapshot and both outputs."""
-    from elisa_learn import _cpu
-    from elisa_learn._gpu_training import _examples
-
-    count = 257
-    data = tuple(array("f", range(count * steps * width)) for width in (inputs, outputs))
-    calls = 32
-    indices = array("I", ((i * 11) % count for i in range(calls * sequences * batch)))
-    schedules = [memoryview(indices)[i:i + sequences * batch].cast("B").cast("I", (sequences, batch))
-                 for i in range(0, len(indices), sequences * batch)]
-
-    def gather():
-        examples = _examples.DeviceExamples(data, None, "cpu", (count, steps, inputs, outputs))
-        for batches in schedules:
-            numbers = _examples._numbers(batches, count, batch)
-            with _examples._Gathered(examples, numbers, batch) as source:
-                (frames, targets), _ = source.given()
-        return frames, targets
-
-    label = f"host gather {steps=} {inputs=} {outputs=} {sequences=} {batch=}"
-    durations = []
-    for _ in range(5):
-        start = perf_counter_ns()
-        gather()
-        durations.append(perf_counter_ns() - start)
-    tracemalloc.start()
-    try:
-        expected = gather()
-        peak = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
-    with patch.multiple(_cpu, **{name: getattr(extension, name) for name in _EXAMPLE_ENTRIES}):
-        budget.check(label, "gather_examples", gather, 5, expected_calls=3 * calls)
-        if gather() != expected:
-            raise RuntimeError(f"instrumentation changed {label} frames or targets")
-    rate = 1e9 * calls * sequences * steps * batch / median(durations)
-    print(f"  {label} installed wall ns {durations}, {rate:.1f} rows/s, peak traced bytes {peak}")
-
-
 _REPLAY_ENTRIES = ("replay_scales", "snapshot_replay", "snapshot_wide_replay")
 _ACTION_ENTRIES = ("concrete_rows", "encode_actions", "stream_actions")
 
@@ -302,7 +217,7 @@ def measure_replay(batch, blocks, immutable, budget, extension, *, wide=False):
         tracemalloc.stop()
     with patch.multiple(_cpu, **{name: getattr(extension, name) for name in _REPLAY_ENTRIES}):
         entry = "snapshot_wide_replay" if wide else ("replay_scales" if immutable else "snapshot_replay")
-        budget.check(label, entry, prepare, 5, expected_calls=16)
+        budget.check(label, entry, prepare, 5, expected_calls={entry: 16})
         for schedule in schedules:
             result = model.replay_batches(replay, schedule)
             rows = schedule.tolist()
@@ -351,7 +266,8 @@ def measure_replay_targets(composed, encoded, reuse, budget, extension):
     with patch.multiple(_cpu, **{name: getattr(extension, name) for name in (*_ACTION_ENTRIES, entry)}):
         # Action lists are encoded on every call; a sustained caller keeps encoded codes.
         form = None if encoded else ("conversion", f"replay targets {composed=} encoded=True {reuse=}")
-        budget.check(label, entry, prepare, 5, expected_calls=1 if encoded else 10, form=form)
+        calls = {entry: 1} if encoded else {"concrete_rows": 1, "encode_actions": 8, entry: 1}
+        budget.check(label, entry, prepare, 5, expected_calls=calls, form=form)
         packed, observed = prepare()
         if observed != counts or packed.tobytes() != expected.tobytes():
             raise RuntimeError(f"incorrect {label} observations or targets")
@@ -392,7 +308,10 @@ def measure_replay_histories(budget, extension):
                                 snapshot_fp32_slabs=extension.snapshot_fp32_slabs,
                                 copy_replay_input=extension.copy_replay_input):
                 label = f"full FP32 replay host preparation {immutable=}" + (" strided" if strided else "")
-                budget.check(label, "replay_targets", prepare, 5, expected_calls=1 if immutable else 3)
+                calls = {"replay_targets": 1}
+                if not immutable:
+                    calls["snapshot_fp32_slabs" if strided else "copy_replay_input"] = 2
+                budget.check(label, "replay_targets", prepare, 5, expected_calls=calls)
 
 
 def measure_device_targets(composed, encoded, budget, extension, *, reuse=False):
@@ -435,7 +354,8 @@ def measure_device_targets(composed, encoded, budget, extension, *, reuse=False)
     with patch.multiple(_cpu, **{entry: getattr(extension, entry)},
                         **{name: getattr(extension, name) for name in _ACTION_ENTRIES}):
         form = None if encoded else ("conversion", f"direct device targets {composed=} encoded=True {reuse=}")
-        budget.check(label, entry, prepare, 5, expected_calls=1 if encoded else 4, form=form)
+        calls = {entry: 1} if encoded else {"concrete_rows": 1, "encode_actions": 2, entry: 1}
+        budget.check(label, entry, prepare, 5, expected_calls=calls, form=form)
         actual, observed = prepare()
     if observed != count or count != len(codes) - codes.count(0) or expected != actual.tobytes():
         raise RuntimeError(f"incorrect {label} observations or targets")
@@ -476,7 +396,12 @@ def measure_successor(budget, extension):
 
     reference = predictor()
     expected = [train(reference, False) for _ in range(6)]
-    for encoded, streaming, calls in ((False, False, 10), (True, False, 1), (False, True, 2)):
+    for encoded, streaming in ((False, False), (True, False), (False, True)):
+        calls = {"train_indexed_prediction": 1}
+        if streaming:
+            calls["stream_actions"] = 1
+        elif not encoded:
+            calls.update(concrete_rows=1, encode_actions=8)
         label = "checkpointed successor streaming" if streaming else f"checkpointed successor {encoded=}"
         installed = predictor()
         losses = [train(installed, encoded, streaming)]
@@ -544,7 +469,8 @@ def measure_adaptation(budget, extension):
     rate = 1e9 * rows / median(durations)
     print(f"  {label} installed wall ns {durations}, {rate:.1f} rows/s, peak traced bytes {peak}")
     with patch.multiple(_cpu, **{name: getattr(extension, name) for name in _RIDGE_ENTRIES}):
-        budget.check(label, "ridge_variance", run, 5, expected_calls=4)
+        budget.check(label, "ridge_variance", run, 5, expected_calls={
+            "ridge_update": 1, "ridge_coefficients": 1, "ridge_predict": 1, "ridge_variance": 1})
 
 
 def controls(measure):

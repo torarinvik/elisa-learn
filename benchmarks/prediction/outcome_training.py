@@ -62,8 +62,11 @@ def measure_outcomes(budget, extension):
         with patch.multiple(_cpu, known_outcomes=extension.known_outcomes, valid_outcomes=extension.valid_outcomes,
                             train_indexed_prediction=extension.train_indexed_prediction):
             losses = [measured.train_blocks(*args, **options)]
+            calls = {"train_indexed_prediction": 1}
+            if not encoded:
+                calls["known_outcomes"] = 1
             budget.check(label, "train_indexed_prediction", lambda: losses.append(measured.train_blocks(*args, **options)),
-                         5, expected_calls=1 if encoded else 2)
+                         5, expected_calls=calls)
         if losses != expected or measured.predictor.network.state_dict() != reference.predictor.network.state_dict():
             raise RuntimeError(f"{label} diverged from raw training")
 
@@ -115,7 +118,7 @@ def _measure_targets(model, log, steps, batch, composed, replay, budget, extensi
                 prepare()
 
         series = f"{label} sustained ({preparations} preparations)"
-        budget.check(series, entry, sustained, 5, expected_calls=preparations)
+        budget.check(series, entry, sustained, 5, expected_calls={entry: preparations})
         budget.check(label, entry, prepare, 5, expected_calls=1, form=("single step", series))
         packed, counts = prepare()
     if packed.tobytes() != snapshot or counts != expected:

@@ -448,12 +448,25 @@ class SequenceBudget(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, "invalid CPU sample"):
                         budget.check("epoch", "train_sequence", lambda: None, 2, expected_calls=6)
 
+    def test_epoch_gate_detects_substitution_with_matching_total_and_last_entry(self):
+        clock = Mock()
+        clock.learn_calls.side_effect = [0, 6, 6, 12]
+        clock.learn_elapsed.side_effect = [0, 9600, 9600, 19200]
+        clock.learn_entry.return_value = b"train_sequence"
+        clock.learn_calls_epoch_order_from_seed.side_effect = [0, 2, 2, 3]
+        clock.learn_calls_shuffled_chunk.side_effect = [0, 2, 2, 5]
+        clock.learn_calls_train_sequence.side_effect = [0, 2, 2, 4]
+        budget = Budget(clock, 10, resolution=0)
+        schedule = {"epoch_order_from_seed": 2, "shuffled_chunk": 2, "train_sequence": 2}
+        with clocks([0, 10000, 10000, 20000]), self.assertRaisesRegex(RuntimeError, "expected crossings"):
+            budget.check("epoch", "train_sequence", lambda: None, 2, expected_calls=schedule)
+
     def test_epoch_gate_rejects_wrong_order_and_restores_backend(self):
         from benchmarks.multilayer import _FIT_ENTRIES, measure_fit
         from elisa_learn import _cpu
 
         def check(label, entry, run, repeats, *, expected_calls):
-            self.assertEqual((entry, repeats, expected_calls), ("train_sequence", 5, 6))
+            self.assertEqual((entry, repeats, expected_calls), ("train_sequence", 5, dict.fromkeys(_FIT_ENTRIES, 2)))
             for _ in range(repeats):
                 run()
 
@@ -502,7 +515,7 @@ class SequenceBudget(unittest.TestCase):
             return valid
 
         def check(label, entry, run, repeats, *, expected_calls):
-            self.assertEqual((entry, repeats, expected_calls), ("snapshot_replay", 5, 16))
+            self.assertEqual((entry, repeats, expected_calls), ("snapshot_replay", 5, {"snapshot_replay": 16}))
             for _ in range(repeats):
                 run()
 

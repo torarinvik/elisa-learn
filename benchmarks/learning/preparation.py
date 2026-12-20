@@ -1,0 +1,96 @@
+"""Sustained host preparation controls for shuffled fitting and kept examples."""
+from array import array
+from random import Random
+from statistics import median
+from time import perf_counter_ns
+import tracemalloc
+from unittest.mock import patch
+
+from elisa_learn import MultilayerGLE
+
+
+_FIT_ENTRIES = ("epoch_order_from_seed", "shuffled_chunk", "train_sequence")
+
+
+def measure_fit(batch, widths, steps, budget, extension):
+    """Include preparation of both sides of every shuffled, repeated epoch."""
+    from elisa_learn import _cpu
+
+    random = Random(177)
+
+    def frames(width):
+        data = array("f", (random.uniform(-.1, .1) for _ in range(steps * batch * width)))
+        return memoryview(data.tobytes()).cast("f", (steps, batch, width))
+
+    inputs, targets = frames(widths[0]), frames(widths[-1])
+
+    def run(model):
+        return model.fit(inputs, targets, dt=.25, tau_m=2., tau_r=1., eta=.0001, threads=1,
+                         epochs=2, shuffle=True, hold=2, seed=177, repeat=3)
+
+    reference, measured, traced = (MultilayerGLE.from_widths(batch, widths, seed=177) for _ in range(3))
+    expected, results, durations = [], [], []
+    for _ in range(5):
+        start = perf_counter_ns()
+        expected.append(run(reference))
+        durations.append(perf_counter_ns() - start)
+    label = f"shuffled fit {batch=} {widths=} {steps=}"
+    with patch.multiple(_cpu, **{entry: getattr(extension, entry) for entry in _FIT_ENTRIES}):
+        # Each epoch generates one order, gathers the pair, and trains.
+        budget.check(label, "train_sequence", lambda: results.append(run(measured)), len(expected),
+                     expected_calls=dict.fromkeys(_FIT_ENTRIES, 2))
+    if results != expected or measured.state_dict() != reference.state_dict():
+        raise RuntimeError(f"instrumentation changed {label} losses or network state")
+    tracemalloc.start()
+    try:
+        first = run(traced)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    if first != expected[0]:
+        raise RuntimeError(f"allocation tracing changed {label} losses")
+    print(f"  {label} installed wall ns {durations}, {6e9 * batch * steps / median(durations):.1f} rows/s, "
+          f"first fit peak traced bytes {peak}")
+
+
+_EXAMPLE_ENTRIES = ("valid_examples", "gather_examples")
+
+
+def measure_examples(steps, inputs, outputs, sequences, batch, budget, extension):
+    """Time the host path for kept examples, including the index snapshot and both outputs."""
+    from elisa_learn import _cpu
+    from elisa_learn._gpu_training import _examples
+
+    count = 257
+    data = tuple(array("f", range(count * steps * width)) for width in (inputs, outputs))
+    calls = 32
+    indices = array("I", ((i * 11) % count for i in range(calls * sequences * batch)))
+    schedules = [memoryview(indices)[i:i + sequences * batch].cast("B").cast("I", (sequences, batch))
+                 for i in range(0, len(indices), sequences * batch)]
+
+    def gather():
+        examples = _examples.DeviceExamples(data, None, "cpu", (count, steps, inputs, outputs))
+        for batches in schedules:
+            numbers = _examples._numbers(batches, count, batch)
+            with _examples._Gathered(examples, numbers, batch) as source:
+                (frames, targets), _ = source.given()
+        return frames, targets
+
+    label = f"host gather {steps=} {inputs=} {outputs=} {sequences=} {batch=}"
+    durations = []
+    for _ in range(5):
+        start = perf_counter_ns()
+        gather()
+        durations.append(perf_counter_ns() - start)
+    tracemalloc.start()
+    try:
+        expected = gather()
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    with patch.multiple(_cpu, **{name: getattr(extension, name) for name in _EXAMPLE_ENTRIES}):
+        budget.check(label, "gather_examples", gather, 5, expected_calls={"valid_examples": calls, "gather_examples": 2 * calls})
+        if gather() != expected:
+            raise RuntimeError(f"instrumentation changed {label} frames or targets")
+    rate = 1e9 * calls * sequences * steps * batch / median(durations)
+    print(f"  {label} installed wall ns {durations}, {rate:.1f} rows/s, peak traced bytes {peak}")

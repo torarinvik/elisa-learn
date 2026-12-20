@@ -82,7 +82,7 @@ def measure_fit(compiler, limit):
                 durations.append(perf_counter() - start)
             label = f"population fit {count=} {batch=} {widths=} {steps=} {chunk=}"
             chunks = 1 if chunk is None else (steps * 3 + chunk - 1) // chunk
-            calls = 2 * (1 + chunks * (count + 1))
+            calls = {"epoch_order_from_seed": 2, "shuffled_chunk": 2 * chunks * count, "train_population": 2 * chunks}
             with patch.multiple(_cpu, **{entry: getattr(extension, entry) for entry in entries}):
                 budget.check(label, "train_population", lambda: results.append(run(measured)), len(expected),
                              expected_calls=calls)
