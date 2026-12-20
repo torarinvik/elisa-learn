@@ -216,8 +216,9 @@ def measure_sequences(count, accumulate, budget=None, *, binding=None, edit_expe
     # answers and the final state are checked against split training at the end.
     calls = sustained_calls if flat_parameters else 1
     samples, durations, sustained = [], [], []
-    for index in range(WARM_UP_WINDOWS + 3 if flat_parameters else 3):
-        sampled = budget and not (flat_parameters and index < WARM_UP_WINDOWS)
+    warmups = WARM_UP_WINDOWS if flat_parameters else 0
+    for index in range(warmups + 3):
+        sampled = budget and index >= warmups
         if budget:
             previous, crossings = budget.elapsed(), budget.calls()
         start = perf_counter_ns()
@@ -287,7 +288,7 @@ def measure_sequences(count, accumulate, budget=None, *, binding=None, edit_expe
         check_samples(count, samples, budget, calls, form, name)
     else:
         rows = 28 * calls * (64 if accumulate else 32)
-        print(f"{count} experts wall ns {durations}, {rows * 1e9 / median(durations):.1f} rows/s, sha256 {actual}")
+        print(f"{count} experts wall ns {durations}, {rows * 1e9 / median(durations[warmups:]):.1f} rows/s, sha256 {actual}")
     return actual
 
 

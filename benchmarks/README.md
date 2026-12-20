@@ -290,7 +290,9 @@ cycle collector's first pass does not land in a window by chance.
 Eight unsampled windows of 16 calls warm the team up and are reported:
 a fresh team's calls run slower, in Elisa and in Python, until training
 settles. Each of the next three samples covers a window of 16
-back-to-back calls and must pass on its own. Each sample includes recurring schedule
+back-to-back calls and must pass on its own. The uninstrumented control
+prints all eleven wall times and computes rows per second from the median
+of the last three windows. Each sample includes recurring schedule
 construction and orchestration. Every answer, requested input signal and
 the final state of all 176 calls are verified against split training after
 the last window, and the native entry is checked by name. With `--profile-binding` the windows

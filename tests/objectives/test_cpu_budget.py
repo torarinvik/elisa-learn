@@ -23,6 +23,17 @@ def clocks(times):
 
 
 class ObjectiveBudget(unittest.TestCase):
+    def test_flat_team_throughput_excludes_warmup_windows(self):
+        from benchmarks.teams import WARM_UP_WINDOWS, measure_sequences
+
+        durations = [9_000_000] * WARM_UP_WINDOWS + [3_000_000, 1_000_000, 2_000_000]
+        ticks = [tick for duration in durations for tick in (0, duration)]
+        output = StringIO()
+        with patch("benchmarks.teams.perf_counter_ns", side_effect=ticks), redirect_stdout(output):
+            measure_sequences(3, False, packed_routes=True, flat_parameters=True, sustained_calls=1)
+        # Each measured window processes 28 batches of 32 rows in a median of 2 ms.
+        self.assertIn(f"wall ns {durations}, 448000.0 rows/s", output.getvalue())
+
     def test_wraps_only_the_expected_call(self):
         call = "    bool native_result = elisa_pymodule_example_apply(value);\n"
         wrapper = "prepare();\n" + call + "report();\n"
