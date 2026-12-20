@@ -179,6 +179,46 @@ class AdapterTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "contexts"):
             adapters.gates([3])
 
+    def test_packed_credit_matches_individual_updates_for_selected_layers(self):
+        trainer = RowTrainer(network(2, 4, 3, 1))
+        adapters = ContextAdapters(trainer, 3, layers=[0, 2])
+        contexts = array("I", [2, 0, 2])
+        trainer.rows([1, 2, 3, 4, 5, 6], gates=adapters.gates(contexts))
+        trainer.backward([0.3, -0.7, 0.1], over=7)
+        original = bytes(trainer._gate_signals)
+        expected = {layer: table[:] for layer, table in adapters.tables.items()}
+        for layer, table in expected.items():
+            asked = trainer.gate_signals(layer)
+            _cpu.scale_values(asked, 0.17 / len(contexts))
+            self.assertTrue(_cpu.put_back_rows(asked, contexts, 1, array("f"), table))
+        adapters.learn(0.17)
+        self.assertEqual(adapters.tables, expected)
+        self.assertEqual(bytes(trainer._gate_signals), original)
+
+    def test_signal_trainer_uses_current_table_and_preserves_other_contexts(self):
+        trainer = SignalTrainer(network(2, 3, 1, batch=2), **INSTANT)
+        adapters = ContextAdapters(trainer, 2, layers=[0])
+        old = adapters.tables[0]
+        adapters.tables[0] = old[:]
+        trainer.forward(array("f", [1, 2, 3, 4]), gates=adapters.gates([1, 1]))
+        trainer.backward(array("f", [1, 1]))
+        adapters.learn(0.1)
+        self.assertEqual(list(old), [1, 1, 1, 1])
+        self.assertEqual(list(adapters.tables[0][:2]), [1, 1])
+        self.assertNotEqual(adapters.tables[0], old)
+
+    def test_invalid_late_table_or_context_leaves_all_layers_unchanged(self):
+        first = array("f", [1, 2])
+        last = array("f", [3, 4])
+        tables = [{"offset": 0, "width": 1, "values": first}, {"offset": 1, "width": 1, "values": last}]
+        signals = array("f", [1, 2, 3, 4])
+        for offset, context in ((1, 2), (2, 1)):
+            tables[1]["offset"] = offset
+            rows = array("I", [0, context])
+            self.assertFalse(_cpu.adapt_contexts(tables, rows, signals, 2, 1.0, 0.5))
+            self.assertEqual(list(first), [1, 2])
+            self.assertEqual(list(last), [3, 4])
+
     def test_invalid_context_copy_cannot_resize_tables(self):
         adapters = ContextAdapters(RowTrainer(network(2, 4, 1)), 2)
         before = {layer: table[:] for layer, table in adapters.tables.items()}
@@ -203,7 +243,7 @@ class AdapterTests(unittest.TestCase):
         with patch.object(_cpu, "gather_rows", return_value=False), self.assertRaises(ValueError):
             adapters.gates([0])
         self.assertEqual(list(adapters._rows), [1])
-        with patch.object(_cpu, "put_back_rows", return_value=False), self.assertRaises(ValueError):
+        with patch.object(_cpu, "adapt_contexts", return_value=False), self.assertRaises(ValueError):
             adapters.learn(0.1)
 
     def test_credit_must_match_context_batch_before_updating(self):

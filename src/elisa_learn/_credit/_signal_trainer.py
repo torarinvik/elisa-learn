@@ -295,6 +295,10 @@ class SignalTrainer:
             raise ValueError("signals must match the block's rates")
         return None if input_signals is False else below
 
+    @property
+    def _gate_signal_scale(self):
+        return 1.0
+
     def gate_signals(self, layer):
         """What the latest backward()'s signals ask of the gates on a layer, laid out as they were given."""
         layers = self.network._layers

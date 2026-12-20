@@ -8,6 +8,38 @@ what the layer asks of the value it lets through, times the value.
 """
 
 extend DenseLayer:
+    public:
+        # Offset and width count inputs in one network row. Signals are packed layer by layer.
+        struct ContextTable:
+            offset: usize
+            width: usize
+            values: mutable view[f32]
+
+        # Validate every layer before accumulating any credit. Repeated contexts add in row order.
+        def adapt_contexts(tables: view[ContextTable], contexts: view[u32], signals: view[f32], row_width: usize, restore: f32, rate: f32) -> bool:
+            return false if:
+                contexts.len == 0 or tables.len == 0 or row_width == 0
+                signals.len % contexts.len != 0 or signals.len / contexts.len != row_width
+            _ =
+                count: usize =
+                    first = tables[0]
+                    return false if first.width == 0
+                    first.values.len / first.width
+                for table in tables:
+                    return false if:
+                        table.width == 0 or table.width > row_width
+                        table.offset > row_width - table.width
+                        table.values.len % table.width != 0 or table.values.len / table.width != count
+                for context in contexts:
+                    return false if context.usize() >= count
+            for table in tables:
+                for row, context in contexts.enumerate():
+                    start = table.offset * contexts.len + row * table.width
+                    destination = context.usize() * table.width
+                    for column, signal in signals[start:start + table.width].enumerate():
+                        table.values[destination + column] <- table.values[destination + column] + (signal * restore) * rate
+            true
+
     private:
         # How many values the layers beneath `position` read in one row.
         def values_read(layers: darray[LayerBuffers], position: usize) -> usize:

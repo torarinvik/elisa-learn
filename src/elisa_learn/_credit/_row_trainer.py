@@ -53,9 +53,13 @@ class RowTrainer(SignalTrainer):
         self._run_block(inputs, True, None, gates)
         return self._answers
 
+    @property
+    def _gate_signal_scale(self):
+        return 1.0 / self._share
+
     def gate_signals(self, layer):
         signals = super().gate_signals(layer)
-        _cpu_backend().scale_values(signals, 1.0 / self._share)
+        _cpu_backend().scale_values(signals, self._gate_signal_scale)
         return signals
 
     def backward(self, signals=None, *, input_signals=False, over=None):

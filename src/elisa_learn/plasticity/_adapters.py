@@ -26,12 +26,19 @@ class ContextAdapters:
         self._trainer, self._contexts = trainer, int(contexts)
         self._widths = {layer: sizes[layer] for layer in chosen}
         self.tables = {layer: array("f", [1.0]) * (self._contexts * width) for layer, width in self._widths.items()}
+        self._row_width = sum(sizes)
+        self._bindings = {
+            layer: {"offset": sum(sizes[:layer]), "width": width, "values": self.tables[layer]}
+            for layer, width in self._widths.items()
+        }
+        self._packed = tuple(self._bindings.values())
         self._rows = array("I")
 
     def _check_tables(self):
         for layer, width in self._widths.items():
             if layer not in self.tables or len(self.tables[layer]) != self._contexts * width:
                 raise ValueError("gate table must contain one complete row per context")
+            self._bindings[layer]["values"] = self.tables[layer]
 
     def gates(self, contexts):
         """The gates for rows in these contexts, for the trainer's forward() or rows()."""
@@ -51,14 +58,13 @@ class ContextAdapters:
     def learn(self, eta):
         """Move the gates along what the trainer's latest backward() asked of them, averaged over the rows."""
         self._check_tables()
-        for layer, width in self._widths.items():
-            table = self.tables[layer]
-            asked = self._trainer.gate_signals(layer)
-            if not self._rows or len(asked) != len(self._rows) * width:
-                raise ValueError("gate signals must match the most recent context rows")
-            _cpu_backend().scale_values(asked, eta / len(self._rows))
-            if not _cpu_backend().put_back_rows(asked, self._rows, 1, array("f"), table):
-                raise ValueError("gate table does not match the requested contexts")
+        signals = self._trainer._gate_signals
+        if not signals:
+            raise RuntimeError("run forward() with gates, and then backward(), first")
+        if not self._rows or not _cpu_backend().adapt_contexts(
+            self._packed, self._rows, signals, self._row_width, self._trainer._gate_signal_scale, eta / len(self._rows)
+        ):
+            raise ValueError("gate signals must match the most recent context rows")
 
     def copy_context(self, source, target):
         """Start one context from what another learned."""

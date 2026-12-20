@@ -97,6 +97,13 @@ trainer.backward()
 adapters.learn(0.1)                                  # moves the gates of these situations alone
 ```
 
+Call `learn` before requesting gates for another batch. It uses the most
+recent context indices and reads the trainer’s packed gate signals without
+changing them. One native `DenseLayer::adapt_contexts` call validates the
+tables and indices before updating any gate. Repeated contexts accumulate
+in input order. Each `ContextTable` gives the layer’s input offset and width
+within a network row and a writable table with one row per context.
+
 ## Learn freely where it helps
 
 `PlasticityRegulator` watches errors and decides how large a share of
