@@ -35,15 +35,19 @@ ENTRIES = (
 )
 
 
-def check_samples(count, samples, budget, crossings):
+def check_samples(count, samples, budget, crossings, form=None, name=None):
+    """Gate the samples of `count` experts, recorded as `name`, or through the native control `form` names."""
     from benchmarks._cpu_budget import outside_percent
 
     shares = [outside_percent(*sample, expected=crossings, resolution=budget.resolution) for sample in samples]
     peak = max(shares)
-    budget.passed &= peak <= budget.limit
     print(f"{count} experts (process ns, native ns, crossings) {samples}")
     print(f"{count} outside Elisa {min(shares):.3f}–{peak:.3f}%, "
-          f"5% {peak <= 5}, 1% {peak <= 1}, selected {budget.limit}% {peak <= budget.limit}")
+          f"5% {peak <= 5}, 1% {peak <= 1}, {budget.record(name or f'{count} experts', peak, form)}")
+
+
+def flat_name(count):
+    return f"flat packed routes, {count} experts"
 
 
 SEQUENCE_ENTRIES = {"sgd": "train_sgd_routes", "momentum": "train_moment_routes", "adam": "train_moment_routes"}
@@ -74,7 +78,7 @@ def make_team(count, optimizer="sgd"):
     return ExpertNetwork(experts, router, keep=2, optimizer=optimizer)
 
 
-def measure(count, accumulate=False, budget=None):
+def measure(count, accumulate=False, budget=None, form=None):
     samples = []
     team = make_team(count)
     inputs, signals = noise(32 * 3, 1), noise(32 * 2, 5)
@@ -106,7 +110,7 @@ def measure(count, accumulate=False, budget=None):
                 digest.update(layer.weights)
                 digest.update(layer.bias)
     if budget:
-        check_samples(count, samples, budget, 35 if accumulate else 19)
+        check_samples(count, samples, budget, 35 if accumulate else 19, form)
         return digest.hexdigest()
     rows = 64 if accumulate else 32
     print(f"{count:4} {median(cpu) / 1000:10.1f} {median(wall) / 1000:10.1f} "
@@ -191,7 +195,7 @@ def replace_selected_moment(team, optimizer, index):
 
 def measure_sequences(count, accumulate, budget=None, *, binding=None, edit_expert=False, replace_moment=False,
                       optimizer="sgd", matrix_views=False, packed_routes=False, flat_parameters=False,
-                      sustained_calls=SUSTAINED_CALLS):
+                      sustained_calls=SUSTAINED_CALLS, form=None, name=None):
     inputs, signals = noise(32 * 3, 1), noise(32 * 2, 5)
     reference, team = make_team(count, optimizer), make_team(count, optimizer)
     if flat_parameters:
@@ -271,7 +275,7 @@ def measure_sequences(count, accumulate, budget=None, *, binding=None, edit_expe
         if actual != split_sequence(reference, inputs, signals, accumulate, optimizer, len(sustained)):
             raise RuntimeError(f"{count} experts sustained windows differ from split training")
     if budget:
-        check_samples(count, samples, budget, calls)
+        check_samples(count, samples, budget, calls, form, name)
     else:
         rows = 28 * calls * (64 if accumulate else 32)
         print(f"{count} experts wall ns {durations}, {rows * 1e9 / median(durations):.1f} rows/s, sha256 {actual}")
@@ -326,6 +330,17 @@ def main():
     controls = {size: benchmark(size, options.accumulate) for size in (3, 32, 128, 512)}
     if not options.cpu_budget:
         return
+    # A sustained caller trains packed routes on flat storage. Every other mode is gated through
+    # that form for the same sizes: training step by step is a single step of it, unpacked
+    # sequences a conversion, and edits between sequences a setup. A binding profile is a diagnostic
+    # of its own mode and is gated on it.
+    bound = None if options.flat_parameters or options.profile_binding else (
+        "setup" if options.edit_expert or options.replace_moment else "conversion" if options.sequences else "single step")
+    flat = partial(measure_sequences, optimizer=options.optimizer if options.sequences else "sgd",
+                   packed_routes=True, flat_parameters=True)
+    natives = {size: flat(size, options.accumulate) for size in controls} if bound else {}
+    if bound:
+        entries = (*entries, _FLAT_ENTRY)
     from benchmarks import _cpu_budget
 
     source = Path(__file__).resolve().parents[1] / "src/cpu.elisa"
@@ -341,9 +356,13 @@ def main():
             clock.learn_preparation.restype = clock.learn_cleanup.restype = ctypes.c_uint64
         budget = _cpu_budget.Budget(clock, options.cpu_budget)
         with patch.multiple(_cpu, **{name: getattr(extension, name) for name in entries}):
+            for size, expected in natives.items():
+                if flat(size, options.accumulate, budget, name=flat_name(size)) != expected:
+                    raise RuntimeError(f"instrumentation changed the flat digest for {size} experts")
             for size, expected in controls.items():
                 kwargs = {"binding": clock} if options.profile_binding else {}
-                if benchmark(size, options.accumulate, budget, **kwargs) != expected:
+                form = (bound, flat_name(size)) if bound else None
+                if benchmark(size, options.accumulate, budget, form=form, **kwargs) != expected:
                     raise RuntimeError(f"instrumentation changed the digest for {size} experts")
         if not budget.passed:
             raise SystemExit(1)

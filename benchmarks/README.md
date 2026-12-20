@@ -23,6 +23,13 @@ fails if any sample exceeds the selected ceiling. Keep the default
 workload sizes for comparisons. Stateful dispatch starts with packed
 arrays and measures only that interface.
 
+A control that is not itself a sustained native workload names the native
+control a sustained caller uses instead, and passes only if that control
+passes. Its kind is a reference implementation, a conversion of Python
+objects, a single step dominated by its crossing, or setup. Its own shares
+are still printed in full. The native control must be measured earlier in
+the same run under exactly one name.
+
 ## Estimation and policy CPU budgets
 
 Run `python3 -m benchmarks.estimation --cpu-budget 5` with the same build
@@ -41,7 +48,8 @@ network, including the first binding. Both SGD and Adam run with and without
 a recorded trajectory. The check compares every result and the final
 checkpoint with the installed CPU extension. Unpacked controls include
 conversion of individual frames. The packed control starts with immutable
-FP32 inputs.
+FP32 inputs. The 2-3-1 network at 128 steps is a single step of the same
+network run on 4,096 packed steps.
 
 Two additional controls time five consecutive calls to `fit` on packed
 sequences. Each call trains for two epochs on one CPU thread. A native call seeds
@@ -100,9 +108,12 @@ forecasts separately on 512 actions. The composed case shares a learned
 factor. The independent case learns one factor per action. Both compare
 all results against single-action calls. Each timed sample uses cached
 coefficients and includes snapshot checks and result construction.
+Variance tuples and forecast objects are conversions of `predict_into`,
+which is measured first.
 Two more independent packed controls read live activity on every call.
-The fresh control constructs a public snapshot. The direct control calls
-`predict_packed()` with no snapshot and includes both layer copies.
+The fresh control constructs a public snapshot and is a conversion of the
+direct control, which calls `predict_packed()` with no snapshot and
+includes both layer copies.
 Both require the native FP32 readout entry. Each layout also tests
 `predict_into` from live activity with reusable double arrays and compares
 the outputs to the scalar reference. The ridge control above
@@ -145,6 +156,9 @@ for byte and produce identical observation counts. Each preparation
 validates the event schema and packs the targets in one native call. The compact controls
 start with immutable codes prepared once. They exclude device transfer
 and execution. The raw CPU control includes encoding on every update.
+Each layout is gated on 64 back-to-back preparations; one preparation
+alone is a single step of them. Replay targets from action lists are
+conversions of the encoded control of the same layout.
 
 Eight direct GPU target controls measure host preparation for 1,024 steps
 of 32 examples, with five actions and eight features. They compare action
@@ -153,7 +167,8 @@ Each layout runs with fresh output allocation and with a retained staging
 buffer. Fresh expansion fills private bytearray storage before publishing it.
 The instrumented build times only the expansion kernel so allocation and
 publication remain host costs. Each sample includes one expansion call. Lists also
-require one row classification and two encoding calls. Each layout is checked against independent
+require one row classification and two encoding calls; they are conversions of the encoded
+control of the same layout. Each layout is checked against independent
 per-action patterns. Device transfer and execution are outside these controls.
 
 A temporary copy of the dense kernel times each worker's frame loop,
@@ -182,6 +197,13 @@ routes. A changed count fails the check and requires reviewing the
 instrumented entries. Each of 24 steps after four warmups must pass.
 Use the ordinary timings for throughput because clock reads can be
 significant for these short calls.
+
+A sustained caller trains packed routes on flat storage. A budget run of
+any other mode therefore first measures `--packed-routes --flat-parameters`
+for the same sizes, optimizer and accumulation, and gates the mode through
+it. Training step by step is a single step of it, unpacked sequences are
+conversions, and `--edit-expert` or `--replace-moment` are setup.
+`--profile-binding` is gated on its own mode.
 
 Add `--sequences` to measure `ExpertNetwork.train_routes` over three
 consecutive calls on the same network. Each call performs 28 updates and

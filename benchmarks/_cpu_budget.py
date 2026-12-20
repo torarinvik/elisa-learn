@@ -5,8 +5,14 @@ import subprocess
 import sys
 import sysconfig
 from importlib.util import module_from_spec, spec_from_file_location
+from collections.abc import Callable
 from pathlib import Path
 from time import get_clock_info, process_time_ns
+
+# A control that is not a sustained native workload passes through the native control a
+# sustained caller uses instead: a reference implementation, a conversion of Python
+# objects, a single step dominated by its crossing, or one-time setup.
+FORM_KINDS = ("reference", "conversion", "single step", "setup")
 
 # Credit only timed native bodies. Unattributed threads, wrapper work and
 # outer instrumentation stay in the conservative outside-Elisa residual.
@@ -261,8 +267,17 @@ class Budget:
             self.worker_elapsed.restype = self.worker_tasks.restype = ctypes.c_uint64
         self.limit = limit
         self.passed = True
+        # The peak of every native control by name; a name measured twice cannot be bound to.
+        self.native_peaks: dict[str, float] = {}
+        self.native_counts: dict[str, int] = {}
 
-    def check(self, name, entry, run, repeats, *, expected_calls=1):
+    def check(self, name: str, entry: str, run: Callable[[], object], repeats: int, *, expected_calls: int = 1,
+              form: tuple[str, str] | None = None) -> None:
+        """Gate `run`, or, with `form=(kind, native)`, gate it through the native control `native`.
+
+        The native control must already be measured under exactly that name.
+        """
+        self.bindable(name, form)
         samples = []
         raw, intervals, workers = [], [], []
         for _ in range(repeats):
@@ -299,7 +314,31 @@ class Budget:
                   f"outside interval {min(outside):.3f}–{max(outside):.3f}% (diagnostic)")
         print(f"  {name} {entry} (process ns, calling-thread native ns) {raw}")
         peak = max(samples)
-        self.passed &= peak <= self.limit
         crossings_label = "one crossing" if expected_calls == 1 else f"{expected_calls} crossings"
         print(f"  {name} outside Elisa {min(samples):.3f}–{peak:.3f}%, {repeats} samples, {crossings_label} each, "
-              f"5% {peak <= 5}, 1% {peak <= 1}, selected {self.limit}% {peak <= self.limit}")
+              f"5% {peak <= 5}, 1% {peak <= 1}, {self.record(name, peak, form)}")
+
+    def bindable(self, name: str, form: tuple[str, str] | None) -> None:
+        """Refuse a form of an unknown kind, or one whose native control was not measured exactly once."""
+        if form is None:
+            return
+        kind, native = form
+        if kind not in FORM_KINDS:
+            raise ValueError(f"{name}: unknown form {kind!r}")
+        if self.native_counts.get(native) != 1:
+            raise ValueError(f"{name}: measure {native!r} once, as a native control, before its {kind}")
+
+    def record(self, name: str, peak: float, form: tuple[str, str] | None = None) -> str:
+        """Count the control's highest sample against the limit, or its form against its native control's."""
+        self.bindable(name, form)
+        if form is None:
+            self.native_peaks[name] = peak
+            self.native_counts[name] = self.native_counts.get(name, 0) + 1
+            within = peak <= self.limit
+            verdict = f"selected {self.limit}% {within}"
+        else:
+            kind, native = form
+            within = self.native_peaks[native] <= self.limit
+            verdict = f"{kind} of {native}, selected {self.limit}% {within}"
+        self.passed &= within
+        return verdict

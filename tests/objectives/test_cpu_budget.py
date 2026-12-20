@@ -153,6 +153,47 @@ class ObjectiveBudget(unittest.TestCase):
             self.assertTrue(self.run_gate(limit, boundary))
             self.assertFalse(self.run_gate(limit, boundary - 1))
 
+    def sampled_budget(self, outside: list[int]) -> Budget:
+        """A budget whose successive one-sample controls spend `outside` ns of 10,000 outside Elisa."""
+        clock = Mock()
+        clock.learn_calls.side_effect = [value for index in range(len(outside)) for value in (index, index + 1)]
+        totals = [0]
+        for spent in outside:
+            totals.append(totals[-1] + 10000 - spent)
+        clock.learn_elapsed.side_effect = [value for index in range(len(outside))
+                                           for value in (totals[index], totals[index + 1])]
+        clock.learn_entry.return_value = b"apply"
+        times = [value for index in range(len(outside)) for value in (index * 10000, (index + 1) * 10000)]
+        self.process_times = patch("benchmarks._cpu_budget.process_time_ns", side_effect=times)
+        return Budget(clock, 5, resolution=0)
+
+    def test_a_bound_control_passes_only_through_its_native_control(self) -> None:
+        for native_outside, passed in ((400, True), (600, False)):
+            budget = self.sampled_budget([native_outside, 9000])
+            with self.process_times, redirect_stdout(StringIO()) as output:
+                budget.check("packed", "apply", lambda: None, 1)
+                budget.check("unpacked", "apply", lambda: None, 1, form=("conversion", "packed"))
+            self.assertIs(budget.passed, passed)
+            self.assertIn("unpacked outside Elisa 90.000", output.getvalue())
+            self.assertIn(f"conversion of packed, selected 5% {passed}", output.getvalue())
+
+    def test_a_bound_control_names_a_native_control_measured_once(self) -> None:
+        cases = ((["packed"], ("conversion", "missing")), (["packed", "packed"], ("conversion", "packed")),
+                 (["packed"], ("rewrite", "packed")))
+        for natives, form in cases:
+            budget = self.sampled_budget([0] * len(natives))
+            with self.process_times, redirect_stdout(StringIO()):
+                for native in natives:
+                    budget.check(native, "apply", lambda: None, 1)
+            with self.assertRaises(ValueError):
+                budget.check("bound", "apply", lambda: None, 1, form=form)
+        budget = self.sampled_budget([0, 0])
+        with self.process_times, redirect_stdout(StringIO()):
+            budget.check("first", "apply", lambda: None, 1, form=None)
+            budget.check("second", "apply", lambda: None, 1, form=("single step", "first"))
+        with self.assertRaises(ValueError):
+            budget.check("third", "apply", lambda: None, 1, form=("setup", "second"))
+
     def test_worker_interval_cannot_override_the_calling_thread_gate(self):
         clock = Mock()
         clock.learn_calls.side_effect = [0, 1]
@@ -285,9 +326,10 @@ class SequenceBudget(unittest.TestCase):
         from benchmarks.multilayer import measure
         from elisa_learn import _cpu
 
-        def check(label, entry, run, repeats):
+        def check(label, entry, run, repeats, *, form=None):
             self.assertEqual(entry, "train_sequence")
             self.assertEqual(repeats, 3)
+            self.assertIsNone(form)
             for _ in range(repeats):
                 run()
 

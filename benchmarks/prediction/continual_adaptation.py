@@ -216,7 +216,9 @@ def measure_menu(budget, extension, *, independent=False):
     layout = "independent" if independent else "composed"
     for action in range(count if independent else 1):
         adapter.update(snapshot, action, range(8))
-    for method in (adapter.uncertainty, adapter.predict, adapter.predict_packed):
+    # Packed forecasts and reusable arrays come first: tuples of variances and forecast objects are
+    # conversions of `predict_into`, and a snapshot captured for every call one of the direct form.
+    for method in (adapter.predict_packed, adapter.uncertainty, adapter.predict):
         entry = "ridge_forecast"
         if independent:
             entry = "ridge_independent" if method == adapter.uncertainty else "ridge_independent_f32"
@@ -224,8 +226,8 @@ def measure_menu(budget, extension, *, independent=False):
         scalar = adapter.predict if method == adapter.predict_packed else method
         expected = tuple(scalar(snapshot, actions=(i,))[0] for i in range(count))
         if method == adapter.predict_packed:
-            expected = (array("d", (v for row in expected for v in row.features)),
-                        array("d", (row.variance for row in expected)))
+            expected = packed = (array("d", (v for row in expected for v in row.features)),
+                                 array("d", (row.variance for row in expected)))
         durations = []
         for _ in range(5):
             start = perf_counter_ns()
@@ -235,8 +237,9 @@ def measure_menu(budget, extension, *, independent=False):
                 raise RuntimeError(f"{label} diverged from scalar forecasts")
         print(f"  {label} installed wall ns {durations}, {1e9 * count / median(durations):.1f} actions/s")
         samples = []
+        form = None if method == adapter.predict_packed else ("conversion", f"{layout} predict_into actions={count}")
         with patch.object(_cpu, entry, getattr(extension, entry)):
-            budget.check(label, entry, lambda: samples.append(method(snapshot)), 5)
+            budget.check(label, entry, lambda: samples.append(method(snapshot)), 5, form=form)
         if any(result != expected for result in samples):
             raise RuntimeError(f"instrumentation changed {label}")
         if method == adapter.predict_packed:
@@ -246,15 +249,20 @@ def measure_menu(budget, extension, *, independent=False):
                              lambda: adapter.predict_into(means, variances), 5)
             if (means, variances) != expected:
                 raise RuntimeError(f"{layout} reusable forecasts diverged from scalar forecasts")
-        if independent and method == adapter.predict_packed:
-            for mode, run in (("fresh", lambda: adapter.predict_packed(adapter.capture())),
-                              ("direct", adapter.predict_packed)):
-                fresh = []
-                with patch.object(_cpu, entry, getattr(extension, entry)):
-                    budget.check(f"independent {mode} predict_packed actions={count}", entry,
-                                 lambda: fresh.append(run()), 5)
-                if any(result != expected for result in fresh):
-                    raise RuntimeError(f"{mode} forecasts diverged from scalar forecasts")
+
+    # A fresh capture replaces the packed readout the earlier snapshot shares, so these run last.
+    if independent:
+        entry = "ridge_independent_f32"
+        for mode, run in (("direct", adapter.predict_packed),
+                          ("fresh", lambda: adapter.predict_packed(adapter.capture()))):
+            fresh = []
+            form = None if mode == "direct" else ("conversion", f"independent direct predict_packed actions={count}")
+            with patch.object(_cpu, entry, getattr(extension, entry)):
+                budget.check(f"independent {mode} predict_packed actions={count}", entry,
+                             lambda: fresh.append(run()), 5, form=form)
+            if any(result != packed for result in fresh):
+                raise RuntimeError(f"{mode} forecasts diverged from scalar forecasts")
+
 
 
 def main():

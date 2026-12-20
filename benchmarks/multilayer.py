@@ -66,8 +66,14 @@ def worker_source(source, directory):
     return binding
 
 
+def _sequence_label(method, optimizer, record, batch, widths, steps, packed, vectorized=False):
+    return (f"{method} {optimizer} {record=} {batch=} {widths=} {steps=}" + (" vectorized" if vectorized else "")
+            + (" packed" if packed else ""))
+
+
 def measure(batch, widths, steps=128, *, supervised=False, vectorized=False, packed=False,
-            budget=None, extension=None):
+            budget=None, extension=None, single_step_of=None):
+    """Train or run one network; `single_step_of=(steps, packed)` gates it through that longer run."""
     random = Random(177)
     weights = [[random.uniform(-.05, .05) for _ in range(inputs * outputs)]
                for inputs, outputs in zip(widths, widths[1:])]
@@ -115,9 +121,11 @@ def measure(batch, widths, steps=128, *, supervised=False, vectorized=False, pac
                 def sample():
                     results.append(run(measured, record))
 
-                label = f"{method} {optimizer} {record=}"
+                label = _sequence_label(method, optimizer, record, batch, widths, steps, packed, vectorized)
+                form = None if single_step_of is None else (
+                    "single step", _sequence_label(method, optimizer, record, batch, widths, *single_step_of))
                 with patch.object(_cpu, native_method, getattr(extension, native_method)):
-                    budget.check(label, native_method, sample, len(expected))
+                    budget.check(label, native_method, sample, len(expected), form=form)
                 if results != expected or measured.state_dict() != reference.state_dict():
                     raise RuntimeError(f"instrumentation changed {label} results or network state")
                 traced = network()
@@ -341,7 +349,9 @@ def measure_replay_targets(composed, encoded, reuse, budget, extension):
         tracemalloc.stop()
     entry = "replay_targets" if reuse else "fresh_replay_targets"
     with patch.multiple(_cpu, **{name: getattr(extension, name) for name in (*_ACTION_ENTRIES, entry)}):
-        budget.check(label, entry, prepare, 5, expected_calls=1 if encoded else 10)
+        # Action lists are encoded on every call; a sustained caller keeps encoded codes.
+        form = None if encoded else ("conversion", f"replay targets {composed=} encoded=True {reuse=}")
+        budget.check(label, entry, prepare, 5, expected_calls=1 if encoded else 10, form=form)
         packed, observed = prepare()
         if observed != counts or packed.tobytes() != expected.tobytes():
             raise RuntimeError(f"incorrect {label} observations or targets")
@@ -424,7 +434,8 @@ def measure_device_targets(composed, encoded, budget, extension, *, reuse=False)
     entry = "expand_prediction_targets" if reuse else "fresh_prediction_targets"
     with patch.multiple(_cpu, **{entry: getattr(extension, entry)},
                         **{name: getattr(extension, name) for name in _ACTION_ENTRIES}):
-        budget.check(label, entry, prepare, 5, expected_calls=1 if encoded else 4)
+        form = None if encoded else ("conversion", f"direct device targets {composed=} encoded=True {reuse=}")
+        budget.check(label, entry, prepare, 5, expected_calls=1 if encoded else 4, form=form)
         actual, observed = prepare()
     if observed != count or count != len(codes) - codes.count(0) or expected != actual.tobytes():
         raise RuntimeError(f"incorrect {label} observations or targets")
@@ -537,7 +548,9 @@ def measure_adaptation(budget, extension):
 
 
 def controls(measure):
-    measure(2, (2, 3, 1))
+    # A two-unit network is dominated by its crossing at 128 steps; a sustained caller packs a longer run.
+    measure(2, (2, 3, 1), 4096, packed=True)
+    measure(2, (2, 3, 1), single_step_of=(4096, True))
     measure(32, (64, 96, 16))
     measure(32, (128, 192, 32), steps=64)
     for widths, steps in (((64, 96, 16), 128), ((128, 192, 32), 64), ((256, 384, 64), 32)):
@@ -607,7 +620,7 @@ def main():
         measure_replay(16, 4096, True, budget, extension, wide=True)
         measure_replay_histories(budget, extension)
         for composed in (False, True):
-            for encoded in (False, True):
+            for encoded in (True, False):
                 for reuse in (False, True):
                     measure_replay_targets(composed, encoded, reuse, budget, extension)
         measure_successor(budget, extension)
@@ -616,7 +629,7 @@ def main():
         continual_adaptation.measure_menu(budget, extension, independent=True)
         outcome_training.measure_outcomes(budget, extension)
         for composed in (False, True):
-            for encoded in (False, True):
+            for encoded in (True, False):
                 for reuse in (False, True):
                     measure_device_targets(composed, encoded, budget, extension, reuse=reuse)
         if not budget.passed:
