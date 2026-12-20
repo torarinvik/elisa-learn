@@ -5,8 +5,8 @@ to compare as its arguments.
 
 ## CPU budgets for objective batches
 
-Run `python3 -m benchmarks.objectives --cpu-budget 5` for public objective
-batches and `python3 -m benchmarks.stateful --cpu-budget 5` for direct and
+Run `python3 -m benchmarks.objectives --cpu-budget 10` for public objective
+batches and `python3 -m benchmarks.stateful --cpu-budget 10` for direct and
 dynamic stateful dispatch. Add `--mixed` to compare a static handler with a
 runtime collection that evaluates a moving target twice around a fixed target.
 Both paths must produce byte-identical signals, totals, losses and sizes.
@@ -48,7 +48,7 @@ the same run under exactly one name.
 
 ## Estimation and policy CPU budgets
 
-Run `python3 -m benchmarks.estimation --cpu-budget 5` with the same build
+Run `python3 -m benchmarks.estimation --cpu-budget 10` with the same build
 requirements. It measures the batched public calls of Kalman filtering,
 particle walks, categorical prediction and smoothing, mixture trust, plan
 scores and the UCB, Thompson and linear bandits, at the sizes of
@@ -58,7 +58,7 @@ the instrumented one before its samples, as a sustained caller would.
 
 ## Multilayer CPU budgets
 
-Run `python3 -m benchmarks.multilayer --cpu-budget 5` with the same build
+Run `python3 -m benchmarks.multilayer --cpu-budget 10` with the same build
 requirements. Each configuration measures three consecutive calls on one
 network, including the first binding. Both SGD and Adam run with and without
 a recorded trajectory. The check compares every result and the final
@@ -105,7 +105,7 @@ buffers before measurement, and includes both Elisa input copies on
 each preparation.
 
 To isolate timer cost, run
-`python3 -m benchmarks.multilayer --cpu-budget 5 --compare-replay-clocks`.
+`python3 -m benchmarks.multilayer --cpu-budget 10 --compare-replay-clocks`.
 This diagnostic links two bindings to the same optimized kernel object.
 Both time process CPU around each complete sample and thread CPU inside
 each kernel. One also reads process CPU before and after every crossing.
@@ -205,21 +205,21 @@ already live at the start of that call.
 
 ## Sparse expert CPU budgets
 
-Run `python3 -m benchmarks.teams --cpu-budget 5` with and without
+Run `python3 -m benchmarks.teams --cpu-budget 10` with and without
 `--accumulate`. The build requirements and strict option are the same
 as for objectives. Each size first runs the ordinary latency control.
 A second run checks its digest and measures process CPU across the
 entire training step, including routing and optimizer updates. The
 current implementation makes 19 timed calls per step or 35 with two
 routes. A changed count fails the check and requires reviewing the
-instrumented entries. Each of 24 steps after four warmups must pass.
+instrumented entries. The benchmark reports all 24 steps after four warmups.
 Use the ordinary timings for throughput because clock reads can be
 significant for these short calls.
 
-A sustained caller trains packed routes on flat storage. A budget run of
-any other mode therefore first measures `--packed-routes --flat-parameters`
-for the same sizes, optimizer and accumulation, and gates the mode through
-it. Training step by step is a single step of it, unpacked sequences are
+The benchmark gates both flat and retained packed storage directly.
+For comparisons it first measures `--packed-routes --flat-parameters`
+with the same sizes, optimizer and accumulation. The flat control must
+pass each measured window for the comparison to pass. Training step by step is a single step of it, unpacked sequences are
 conversions, and `--edit-expert` or `--replace-moment` are setup.
 `--profile-binding` is gated on its own mode.
 
@@ -258,7 +258,7 @@ into a new array and rebinds it. Momentum replaces velocity both times.
 Adam replaces velocity first and the second moment next. The split
 reference keeps the original storage. Both paths must produce identical
 results and optimizer state. For example, run
-`python3 -m benchmarks.teams --sequences --optimizer adam --replace-moment --cpu-budget 5`.
+`python3 -m benchmarks.teams --sequences --optimizer adam --replace-moment --cpu-budget 10`.
 Repeat with `--accumulate` to check two routes per update.
 
 Add `--profile-binding` to a sequence CPU-budget run to split each
@@ -278,7 +278,7 @@ against the selected budget. Use the ordinary gate for comparisons
 without the extra clocks.
 
 Compare freshly bound layers, retained per-layer buffers and flat storage using
-`python3 -m benchmarks.flat_routes --cpu-budget 5`. The control checks the
+`python3 -m benchmarks.flat_routes --cpu-budget 10`. The control checks the
 same schedule, Adam steps, routing and optimizer updates across all three layouts.
 It reports model setup separately and includes output allocation and recurring
 binding work in each timed call. The flat entry reuses caller-owned storage
@@ -301,7 +301,7 @@ and clock publication. The command gates the retained entry directly.
 It reports the one-time binding cost separately. Use `--accumulate` to
 test two routes per optimizer update.
 
-Run `python3 -m benchmarks.teams --sequences --packed-routes --flat-parameters --optimizer adam --cpu-budget 5`
+Run `python3 -m benchmarks.teams --sequences --packed-routes --flat-parameters --optimizer adam --cpu-budget 10`
 to measure the public `ExpertNetwork.train_routes` path with prepared
 flat storage, the sustained form of expert training. Plain SGD and
 momentum use the same entry. It reports one-time placement separately.
@@ -315,7 +315,9 @@ prints all eleven wall times and computes rows per second from the median
 of the last three windows. Each sample includes recurring schedule
 construction and orchestration. Every answer, requested input signal and
 the final state of all 176 calls are verified against split training after
-the last window, and the native entry is checked by name. With `--profile-binding` the windows
+the last window. For each measured window the benchmark verifies both
+the total crossing count and the count for the selected native entry.
+With `--profile-binding` the windows
 shrink to one call, since the binding clocks describe a single crossing.
 
 ## Available benchmarks
@@ -334,7 +336,7 @@ shrink to one call, since the binding clocks describe a single crossing.
 | `python3 -m benchmarks.compare_backprop --device cuda` | A whole-sequence block update beside backpropagation through time in PyTorch, on one GPU. It needs PyTorch. |
 | `python3 -m benchmarks.mnist1d_race --data mnist1d_data.pkl --arm ARM` | Training the MNIST-1D network to held-out accuracy with the library and with backpropagation in PyTorch, on one GPU. `--budgets 60,120,240` measures time to accuracy instead: the held-out accuracy each arm reaches in each budget of training seconds, its learning rate annealed within the budget. `--arm torch_fisher` takes the library's empirical-Fisher step in PyTorch ([`torch_fisher.py`](torch_fisher.py)), so that the library and PyTorch race on one algorithm. It needs PyTorch and the MNIST-1D pickle. |
 | `python3 -m benchmarks.multilayer` | A multilayer network's training step on the CPU. |
-| `python3 -m benchmarks.estimation --cpu-budget 5` | CPU outside Elisa for batched filters, smoothing, mixture trust, plan scores and bandit policies. |
+| `python3 -m benchmarks.estimation --cpu-budget 10` | CPU outside Elisa for batched filters, smoothing, mixture trust, plan scores and bandit policies. |
 | `python3 -m benchmarks.hidden_reward` | What a hidden layer learns from delayed rewards, beside one that stays fixed. `--start random` gives it ordinary initial weights instead of ones blind to the cue. |
 | `python3 -m benchmarks.learning` | Whether the ways to learn do what they are for, each beside the same learner without it: rewards that come late, detail that does not matter, tasks that conflict, rules that change back, noise that cannot be learned, things out of sight and poor sensors. It takes about a minute. Name one, such as `conflict`, to run it alone, and use `--seeds` for more runs or `--json` for figures. |
 | `python3 -m benchmarks.two_layer` | The median microseconds per step of a two-layer network. |
