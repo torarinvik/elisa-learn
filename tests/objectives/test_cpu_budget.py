@@ -120,7 +120,8 @@ class ObjectiveBudget(unittest.TestCase):
 
         clock = Mock()
         budget = Budget(clock, 10, resolution=0)
-        clock.learn_calls.side_effect = [0, 28, 28, 29]
+        clock.learn_calls.side_effect = [0, 28, 28, 30]
+        clock.learn_calls_finite_fp32_bits.side_effect = [0, 0, 0, 1]
         clock.learn_entry.side_effect = [RATE_ENTRIES[0].encode()] * 2
         clock.learn_elapsed.side_effect = [0, 50, 50, 145]
         clock.learn_calls_train_flat_routes_with_workspace.side_effect = [0, 28, 28, 29]
@@ -131,6 +132,7 @@ class ObjectiveBudget(unittest.TestCase):
         self.assertEqual(budget.native_counts, {"scheduled rates, 3 experts": 1})
 
         clock.learn_calls.side_effect = [0, 28]
+        clock.learn_calls_finite_fp32_bits.side_effect = [0, 0]
         clock.learn_entry.side_effect = [RATE_ENTRIES[0].encode()]
         clock.learn_elapsed.side_effect = [0, 50]
         clock.learn_scheduled_rates.side_effect = [0]
@@ -143,12 +145,27 @@ class ObjectiveBudget(unittest.TestCase):
 
         clock = Mock()
         budget = Budget(clock, 10)
-        clock.learn_calls.side_effect = [0, 28, 28, 29]
+        clock.learn_calls.side_effect = [0, 28, 28, 30]
+        clock.learn_calls_finite_fp32_bits.side_effect = [0, 0, 0, 1]
         clock.learn_entry.return_value = RATE_ENTRIES[0].encode()
         clock.learn_elapsed.side_effect = [0, 50, 50, 145]
         clock.learn_calls_train_flat_routes_with_workspace.side_effect = [0, 28, 28, 29]
         clock.learn_scheduled_rates.return_value = 0
         with self.assertRaisesRegex(RuntimeError, "unexpected scheduled rate count"), redirect_stdout(StringIO()):
+            measure_rate_schedules(3, False, "adam", budget, samples=1)
+
+    def test_scheduled_training_requires_native_rate_validation(self):
+        from benchmarks.flat_routes import RATE_ENTRIES, measure_rate_schedules
+
+        clock = Mock()
+        budget = Budget(clock, 10)
+        clock.learn_calls.side_effect = [0, 28, 28, 29]
+        clock.learn_entry.return_value = RATE_ENTRIES[0].encode()
+        clock.learn_elapsed.side_effect = [0, 50, 50, 145]
+        clock.learn_calls_train_flat_routes_with_workspace.side_effect = [0, 28, 28, 29]
+        clock.learn_scheduled_rates.side_effect = [0, 0, 0, 28]
+        clock.learn_calls_finite_fp32_bits.return_value = 0
+        with self.assertRaisesRegex(RuntimeError, "unexpected rate validation count"), redirect_stdout(StringIO()):
             measure_rate_schedules(3, False, "adam", budget, samples=1)
 
     def test_wraps_only_the_expected_call(self):

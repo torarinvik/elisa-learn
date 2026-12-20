@@ -1,11 +1,41 @@
 """Update scheduling across dense and nested expert routes."""
 from array import array
 import unittest
+from unittest.mock import patch
 
 from elisa_learn import _cpu
+from elisa_learn.experts import PackedTrainingRoutes
 
 
 class ScheduleTests(unittest.TestCase):
+    def test_rate_snapshot_checks_fp32_encodings_before_dispatch(self):
+        def schedule(last):
+            rates = array("f")
+            rates.frombytes(array("I", [0x3F800000, last]).tobytes())
+            return PackedTrainingRoutes([0.0], [0.0], [0, 0], batch_size=1, rates=rates)
+
+        for word in (0x7F800000, 0xFF800000, 0x7FC00000, 0x7F800001, 0xFFC00000):
+            with self.subTest(word=word), self.assertRaisesRegex(ValueError, "one finite learning rate"):
+                schedule(word)
+        for word in (0, 1, 0x80000000, 0x7F7FFFFF):
+            with self.subTest(word=word):
+                self.assertEqual(schedule(word)._rates.tobytes(), array("I", [0x3F800000, word]).tobytes())
+
+    def test_training_keeps_the_exact_snapshot_checked_by_elisa(self):
+        rates = array("f", [0.25])
+        validate = _cpu.finite_fp32_bits
+
+        def check(words):
+            self.assertTrue(words.readonly)
+            rates[0] = float("nan")
+            return validate(words)
+
+        with patch.object(_cpu, "finite_fp32_bits", side_effect=check) as checker:
+            schedule = PackedTrainingRoutes([0.0], [0.0], [0], batch_size=1, rates=rates)
+        checker.assert_called_once()
+        self.assertIs(schedule._rates.obj, checker.call_args.args[0].obj)
+        self.assertEqual(list(schedule._rates), [0.25])
+
     def test_prefix_and_mask_schedules_agree_across_routes_and_reset(self):
         depths = array("I", [1, 0, 2, 1, 0])
         mask, prefix = array("I", [0]) * 5, array("I", [0]) * 6

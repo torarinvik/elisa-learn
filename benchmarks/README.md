@@ -292,8 +292,10 @@ Add `--scheduled-rates` to compare a native rate column with one Python
 call per optimizer update. This control includes schedule construction
 and checks answers, input signals, routing and optimizer state after 28
 updates with different rates. The flat binding must receive the full
-28-rate column in one call. The reference must make 28 calls with empty
-columns. The benchmark checks both counts on the native arguments and
+28-rate column in one training call. Constructing the schedule makes
+one additional native call to validate the immutable FP32 snapshot.
+The reference must make 28 training calls with empty rate columns and
+no rate validation calls. The benchmark checks these counts and
 reports both CPU shares. Only the scheduled path sets the budget verdict.
 
 Use `python3 -m benchmarks.teams --sequences --packed-routes --retained-parameters --optimizer adam --cpu-budget 10`

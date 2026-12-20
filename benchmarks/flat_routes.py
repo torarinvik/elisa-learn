@@ -21,7 +21,7 @@ ENTRIES = {
     "flat": "train_flat_moment_packed_routes",
     "retained": "train_retained_routes",
 }
-RATE_ENTRIES = ("train_flat_routes_with_workspace",)
+RATE_ENTRIES = ("train_flat_routes_with_workspace", "finite_fp32_bits")
 
 
 def packed_layers(layers):
@@ -134,7 +134,9 @@ def measure_rate_schedules(count, accumulate, optimizer, budget, samples=8):
             counter.restype = ctypes.c_uint64
             rate_count = budget.clock.learn_scheduled_rates
             rate_count.restype = ctypes.c_uint64
-            initial, initial_rates = counter(), rate_count()
+            validations = budget.clock.learn_calls_finite_fp32_bits
+            validations.restype = ctypes.c_uint64
+            initial, initial_rates, initial_checks = counter(), rate_count(), validations()
             previous, calls = budget.elapsed(), budget.calls()
             start = process_time_ns()
             if mode == "scheduled":
@@ -153,7 +155,10 @@ def measure_rate_schedules(count, accumulate, optimizer, budget, samples=8):
             supplied = rate_count() - initial_rates
             if supplied != (len(rates) if mode == "scheduled" else 0):
                 raise RuntimeError(f"unexpected scheduled rate count: {supplied}")
-            print(f"{count} experts sample {sample + 1} {entry} crossings {measured} rates {supplied}")
+            checks = validations() - initial_checks
+            if checks != int(mode == "scheduled"):
+                raise RuntimeError(f"unexpected rate validation count: {checks}")
+            print(f"{count} experts sample {sample + 1} {entry} crossings {measured} rates {supplied} checks {checks}")
             answers = sum((panel.answers for panel in panels), array("f"))
             below = sum((panel.input_signals for panel in panels), array("f"))
             digests.append(sequence_digest(team, [(answers, below)], optimizer))
@@ -161,7 +166,7 @@ def measure_rate_schedules(count, accumulate, optimizer, budget, samples=8):
             raise RuntimeError("native rate schedule differs from separate updates")
     name = f"scheduled rates, {count} experts"
     print(f"{count} experts scheduled and separate {digests[0]}")
-    check_samples(count, reports["scheduled"], budget, 1, name=name)
+    check_samples(count, reports["scheduled"], budget, 2, name=name)
     check_samples(count, reports["separate"], budget, len(rates), ("reference", name),
                   f"separate rates, {count} experts")
     return reports

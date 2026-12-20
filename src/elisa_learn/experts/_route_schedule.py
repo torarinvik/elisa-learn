@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from array import array
 from enum import IntFlag
-from math import isfinite
 from operator import index
 from typing import NamedTuple
 
@@ -78,10 +77,11 @@ class PackedTrainingRoutes:
             # Validate the immutable snapshot that the native call will read.
             if type(rates) is not array or rates.typecode != "f":
                 rates = array("f", rates)
-            rates = memoryview(rates.tobytes()).cast("f")
-            if len(rates) != self._updates or not all(map(isfinite, rates)):
+            snapshot = memoryview(rates.tobytes())
+            words = snapshot.cast("I")
+            if len(words) != self._updates or not _cpu_backend().finite_fp32_bits(words):
                 raise ValueError("supply one finite learning rate per packed route update")
-            self._rates = rates
+            self._rates = snapshot.cast("f")
 
     def __len__(self):
         return len(self._flags)
