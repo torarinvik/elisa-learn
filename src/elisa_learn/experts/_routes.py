@@ -173,6 +173,17 @@ def _flat_binding(team, moments):
     return binding
 
 
+def _pin_optional_buffers(binding):
+    """Hold each empty optional buffer of a flat binding at its size.
+
+    Plain layers keep their unused moments and plasticity as empty arrays,
+    and an array that exports a buffer cannot be resized. While these views
+    live the layers stay plain, so training need not look at every buffer
+    on each call.
+    """
+    return binding, tuple(map(memoryview, binding[2]))
+
+
 def _kind_column(kinds):
     # Activation::Kind uses usize storage. Use one read-only native-width column.
     return memoryview(pack(f"@{len(kinds)}P", *kinds)).cast("N")
@@ -223,8 +234,10 @@ def prepare_flat_routes(self):
     old = self._flat_route_parameters
     retained = old[3] if old is not None and old[3] is not None and old[3].valid else None
     if old is not None and old[0] is records and old[1] == moments:
-        if adam["stepping"] and retained is None:
-            self._flat_route_parameters = (*old[:3], _retain_adam_clocks(self._networks.values()), old[4])
+        pins = old[5] if old[5][0] is binding else _pin_optional_buffers(binding)
+        if (adam["stepping"] and retained is None) or pins is not old[5]:
+            clocks = _retain_adam_clocks(self._networks.values()) if adam["stepping"] and retained is None else old[3]
+            self._flat_route_parameters = (*old[:3], clocks, old[4], pins)
         return
     self.router._pace(0.0)
     router_records, router_models = self.router.network._cpu_bindings(1.0)
@@ -248,7 +261,7 @@ def prepare_flat_routes(self):
     tags = _kind_column(binding[1])
     if adam["stepping"] and retained is None:
         retained = _retain_adam_clocks(self._networks.values())
-    self._flat_route_parameters = records, moments, flat, retained, tags
+    self._flat_route_parameters = records, moments, flat, retained, tags, _pin_optional_buffers(binding)
     self._forward_valid = False
 
 
@@ -278,10 +291,12 @@ def train_routes(team, routes, eta):
     moments = _wanted_moments(momentum, adam)
     stepping = adam["stepping"]
     layers, _, layout = team._bound(moments, defer_models=True)
-    compact, configuration, optional, _ = _route_binding(team, moments)
+    binding = _route_binding(team, moments)
+    compact, configuration, optional, _ = binding
     router_layers, router_models = router.network._cpu_bindings(1.0)
     flat = team._flat_route_parameters
-    plain = optional is not None and not any(optional)
+    # Flat storage holds this binding's optional buffers empty; any other is looked at.
+    plain = (flat is not None and flat[5][0] is binding) or (optional is not None and not any(optional))
     use_flat = (packed_routes and flat is not None and flat[0] is layers
                 and flat[1] == moments and plain)
     router_kinds = _router_activations(team, router_layers) if use_flat else None

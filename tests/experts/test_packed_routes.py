@@ -156,6 +156,34 @@ class PackedRoutesTests(TestCase):
             self.assertEqual(len(built), 2)
             self.assertEqual(built.count((model.router.network,)), 1)
 
+    def test_flat_storage_holds_optional_buffers_at_their_size(self):
+        values, signals = noise(ROWS * INPUTS), noise(ROWS * OUTPUTS, seed=2)
+        schedule = PackedTrainingRoutes(values, signals, [0], batch_size=ROWS, flags=[RouteFlags.UPDATE])
+        for optimizer in ({}, {"momentum": 0.8}, {"optimizer": "adam"}):
+            with self.subTest(optimizer=optimizer):
+                model, reference = team(**optimizer), team(**optimizer)
+                model.prepare_flat_routes()
+                layer = model.experts[0].network.layers[0]
+                size = len(layer.weights) + len(layer.bias)
+                # A gate cannot appear in place, so training does not look for one.
+                with self.assertRaises(BufferError):
+                    layer.plasticity.extend(array("f", [0.0]) * size)
+                with patch.object(_cpu, "train_flat_routes_with_workspace",
+                                  wraps=_cpu.train_flat_routes_with_workspace) as flat:
+                    model.train_routes(schedule, eta=0.001)
+                    flat.assert_called_once()
+                reference.train_routes(schedule, eta=0.001)
+                self.assertEqual(parameters(model), parameters(reference))
+                # Assigning a gate is a layer edit: the team leaves flat storage and obeys it.
+                for current in (model, reference):
+                    current.experts[0].network.layers[0].plasticity = array("f", [0.0]) * size
+                with patch.object(_cpu, "train_flat_routes_with_workspace",
+                                  wraps=_cpu.train_flat_routes_with_workspace) as flat:
+                    model.train_routes(schedule, eta=0.001)
+                    flat.assert_not_called()
+                reference.train_routes(schedule, eta=0.001)
+                self.assertEqual(parameters(model), parameters(reference))
+
     def test_flat_preparation_revalidates_tags_after_interleaved_edit(self):
         model, route = single_awake_route("adam")
         reference, _ = single_awake_route("adam")

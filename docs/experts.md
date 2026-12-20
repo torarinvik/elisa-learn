@@ -436,6 +436,10 @@ bindings are current.
 The exposed expert buffers become fixed-size, writable views. Reacquire
 them from the layers after preparation. Older references still point to
 the previous storage. In-place writes through the current views are live.
+The empty moment and plasticity arrays of the prepared layers are held at
+their size as well: resizing one in place raises `BufferError`, so training
+need not look for a gate on each call. Assign a new array to give a layer a
+gate; that is a layer edit.
 Layer edits that invalidate the binding, checkpoint restores and changes
 to the team layout use the per-layer entry until you prepare the new
 layout. Checkpoint contents and numerical training behavior are the same.
