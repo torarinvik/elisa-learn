@@ -72,7 +72,7 @@ module Routing:
 
         # Adds the rows of some places to the rows they came from, each times its place's share where `shares` holds any.
         def put_back(rows: view[f32], places: view[u32], kept: usize, shares: view[f32], total: mutable view[f32]) -> bool:
-            return false if not rows_fit(total, places, kept, rows)
+            return false if not rows_fit(total, places, kept, rows, shares.len)
             for position in 0..<places.len |width: usize = rows.len / places.len|:
                 row: usize = places[position].usize() / kept
                 Matrices::add_scaled(total[row * width:(row + 1) * width], rows[position * width:(position + 1) * width], 1.0 if shares.len == 0 else shares[places[position].usize()])
@@ -84,7 +84,9 @@ module Routing:
         the way the signals ask. `shares` and `kept` are those of the `Choice`.
         """
         def credit_expert(signals: view[f32], answers: view[f32], places: view[u32], shares: view[f32], kept: usize, own: mutable view[f32], worth: mutable view[f32]) -> bool:
-            return false if not rows_fit(signals, places, kept, answers) or own.len != answers.len or worth.len != shares.len
+            return false if:
+                shares.len == 0 or own.len != answers.len or worth.len != shares.len
+                not rows_fit(signals, places, kept, answers, shares.len)
             for position in 0..<places.len |width: usize = answers.len / places.len|:
                 place: usize = places[position].usize()
                 asked: view[f32] = signals[place / kept * width:(place / kept + 1) * width]
@@ -150,11 +152,12 @@ module Routing:
             return false if experts == 0 or scores == 0 or scores % experts != 0 or choice.kept > experts
             choice.chosen.len == scores / experts * choice.kept
 
-        def rows_fit(values: view[f32], places: view[u32], kept: usize, rows: view[f32]) -> bool:
+        def rows_fit(values: view[f32], places: view[u32], kept: usize, rows: view[f32], share_count: usize = 0) -> bool:
             return false if places.len == 0 or kept == 0 or rows.len == 0 or rows.len % places.len != 0
-            for place in places:
-                return false if (place.usize() / kept + 1) * (rows.len / places.len) > values.len
-            true
+            largest: usize =
+                for place in places |highest: usize = 0| -> highest:
+                    highest <- max(highest, place.usize())
+            (share_count == 0 or largest < share_count) and largest / kept < values.len / (rows.len / places.len)
 
         # Lists the places where each expert was chosen, as a Choice has them.
         def list_places(chosen: view[u32], starts: mutable view[u32], places: mutable view[u32]) -> void:

@@ -202,6 +202,21 @@ class NestedForwardTests(unittest.TestCase):
 
 
 class SparseBindingTests(unittest.TestCase):
+    def test_share_indices_checked_before_any_write(self):
+        places = array("I", [0, 3])
+        rows = array("f", [2, 4])
+        total = array("f", [5, 6])
+        shares = array("f", [0.5, 0.5])
+        self.assertFalse(_cpu.put_back_rows(rows, places, 2, shares, total))
+        self.assertEqual(list(total), [5, 6])
+        for weights in (shares, array("f")):
+            worth = weights[:]
+            self.assertFalse(_cpu.credit_expert(rows, rows[:], places, weights, 2, total, worth))
+            self.assertEqual(list(total), [5, 6])
+            self.assertEqual(worth, weights)
+        self.assertTrue(_cpu.put_back_rows(rows, places, 2, array("f"), total))
+        self.assertEqual(list(total), [7, 10])
+
     def test_nearly_full_schedule_preserves_idle_adam_state(self):
         experts = team(count=5, keep=4, optimizer="adam")
         experts.sleep(4)
