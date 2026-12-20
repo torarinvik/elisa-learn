@@ -214,6 +214,14 @@ def _retain_adam_clocks(networks):
     return column
 
 
+@dataclass(frozen=True, slots=True)
+class _RetainedRoutes:
+    records: object
+    binding: tuple
+    parameters: object
+    clocks: AdamClockColumn | None
+
+
 @contextmanager
 def retain_route_parameters(self):
     """Pin separate CPU moment layers for repeated fixed-rate packed calls."""
@@ -230,8 +238,9 @@ def retain_route_parameters(self):
     binding = _flat_binding(self, moments)
     backend = _cpu_backend()
     bound = backend.retain_routes(records)
-    self._retained_routes = records, binding, bound
     try:
+        clocks = _retain_adam_clocks(self._networks.values()) if adam["stepping"] else None
+        self._retained_routes = _RetainedRoutes(records, binding, bound, clocks)
         yield self
     finally:
         self._retained_routes = None
@@ -343,14 +352,15 @@ def train_routes(team, routes, eta):
             entries = ("train_moment_routes", "train_moment_packed_routes") if moments else (
                 "train_sgd_routes", "train_sgd_packed_routes")
         entry = entries[packed_routes]
+    column = flat[3] if use_flat and stepping else None
     retained = team._retained_routes
     if retained is not None:
-        if retained[0] is not layers or retained[1] is not binding or entry != "train_moment_packed_routes":
+        if retained.records is not layers or retained.binding is not binding or entry != "train_moment_packed_routes":
             raise ValueError("retained routes require unchanged layers and fixed-rate packed training")
         entry = "train_retained_routes"
+        column = retained.clocks if stepping else None
     taken = team._taken
     clocks = None
-    column = flat[3] if use_flat and stepping else None
     staged = column.stage(updates) if column is not None else None
     if staged is not None:
         taken, revision = staged
@@ -415,8 +425,9 @@ def train_routes(team, routes, eta):
             trained = train(flat[2], flat[4], router_layers, router_kinds, packed, team._choice,
                             experts, work, update, team._seed, team._step)
         else:
-            trained = train(layers if retained is None else retained[2], configuration, router_layers, router_models, packed,
-                            team._choice, grouped, experts, work, update, team._seed, team._step)
+            parameters = layers if retained is None else retained.parameters
+            trained = train(parameters, configuration, router_layers, router_models, packed, team._choice,
+                            grouped, experts, work, update, team._seed, team._step)
         if not trained:
             raise ValueError("native route training rejected the network layout or buffers")
     except BaseException:

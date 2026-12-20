@@ -422,6 +422,11 @@ with team.retain_route_parameters():
         team.train_routes(schedule, eta=0.001)
 ```
 
+Adam uses the same shared step counters as flat training. Each successful
+schedule publishes its updated counters together when they fit the native
+range. Larger checkpoint counts retain their exact values through the
+per-expert path.
+
 Elisa holds the array buffers for the scope. In-place edits are live.
 Resizing a held array raises `BufferError`. Changing team membership or
 switching to flat storage requires leaving the scope first. Replacing a

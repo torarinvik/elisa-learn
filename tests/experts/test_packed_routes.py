@@ -40,6 +40,18 @@ class PackedRoutesTests(TestCase):
                 weights.append(0.0)
                 weights.pop()
 
+    def test_retained_adam_publishes_once_and_preserves_large_clocks(self):
+        model, route = single_awake_route("adam")
+        schedule = PackedTrainingRoutes(route.inputs, route.signals, [0], batch_size=ROWS)
+        network = model.experts[0].network
+        with model.retain_route_parameters():
+            before = model._retained_routes.clocks.values
+            model.train_routes(schedule, eta=0.001)
+            self.assertEqual(before.tolist(), [0, 0, 0])
+            network._adam_steps = 2**40
+            model.train_routes(schedule, eta=0.001)
+        self.assertEqual(network.state_dict()["adam_steps"], 2**40 + 1)
+
     def test_retained_routes_reject_replaced_buffers_and_release_on_error(self):
         model = team(optimizer="adam")
         layer = model.experts[0].network.layers[0]
