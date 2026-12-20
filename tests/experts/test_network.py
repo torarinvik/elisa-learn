@@ -225,6 +225,21 @@ class SparseBindingTests(unittest.TestCase):
         self.assertFalse(_cpu.credit_shares(choice, array("f", [3]), signals, 2))
         self.assertEqual(list(signals), [1, 2])
 
+    def test_partial_final_row_rejected_even_when_only_first_row_is_selected(self):
+        places = array("I", [0])
+        shares = array("f", [1])
+        values = array("f", [1, 2, 3])
+        rows = array("f", [8, 9])
+        own = array("f", [5, 6])
+        worth = array("f", [7])
+        self.assertFalse(_cpu.gather_rows(values, places, 1, rows))
+        self.assertEqual(list(rows), [8, 9])
+        self.assertFalse(_cpu.put_back_rows(rows, places, 1, shares, values))
+        self.assertEqual(list(values), [1, 2, 3])
+        self.assertFalse(_cpu.credit_expert(values, rows, places, shares, 1, own, worth))
+        self.assertEqual(list(own), [5, 6])
+        self.assertEqual(list(worth), [7])
+
     def test_share_indices_checked_before_any_write(self):
         places = array("I", [0, 3])
         rows = array("f", [2, 4])

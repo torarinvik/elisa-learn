@@ -163,11 +163,15 @@ module Routing:
             true
 
         def rows_fit(values: view[f32], places: view[u32], kept: usize, rows: view[f32], share_count: usize = 0) -> bool:
-            return false if places.len == 0 or kept == 0 or rows.len == 0 or rows.len % places.len != 0
+            return false if:
+                places.len == 0 or kept == 0 or rows.len == 0
+                rows.len % places.len != 0
+            width = rows.len / places.len
+            return false if values.len % width != 0
             largest: usize =
                 for place in places |highest: usize = 0| -> highest:
                     highest <- max(highest, place.usize())
-            (share_count == 0 or largest < share_count) and largest / kept < values.len / (rows.len / places.len)
+            (share_count == 0 or largest < share_count) and largest / kept < values.len / width
 
         # Lists the places where each expert was chosen, as a Choice has them.
         def list_places(chosen: view[u32], starts: mutable view[u32], places: mutable view[u32]) -> void:
