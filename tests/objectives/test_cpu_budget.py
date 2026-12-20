@@ -169,8 +169,9 @@ class ObjectiveBudget(unittest.TestCase):
         return budget.passed
 
     def test_each_sample_must_meet_the_selected_ceiling(self):
-        for limit in (1, 5):
+        for limit in (1, 5, 10):
             boundary = 10000 - 100 * limit
+            self.assertTrue(self.run_gate(limit, boundary + 1))
             self.assertTrue(self.run_gate(limit, boundary))
             self.assertFalse(self.run_gate(limit, boundary - 1))
 
@@ -248,7 +249,7 @@ class ObjectiveBudget(unittest.TestCase):
                 budget.check("parallel", "apply", lambda: None, 2)
             return budget.passed
 
-        for limit in (1, 5):
+        for limit in (1, 5, 10):
             boundary = 9000 - 100 * limit
             self.assertTrue(check(2, boundary, 9999, limit))
             self.assertFalse(check(2, boundary - 1, 9999, limit))

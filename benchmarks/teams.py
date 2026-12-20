@@ -44,7 +44,7 @@ def check_samples(count, samples, budget, crossings, form=None, name=None):
     peak = max(shares)
     print(f"{count} experts (process ns, native ns, crossings) {samples}")
     print(f"{count} outside Elisa {min(shares):.3f}–{peak:.3f}%, "
-          f"5% {peak <= 5}, 1% {peak <= 1}, {budget.record(name or f'{count} experts', peak, form)}")
+          f"10% {peak <= 10}, 5% {peak <= 5}, 1% {peak <= 1}, {budget.record(name or f'{count} experts', peak, form)}")
 
 
 def flat_name(count):
@@ -296,7 +296,7 @@ def main():
     parser.add_argument("--accumulate", action="store_true", help="train on two routes per optimizer step")
     parser.add_argument("--sequences", action="store_true", help="check three public calls of 28 updates each")
     parser.add_argument("--compiler", default=os.environ.get("ELISAC", "elisac-stage1"))
-    parser.add_argument("--cpu-budget", type=int, choices=(1, 5))
+    parser.add_argument("--cpu-budget", type=int, choices=(1, 5, 10))
     parser.add_argument("--profile-binding", action="store_true", help="split sequence overhead by binding phase")
     parser.add_argument("--matrix-views", action="store_true", help="borrow repeated contiguous FP32 matrices")
     parser.add_argument("--packed-routes", action="store_true", help="submit the sequence as an indexed batch catalogue")

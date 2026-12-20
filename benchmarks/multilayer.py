@@ -583,7 +583,7 @@ def compare_replay_clocks(compiler, directory, source, limit):
 
 def main():
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument("--cpu-budget", type=int, choices=(1, 5))
+    parser.add_argument("--cpu-budget", type=int, choices=(1, 5, 10))
     parser.add_argument("--compiler", default=os.environ.get("ELISAC", "elisac-stage1"))
     parser.add_argument("--compare-replay-clocks", action="store_true",
                         help="diagnose process-clock overhead on replay schedules only")

@@ -129,7 +129,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rows", type=int, default=65536)
     parser.add_argument("--repeats", type=int, default=10)
-    parser.add_argument("--cpu-budget", type=int, choices=(1, 5))
+    parser.add_argument("--cpu-budget", type=int, choices=(1, 5, 10))
     parser.add_argument("--compiler", default=os.environ.get("ELISAC", "elisac-stage1"))
     args = parser.parse_args()
     if min(args.rows, args.repeats) < 1:

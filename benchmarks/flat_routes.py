@@ -152,7 +152,7 @@ def main():
     parser.add_argument("--accumulate", action="store_true")
     parser.add_argument("--optimizer", choices=("adam", "momentum"), default="adam")
     parser.add_argument("--layout", choices=("compare", "separate", "flat"), default="compare")
-    parser.add_argument("--cpu-budget", type=int, choices=(1, 5))
+    parser.add_argument("--cpu-budget", type=int, choices=(1, 5, 10))
     parser.add_argument("--scheduled-rates", action="store_true", help="compare a native rate column with separate calls")
     parser.add_argument("--compiler", default=os.environ.get("ELISAC", "elisac-stage1"))
     options = parser.parse_args()

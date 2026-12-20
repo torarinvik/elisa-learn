@@ -77,7 +77,7 @@ def main():
     parser.add_argument("--rows", type=int, default=256)
     parser.add_argument("--batches", type=int, default=4096)
     parser.add_argument("--repeats", type=int, default=20)
-    parser.add_argument("--cpu-budget", type=int, choices=(1, 5))
+    parser.add_argument("--cpu-budget", type=int, choices=(1, 5, 10))
     args = parser.parse_args()
     if min(args.rows, args.batches, args.repeats) < 1:
         parser.error("rows, batches and repeats must be positive")
