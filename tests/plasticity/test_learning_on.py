@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from elisa_learn import MultilayerGLE, RowTrainer, SignalTrainer, _cpu
+from elisa_learn.objectives import SquaredError
 from elisa_learn.plasticity import (ContextAdapters, Controls, LearnedPlasticity, NeuronPlasticity,
                                                  PlasticityRegulator, Protection, TraceTimescales)
 
@@ -178,6 +179,42 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(adapters.tables[1][16:32], adapters.tables[1][32:])
         with self.assertRaisesRegex(ValueError, "contexts"):
             adapters.gates([3])
+
+    def test_native_fit_matches_online_credit_without_training_weights(self):
+        inputs = array("f", [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
+        targets = array("f", [1, 0, -1, 0, 1, 0])
+        contexts = array("I", [1, 0, 1, 0, 0, 1])
+        trainer = RowTrainer(network(2, 4, 1))
+        reference = ContextAdapters(trainer, 3, layers=[0])
+        other = RowTrainer(network(2, 4, 1))
+        native = ContextAdapters(other, 3, layers=[0])
+        before = [(layer.weights[:], layer.bias[:]) for layer in other.network.layers]
+        expected = []
+        for row in (0, 3):
+            gates = reference.gates(contexts[row:row + 3])
+            values = trainer.rows(inputs[2 * row:2 * (row + 3)], gates=gates)
+            signals = array("f", (targets[row + i] - value for i, value in enumerate(values)))
+            expected.append(sum(value * value for value in signals) / 6)
+            trainer.backward(signals)
+            reference.learn(0.03)
+        losses = native.fit(inputs, targets, contexts, SquaredError(), batch=3, eta=0.03)
+        self.assertEqual(len(losses), 2)
+        for loss, wanted in zip(losses, expected):
+            self.assertAlmostEqual(loss, wanted, delta=1e-6 * max(1, wanted))
+        self.assertEqual(reference.tables, native.tables)
+        self.assertEqual(before, [(layer.weights, layer.bias) for layer in other.network.layers])
+        self.assertEqual(other.network._steps, 2)
+        self.assertIsNone(other._gradients)
+
+    def test_fit_rejects_invalid_late_context_before_learning(self):
+        trainer = RowTrainer(network(2, 4, 1))
+        adapters = ContextAdapters(trainer, 2)
+        for contexts in ([0, 0, 0, 2], [0, 1, 1], []):
+            with self.assertRaises(ValueError):
+                adapters.fit([1, 2] * 4, [1] * 4, contexts, SquaredError(), batch=2, eta=0.1)
+            self.assertEqual(trainer.network._steps, 0)
+            for table in adapters.tables.values():
+                self.assertEqual(set(table), {1.0})
 
     def test_gated_conflict_measures_acquisition_before_the_final_score(self):
         from benchmarks.learning.forgetting import BATCH, conflict

@@ -111,6 +111,26 @@ within a network row and a writable table with one row per context.
 Pass tables in layer order with no overlap to `DenseLayer::gather_contexts`
 and `DenseLayer::adapt_contexts`.
 
+### Adapt gates over a stream of rows
+
+With a CPU `RowTrainer` using reverse credit, pass a sequence of complete
+batches to `fit`. Each batch uses the gates learned by the previous batch.
+Inputs and targets follow the layout of `RowTrainer.fit`. Supply one
+context index per input row. The objective must support row fitting.
+
+```python
+from elisa_learn.objectives import SquaredError
+
+losses = adapters.fit(inputs, targets, situations, SquaredError(), batch=16, eta=0.1)
+```
+
+The call returns a loss per batch. It leaves weights and optimizer moments
+unchanged. `DenseLayer::fit_contexts` checks every context index before
+updating the tables and returns the number of completed batches. If a
+later batch fails, the Python API raises `ValueError` with that count and
+retains the completed updates. Use the separate forward and backward
+calls when new observations depend on the preceding action.
+
 ## Learn freely where it helps
 
 `PlasticityRegulator` watches errors and decides how large a share of

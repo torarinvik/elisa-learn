@@ -77,6 +77,48 @@ extend DenseLayer:
                 practise_rounds(layers, models, Examples{inputs: inputs, targets: targets, order: order[0:order.count]}, desk, goal, practice, pace, losses)
             completed
 
+        # Ordered, full batches. Only the selected gate tables learn. Return the completed prefix.
+        def fit_contexts(layers: darray[LayerBuffers], models: darray[LayerModel], tables: view[ContextTable], contexts: view[u32], inputs: view[f32], targets: view[f32], goal: Goal, practice: Practice, eta: f64, losses: mutable view[f64]) -> usize:
+            return 0 if:
+                layers.count == 0 or losses.len == 0 or practice.rows == 0 or practice.count == 0 or practice.shuffled
+                contexts.len % losses.len != 0 or contexts.len / losses.len != practice.rows
+                inputs.len == 0 or inputs.len % contexts.len != 0 or targets.len == 0 or targets.len % losses.len != 0
+                not models_valid(layers, models)
+            _ = |losses|
+                timing = BlockTiming{batch: practice.rows, steps: 1, dt: 1.0, tau_m: 1.0, tau_r: 1.0, elapsed: inputs[:0], gates: inputs[:0], threads: practice.threads, fresh: false}
+                read = inputs.len / losses.len
+                return 0 if not stands_alone(layers, models, inputs[:read], timing)
+                width = values_read(layers, layers.count)
+                return 0 if not valid_contexts(tables, contexts, width)
+                nothing: mutable darray[f32] = []
+                gates: mutable darray[f32] = []
+                gates <- gates.resize(width * practice.rows)
+                credit: mutable darray[f32] = []
+                credit <- credit.resize(gates.count)
+                rates: mutable darray[f32] = []
+                rates <- rates.resize(neuron_count(layers) * practice.rows)
+                gradients: mutable darray[f32] = []
+                gradients <- gradients.resize(parameter_count(layers))
+                outputs = layers[layers.count - 1].bias.len
+                signals: mutable darray[f32] = []
+                signals <- signals.resize(outputs * practice.rows)
+                for batch in 0..<losses.len |wanted: usize = targets.len / losses.len, share: f64 = practice.count.f64() / practice.rows.f64()|:
+                    rows = contexts[batch * practice.rows:(batch + 1) * practice.rows]
+                    return batch if not gather_contexts(tables, rows, gates[:], width)
+                    _ = |rates, signals, gradients, nothing, credit, losses|
+                        frame = inputs[batch * read:(batch + 1) * read]
+                        block = BlockTiming{..timing, gates: gates[:]}
+                        return batch if not run_block(layers, models, frame, rates[:], block)
+                        Matrices::fill(signals[:], 0.0)
+                        losses[batch] <- judged(goal, rates[rates.count - signals.count:], targets[batch * wanted:(batch + 1) * wanted], outputs, signals[:])
+                        return batch if losses[batch] != losses[batch]
+                        for position in 0..<signals.count:
+                            signals[position] <- signals[position] * share.f32()
+                        Matrices::fill(gradients[:], 0.0)
+                        return batch if not reverse_block(layers, models, frame, rates[:], signals[:], gradients[:], nothing[:], credit[:], block)
+                    return batch if not adapt_contexts(tables, rows, credit[:], width, (1.0 / share).f32(), (eta / practice.rows.f64()).f32())
+            losses.len
+
         def later_step(adam: AdamRule, steps: u32) -> AdamRule:
             AdamRule{..adam, first_step: MOST_ADAM_STEPS if steps >= MOST_ADAM_STEPS or adam.first_step >= MOST_ADAM_STEPS - steps else adam.first_step + steps}
 

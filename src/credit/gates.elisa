@@ -48,6 +48,10 @@ extend DenseLayer:
             return false if:
                 contexts.len == 0 or tables.len == 0 or row_width == 0
                 length % contexts.len != 0 or length / contexts.len != row_width
+            valid_contexts(tables, contexts, row_width)
+
+        def valid_contexts(tables: view[ContextTable], contexts: view[u32], row_width: usize) -> bool:
+            return false if tables.len == 0 or contexts.len == 0
             _ =
                 count: usize =
                     first = tables[0]

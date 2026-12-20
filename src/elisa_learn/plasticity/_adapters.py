@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 from array import array
+from operator import index
 
-from .._credit._buffers import _PackedGates, zeros
+from .._arguments import _finite_fp32
+from .._credit._buffers import _PackedGates, flat, zeros
+from .._credit._row_trainer import RowTrainer
 from .._layers import _cpu_backend
 
 
@@ -75,6 +78,38 @@ class ContextAdapters:
             self._packed, self._rows, signals, self._row_width, self._trainer._gate_signal_scale, eta / len(self._rows)
         ):
             raise ValueError("gate signals must match the most recent context rows")
+
+    def fit(self, inputs, targets, contexts, objective, *, batch, eta):
+        """Fit gates in ordered full batches on a RowTrainer, returning one loss per batch.
+
+        The network and optimizer stay fixed. If a batch fails, earlier updates remain.
+        """
+        trainer = self._trainer
+        if not isinstance(trainer, RowTrainer) or trainer._credit != "reverse":
+            raise ValueError("context fitting requires a RowTrainer with reverse credit")
+        batch = index(batch)
+        rows = contexts if isinstance(contexts, array) and contexts.typecode == "I" else array("I", contexts)
+        if batch <= 0 or not rows or len(rows) % batch:
+            raise ValueError("contexts must form nonempty complete batches")
+        inputs, targets = flat(inputs, "inputs"), flat(targets, "targets")
+        if len(inputs) != len(rows) * trainer._inputs:
+            raise ValueError("inputs must have one row per context")
+        self._check_tables()
+        _finite_fp32(eta, "eta")
+        network = trainer.network
+        practice = {"rows": batch, "count": trainer._batch, "threads": trainer._threads, "seed": 0, "shuffled": False}
+        losses = array("d", [0.0]) * (len(rows) // batch)
+        completed = _cpu_backend().fit_contexts(
+            *network._cpu_bindings(trainer._timing["dt"]), self._packed, rows, inputs, targets,
+            objective._goal(), practice, eta, losses,
+        )
+        if completed:
+            network._steps += completed
+            network._block_learner.continues = False
+            self._rows = array("I")
+        if completed != len(losses):
+            raise ValueError(f"context fitting stopped after {completed} of {len(losses)} batches")
+        return losses
 
     def copy_context(self, source, target):
         """Start one context from what another learned."""
