@@ -11,7 +11,7 @@ from time import perf_counter
 from typing import NamedTuple
 
 from elisa_learn import MultilayerGLE, RowTrainer
-from elisa_learn._layers import _BOUND
+from elisa_learn._layers import _host_parts
 
 
 class Benchmark(NamedTuple):
@@ -60,7 +60,7 @@ class Meter:
     def holds(self, *networks):
         """Count the memory of networks, with all they keep for learning."""
         self.memory = sum(len(buffer) * buffer.itemsize for network in networks for layer in network.layers
-                          for buffer in _BOUND(layer) if buffer is not None)
+                          for buffer in _host_parts(layer, layer._state_buffers()) if buffer is not None)
 
 
 def run(benchmark, seeds):
