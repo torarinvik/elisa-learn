@@ -16,7 +16,6 @@ extern PyObject_GetBuffer(source: py::Object, buffer: mutable PythonBuffer&, fla
 extern PyBuffer_Release(buffer: mutable PythonBuffer&) -> void
 extern PyBytes_FromStringAndSize(source: uintptr, length: isize) -> py::Object?
 extern PyBytes_AsString(source: py::Object) -> uintptr
-extern memcpy(destination: uintptr, source: uintptr, length: usize) -> uintptr
 
 const PythonFullReadBuffer: i32 = 0x11c
 
@@ -44,9 +43,11 @@ def example_slab_bytes(buffer: PythonBuffer&) -> usize can[Unsafe.PointerCast]:
 
 # The exporter owns the address range. Unsigned address arithmetic
 # represents negative strides without overflowing a signed offset.
-def copy_example_slabs(source: uintptr, destination: uintptr, count: usize, slab: usize, stride: uintptr) -> void:
+def copy_example_slabs(source: uintptr, destination: uintptr, count: usize, slab: usize, stride: uintptr) -> void can[Unsafe.PointerCast]:
     for example in 0..<count:
-        _ = memcpy(destination + (example * slab).uintptr(), source + example.uintptr() * stride, slab)
+        target: mutable void& = (destination + (example * slab).uintptr()).cast[mutable void&] can Unsafe.PointerCast
+        origin: void& = (source + example.uintptr() * stride).cast[void&] can Unsafe.PointerCast
+        _ = memcpy(target, origin, slab)
 
 def copy_buffer_bytes(buffer: PythonBuffer&, slab: usize) -> py::Object? can[Unsafe.PointerCast]:
     storage: py::Object = get PyBytes_FromStringAndSize(0, buffer.length) else return null
