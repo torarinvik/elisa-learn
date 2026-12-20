@@ -1,0 +1,33 @@
+include "../../src/estimation/temperature.elisa"
+
+def grouped() -> bool can[Memory.Allocate, Abort.Panic]:
+    groups: i64[3] = [0, 0, 1]
+    labels: i64[2] = [0, 1]
+    logits: f64[6] = [1.0, 1.0, 1.0, 3.0, 3.0, 3.0]
+    temperatures: f64[2] = [0.5, 1.0]
+    catch (Temperature::losses(logits[:], labels[:], groups[:], 2, temperatures[:], true) can[Memory.Allocate, Abort.Panic]):
+        values: values.len == 2 and values[0] == values[1] and values[0] == (log(3.0) - log(2.0) + log(3.0)) / 2.0
+        error _: false
+
+def recovers_mean() -> bool can[Memory.Allocate, Abort.Panic]:
+    groups: i64[2] = [0, 1]
+    labels: i64[2] = [1, 0]
+    logits: f64[4] = [1e308, -1e308, 0.0, 0.0]
+    temperatures: f64[2] = [1.0, 2.0]
+    catch (Temperature::losses(logits[:], labels[:], groups[:], 2, temperatures[:], true) can[Memory.Allocate, Abort.Panic]):
+        values: values.len == 2 and values[0] == 1e308 and values[1] == 5e307
+        error _: false
+
+def rejects_missing_group() -> bool can[Memory.Allocate, Abort.Panic]:
+    groups: i64[2] = [0, 0]
+    labels: i64[1] = [1]
+    logits: f64[2] = [0.0, 0.0]
+    temperatures: f64[1] = [1.0]
+    catch (Temperature::losses(logits[:], labels[:], groups[:], 2, temperatures[:], true) can[Memory.Allocate, Abort.Panic]):
+        _: false
+        error _: true
+
+def main() -> i32:
+    return 1 if not (grouped() can[Memory.Allocate, Abort.Panic])
+    return 2 if not (recovers_mean() can[Memory.Allocate, Abort.Panic])
+    0 if (rejects_missing_group() can[Memory.Allocate, Abort.Panic]) else 3

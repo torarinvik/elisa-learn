@@ -1,0 +1,85 @@
+extern exp(x: f64) -> f64
+extern log(x: f64) -> f64
+
+error TemperatureError:
+    Shape
+    Label
+    Numeric
+
+module Temperature:
+    public:
+        # Divide directly. The reciprocal of a small positive temperature can overflow.
+        @inline(always)
+        def difference(value: f64, anchor: f64, temperature: f64) -> f64:
+            gap = value - anchor
+            if temperature > 1.0 and gap == log(0.0) and value != log(0.0):
+                value / temperature - anchor / temperature
+            else:
+                gap / temperature
+
+        # Each column belongs to one group. A label selects the sum of that
+        # group's probabilities. Preserve ordinary summation when representable.
+        def losses(logits: view[f64], labels: view[i64], groups: view[i64], entries: i64, temperatures: view[f64], recover_overflow: bool) -> darray[f64] error[TemperatureError] can[Memory.Allocate, Abort.Panic]:
+            raise TemperatureError.Shape if:
+                entries <= 0 or temperatures.len == 0 or labels.len == 0 or groups.len == 0
+                logits.len % groups.len != 0 or logits.len / groups.len != labels.len
+            for group in groups:
+                raise TemperatureError.Label if group < 0 or group >= entries
+            for temperature in temperatures:
+                raise TemperatureError.Numeric if not (temperature > 0.0 and temperature < -log(0.0))
+            anchors: darray[Anchor] =
+                width = groups.len
+                [try summarize(logits[row * width:(row + 1) * width], groups, labels[row]) can Abort.Panic for row in 0..<labels.len]
+            [grid_loss(logits, labels, groups, anchors[:], temperature, recover_overflow) can Abort.Panic for temperature in temperatures]
+
+    private:
+        struct Anchor:
+            maximum: f64
+            target: f64
+            count: usize
+
+        def summarize(values: view[f64], groups: view[i64], label: i64) -> Anchor error[TemperatureError] can[Abort.Panic]:
+            maximum, target, count =
+                for column, value in values.enumerate() |maximum: mutable f64 = log(0.0), target: mutable f64 = log(0.0), count: mutable usize = 0| -> (maximum, target, count):
+                    raise TemperatureError.Numeric if value - value != 0.0
+                    maximum <- value if value > maximum
+                    if groups[column] == label:
+                        target <- value if value > target
+                        count += 1
+            raise TemperatureError.Label if count == 0
+            Anchor{maximum: maximum, target: target, count: count}
+
+        @inline(always)
+        def mass(value: f64, maximum: f64, temperature: f64) -> f64:
+            1.0 if value == maximum else exp(difference(value, maximum, temperature))
+
+        def grid_loss(logits: view[f64], labels: view[i64], groups: view[i64], anchors: view[Anchor], temperature: f64, recover_overflow: bool) -> f64 can[Abort.Panic]:
+            ordinary = mean_loss(logits, labels, groups, anchors, temperature, false) can Abort.Panic
+            if recover_overflow and ordinary == -log(0.0):
+                mean_loss(logits, labels, groups, anchors, temperature, true) can Abort.Panic
+            else:
+                ordinary
+
+        def mean_loss(logits: view[f64], labels: view[i64], groups: view[i64], anchors: view[Anchor], temperature: f64, rescale: bool) -> f64 can[Abort.Panic]:
+            loss =
+                for row, anchor in anchors.enumerate() |loss: mutable f64 = 0.0| -> loss:
+                    total, target =
+                        values =
+                            start = row * groups.len
+                            logits[start:start + groups.len]
+                        if anchor.count == 1:
+                            sum =
+                                for value in values |sum: mutable f64 = 0.0| -> sum:
+                                    sum += mass(value, anchor.maximum, temperature)
+                            (sum, 1.0)
+                        else:
+                            for column, value in values.enumerate() |sum: mutable f64 = 0.0, selected: mutable f64 = 0.0| -> (sum, selected):
+                                sum += mass(value, anchor.maximum, temperature)
+                                selected += mass(value, anchor.target, temperature) if groups[column] == labels[row] else 0.0
+                    loss +=
+                        if rescale:
+                            gap = -difference(anchor.target, anchor.maximum, temperature * labels.len.f64())
+                            gap + (log(total) - log(target)) / labels.len.f64()
+                        else:
+                            -difference(anchor.target, anchor.maximum, temperature) + log(total) - log(target)
+            loss if rescale else loss / labels.len.f64()

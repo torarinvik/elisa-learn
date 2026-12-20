@@ -616,6 +616,14 @@ module functions. For log scores with negative infinity marking excluded
 entries, `Softmax::weights_in_place` writes unnormalized weights and returns
 their sum. It returns `null` without writing if no score is finite or if
 any score is NaN or positive infinity.
+
+For temperature calibration, include `estimation/temperature.elisa`.
+`Temperature::losses` accepts flat row-major logits, one group label per
+row, one group index per column, the number of groups and a temperature
+grid. It returns mean negative log-likelihoods in grid order. Set
+`recover_overflow` to retry overflowing sums with scaled contributions.
+Invalid shapes, group indices and nonfinite inputs raise `TemperatureError`.
+
 The Python wheel does not supply this source tree.
 
 ## Test and benchmark
