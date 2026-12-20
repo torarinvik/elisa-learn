@@ -47,8 +47,9 @@ class ObjectiveBudget(unittest.TestCase):
 
         extension, budget = Mock(), Mock()
         extension.evaluate_mixed.side_effect = evaluate
-        with redirect_stdout(StringIO()):
+        with patch("benchmarks.stateful.process_time_ns", return_value=10), redirect_stdout(StringIO()) as output:
             measure(evaluate, 2, 3, 2, (extension, budget), entry="evaluate_mixed")
+        self.assertIn("paired CPU ratio unavailable", output.getvalue())
         self.assertEqual([call.args[:2] for call in budget.check.call_args_list],
                          [("direct", "evaluate_mixed"), ("dynamic", "evaluate_mixed")])
         extension.evaluate.assert_not_called()

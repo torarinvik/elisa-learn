@@ -74,7 +74,10 @@ def measure(evaluate, batches, rows, repeats, timed=None, *, entry="evaluate"):
         print(f"  {name:7} {median(cpu[mode]) / batches:.1f} ns CPU/batch, "
               f"{median(wall[mode]) / batches:.1f} ns wall/batch, "
               f"{len(rates) * 1e9 / median(wall[mode]):.0f} rows/s")
-    print(f"  paired CPU ratio {median(d / s for s, d in zip(*cpu)):.4f}")
+    if any(elapsed <= 0 for samples in cpu for elapsed in samples):
+        print("  paired CPU ratio unavailable (sample below clock resolution)")
+    else:
+        print(f"  paired CPU ratio {median(d / s for s, d in zip(*cpu)):.4f}")
 
 
 def main():
