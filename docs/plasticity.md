@@ -90,12 +90,17 @@ from elisa_learn.plasticity import ContextAdapters
 
 adapters = ContextAdapters(trainer, contexts=2)
 inputs, situations = array("f", [0.1]) * (32 * 4), [0, 1] * 16
-answers = trainer.rows(inputs, gates=adapters.gates(situations))
+answers = trainer.rows(inputs, gates=adapters.packed_gates(situations))
 for row in range(32):
     trainer.signals[row] = float(situations[row]) - answers[row]
 trainer.backward()
 adapters.learn(0.1)                                  # moves the gates of these situations alone
 ```
+
+Use `packed_gates` for training. It gathers all selected layers in one
+native call, fills unselected gates with ones and hands the buffer directly
+to the trainer. Use `gates` to inspect or edit a dictionary of individual
+layer buffers. Both accept one context index per row.
 
 Call `learn` before requesting gates for another batch. It uses the most
 recent context indices and reads the trainer’s packed gate signals without
@@ -103,6 +108,8 @@ changing them. One native `DenseLayer::adapt_contexts` call validates the
 tables and indices before updating any gate. Repeated contexts accumulate
 in input order. Each `ContextTable` gives the layer’s input offset and width
 within a network row and a writable table with one row per context.
+Pass tables in layer order with no overlap to `DenseLayer::gather_contexts`
+and `DenseLayer::adapt_contexts`.
 
 ## Learn freely where it helps
 

@@ -15,23 +15,26 @@ extend DenseLayer:
             width: usize
             values: mutable view[f32]
 
+        # Gather into the same layer-major layout as reverse_block. Unselected gates stay open.
+        def gather_contexts(tables: view[ContextTable], contexts: view[u32], gates: mutable view[f32], row_width: usize) -> bool:
+            return false if not contexts_fit(tables, contexts, gates.len, row_width)
+            _ = |gates|
+                stop = |gates|
+                    for table in tables |end: usize = 0| -> end:
+                        start = table.offset * contexts.len
+                        Matrices::fill(gates[end:start], 1.0)
+                        for row, context in contexts.enumerate():
+                            source = context.usize() * table.width
+                            destination = start + row * table.width
+                            for column, value in table.values[source:source + table.width].enumerate():
+                                gates[destination + column] <- value
+                        end <- start + contexts.len * table.width
+                Matrices::fill(gates[stop:], 1.0)
+            true
+
         # Validate every layer before accumulating any credit. Repeated contexts add in row order.
         def adapt_contexts(tables: view[ContextTable], contexts: view[u32], signals: view[f32], row_width: usize, restore: f32, rate: f32) -> bool:
-            return false if:
-                contexts.len == 0 or tables.len == 0 or row_width == 0
-                signals.len % contexts.len != 0 or signals.len / contexts.len != row_width
-            _ =
-                count: usize =
-                    first = tables[0]
-                    return false if first.width == 0
-                    first.values.len / first.width
-                for table in tables:
-                    return false if:
-                        table.width == 0 or table.width > row_width
-                        table.offset > row_width - table.width
-                        table.values.len % table.width != 0 or table.values.len / table.width != count
-                for context in contexts:
-                    return false if context.usize() >= count
+            return false if not contexts_fit(tables, contexts, signals.len, row_width)
             for table in tables:
                 for row, context in contexts.enumerate():
                     start = table.offset * contexts.len + row * table.width
@@ -41,6 +44,25 @@ extend DenseLayer:
             true
 
     private:
+        def contexts_fit(tables: view[ContextTable], contexts: view[u32], length: usize, row_width: usize) -> bool:
+            return false if:
+                contexts.len == 0 or tables.len == 0 or row_width == 0
+                length % contexts.len != 0 or length / contexts.len != row_width
+            _ =
+                count: usize =
+                    first = tables[0]
+                    return false if first.width == 0
+                    first.values.len / first.width
+                for table in tables |end: usize = 0|:
+                    return false if:
+                        table.width == 0 or table.width > row_width
+                        table.offset < end or table.offset > row_width - table.width
+                        table.values.len % table.width != 0 or table.values.len / table.width != count
+                    end <- table.offset + table.width
+                for context in contexts:
+                    return false if context.usize() >= count
+            true
+
         # How many values the layers beneath `position` read in one row.
         def values_read(layers: darray[LayerBuffers], position: usize) -> usize:
             for lower in 0..<position |count: usize = 0| -> count:

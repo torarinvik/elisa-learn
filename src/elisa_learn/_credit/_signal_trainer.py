@@ -8,7 +8,7 @@ from copy import copy
 from .._arguments import _finite_fp32, _step_parameters, _thread_count, _weight_keep
 from .._descent import _ADAM_STEP_LIMIT, _descent, _wanted_moments
 from .._layers import DenseGLE, _cpu_backend, _latest_change, _sequence_buffer
-from ._buffers import Workspace, flat, frames_view, zeros
+from ._buffers import Workspace, _PackedGates, flat, frames_view, zeros
 
 CREDITS = ("reverse", "traces")
 _OPEN, _NOTHING = array("f", [1.0]), array("f")
@@ -196,6 +196,10 @@ class SignalTrainer:
         if not self._gateable or self._credit != "reverse":
             raise ValueError("only a SignalTrainer or RowTrainer that reverses its blocks takes gates")
         layers, rows = self.network._layers, self._shape[0] * self._shape[1]
+        if isinstance(gates, _PackedGates):
+            if gates.trainer is not self or gates.rows != rows:
+                raise ValueError("packed gates must match the trainer and its row count")
+            return gates.values
         given = {range(len(layers))[layer]: flat(values) for layer, values in gates.items()}
         copies = 1 if all(len(values) == layers[position].inputs for position, values in given.items()) else rows
         packed = array("f")

@@ -10,6 +10,17 @@ from .._arguments import _ZERO
 MISSING = float("nan")
 
 
+class _PackedGates:
+    """A complete layer-major gate buffer for one trainer and batch shape."""
+
+    __slots__ = ("rows", "trainer", "values")
+
+    def __init__(self, trainer, rows, values):
+        self.trainer = trainer
+        self.rows = rows
+        self.values = values
+
+
 def zeros(size):
     return _ZERO * size
 

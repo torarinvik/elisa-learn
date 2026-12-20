@@ -30,8 +30,8 @@ class Rules:
 
 def well(world, trainer, context, *, told=True, gates=None, count=256):
     inputs, targets = world.rows(context, count, told=told)
-    return explained(trainer.rows(inputs, gates=gates and {
-        layer: values for layer, values in gates.gates([context] * count).items()}), targets)
+    packed = gates.packed_gates([context] * count) if gates else None
+    return explained(trainer.rows(inputs, gates=packed), targets)
 
 
 def conflict(way):
@@ -52,10 +52,11 @@ def conflict(way):
                             inputs, targets = inputs + old["inputs"], targets + old["targets"]
                     if gates and context:
                         gates_only(trainer, gates, inputs, targets, context)
-                        continue
-                    lesson(trainer, inputs, targets, 0.003, gates=gates and gates.gates([context] * BATCH))
-                    if protection is not None:
-                        protection.pull(0.003)
+                    else:
+                        packed = gates.packed_gates([context] * BATCH) if gates else None
+                        lesson(trainer, inputs, targets, 0.003, gates=packed)
+                        if protection is not None:
+                            protection.pull(0.003)
                 if context and done % 100 == 0:
                     meter.score(min(well(world, trainer, place, gates=gates) for place in (0, 1)), done * BATCH)
             if protection is not None and not context:
@@ -73,7 +74,7 @@ def conflict(way):
 
 def gates_only(trainer, gates, inputs, targets, context):
     """Fit a context by its gates, and leave the weights to the others."""
-    signals = trainer.rows(inputs, gates=gates.gates([context] * BATCH))[:]
+    signals = trainer.rows(inputs, gates=gates.packed_gates([context] * BATCH))[:]
     for place, target in enumerate(targets):
         signals[place] = target - signals[place]
     trainer.backward(signals)

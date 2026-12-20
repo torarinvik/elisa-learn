@@ -6,10 +6,11 @@ from typing_extensions import Self
 
 from .. import Buffer, MultilayerGLE, _Matrix, _Optimizer
 from ..objectives import Objective
+from ._buffers import _PackedGates
 
 _Result = TypeVar("_Result")
 _Frames = Iterable[_Matrix] | Buffer
-_Gates = Mapping[int, Iterable[float] | Buffer]
+_Gates = Mapping[int, Iterable[float] | Buffer] | _PackedGates
 
 class SignalTrainer:
     network: MultilayerGLE

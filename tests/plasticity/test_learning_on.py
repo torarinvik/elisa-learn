@@ -179,6 +179,49 @@ class AdapterTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "contexts"):
             adapters.gates([3])
 
+    def test_gated_conflict_measures_acquisition_before_the_final_score(self):
+        from benchmarks.learning.forgetting import BATCH, conflict
+        from benchmarks.learning.harness import Meter
+
+        meter = Meter(target=-float("inf"))
+        conflict("gates")(meter, seed=5, lessons=101)
+        self.assertEqual(meter.reached, 100 * BATCH)
+        self.assertGreater(meter.memory, 0)
+
+    def test_packed_gather_matches_mapping_through_learning(self):
+        for layers in (None, [1], [0, 2]):
+            with self.subTest(layers=layers):
+                trainer = RowTrainer(network(2, 4, 3, 1))
+                adapters = ContextAdapters(trainer, 3, layers=layers)
+                for table in adapters.tables.values():
+                    for index in range(len(table)):
+                        table[index] = 0.1 * index
+                inputs = [1, 2, 3, 4, 5, 6]
+                contexts = [2, 0, 2]
+                mapping = adapters.gates(contexts)
+                expected = bytes(trainer.rows(inputs, gates=mapping))
+                expected_gates = bytes(trainer._packed_gates(mapping))
+                packed = adapters.packed_gates(contexts)
+                self.assertEqual(bytes(trainer.rows(inputs, gates=packed)), expected)
+                self.assertEqual(bytes(trainer._packed_gates(packed)), expected_gates)
+                trainer.backward([0.3, -0.7, 0.1])
+                adapters.learn(0.17)
+                self.assertEqual(bytes(trainer._packed_gates(packed)), expected_gates)
+
+    def test_packed_gates_require_matching_trainer_and_row_count(self):
+        trainer = RowTrainer(network(2, 4, 1))
+        other = RowTrainer(network(2, 4, 1))
+        adapters = ContextAdapters(trainer, 2)
+        gates = adapters.packed_gates([0])
+        with self.assertRaisesRegex(ValueError, "trainer"):
+            other.rows([1, 2], gates=gates)
+        with self.assertRaisesRegex(ValueError, "row count"):
+            trainer.rows([1, 2, 3, 4], gates=gates)
+        for invalid in ([], [0, 2]):
+            with self.assertRaisesRegex(ValueError, "contexts"):
+                adapters.packed_gates(invalid)
+        self.assertEqual(list(adapters._rows), [0])
+
     def test_packed_credit_matches_individual_updates_for_selected_layers(self):
         trainer = RowTrainer(network(2, 4, 3, 1))
         adapters = ContextAdapters(trainer, 3, layers=[0, 2])
@@ -212,9 +255,12 @@ class AdapterTests(unittest.TestCase):
         last = array("f", [3, 4])
         tables = [{"offset": 0, "width": 1, "values": first}, {"offset": 1, "width": 1, "values": last}]
         signals = array("f", [1, 2, 3, 4])
-        for offset, context in ((1, 2), (2, 1)):
+        for offset, context in ((1, 2), (2, 1), (0, 1)):
             tables[1]["offset"] = offset
             rows = array("I", [0, context])
+            gates = array("f", [-1] * 4)
+            self.assertFalse(_cpu.gather_contexts(tables, rows, gates, 2))
+            self.assertEqual(list(gates), [-1] * 4)
             self.assertFalse(_cpu.adapt_contexts(tables, rows, signals, 2, 1.0, 0.5))
             self.assertEqual(list(first), [1, 2])
             self.assertEqual(list(last), [3, 4])

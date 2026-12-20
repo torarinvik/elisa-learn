@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from array import array
 
-from .._credit._buffers import zeros
+from .._credit._buffers import _PackedGates, zeros
 from .._layers import _cpu_backend
 
 
@@ -54,6 +54,16 @@ class ContextAdapters:
                 raise ValueError("gate table does not match the requested contexts")
         self._rows = rows
         return gates
+
+    def packed_gates(self, contexts) -> _PackedGates:
+        """Gather one gate buffer for this trainer's next forward() or rows() call."""
+        rows = array("I", contexts)
+        self._check_tables()
+        values = zeros(len(rows) * self._row_width)
+        if not _cpu_backend().gather_contexts(self._packed, rows, values, self._row_width):
+            raise ValueError("contexts must number those the adapters have")
+        self._rows = rows
+        return _PackedGates(self._trainer, len(rows), values)
 
     def learn(self, eta):
         """Move the gates along what the trainer's latest backward() asked of them, averaged over the rows."""
