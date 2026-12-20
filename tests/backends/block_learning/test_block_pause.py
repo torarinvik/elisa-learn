@@ -1,5 +1,6 @@
 """`before_step`: a block's gradient waits on the device between its sum and its step, for code of the caller's."""
 from array import array
+from copy import copy, deepcopy
 from ctypes import c_float
 from math import sin
 import unittest
@@ -32,6 +33,65 @@ def weights_of(checkpoint):
 
 
 class HostBufferTests(unittest.TestCase):
+    def test_finished_pauses_and_copies_lose_device_access_on_every_exit(self):
+        from unittest.mock import Mock
+        from elisa_learn._gpu_training._pause import paused
+
+        for kind in ("gradient", "probe", "replay"):
+            for exit_path in ("return", "raise", "invalid"):
+                with self.subTest(kind=kind, exit_path=exit_path):
+                    gpu = Mock(networks=1, parameter_count=1, neuron_count=1)
+                    saved = []
+
+                    def keep(pause):
+                        saved.extend((pause, copy(pause), deepcopy(pause)))
+                        if exit_path == "raise":
+                            raise ValueError("callback failed")
+                        if exit_path == "invalid":
+                            pause.losses = []
+
+                    if exit_path == "return":
+                        self.assertEqual(paused(keep, gpu, kind, 2, 5, 3, [1.0]), [1.0])
+                    else:
+                        with self.assertRaisesRegex(ValueError, "callback failed|losses"):
+                            paused(keep, gpu, kind, 2, 5, 3, [1.0])
+                    for pause in saved:
+                        self.assertEqual((pause.networks, pause.kind, pause.block), (1, kind, 2))
+                        for access in (pause.gradient, pause.calibration, lambda: pause.memory,
+                                       lambda: pause.set_gradient([0]), lambda: pause.set_calibration([0] * 3)):
+                            with self.assertRaisesRegex(RuntimeError, "before_step"):
+                                access()
+                    self.assertEqual(gpu.method_calls, [])
+
+    def test_callback_return_during_conversion_prevents_the_write(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        from unittest.mock import Mock
+        from elisa_learn._gpu_training._pause import paused
+
+        gpu = Mock(networks=1, parameter_count=1)
+        started, finish = Event(), Event()
+
+        def delayed():
+            started.set()
+            self.assertTrue(finish.wait(5))
+            yield 1.0
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            def submit(pause):
+                nonlocal pending
+                pending = pool.submit(pause.set_gradient, delayed())
+                self.assertTrue(started.wait(5))
+
+            pending = None
+            try:
+                paused(submit, gpu, "gradient", 0, 1, 1, [0])
+            finally:
+                finish.set()
+            with self.assertRaisesRegex(RuntimeError, "before_step"):
+                pending.result(timeout=5)
+        gpu.set_gradient.assert_not_called()
+
     def test_gpu_only_validation_warns_and_still_rejects_nonfinite_values(self):
         from unittest.mock import patch
         from elisa_learn._gpu_training._pause import _finite_checker
@@ -79,6 +139,19 @@ class BlockPauses(unittest.TestCase):
         trained(lambda pause: seen.append((pause.kind, pause.block, pause.steps, pause.batch, pause.networks)))
         self.assertEqual(seen, [("gradient", 0, 5, BATCH, 1), ("gradient", 1, 5, BATCH, 1),
                                 ("gradient", 2, 2, BATCH, 1)])
+
+    def test_previous_pause_cannot_change_the_next_block(self):
+        saved = []
+
+        def inspect(pause):
+            if saved:
+                with self.assertRaisesRegex(RuntimeError, "before_step"):
+                    saved[-1].set_gradient([0.0] * len(pause.gradient()))
+            saved.append(pause)
+
+        self.assertEqual(trained(inspect)[1], trained()[1])
+        with self.assertRaisesRegex(RuntimeError, "before_step"):
+            saved[-1].gradient()
 
     def test_the_step_follows_the_gradient_the_pause_leaves(self):
         model = network()
