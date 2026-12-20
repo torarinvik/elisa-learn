@@ -78,7 +78,15 @@ extend DenseLayer:
             completed
 
         # Ordered, full batches. Only the selected gate tables learn. Return the completed prefix.
+        @inline(always)
         def fit_contexts(layers: darray[LayerBuffers], models: darray[LayerModel], tables: view[ContextTable], contexts: view[u32], inputs: view[f32], targets: view[f32], goal: Goal, practice: Practice, eta: f64, losses: mutable view[f64]) -> usize:
+            can BatchControl with AllBatches():
+                return fit_contexts_controlled(layers, models, tables, contexts, inputs, targets, goal, practice, eta, losses)
+
+        effect BatchControl:
+            def proceed(completed: usize, loss: f64) -> bool
+
+        def fit_contexts_controlled(layers: darray[LayerBuffers], models: darray[LayerModel], tables: view[ContextTable], contexts: view[u32], inputs: view[f32], targets: view[f32], goal: Goal, practice: Practice, eta: f64, losses: mutable view[f64]) -> usize can[BatchControl, Memory.Allocate, Abort.Panic]:
             return 0 if:
                 layers.count == 0 or losses.len == 0 or practice.rows == 0 or practice.count == 0 or practice.shuffled
                 contexts.len % losses.len != 0 or contexts.len / losses.len != practice.rows
@@ -103,26 +111,32 @@ extend DenseLayer:
                 signals: mutable darray[f32] = []
                 signals <- signals.resize(outputs * practice.rows)
                 for batch in 0..<losses.len |wanted: usize = targets.len / losses.len, share: f64 = practice.count.f64() / practice.rows.f64()|:
-                    rows = contexts[batch * practice.rows:(batch + 1) * practice.rows]
-                    return batch if not gather_contexts(tables, rows, gates[:], width)
-                    _ = |rates, signals, gradients, nothing, credit, losses|
-                        frame = inputs[batch * read:(batch + 1) * read]
-                        block = BlockTiming{..timing, gates: gates[:]}
-                        return batch if not run_block(layers, models, frame, rates[:], block)
-                        Matrices::fill(signals[:], 0.0)
-                        losses[batch] <- judged(goal, rates[rates.count - signals.count:], targets[batch * wanted:(batch + 1) * wanted], outputs, signals[:])
-                        return batch if losses[batch] != losses[batch]
-                        for position in 0..<signals.count:
-                            signals[position] <- signals[position] * share.f32()
-                        Matrices::fill(gradients[:], 0.0)
-                        return batch if not reverse_block(layers, models, frame, rates[:], signals[:], gradients[:], nothing[:], credit[:], block)
-                    return batch if not adapt_contexts(tables, rows, credit[:], width, (1.0 / share).f32(), (eta / practice.rows.f64()).f32())
+                    _ =
+                        rows = contexts[batch * practice.rows:(batch + 1) * practice.rows]
+                        return batch if not gather_contexts(tables, rows, gates[:], width)
+                        _ = |rates, signals, gradients, nothing, credit, losses|
+                            frame = inputs[batch * read:(batch + 1) * read]
+                            block = BlockTiming{..timing, gates: gates[:]}
+                            return batch if not run_block(layers, models, frame, rates[:], block)
+                            Matrices::fill(signals[:], 0.0)
+                            losses[batch] <- judged(goal, rates[rates.count - signals.count:], targets[batch * wanted:(batch + 1) * wanted], outputs, signals[:])
+                            return batch if losses[batch] != losses[batch]
+                            for position in 0..<signals.count:
+                                signals[position] <- signals[position] * share.f32()
+                            Matrices::fill(gradients[:], 0.0)
+                            return batch if not reverse_block(layers, models, frame, rates[:], signals[:], gradients[:], nothing[:], credit[:], block)
+                        return batch if not adapt_contexts(tables, rows, credit[:], width, (1.0 / share).f32(), (eta / practice.rows.f64()).f32())
+                    return batch + 1 if not BatchControl.proceed(batch + 1, losses[batch])
             losses.len
 
         def later_step(adam: AdamRule, steps: u32) -> AdamRule:
             AdamRule{..adam, first_step: MOST_ADAM_STEPS if steps >= MOST_ADAM_STEPS or adam.first_step >= MOST_ADAM_STEPS - steps else adam.first_step + steps}
 
     private:
+        handler static AllBatches() for BatchControl:
+            def proceed(completed: usize, loss: f64) -> bool:
+                true
+
         handler static AllEpochs() for EpochControl:
             def proceed(completed: usize, loss: f64) -> bool:
                 true

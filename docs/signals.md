@@ -92,6 +92,21 @@ the latest mean loss after the last batch, including a partial batch.
 Returning false stops before the next shuffle. The function returns the
 completed count and leaves the rest of the loss buffer untouched.
 A rejected batch returns `null`. Earlier updates are not rolled back.
+
+For ordered context training, install a static `DenseLayer::BatchControl`
+handler around `DenseLayer::fit_contexts_controlled`. The arguments match
+`fit_contexts`. After each successful gate update, including the last,
+`proceed(completed, loss)` receives the number of batches completed in
+this call and that batch's loss. Returning false keeps the update and
+stops before the next batch. Only complete batches trigger the handler.
+The result is the completed count. A handler that requests a pause
+should record that decision to distinguish it from an incomplete fit.
+
+To resume, keep the updated tables and pass the remaining full batches
+of contexts, inputs, targets and loss slots. Counts restart at one.
+The handler cannot interrupt an operation within a batch. The ordinary
+entry always continues after successful updates.
+
 Run `make test-native-rows` for a standalone example.
 
 `LoopTrainer(network, feedback, ...)` takes a mapping from inputs to

@@ -5,6 +5,11 @@ handler static ObserveEpochs(observed: mutable view[f64]) for DenseLayer::EpochC
         observed[completed - 1] <- loss
         completed < 2
 
+handler static ObserveBatch(limit: usize, observed: mutable view[f64]) for DenseLayer::BatchControl:
+    def proceed(completed: usize, loss: f64) -> bool:
+        observed[completed - 1] <- loss
+        completed < limit
+
 def main() -> i32 can[Memory.Allocate, Abort.Panic]:
     losses: mutable darray[f64] = [-1.0, -1.0, -1.0]
     observed: mutable darray[f64] = [-2.0, -2.0, -2.0]
@@ -23,6 +28,36 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
         targets: darray[f32] = [0.0, 0.0, 0.0]
         goal = DenseLayer::Goal{aim: DenseLayer::Aim.Squared, weight: 1.0, precision: empty[:], floor: 0.0, even: 0.0, parts: 1, any_right: false}
         practice = DenseLayer::Practice{rows: 2, count: 1, shuffled: false, seed: 0, threads: 1}
+        _ =
+            gates: mutable darray[f32] = [1.0, 1.0]
+            tables: darray[DenseLayer::ContextTable] = [DenseLayer::ContextTable{offset: 0, width: 1, values: gates[:]}]
+            reference: mutable darray[f32] = [1.0, 1.0]
+            baseline: darray[DenseLayer::ContextTable] = [DenseLayer::ContextTable{offset: 0, width: 1, values: reference[:]}]
+            report: mutable darray[f64] = [-1.0, -1.0, -1.0]
+            resumed: mutable darray[f64] = [-1.0, -1.0, -1.0]
+            _ =
+                contexts: darray[u32] = [0, 1, 0]
+                ordered = DenseLayer::Practice{..practice, rows: 1}
+                return 9 if DenseLayer::fit_contexts(layers, models, baseline[:], contexts[:], inputs[:], targets[:], goal, ordered, 0.1, report[:]) != 3
+                _ =
+                    received: mutable darray[f64] = [-2.0, -2.0, -2.0]
+                    can DenseLayer::BatchControl with ObserveBatch(1, received[:]):
+                        _ =
+                            invalid: darray[u32] = [0, 1, 2]
+                            return 15 if DenseLayer::fit_contexts_controlled(layers, models, tables[:], invalid[:], inputs[:], targets[:], goal, ordered, 0.1, resumed[:]) != 0
+                        return 16 if received[0] != -2.0 or resumed[0] != -1.0 or tables[0].values[0] != 1.0
+                        completed = DenseLayer::fit_contexts_controlled(layers, models, tables[:], contexts[:], inputs[:], targets[:], goal, ordered, 0.1, resumed[:])
+                        return 10 if completed != 1
+                    return 11 if received[0] != report[0] or received[1] != -2.0 or resumed[1] != -1.0
+                return 12 if tables[0].values[0] >= 1.0 or tables[0].values[1] != 1.0
+                _ =
+                    received: mutable darray[f64] = [-2.0, -2.0]
+                    can DenseLayer::BatchControl with ObserveBatch(2, received[:]):
+                        return 13 if DenseLayer::fit_contexts_controlled(layers, models, tables[:], contexts[1:], inputs[1:], targets[1:], goal, ordered, 0.1, resumed[1:]) != 2
+                    return 17 if received[0] != report[1] or received[1] != report[2]
+            return 14 if:
+                report[0] != resumed[0] or report[1] != resumed[1] or report[2] != resumed[2]
+                tables[0].values[0] != baseline[0].values[0] or tables[0].values[1] != baseline[0].values[1]
         pace =
             adam = DenseLayer::AdamRule{stepping: false, second_decay: 0.0, epsilon: 0.0, first_step: 0}
             DenseLayer::Pace{eta: 0.1, weight_keep: 1.0, momentum: 0.0, nesterov: false, adam: adam}
