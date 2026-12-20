@@ -1,0 +1,43 @@
+include "../../src/estimation/prototypes.elisa"
+
+def refined() -> bool:
+    centers: mutable f64[4] = []
+    count: usize = |centers|
+        rows: darray[f64] = [0.0, 0.0, 2.0, 2.0, 4.0, 4.0]
+        catch (Prototypes::fit(rows[:], 2, 2, 3, centers[:]) can[Memory.Allocate, Abort.Panic]):
+            result: result
+            error _: 0.usize()
+    count == 2 and centers[0] == 1.0 and centers[1] == 1.0 and centers[2] == 4.0 and centers[3] == 4.0
+
+def duplicate() -> bool:
+    centers: mutable f64[3] = []
+    count: usize = |centers|
+        rows: darray[f64] = [7.0, 7.0, 7.0]
+        catch (Prototypes::fit(rows[:], 1, 4, 0, centers[:]) can[Memory.Allocate, Abort.Panic]):
+            result: result
+            error _: 0.usize()
+    count == 1 and centers[0] == 7.0
+
+def malformed() -> bool:
+    centers: mutable f64[1] = []
+    rows: darray[f64] = [3.0, 7.0]
+    catch (Prototypes::fit(rows[:], 1, 2, 0, centers[:]) can[Memory.Allocate, Abort.Panic]):
+        _: false
+        PrototypeError.Shape: true
+        PrototypeError.Numeric: false
+
+def ties() -> bool:
+    origin: f64[2] = []
+    centers: f64[4] = [3.0, 4.0, -5.0, 0.0]
+    selected: usize =
+        catch (Prototypes::closest(origin[:], centers[:]) can Abort.Panic):
+            result: result
+            error _: 2.usize()
+    selected == 0 and (Prototypes::certified(origin[:], centers[:]) can Abort.Panic) == -1
+
+def main() -> i32:
+    return 1 if not (refined() can[Memory.Allocate, Abort.Panic])
+    return 2 if not (duplicate() can[Memory.Allocate, Abort.Panic])
+    return 3 if not (malformed() can[Memory.Allocate, Abort.Panic])
+    return 4 if not (ties() can Abort.Panic)
+    0

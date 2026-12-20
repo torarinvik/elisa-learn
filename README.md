@@ -618,6 +618,18 @@ entries, `Softmax::weights_in_place` writes unnormalized weights and returns
 their sum. It returns `null` without writing if no score is finite or if
 any score is NaN or positive infinity.
 
+For one group of row-major FP64 observations, include
+`estimation/prototypes.elisa` and compile with `-fstrict-fp`.
+`Prototypes::fit` writes at most the smaller of the requested limit and
+the row count. Supply that many complete rows of output storage and use
+only the returned prefix on success. Discard the output on error.
+A limit of one fits the mean. Larger limits start with the first row,
+add farthest observations until no positive distance remains or the
+limit is reached, then perform at most the requested refinement steps.
+Empty clusters keep their centers. `Prototypes::closest` breaks ties in
+input order. `Prototypes::certified` returns a negative result when
+outward distance intervals cannot establish a unique winner.
+
 For a scalar affine fit, `LeastSquares::fit_scalar` in
 `estimation/centered_fit.elisa` takes aligned, nonempty FP64 columns and
 one scratch element per row. It writes the slope and offset only on

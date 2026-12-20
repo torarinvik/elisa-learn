@@ -1,0 +1,135 @@
+include "./centering.elisa"
+
+extern ilogb(value: f64) -> i32
+extern scalbn(value: f64, exponent: i32) -> f64
+
+error PrototypeError:
+    Shape
+    Numeric
+
+module Prototypes:
+    public:
+        # One group, in observation order. Equal distances favor the first
+        # candidate. The caller owns the output and discards it on error.
+        def fit(values: view[f64], width: usize, limit: usize, steps: usize, centers: mutable view[f64]) -> usize error[PrototypeError] can[Memory.Allocate, Abort.Panic]:
+            raise PrototypeError.Shape if:
+                width == 0 or values.len == 0 or values.len % width != 0 or limit == 0
+                centers.len / width < limit and centers.len < values.len
+            raise PrototypeError.Numeric if any value in values where value - value != 0.0
+            count: usize =
+                if limit == 1:
+                    1.usize()
+                else:
+                    try seed(values, width, limit, centers) can[Memory.Allocate, Abort.Panic]
+            return count if limit != 1 and steps == 0
+            _ = |centers|
+                column: mutable darray[f64] = [0.0 for _ in 0..<values.len / width]
+                partials: mutable darray[f64] = [0.0 for _ in 0..<column.len]
+                if limit == 1:
+                    _ = |centers, column, partials|
+                        assignments: darray[usize] = []
+                        _ = try update(values, width, assignments[:], centers[:width], column[:], partials[:]) can Abort.Panic
+                    return 1
+                assignments: mutable darray[usize] = [0.usize() for _ in 0..<values.len / width]
+                for _ in 0..<steps |assignments, centers, column, partials|:
+                    for row in 0..<assignments.len |assignments|:
+                        assignments[row] <- try closest(values[row * width:(row + 1) * width], centers[:count * width]) can Abort.Panic
+                    break if not (try update(values, width, assignments[:], centers[:count * width], column[:], partials[:]) can Abort.Panic)
+            count
+
+        def closest(value: view[f64], centers: view[f64]) -> usize error[PrototypeError] can[Abort.Panic]:
+            raise PrototypeError.Shape if value.len == 0 or centers.len == 0 or centers.len % value.len != 0
+            for index in 0..<centers.len / value.len |best: mutable usize = 0, minimum: mutable f64 = 0.0| -> best:
+                current: f64 = try distance(value, centers[index * value.len:(index + 1) * value.len]) can Abort.Panic
+                if index == 0 or current < minimum:
+                    best <- index
+                    minimum <- current
+
+        # Certify a unique winner only for disjoint outward distance bounds.
+        # Keep the smallest lower bound of all competitors of the current best.
+        def certified(values: view[f64], centers: view[f64]) -> i64 can[Abort.Panic]:
+            return -1 if values.len == 0 or centers.len == 0 or centers.len % values.len != 0
+            infinity: f64 = -log(0.0)
+            for center in 0..<centers.len / values.len |best: mutable i64 = -1, lower: mutable f64 = infinity, upper: mutable f64 = infinity, other: mutable f64 = infinity| -> best if upper < other else -1:
+                low, high =
+                    for column, value in values.enumerate() |low: mutable f64 = 0.0, high: mutable f64 = 0.0| -> (low, high):
+                        delta: f64 = fabs(value - centers[center * values.len + column])
+                        return -1 if delta - delta != 0.0
+                        low <-
+                            bound: f64 =
+                                square: f64 =
+                                    below: f64 = nextafter(delta, -infinity)
+                                    nextafter(below * below, -infinity)
+                                nextafter(low + square, -infinity)
+                            bound if bound > 0.0 else 0.0
+                        high <-
+                            above: f64 = nextafter(delta, infinity)
+                            nextafter(high + nextafter(above * above, infinity), infinity)
+                return -1 if high == infinity
+                bottom: f64 = nextafter(nextafter(sqrt(low), -infinity), -infinity)
+                top: f64 = nextafter(nextafter(sqrt(high), infinity), infinity)
+                if top < upper:
+                    other <- lower if lower < other else other
+                    best <- center.i64()
+                    lower <- bottom
+                    upper <- top
+                elif bottom < other:
+                    other <- bottom
+
+    private:
+        # Update nearest distances once per new center, instead of rescanning
+        # all previously selected centers for every observation.
+        def seed(values: view[f64], width: usize, limit: usize, centers: mutable view[f64]) -> usize error[PrototypeError] can[Memory.Allocate, Abort.Panic]:
+            nearest: mutable darray[f64] = [0.0 for _ in 0..<values.len / width]
+            for index in 0..<nearest.len |nearest, centers, selected: mutable usize = 0| -> nearest.len:
+                for column, value in values[selected * width:(selected + 1) * width].enumerate() |centers|:
+                    centers[index * width + column] <- value
+                return limit if index + 1 == limit
+                selected <- |nearest|
+                    center: view[f64] = values[selected * width:(selected + 1) * width]
+                    for row in 0..<nearest.len |nearest, farthest: mutable usize = 0| -> farthest:
+                        nearest[row] <-
+                            current: f64 = try distance(values[row * width:(row + 1) * width], center) can Abort.Panic
+                            current if index == 0 or current < nearest[row] else nearest[row]
+                        if nearest[row] > nearest[farthest]:
+                            farthest <- row
+                return index + 1 if nearest[selected] == 0.0
+
+        # No assignments denotes a single cluster. Empty clusters keep their
+        # previous centers. Rows within each cluster retain input order.
+        def update(values: view[f64], width: usize, assignments: view[usize], centers: mutable view[f64], column: mutable view[f64], partials: mutable view[f64]) -> bool error[PrototypeError] can[Abort.Panic]:
+            for index in 0..<centers.len |centers, column, partials, changed: mutable bool = false| -> changed:
+                count: usize = |column|
+                    for row in 0..<column.len |column, count: mutable usize = 0| -> count:
+                        if assignments.len == 0 or assignments[row] == index / width:
+                            column[count] <- values[row * width + index % width]
+                            count <- count + 1
+                if count != 0:
+                    mean: f64 = get (Centering::mean(column[:count], partials[:]) can Abort.Panic) else raise PrototypeError.Numeric
+                    changed <- changed or assignments.len == 0 or mean != centers[index]
+                    centers[index] <- mean
+
+        # Scale by a power of two before squaring. Track the rounding errors
+        # of both the products and their sum, then correct the square root.
+        def distance(left: view[f64], right: view[f64]) -> f64 error[PrototypeError] can[Abort.Panic]:
+            result: f64 =
+                exponent: i32 =
+                    maximum: f64 =
+                        for index, value in left.enumerate() |largest: mutable f64 = 0.0| -> largest:
+                            delta: f64 = fabs(value - right[index])
+                            raise PrototypeError.Numeric if delta - delta != 0.0
+                            largest <- delta if delta > largest else largest
+                    return maximum if maximum == 0.0 or left.len == 1
+                    ilogb(maximum)
+                total, residual =
+                    for index, value in left.enumerate() |total: mutable f64 = 0.0, residual: mutable f64 = 0.0| -> (total, residual):
+                        total, residual <-
+                            delta: f64 = scalbn(value - right[index], -exponent)
+                            square: f64 = delta * delta
+                            combined: f64 = total + square
+                            lost: f64 = (total - combined) + square if total >= square else (square - combined) + total
+                            (combined, residual + (lost + fma(delta, delta, -square)))
+                root: f64 = sqrt(total)
+                scalbn(root + (fma(-root, root, total) + residual) / (2.0 * root), exponent)
+            raise PrototypeError.Numeric if result - result != 0.0
+            result
