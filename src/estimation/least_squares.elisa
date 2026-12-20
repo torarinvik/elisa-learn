@@ -7,6 +7,8 @@ Singular values at or below `cutoff` times the largest are taken as nought, so d
 design does not determine are left at nought, as LAPACK's gelsd leaves them.
 """
 
+include "std:elisacore_math.elisa"
+
 module LeastSquares:
     public:
         # The most sweeps of rotations; Jacobi converges quadratically, long before.

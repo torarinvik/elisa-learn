@@ -1,5 +1,5 @@
 include "std:elisacore_math.elisa"
-include "../../src/estimation/centered_fit.elisa"
+include "../../src/estimation/polynomial.elisa"
 
 def centering() -> bool:
     centered: mutable darray[f64] = [0.0 for _ in 0..<6]
@@ -30,8 +30,28 @@ def products() -> bool can[Memory.Allocate, Abort.Panic]:
         (total, get (Centering::mean(factors[:], partials[:]) can Abort.Panic) else return false)
     total == 1.0 and mean == 1.0 / 3.0
 
+def polynomial() -> bool can[Memory.Allocate, Abort.Panic]:
+    targets: darray[f64] = [5.0, 3.0, 11.0]
+    output: mutable darray[f64] = [0.0, 0.0, 0.0]
+    projected: bool = |output|
+        inputs: darray[f64] = [-1.0, 0.0, 2.0]
+        offsets: darray[i64] = [0, 2]
+        indices: darray[i64] = [0, 0]
+        weights: mutable darray[f64] = [0.0]
+        _ = |weights|
+            fitted: bool = |weights|
+                catch (Polynomial::fit(inputs[:], 1, targets[:], offsets[:], indices[:], 1e-15, 1e-12, weights[:]) can[Memory.Allocate, Abort.Panic]):
+                    result: result
+                    error _: false
+            return false if not fitted or fabs(weights[0] - 2.0) > 1e-12
+        catch (Polynomial::project(inputs[:], 1, offsets[:], indices[:], weights[:], output[:]) can[Memory.Allocate, Abort.Panic]):
+            _: true
+            error _: false
+    projected and (all row in 0..<3 where fabs(output[row] + 3.0 - targets[row]) < 1e-12)
+
 def main() -> i32:
     return 1 if not (centering() can Abort.Panic)
     return 2 if not (fitting() can[Memory.Allocate, Abort.Panic])
+    return 4 if not (polynomial() can[Memory.Allocate, Abort.Panic])
     return 3 if not (products() can[Memory.Allocate, Abort.Panic])
     0

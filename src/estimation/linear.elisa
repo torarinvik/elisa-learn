@@ -2,6 +2,8 @@
 Small dense matrices in FP64, row by row, for estimating hidden states.
 """
 
+include "std:elisacore_math.elisa"
+
 module Linear:
     public:
         # Neumaier compensation retains small terms when large contributions cancel.

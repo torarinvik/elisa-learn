@@ -1,0 +1,71 @@
+include "./centered_fit.elisa"
+
+# Each term is a slice of coordinate indices. Repeated indices encode powers.
+# Offsets start at zero and include the final end. An empty product is one.
+module Polynomial:
+    public:
+        def monomials(values: view[f64], offsets: view[i64], indices: view[i64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
+            return [] if not valid(offsets, indices, values.len)
+            [product(values, indices, offsets[term].usize(), offsets[term + 1].usize()) for term in 0..<offsets.len - 1]
+
+        # Fit one complete basis and check its residual after allowing an offset.
+        def fit(inputs: view[f64], width: usize, targets: view[f64], offsets: view[i64], indices: view[i64], cutoff: f64, tolerance: f64, direction: mutable view[f64]) -> bool error[CenteredFitError] can[Memory.Allocate, Abort.Panic]:
+            raise CenteredFitError.Shape if:
+                width == 0 or inputs.len % width != 0 or inputs.len / width != targets.len
+                direction.len == 0 or offsets.len == 0 or offsets.len - 1 != direction.len
+                targets.len < 2 or targets.len > 0x0FFFFFFFFFFFFFFF.usize() / direction.len
+                not (tolerance >= 0.0) or tolerance - tolerance != 0.0
+                not (valid(offsets, indices, width) can Abort.Panic)
+            lifted: darray[f64] =
+                for row in 0..<targets.len |output: mutable darray[f64] = [0.0 for _ in 0..<targets.len * direction.len]| -> output:
+                    values: view[f64] = inputs[row * width:(row + 1) * width]
+                    for term in 0..<direction.len |output|:
+                        output[row * direction.len + term] <- product(values, indices, offsets[term].usize(), offsets[term + 1].usize()) can Abort.Panic
+            _ = try (LeastSquares::solve_centered(lifted[:], targets, direction.len, cutoff, direction) can[Memory.Allocate, Abort.Panic])
+            return false if all weight in direction where weight == 0.0
+            within_tolerance(lifted[:], targets, direction, tolerance) can[Memory.Allocate, Abort.Panic]
+
+        def project(inputs: view[f64], width: usize, offsets: view[i64], indices: view[i64], direction: view[f64], output: mutable view[f64]) -> void error[CenteredFitError] can[Memory.Allocate, Abort.Panic]:
+            raise CenteredFitError.Shape if:
+                (inputs.len != 0 if width == 0 else inputs.len % width != 0 or inputs.len / width != output.len)
+                offsets.len == 0 or offsets.len - 1 != direction.len
+                not (valid(offsets, indices, width) can Abort.Panic)
+            raise CenteredFitError.Numeric if:
+                any value in inputs where value - value != 0.0
+                any weight in direction where weight - weight != 0.0
+            # Stage the scores so an invalid row cannot expose a partially projected batch.
+            scores: darray[f64] =
+                for row in 0..<output.len |scores: mutable darray[f64] = [0.0 for _ in output], lifted: mutable darray[f64] = [0.0 for _ in direction], partials: mutable darray[f64] = [0.0 for _ in direction]| -> scores:
+                    _ = |lifted|
+                        values: view[f64] = inputs[row * width:(row + 1) * width]
+                        for term in 0..<direction.len |lifted|:
+                            lifted[term] <- product(values, indices, offsets[term].usize(), offsets[term + 1].usize()) can Abort.Panic
+                    scores[row] <- get (Centering::dot(lifted[:], direction, partials[:]) can Abort.Panic) else raise CenteredFitError.Numeric
+            for row, score in scores.enumerate() |output|:
+                output[row] <- score
+
+    private:
+        def valid(offsets: view[i64], indices: view[i64], width: usize) -> bool can[Abort.Panic]:
+            return false if offsets.len == 0 or offsets[0] != 0 or offsets[offsets.len - 1] != indices.len.i64()
+            return false if any index in indices where index < 0 or index.usize() >= width
+            all term in 0..<offsets.len - 1 where offsets[term] <= offsets[term + 1]
+
+        def product(values: view[f64], indices: view[i64], begin: usize, end: usize) -> f64 can[Abort.Panic]:
+            for index in indices[begin:end] |value: f64 = 1.0| -> value:
+                value <- value * values[index.usize()]
+
+        def within_tolerance(lifted: view[f64], targets: view[f64], direction: view[f64], tolerance: f64) -> bool error[CenteredFitError] can[Memory.Allocate, Abort.Panic]:
+            residuals, offset =
+                partials: mutable darray[f64] =
+                    count: usize = targets.len if targets.len >= direction.len else direction.len
+                    [0.0 for _ in 0..<count]
+                residuals: darray[f64] = |partials|
+                    for row, target in targets.enumerate() |partials, values: mutable darray[f64] = [0.0 for _ in targets]| -> values:
+                        predicted: f64 = get (Centering::dot(lifted[row * direction.len:(row + 1) * direction.len], direction, partials[:]) can Abort.Panic) else raise CenteredFitError.Numeric
+                        values[row] <- target - predicted
+                mean: f64 = get (Centering::mean(residuals[:], partials[:]) can Abort.Panic) else raise CenteredFitError.Numeric
+                (residuals, mean)
+            for residual in residuals |within: bool = true| -> within:
+                difference: f64 = residual - offset
+                raise CenteredFitError.Numeric if difference - difference != 0.0
+                within <- within and difference >= -tolerance and difference <= tolerance

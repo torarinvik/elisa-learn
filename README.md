@@ -607,8 +607,10 @@ admission policies. Learn provides the reusable numerical operations.
 Pass the source distribution's `src` directory as an Elisa include directory.
 Use `estimation/linear.elisa` for Cholesky factorization and solving,
 `estimation/least_squares.elisa` for minimum-norm fits,
-`estimation/centered_fit.elisa` for centered regression and
-`objectives/grouping.elisa` for reproducible shuffling. Include these files
+`estimation/centered_fit.elisa` for centered regression,
+`estimation/polynomial.elisa` for monomial evaluation, polynomial fitting and
+projection, and `objectives/grouping.elisa` for reproducible shuffling.
+Include these files
 by their paths relative to `src` and call their public module functions.
 The Python wheel does not supply this source tree.
 
