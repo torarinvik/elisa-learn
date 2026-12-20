@@ -103,11 +103,13 @@ def instrument(source, module, entries, *, profile_binding=False, preparation_ma
     if preparation_markers and not profile_binding:
         raise ValueError("preparation markers require binding profiling")
     clocks = _BINDING_CLOCK if profile_binding else ""
-    if process_interval:
+    # Worker targets read the process clock themselves; the interval around
+    # each crossing is a diagnostic, and its clock reads are charged to the host.
+    if process_interval or worker_cpu:
         clocks += _PROCESS_CLOCK
     if worker_cpu:
-        if not process_interval or profile_binding:
-            raise ValueError("worker timing requires process intervals without binding profiling")
+        if profile_binding:
+            raise ValueError("worker timing cannot be combined with binding profiling")
         clocks += _WORKER_CLOCK
     if profile_binding and len(entries) != 1:
         raise ValueError("binding profiling requires one entry")
@@ -275,8 +277,6 @@ class Budget:
             self.process_elapsed.restype = ctypes.c_uint64
         self.worker_elapsed = clock.learn_worker_elapsed if worker_cpu else None
         if worker_cpu:
-            if not process_interval:
-                raise ValueError("worker timing requires process intervals")
             self.worker_tasks = clock.learn_worker_tasks
             self.worker_elapsed.restype = self.worker_tasks.restype = ctypes.c_uint64
         self.limit = limit
@@ -323,8 +323,12 @@ class Budget:
             if self.worker_elapsed is not None:
                 extra = self.worker_elapsed() - prior_cpu
                 tasks = self.worker_tasks() - prior_tasks
-                if extra < 0 or tasks < 0 or (not tasks and extra) or (extra and native + extra > interval):
-                    raise RuntimeError(f"inconsistent worker CPU accounting {tasks=} {native=} {extra=} {interval=} {total=}")
+                # Workers run inside the process. Without an interval around each crossing,
+                # the calling thread and the workers together are bounded by the sample's process CPU.
+                overclaimed = (native + extra > interval if self.process_elapsed is not None
+                               else thread_total + extra > total + self.resolution)
+                if extra < 0 or tasks < 0 or (not tasks and extra) or (extra and overclaimed):
+                    raise RuntimeError(f"inconsistent worker CPU accounting {tasks=} {native=} {extra=} {thread_total=} {total=}")
                 workers.append((tasks, extra, caller))
             samples.append(thread_outside_percent(thread_total, native, total, extra))
         if workers:

@@ -184,9 +184,10 @@ slot. The caller collects the slots after the nursery joins. The gate credits
 the calling thread and these measured worker durations. Work performed
 inline on the calling thread gets no second credit. Worker startup, teardown
 and unrelated threads remain in the residual. The report retains the
-calling-thread-only residual and a separate process clock for the whole
-call. That interval is diagnostic only, since unrelated threads can run
-during the call. Inconsistent clocks invalidate the sample.
+calling-thread-only residual. Worker durations that, with the calling
+thread's CPU, exceed the sample's process CPU invalidate the sample.
+`--compare-replay-clocks` also reads the process clock around each call, a
+diagnostic whose clock reads are charged to the host; the gate does not.
 
 Wall times and median throughput use the installed extension. Separate calls on a fresh
 network measure peak Python-traced bytes per call, excluding allocations

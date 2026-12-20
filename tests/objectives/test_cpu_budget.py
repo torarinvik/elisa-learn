@@ -258,6 +258,30 @@ class ObjectiveBudget(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "inconsistent worker"):
                 check(*invalid)
 
+    def test_workers_without_crossing_intervals_are_bounded_by_process_cpu(self) -> None:
+        def check(worker: int, process: int) -> bool:
+            clock = Mock()
+            clock.learn_calls.side_effect = [10, 11, 11, 12]
+            clock.learn_elapsed.side_effect = [200, 1200, 1200, 2200]
+            clock.learn_worker_tasks.side_effect = [4, 6, 6, 8]
+            clock.learn_worker_elapsed.side_effect = [800, 800 + worker, 800 + worker, 800 + 2 * worker]
+            clock.learn_entry.return_value = b"apply"
+            budget = Budget(clock, 5, worker_cpu=True, resolution=0)
+            caller = 1100
+            with patch("benchmarks._cpu_budget.process_time_ns", side_effect=[0, process, process, 2 * process]), \
+                    patch("benchmarks._cpu_budget.thread_time_ns", side_effect=[0, caller, caller, 2 * caller]), \
+                    redirect_stdout(StringIO()) as output:
+                budget.check("parallel", "apply", lambda: None, 2)
+            self.assertNotIn("outside interval", output.getvalue())
+            clock.learn_process_elapsed.assert_not_called()
+            return budget.passed
+
+        # 1,100 ns on the calling thread, 1,000 of them native, and 8,900 on workers: 1% outside.
+        self.assertTrue(check(8900, 10000))
+        # Workers may not claim more than the process spent beside the calling thread.
+        with self.assertRaisesRegex(RuntimeError, "inconsistent worker"):
+            check(9000, 10000)
+
     def test_the_first_run_warms_up_and_is_not_gated(self) -> None:
         runs: list[int] = []
         clock = Mock()

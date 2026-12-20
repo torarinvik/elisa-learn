@@ -607,8 +607,8 @@ def main():
                                              (*_FIT_ENTRIES, *_EXAMPLE_ENTRIES, *_REPLAY_ENTRIES, *_ACTION_ENTRIES, "replay_targets", "fresh_replay_targets", "snapshot_fp32_slabs", "copy_replay_input",
                                               "expand_prediction_targets", "fresh_prediction_targets", "advance_sequence", "train_indexed_prediction",
                                               *_RIDGE_ENTRIES, *outcome_training.ENTRIES),
-                                             process_interval=True, worker_cpu=True)
-        budget = _cpu_budget.Budget(clock, args.cpu_budget, process_interval=True, worker_cpu=True)
+                                             worker_cpu=True)
+        budget = _cpu_budget.Budget(clock, args.cpu_budget, worker_cpu=True)
         controls(partial(measure, budget=budget, extension=extension))
         measure_fit(2, (2, 3, 1), 4096, budget, extension)
         measure_fit(8, (16, 24, 4), 1024, budget, extension)
