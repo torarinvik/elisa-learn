@@ -163,6 +163,33 @@ handler static RowBudget(stop: usize, checks: mutable view[u32]) for Experts::Gr
         checks[completed_rows] <- checks[completed_rows] + 1
         completed_rows < stop
 
+def single_control(stop: usize, rows: usize) -> i32 can[Memory.Allocate, Abort.Panic]:
+    block: mutable Scale = Scale{factor: 2.0, gradient: 1.0}
+    inputs: f32[2] = [3.0, 5.0]
+    answers: mutable f32[2] = []
+    signals: mutable f32[2] = []
+    below: mutable f32[2] = []
+    calls: mutable u32[1] = []
+    checks: mutable u32[3] = []
+    can Experts::SupplySignals with Coupled(true, calls[:]):
+        can Experts::GroupControl with RowBudget(stop, checks[:]):
+            status: i32 =
+                catch Experts::train_controlled(dyn TrainableBlock(&block), inputs[:], answers[:], signals[:], 0.5, below[:], rows) can[Memory.Allocate, Abort.Panic]:
+                    ok: 0
+                    TrainingFailure.InvalidForward: 1
+                    TrainingFailure.InvalidSignals: 2
+                    TrainingFailure.InvalidBackward: 3
+            if rows != 2:
+                return 1 if status != 1 or calls[0] != 0 or any check in checks where check != 0
+                return 2 if block.gradient != 1.0 or answers[0] != 0.0 else 0
+            return 3 if checks[0] != 1 or checks[1] != 0 or checks[2] != (1 if stop > 0 else 0)
+            return 4 if answers[0] != (6.0 if stop > 0 else 0.0) or answers[1] != (10.0 if stop > 0 else 0.0)
+            if stop <= rows:
+                return 5 if status != 2 or calls[0] != 0 or block.gradient != 1.0
+                return 6 if signals[0] != 0.0 or below[0] != 0.0 else 0
+            return 8 if below[0] != 8.0 or below[1] != -8.0
+            return 7 if status != 0 or calls[0] != 1 or block.gradient != -3.0 else 0
+
 def controlled(stop: usize, max_active: u32, share: f32 = 0.5, reject_share: bool = false) -> i32 can[Memory.Allocate, Abort.Panic]:
     left: mutable Scale = Scale{factor: 2.0, gradient: 0.0}
     idle: mutable Scale = Scale{factor: 3.0, gradient: 0.0}
@@ -273,7 +300,9 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
         return 20 if deep_group(64, 4, 8, 16) != 0
         return 16 if deep_group(1024, 1, 1, 1024) != 0
         return 17 if deep_group(8192, 128, 1, 64) != 0
+        return 26 if single_control(3, 0) != 0 or single_control(3, 3) != 0
         for stop in 0..<4:
+            return 27 if single_control(stop.usize(), 2) != 0
             return 15 if controlled(stop.usize(), 2) != 0
         return 1 if exercise(1, 0, 1) != 0
         return 2 if exercise(0, 0, 1) != 2

@@ -16,9 +16,16 @@ extend Experts:
             def request(answers: view[f32], signals: mutable view[f32]) -> bool
 
         def train(block: dyn TrainableBlock, inputs: view[f32], answers: mutable view[f32], signals: mutable view[f32], share: f32, below: mutable view[f32]) -> void error[TrainingFailure] can[SupplySignals, Memory.Allocate, Abort.Panic]:
+            can GroupControl with Uninterrupted():
+                try train_controlled(block, inputs, answers, signals, share, below, 1) can[Memory.Allocate, Abort.Panic]
+
+        def train_controlled(block: dyn TrainableBlock, inputs: view[f32], answers: mutable view[f32], signals: mutable view[f32], share: f32, below: mutable view[f32], rows: usize) -> void error[TrainingFailure] can[SupplySignals, GroupControl, Memory.Allocate, Abort.Panic]:
+            raise TrainingFailure.InvalidForward if rows == 0 or inputs.len % rows != 0 or answers.len % rows != 0
             raise TrainingFailure.InvalidSignals if answers.len != signals.len
             raise TrainingFailure.InvalidBackward if not finite_share(share)
+            raise TrainingFailure.InvalidSignals if not GroupControl.proceed(0)
             tape = try block.forward(inputs, answers)
+            raise TrainingFailure.InvalidSignals if not GroupControl.proceed(rows)
             raise TrainingFailure.InvalidSignals if not (SupplySignals.request(answers, signals) can[Memory.Allocate, Abort.Panic])
             raise TrainingFailure.InvalidBackward if not block.backward(tape, inputs, signals, share, below)
 

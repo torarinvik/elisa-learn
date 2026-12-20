@@ -111,6 +111,16 @@ share. Routed training checks it before selection writes to the workspace.
 The caller controls when to apply the accumulated gradients. A failed backward pass
 does not roll back writes already made by a block.
 
+For cooperative cancellation of a single block, install a static
+`Experts::GroupControl` handler and call `Experts::train_controlled` with
+the same arguments plus a final row count. The count must be positive
+and divide both the input and answer lengths. The caller decides whether
+to continue at `proceed(0)` before forward and `proceed(rows)` after a
+successful forward. Refusal returns `TrainingFailure.InvalidSignals` and
+skips signal generation and backward. Forward writes remain visible.
+There is no checkpoint within a block operation or after signals begin.
+`Experts::train` always continues and requires no control handler.
+
 For the [native objective collection](signals.md), include its dependencies
 and `src/experts/teaching.elisa`. The `Experts::Teach` handler resets signals
 and uses caller-provided scratch and report buffers. Run
