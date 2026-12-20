@@ -14,10 +14,7 @@ impl StatefulObjective for Center:
 
     def contribute(self: mutable Self&, input: f32, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]:
         self.target <- input + 0.125 * (rates[0] - input)
-        for i, rate in rates.enumerate() |signals, loss: f64 = 0.0| -> loss:
-            delta = input - rate
-            signals[i] <- delta * weight
-            loss <- loss + (delta * delta).f64() * 0.5
+        target_signals(input, rates, weight, signals)
 
 struct Decay:
     steps: mutable usize
@@ -56,5 +53,40 @@ def evaluate(dynamic: bool, rates: view[f32], signals: mutable view[f32], scratc
     can Objectives::Contribution with Direct(&center, &decay):
         return Objectives::accumulate_batches(weights[:], rates, 1, signals, scratch, report) can[Memory.Allocate, Abort.Panic]
 
+struct Fixed:
+    target: f32
+
+impl SignalObjective for Fixed:
+    def contribute(self: Self&, index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]:
+        target_signals(self.target, rates, weight, signals)
+
+@inline(always)
+def target_signals(target: f32, rates: view[f32], weight: f32, signals: mutable view[f32]) -> f64 can[Abort.Panic]:
+    for i, rate in rates.enumerate() |signals, loss: f64 = 0.0| -> loss:
+        delta = target - rate
+        signals[i] <- delta * weight
+        loss <- loss + (delta * delta).f64() * 0.5
+
+handler static DirectMixed(center: mutable Center&, fixed: Fixed&) for Objectives::Contribution:
+    def apply(index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64:
+        if index == 1:
+            return fixed.contribute(index, rates, width, weight, signals) can[Memory.Allocate, Abort.Panic]
+        input = center.prepare(index) can[Memory.Allocate, Abort.Panic]
+        center.contribute(input, rates, width, weight, signals) can[Memory.Allocate, Abort.Panic]
+
+def evaluate_mixed(dynamic: bool, rates: view[f32], signals: mutable view[f32], scratch: mutable view[f32], totals: mutable view[f64], losses: mutable view[f64], sizes: mutable view[f64]) -> bool can[Memory.Allocate, Abort.Panic]:
+    center: mutable Center = Center{target: 0.25}
+    fixed = Fixed{target: 0.5}
+    weights: f64[3] = [0.25, 0.5, 0.75]
+    report = Objectives::BatchReport{totals: totals, losses: losses, sizes: sizes}
+    Matrices::fill(signals, 0.0)
+    if dynamic:
+        order: usize[3] = [0, 1, 0]
+        terms: Objectives::Term[2] = [Objectives::Term.Stateful(dyn StatefulObjective(&center)), Objectives::Term.ReadOnly(dyn SignalObjective(&fixed))]
+        return Objectives::add_mixed_batches(terms[:], order[:], weights[:], rates, 1, signals, scratch, report) can[Memory.Allocate, Abort.Panic]
+    can Objectives::Contribution with DirectMixed(&center, &fixed):
+        return Objectives::accumulate_batches(weights[:], rates, 1, signals, scratch, report) can[Memory.Allocate, Abort.Panic]
+
 export pymodule stateful:
     fn evaluate = evaluate
+    fn evaluate_mixed = evaluate_mixed

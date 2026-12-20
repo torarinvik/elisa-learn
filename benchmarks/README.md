@@ -7,7 +7,10 @@ to compare as its arguments.
 
 Run `python3 -m benchmarks.objectives --cpu-budget 5` for public objective
 batches and `python3 -m benchmarks.stateful --cpu-budget 5` for direct and
-dynamic stateful dispatch. Use `--cpu-budget 10` for the current milestone, `--cpu-budget 5` for the intermediate target and `--cpu-budget 1` for the strict check.
+dynamic stateful dispatch. Add `--mixed` to compare a static handler with a
+runtime collection that evaluates a moving target twice around a fixed target.
+Both paths must produce byte-identical signals, totals, losses and sizes.
+Use `--cpu-budget 10` for the current milestone, `--cpu-budget 5` for the intermediate target and `--cpu-budget 1` for the strict check.
 The instrumented mode requires a POSIX CPU clock, a C compiler, Python
 headers, Stage1 (`ELISAC`) and its matching `ELISA_RUNTIME_OBJ`.
 It builds a temporary optimized extension and checks results against

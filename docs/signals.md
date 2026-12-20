@@ -299,7 +299,9 @@ call `Objectives::accumulate_batches` with the same buffers. Its `apply`
 operation receives the term index, one batch of rates, the row width, the
 weight and zeroed scratch. Call the concrete objective directly here to
 avoid dynamic calls on small batches. The [benchmark](../benchmarks/stateful.elisa)
-uses both paths for identical work.
+uses both paths for identical work. Run `python3 -m benchmarks.stateful
+--mixed --cpu-budget 10` to check mixed dispatch against a static handler
+with the same repeated receiver and fixed target.
 
 **What the outputs should say.** Pass `targets` unless noted.
 

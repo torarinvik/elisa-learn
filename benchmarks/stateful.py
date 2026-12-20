@@ -19,10 +19,10 @@ def build(compiler, directory):
     spec = spec_from_file_location("stateful", binary)
     module = module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.evaluate
+    return module
 
 
-def measure(evaluate, batches, rows, repeats, timed=None):
+def measure(evaluate, batches, rows, repeats, timed=None, *, entry="evaluate"):
     rates = array("f", ((i % 251 - 121) * .01 for i in range(batches * rows)))
     signals = array("f", [0]) * len(rates)
     scratch = array("f", [0]) * rows
@@ -37,21 +37,27 @@ def measure(evaluate, batches, rows, repeats, timed=None):
     run(False)
     outputs = signals, totals, losses, sizes
     reference = tuple(buffer.tobytes() for buffer in outputs)
-    for buffer in outputs:
-        buffer[:] = array(buffer.typecode, [float("nan")]) * len(buffer)
+
+    def clear_outputs():
+        for buffer in outputs:
+            buffer[:] = array(buffer.typecode, [float("nan")]) * len(buffer)
+
+    clear_outputs()
     run(True)
     if reference != tuple(buffer.tobytes() for buffer in outputs):
         raise ValueError("dispatch changed the signals or reports")
     if timed:
         extension, budget = timed
+        instrumented = getattr(extension, entry)
         for dynamic, name in enumerate(("direct", "dynamic")):
             def checked(dynamic=dynamic):
-                if not extension.evaluate(bool(dynamic), rates, signals, scratch, totals, losses, sizes):
+                if not instrumented(bool(dynamic), rates, signals, scratch, totals, losses, sizes):
                     raise RuntimeError("instrumented native batch rejected")
+            clear_outputs()
             checked()
             if reference != tuple(buffer.tobytes() for buffer in outputs):
                 raise ValueError("instrumented objective changed signals or reports")
-            budget.check(name, "evaluate", checked, repeats)
+            budget.check(name, entry, checked, repeats)
     del reference
 
     cpu = [[], []]
@@ -78,20 +84,23 @@ def main():
     parser.add_argument("--batches", type=int, default=4096)
     parser.add_argument("--repeats", type=int, default=20)
     parser.add_argument("--cpu-budget", type=int, choices=(1, 5, 10))
+    parser.add_argument("--mixed", action="store_true", help="repeat a stateful term around a read-only term")
     args = parser.parse_args()
     if args.cpu_budget and args.repeats < 2:
         parser.error("--repeats must include a warm-up and at least one measured sample")
     if min(args.rows, args.batches, args.repeats) < 1:
         parser.error("rows, batches and repeats must be positive")
     with TemporaryDirectory() as directory:
-        evaluate = build(args.compiler, directory)
+        entry = "evaluate_mixed" if args.mixed else "evaluate"
+        evaluate = getattr(build(args.compiler, directory), entry)
+        print(f"native entry: {entry}")
         timed = None
         if args.cpu_budget:
             from benchmarks import _cpu_budget
             extension, clock = _cpu_budget.build(args.compiler, directory, Path(__file__).with_suffix(".elisa"),
-                                                  "stateful", ("evaluate",), strict=True)
+                                                  "stateful", (entry,), strict=True)
             timed = extension, _cpu_budget.Budget(clock, args.cpu_budget)
-        measure(evaluate, args.batches, args.rows, args.repeats, timed)
+        measure(evaluate, args.batches, args.rows, args.repeats, timed, entry=entry)
         if timed and not timed[1].passed:
             raise SystemExit(1)
 

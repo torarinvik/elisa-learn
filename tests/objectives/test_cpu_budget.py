@@ -36,6 +36,33 @@ class ObjectiveBudget(unittest.TestCase):
                 self.assertIn("at least one measured sample", error.getvalue())
                 build.assert_not_called()
 
+    def test_mixed_objective_gate_times_the_selected_entry_and_checks_reports(self):
+        from benchmarks.stateful import measure
+
+        def evaluate(dynamic, rates, signals, scratch, totals, losses, sizes):
+            for values in (signals, totals, losses, sizes):
+                for i in range(len(values)):
+                    values[i] = i
+            return True
+
+        extension, budget = Mock(), Mock()
+        extension.evaluate_mixed.side_effect = evaluate
+        with redirect_stdout(StringIO()):
+            measure(evaluate, 2, 3, 2, (extension, budget), entry="evaluate_mixed")
+        self.assertEqual([call.args[:2] for call in budget.check.call_args_list],
+                         [("direct", "evaluate_mixed"), ("dynamic", "evaluate_mixed")])
+        extension.evaluate.assert_not_called()
+
+        def changed(*args):
+            evaluate(*args)
+            args[-1][-1] += 1
+            return True
+
+        for invalid in (changed, lambda *args: True):
+            extension.evaluate_mixed.side_effect = invalid
+            with self.assertRaisesRegex(ValueError, "instrumented objective changed"):
+                measure(evaluate, 2, 3, 2, (extension, budget), entry="evaluate_mixed")
+
     def test_flat_team_throughput_excludes_warmup_windows(self):
         from benchmarks.teams import WARM_UP_WINDOWS, measure_sequences
 

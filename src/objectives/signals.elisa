@@ -128,6 +128,7 @@ module Objectives:
                 apply_stateful(objectives[order[index]], index, rates, width, weight, signals) can[Memory.Allocate, Abort.Panic]
 
         handler static Mixed(objectives: view[Term], order: view[usize]) for Contribution:
+            @inline(always)
             def apply(index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64:
                 match objectives[order[index]]:
                     Term.ReadOnly(objective):
