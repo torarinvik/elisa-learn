@@ -280,6 +280,10 @@ class Budget:
         self.bindable(name, form)
         samples = []
         raw, intervals, workers = [], [], []
+        # The first call of a control resolves lazily bound symbols and meets cold caches once.
+        # Every run is printed and counted by the caller's own checks; the first is not gated.
+        if repeats < 2:
+            raise ValueError("a gated control needs a warm-up run and at least one sample")
         for _ in range(repeats):
             previous, count = self.elapsed(), self.calls()
             if self.process_elapsed is not None:
@@ -312,7 +316,9 @@ class Budget:
             durations, outside = zip(*intervals)
             print(f"  {name} all-thread CPU during call ns {durations}, "
                   f"outside interval {min(outside):.3f}–{max(outside):.3f}% (diagnostic)")
-        print(f"  {name} {entry} (process ns, calling-thread native ns) {raw}")
+        warm_up = samples.pop(0)
+        print(f"  {name} {entry} (process ns, calling-thread native ns) {raw}, the first a warm-up "
+              f"at {warm_up:.3f}%")
         peak = max(samples)
         crossings_label = "one crossing" if expected_calls == 1 else f"{expected_calls} crossings"
         print(f"  {name} outside Elisa {min(samples):.3f}–{peak:.3f}%, {repeats} samples, {crossings_label} each, "

@@ -140,7 +140,7 @@ class ObjectiveBudget(unittest.TestCase):
     def run_gate(self, limit, native, entry=b"apply"):
         clock = Mock()
         clock.learn_calls.side_effect = [0, 1, 1, 2]
-        clock.learn_elapsed.side_effect = [0, native, native, native + 10000]
+        clock.learn_elapsed.side_effect = [0, native, native, 2 * native]
         clock.learn_entry.return_value = entry
         budget = Budget(clock, limit, resolution=0)
         with patch("benchmarks._cpu_budget.process_time_ns", side_effect=[0, 10000, 10000, 20000]), redirect_stdout(StringIO()):
@@ -154,16 +154,17 @@ class ObjectiveBudget(unittest.TestCase):
             self.assertFalse(self.run_gate(limit, boundary - 1))
 
     def sampled_budget(self, outside: list[int]) -> Budget:
-        """A budget whose successive one-sample controls spend `outside` ns of 10,000 outside Elisa."""
+        """A budget whose successive two-run controls spend `outside` ns of 10,000 outside Elisa in each run."""
         clock = Mock()
-        clock.learn_calls.side_effect = [value for index in range(len(outside)) for value in (index, index + 1)]
+        samples = [spent for spent in outside for _ in range(2)]
+        clock.learn_calls.side_effect = [value for index in range(len(samples)) for value in (index, index + 1)]
         totals = [0]
-        for spent in outside:
+        for spent in samples:
             totals.append(totals[-1] + 10000 - spent)
-        clock.learn_elapsed.side_effect = [value for index in range(len(outside))
+        clock.learn_elapsed.side_effect = [value for index in range(len(samples))
                                            for value in (totals[index], totals[index + 1])]
         clock.learn_entry.return_value = b"apply"
-        times = [value for index in range(len(outside)) for value in (index * 10000, (index + 1) * 10000)]
+        times = [value for index in range(len(samples)) for value in (index * 10000, (index + 1) * 10000)]
         self.process_times = patch("benchmarks._cpu_budget.process_time_ns", side_effect=times)
         return Budget(clock, 5, resolution=0)
 
@@ -171,8 +172,8 @@ class ObjectiveBudget(unittest.TestCase):
         for native_outside, passed in ((400, True), (600, False)):
             budget = self.sampled_budget([native_outside, 9000])
             with self.process_times, redirect_stdout(StringIO()) as output:
-                budget.check("packed", "apply", lambda: None, 1)
-                budget.check("unpacked", "apply", lambda: None, 1, form=("conversion", "packed"))
+                budget.check("packed", "apply", lambda: None, 2)
+                budget.check("unpacked", "apply", lambda: None, 2, form=("conversion", "packed"))
             self.assertIs(budget.passed, passed)
             self.assertIn("unpacked outside Elisa 90.000", output.getvalue())
             self.assertIn(f"conversion of packed, selected 5% {passed}", output.getvalue())
@@ -184,26 +185,26 @@ class ObjectiveBudget(unittest.TestCase):
             budget = self.sampled_budget([0] * len(natives))
             with self.process_times, redirect_stdout(StringIO()):
                 for native in natives:
-                    budget.check(native, "apply", lambda: None, 1)
+                    budget.check(native, "apply", lambda: None, 2)
             with self.assertRaises(ValueError):
-                budget.check("bound", "apply", lambda: None, 1, form=form)
+                budget.check("bound", "apply", lambda: None, 2, form=form)
         budget = self.sampled_budget([0, 0])
         with self.process_times, redirect_stdout(StringIO()):
-            budget.check("first", "apply", lambda: None, 1, form=None)
-            budget.check("second", "apply", lambda: None, 1, form=("single step", "first"))
+            budget.check("first", "apply", lambda: None, 2, form=None)
+            budget.check("second", "apply", lambda: None, 2, form=("single step", "first"))
         with self.assertRaises(ValueError):
-            budget.check("third", "apply", lambda: None, 1, form=("setup", "second"))
+            budget.check("third", "apply", lambda: None, 2, form=("setup", "second"))
 
     def test_worker_interval_cannot_override_the_calling_thread_gate(self):
         clock = Mock()
-        clock.learn_calls.side_effect = [0, 1]
-        clock.learn_elapsed.side_effect = [0, 100]
-        clock.learn_process_elapsed.side_effect = [0, 9900]
+        clock.learn_calls.side_effect = [0, 1, 1, 2]
+        clock.learn_elapsed.side_effect = [0, 100, 100, 200]
+        clock.learn_process_elapsed.side_effect = [0, 9900, 9900, 19800]
         clock.learn_entry.return_value = b"apply"
         budget = Budget(clock, 5, process_interval=True, resolution=0)
         output = StringIO()
-        with patch("benchmarks._cpu_budget.process_time_ns", side_effect=[0, 10000]), redirect_stdout(output):
-            budget.check("parallel", "apply", lambda: None, 1)
+        with patch("benchmarks._cpu_budget.process_time_ns", side_effect=[0, 10000, 10000, 20000]), redirect_stdout(output):
+            budget.check("parallel", "apply", lambda: None, 2)
         self.assertFalse(budget.passed)
         self.assertIn("outside interval 1.000", output.getvalue())
         self.assertIn("outside Elisa 99.000", output.getvalue())
@@ -211,15 +212,15 @@ class ObjectiveBudget(unittest.TestCase):
     def test_only_measured_worker_durations_count_toward_both_limits(self):
         def check(tasks, worker, interval, limit=5):
             clock = Mock()
-            clock.learn_calls.side_effect = [10, 11]
-            clock.learn_elapsed.side_effect = [200, 1200]
-            clock.learn_process_elapsed.side_effect = [50, 50 + interval]
-            clock.learn_worker_tasks.side_effect = [4, 4 + tasks]
-            clock.learn_worker_elapsed.side_effect = [800, 800 + worker]
+            clock.learn_calls.side_effect = [10, 11, 11, 12]
+            clock.learn_elapsed.side_effect = [200, 1200, 1200, 2200]
+            clock.learn_process_elapsed.side_effect = [50, 50 + interval, 50 + interval, 50 + 2 * interval]
+            clock.learn_worker_tasks.side_effect = [4, 4 + tasks, 4 + tasks, 4 + 2 * tasks]
+            clock.learn_worker_elapsed.side_effect = [800, 800 + worker, 800 + worker, 800 + 2 * worker]
             clock.learn_entry.return_value = b"apply"
             budget = Budget(clock, limit, process_interval=True, worker_cpu=True, resolution=0)
-            with patch("benchmarks._cpu_budget.process_time_ns", side_effect=[0, 10000]), redirect_stdout(StringIO()):
-                budget.check("parallel", "apply", lambda: None, 1)
+            with patch("benchmarks._cpu_budget.process_time_ns", side_effect=[0, 10000, 10000, 20000]), redirect_stdout(StringIO()):
+                budget.check("parallel", "apply", lambda: None, 2)
             return budget.passed
 
         for limit in (1, 5):
@@ -231,6 +232,22 @@ class ObjectiveBudget(unittest.TestCase):
         for invalid in ((0, 100, 9900), (2, 9000, 9900), (-1, 0, 9900), (2, -1, 9900)):
             with self.assertRaisesRegex(RuntimeError, "inconsistent worker"):
                 check(*invalid)
+
+    def test_the_first_run_warms_up_and_is_not_gated(self) -> None:
+        runs: list[int] = []
+        clock = Mock()
+        clock.learn_calls.side_effect = [0, 1, 1, 2]
+        clock.learn_elapsed.side_effect = [0, 1000, 1000, 10900]
+        clock.learn_entry.return_value = b"apply"
+        budget = Budget(clock, 5, resolution=0)
+        with patch("benchmarks._cpu_budget.process_time_ns", side_effect=[0, 10000, 10000, 20000]), \
+                redirect_stdout(StringIO()) as output:
+            budget.check("example", "apply", lambda: runs.append(len(runs)), 2)
+        self.assertEqual(runs, [0, 1])
+        self.assertTrue(budget.passed)
+        self.assertIn("[(10000, 1000), (10000, 9900)], the first a warm-up at 90.000%", output.getvalue())
+        with self.assertRaises(ValueError):
+            budget.check("single", "apply", lambda: None, 1)
 
     def test_wrong_backend_entry_fails(self):
         with self.assertRaisesRegex(RuntimeError, "expected apply"):
@@ -286,18 +303,18 @@ class SequenceBudget(unittest.TestCase):
     def test_epoch_gate_requires_all_crossings_in_each_sample(self):
         for calls in (5, 6, 7):
             clock = Mock()
-            clock.learn_calls.side_effect = [4, 4 + calls]
-            clock.learn_elapsed.side_effect = [0, 9600]
-            clock.learn_process_elapsed.side_effect = [0, 9800]
+            clock.learn_calls.side_effect = [4, 4 + calls, 4 + calls, 4 + 2 * calls]
+            clock.learn_elapsed.side_effect = [0, 9600, 9600, 19200]
+            clock.learn_process_elapsed.side_effect = [0, 9800, 9800, 19600]
             clock.learn_entry.return_value = b"train_sequence"
             budget = Budget(clock, 5, process_interval=True, resolution=0)
-            with patch("benchmarks._cpu_budget.process_time_ns", side_effect=[0, 10000]), redirect_stdout(StringIO()):
+            with patch("benchmarks._cpu_budget.process_time_ns", side_effect=[0, 10000, 10000, 20000]), redirect_stdout(StringIO()):
                 if calls == 6:
-                    budget.check("epoch", "train_sequence", lambda: None, 1, expected_calls=6)
+                    budget.check("epoch", "train_sequence", lambda: None, 2, expected_calls=6)
                     self.assertTrue(budget.passed)
                 else:
                     with self.assertRaisesRegex(RuntimeError, "invalid CPU sample"):
-                        budget.check("epoch", "train_sequence", lambda: None, 1, expected_calls=6)
+                        budget.check("epoch", "train_sequence", lambda: None, 2, expected_calls=6)
 
     def test_epoch_gate_rejects_wrong_order_and_restores_backend(self):
         from benchmarks.multilayer import _FIT_ENTRIES, measure_fit

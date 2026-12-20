@@ -19,7 +19,9 @@ timer overhead and CPU on other threads count against the allowance.
 The residual is an upper bound on Python CPU. Process CPU advances in ticks
 (1 µs on macOS), so each sample also charges one tick to the host. The command checks one
 crossing of the expected entry per sample, reports both ceilings, and
-fails if any sample exceeds the selected ceiling. Keep the default
+fails if any sample exceeds the selected ceiling. The first run of each
+control warms up lazily bound symbols and caches: it is printed and its
+crossings are checked, but it is not gated. Keep the default
 workload sizes for comparisons. Stateful dispatch starts with packed
 arrays and measures only that interface.
 
