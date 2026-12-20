@@ -3,7 +3,7 @@ from math import isfinite
 from operator import index
 from time import perf_counter
 
-from ._workflow import FitHistory, _chunk, _min_delta, _reordered, _repeat, _sets_best, _shuffle_order
+from ._workflow import FitHistory, _chunk, _min_delta, _repeat, _sets_best, _shuffle_order, _shuffled_chunk
 
 
 def _spread(epoch, epochs, history):
@@ -91,12 +91,10 @@ class PopulationFitting:
             started = perf_counter()
             if reset_each_epoch:
                 self.reset_state()
-            epoch_sources, epoch_wanted = sources, wanted
-            if shuffle:
-                epoch_sources, epoch_wanted = self._shuffled(sources, wanted, given // hold, hold, index(seed) + epoch)
+            order = _shuffle_order(given // hold, index(seed) + epoch) if shuffle else None
             settings_now = dict(settings, dt=dt, tau_m=tau_m, tau_r=tau_r,
                                 eta=eta if schedule is None else schedule(epoch))
-            history.append(self._fit_pass(epoch_sources, epoch_wanted, given * repeat, length, repeat, settings_now))
+            history.append(self._fit_pass(sources, wanted, given * repeat, length, repeat, settings_now, order, hold))
             if not all(map(isfinite, history[-1])):
                 raise FloatingPointError(f"a loss became {history[-1]} at epoch {epoch}; lower eta")
             if validation is not None:
@@ -132,21 +130,27 @@ class PopulationFitting:
             raise ValueError(f"score must return one number per network, {self._count}, not {len(scores)}")
         return scores
 
-    def _shuffled(self, sources, wanted, blocks, hold, seed):
-        """Every network's inputs and targets in one new order, `hold` frames at a time."""
-        batch, width, outputs = *self._shape[0][:2], self._shape[-1][2]
-        order = _shuffle_order(blocks, seed)
-        return ([_reordered(source, order, hold, batch * width) for source in sources],
-                [_reordered(target, order, hold, batch * outputs) for target in wanted])
+    @staticmethod
+    def _shuffled_training(sources, targets, order, start, stop, batch, widths, hold, repeat):
+        """Preserve per-network sequences for trainers that do not accept a packed population."""
+        pairs = [_shuffled_chunk(source, target, order, start, stop, batch, widths, hold, repeat)
+                 for source, target in zip(sources, targets)]
+        return [frames for frames, _ in pairs], [wanted for _, wanted in pairs]
 
-    def _fit_pass(self, sources, wanted, steps, length, repeat, settings):
+    def _fit_pass(self, sources, wanted, steps, length, repeat, settings, order, hold):
         """Train every network on its sequence in chunks of `length` steps and return each one's mean loss."""
         batch, width, outputs = *self._shape[0][:2], self._shape[-1][2]
         totals = [0.0] * self._count
         for start in range(0, steps, length):
             stop = min(start + length, steps)
-            losses = self.train([_chunk(source, start, stop, batch, width, repeat) for source in sources],
-                                [_chunk(target, start, stop, batch, outputs, repeat) for target in wanted],
-                                **settings)
+            if order is None:
+                frames = [_chunk(source, start, stop, batch, width, repeat) for source in sources]
+                targets = [_chunk(target, start, stop, batch, outputs, repeat) for target in wanted]
+            else:
+                frames, targets = self._shuffled_training(sources, wanted, order, start, stop, batch,
+                                                          (width, outputs), hold, repeat)
+            losses = self.train(frames, targets, **settings)
+            # Release both buffers before gathering the next chunk.
+            del frames, targets
             totals = [total + loss * (stop - start) for total, loss in zip(totals, losses)]
         return tuple(total / steps for total in totals)

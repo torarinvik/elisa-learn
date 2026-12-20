@@ -49,7 +49,11 @@ uploaded to a GPU without copying.
   one network. Each validation entry holds one loss per network, and a
   score function takes the population and returns one number per network.
   Patience, `restore_best`, checkpoints and `reduce_on_plateau` follow the
-  mean over the networks.
+  mean over the networks. For shuffled passes, Elisa applies the same
+  block order to inputs and targets while repeating frames directly into
+  the packed buffers for each training chunk. A chunk can end partway
+  through a block or a repeated frame. Keep borrowed input and target
+  buffers unchanged throughout the call, including during callbacks.
 - `set_eta_scale(layer, scale)` freezes or scales a layer in every network.
 
 `predict(inputs, **settings)` returns each network's output rates for its

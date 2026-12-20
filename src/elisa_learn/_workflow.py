@@ -78,12 +78,22 @@ def _shuffled_chunk(inputs, targets, order, first, last, batch, widths, hold, re
             memoryview(wanted.getvalue()).cast("f", (count, batch, output_width)))
 
 
-def _reordered(packed, order, hold, frame):
-    """Gather blocks of consecutive frames in epoch order."""
-    result = array("f", [0]) * len(packed)
-    if not _cpu_backend().reorder_blocks(packed, order, hold * frame, result):
-        raise ValueError("shuffle order must match the packed blocks")
-    return result
+def _shuffled_population(inputs, targets, order, first, last, batch, widths, hold, repeat):
+    """Gather each network directly into its slice of the two packed training buffers."""
+    input_width, output_width = widths
+    count, networks = last - first, len(inputs)
+    source_size, target_size = count * batch * input_width, count * batch * output_width
+    frames = _frame_storage(networks * source_size)
+    wanted = _frame_storage(networks * target_size)
+    gather = _cpu_backend().shuffled_chunk
+    with frames.getbuffer().cast("f") as frame_view, wanted.getbuffer().cast("f") as target_view:
+        for i, (source, target) in enumerate(zip(inputs, targets)):
+            if not gather(source, target, order, hold, repeat, first, last, batch * input_width, batch * output_width,
+                          frame_view[i * source_size:(i + 1) * source_size],
+                          target_view[i * target_size:(i + 1) * target_size]):
+                raise ValueError("shuffle order must match the packed blocks")
+    return (memoryview(frames.getvalue()).cast("f", (networks, count, batch, input_width)),
+            memoryview(wanted.getvalue()).cast("f", (networks, count, batch, output_width)))
 
 
 def _edges(network):

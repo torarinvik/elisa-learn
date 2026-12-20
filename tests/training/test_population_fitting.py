@@ -67,6 +67,29 @@ class PopulationFittingTests(unittest.TestCase):
         self.assertIn("PopulationFitting", elisa_learn.__all__)
         self.assertTrue(issubclass(GLEPopulation, PopulationFitting))
 
+    def test_shuffled_chunks_split_repeats_and_held_blocks(self):
+        inputs, targets = chunks(1, WIDTHS[0]), chunks(2, WIDTHS[-1])
+        for repeat in (1, 3):
+            manual = population()
+            expected = []
+            for epoch in range(2):
+                manual.reset_state()
+                order = list(range(STEPS // 2))
+                Random(7 + epoch).shuffle(order)
+                indices = [2 * block + offset for block in order for offset in (0, 1) for _ in range(repeat)]
+                totals = [0.] * NETWORKS
+                for start in range(0, len(indices), 5):
+                    part = indices[start:start + 5]
+                    losses = manual.train([[rows[i] for i in part] for rows in inputs],
+                                          [[rows[i] for i in part] for rows in targets], **SETTINGS)
+                    totals = [total + loss * len(part) for total, loss in zip(totals, losses)]
+                expected.append(tuple(total / len(indices) for total in totals))
+            for model in (population(), HandedOn(population())):
+                history = model.fit(inputs, targets, epochs=2, chunk_steps=5, shuffle=True,
+                                    repeat=repeat, hold=2, seed=7, **SETTINGS)
+                self.assertEqual(history, expected)
+                self.assertEqual(model.state_dicts(), manual.state_dicts())
+
     def test_a_class_of_its_own_fits_as_glepopulation_does(self):
         inputs, targets = chunks(1, WIDTHS[0]), chunks(2, WIDTHS[-1])
         options = dict(epochs=4, validation=(chunks(3, WIDTHS[0]), chunks(4, WIDTHS[-1])), patience=2,

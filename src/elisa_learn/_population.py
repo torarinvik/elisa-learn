@@ -16,7 +16,7 @@ from ._descent import _descent, _start_entry_moments, _wanted_moments
 from ._devices import _check_device
 from ._population_fit import PopulationFitting
 from ._gpu_training._sequences import train_sequences
-from ._workflow import _chunk, _repeat
+from ._workflow import _chunk, _repeat, _shuffled_population
 
 
 def _owned(values):
@@ -340,6 +340,8 @@ class GLEPopulation(PopulationFitting):
             raise ValueError(f"{name} expects shape (networks, steps, {self._shape[0][0]}, {width}), "
                              f"received {view.shape}")
         return view.cast("B").cast("f") if view.c_contiguous else memoryview(view.tobytes()).cast("f")
+
+    _shuffled_training = staticmethod(_shuffled_population)
 
     def _sequences(self, inputs, targets):
         """Each network's packed inputs and targets, and the number of frames they all hold."""

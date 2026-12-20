@@ -1,7 +1,12 @@
 """Time a population of small networks against the number of networks trained together."""
 import argparse
 from array import array
+import os
+from pathlib import Path
 import platform
+import tracemalloc
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 from random import Random
 from statistics import median
 from time import perf_counter
@@ -41,11 +46,74 @@ def measure(device, networks, batch, widths, steps):
           f"{step / networks * 1e6:8.2f} µs per network step{on_device}")
 
 
+def measure_fit(compiler, limit):
+    """Charge two shuffled epochs, including chunk preparation and all model updates."""
+    from benchmarks import _cpu_budget
+    from elisa_learn import _cpu
+
+    entries = ("epoch_order_from_seed", "shuffled_chunk", "train_population")
+    source = Path(__file__).resolve().parents[1] / "src/cpu.elisa"
+    with TemporaryDirectory() as directory:
+        extension, clock = _cpu_budget.build(compiler, directory, source, "_cpu", entries)
+        budget = _cpu_budget.Budget(clock, limit)
+        for count, batch, widths, steps, chunk in ((4, 2, (2, 3, 1), 4096, None),
+                                                  (8, 8, (16, 24, 4), 1024, 1001)):
+            def population():
+                rng = Random(177)
+                return GLEPopulation((network(rng, batch, widths) for _ in range(count)), device="cpu")
+
+            random = Random(3692)
+
+            def frames(width):
+                values = array("f", (random.uniform(-.1, .1) for _ in range(count * steps * batch * width)))
+                return memoryview(values.tobytes()).cast("f", (count, steps, batch, width))
+
+            inputs, targets = frames(widths[0]), frames(widths[-1])
+
+            def run(model):
+                return model.fit(inputs, targets, dt=.25, tau_m=2., tau_r=1., eta=.0001, threads=1,
+                                 epochs=2, shuffle=True, hold=2, seed=177, repeat=3, chunk_steps=chunk)
+
+            reference, measured = population(), population()
+            expected, results, durations = [], [], []
+            for _ in range(6):
+                start = perf_counter()
+                expected.append(run(reference))
+                durations.append(perf_counter() - start)
+            label = f"population fit {count=} {batch=} {widths=} {steps=} {chunk=}"
+            chunks = 1 if chunk is None else (steps * 3 + chunk - 1) // chunk
+            calls = 2 * (1 + chunks * (count + 1))
+            with patch.multiple(_cpu, **{entry: getattr(extension, entry) for entry in entries}):
+                budget.check(label, "train_population", lambda: results.append(run(measured)), len(expected),
+                             expected_calls=calls)
+            if results != expected or measured.state_dicts() != reference.state_dicts():
+                raise RuntimeError(f"instrumentation changed {label} losses or network state")
+            traced = population()
+            tracemalloc.start()
+            try:
+                first = run(traced)
+                peak = tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+            if first != expected[0]:
+                raise RuntimeError(f"allocation tracing changed {label} losses")
+            print(f"  {label} installed seconds {durations}, "
+                  f"{6 * count * batch * steps / median(durations):.1f} rows/s, first fit peak traced bytes {peak}")
+        return 0 if budget.passed else 1
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("devices", nargs="+", choices=("cpu", "metal", "cuda", "rocm"))
-    parser.add_argument("--networks", type=int, nargs="+", default=(1, 4, 16, 64, 256))
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--networks", type=int, nargs="+", default=(1, 4, 16, 64, 256))
+    mode.add_argument("--cpu-budget", type=int, choices=(1, 5, 10))
+    parser.add_argument("--compiler", default=os.environ.get("ELISAC", "elisac-stage1"))
     args = parser.parse_args()
+    if args.cpu_budget is not None:
+        if args.devices != ["cpu"]:
+            parser.error("--cpu-budget requires cpu alone")
+        return measure_fit(args.compiler, args.cpu_budget)
     print(platform.platform(), platform.python_version())
     for batch, widths, steps in ((16, (8, 16, 4), 64), (100, (1, 8, 8, 8, 8, 8, 8, 10), 32)):
         for device in args.devices:
@@ -54,4 +122,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
