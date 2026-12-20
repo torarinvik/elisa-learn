@@ -36,6 +36,38 @@ def parameters(experts):
             for buffer in (layer.weights, layer.bias)]
 
 
+class NativeRejectionTests(unittest.TestCase):
+    def test_rejected_route_cannot_reuse_an_earlier_forward(self):
+        experts = team()
+        inputs = noise(ROWS * INPUTS)
+        for operation in ("gather_rows", "put_back_rows"):
+            with self.subTest(operation=operation):
+                experts.rows(inputs)
+                with patch.object(_cpu, operation, return_value=False), self.assertRaisesRegex(ValueError, "selected rows"):
+                    experts.rows(inputs)
+                with self.assertRaisesRegex(RuntimeError, "forward"):
+                    experts.backward()
+
+    def test_backward_reports_rejected_native_credit(self):
+        for operation in ("credit_expert", "credit_shares", "put_back_rows", "add_scaled"):
+            with self.subTest(operation=operation):
+                experts = team()
+                experts.rows(noise(ROWS * INPUTS))
+                with patch.object(_cpu, operation, return_value=False), self.assertRaises(ValueError):
+                    experts.backward(noise(ROWS * OUTPUTS), input_signals=True)
+
+    def test_failed_reward_gather_does_not_teach_the_child(self):
+        child = team()
+        parent = ExpertNetwork([child, network(INPUTS, OUTPUTS)], network(INPUTS, 2))
+        parent.sleep(1)
+        parent.rows(noise(ROWS * INPUTS), explore=True)
+        parent.backward(noise(ROWS * OUTPUTS))
+        with patch.object(_cpu, "gather_rows", return_value=False), patch.object(child, "_reward") as reward:
+            with self.assertRaisesRegex(ValueError, "nested rewards"):
+                parent.reward(noise(ROWS))
+            reward.assert_not_called()
+
+
 class NestedForwardTests(unittest.TestCase):
     def test_only_gradient_steps_advance_adam_and_consume_the_forward_pass(self):
         experts = team(optimizer="adam")

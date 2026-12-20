@@ -225,7 +225,8 @@ class ExpertNetwork:
         self._run_experts(inputs, rows * kept, explore, selection["rates"])
         answers = self._kept.take("joined", rows * self._outputs)
         backend.fill_values(answers, 0.0)
-        backend.put_back_rows(self._own_answers, self._places, kept, self._choice["shares"], answers)
+        if not backend.put_back_rows(self._own_answers, self._places, kept, self._choice["shares"], answers):
+            raise ValueError("expert answers do not match the selected rows")
         if len(self.signals) == len(answers):
             backend.fill_values(self.signals, 0.0)
         else:
@@ -239,7 +240,8 @@ class ExpertNetwork:
         self._own_inputs = take("inputs", places * self._inputs)
         self._own_answers = take("answers", places * self._outputs)
         self._own_signals = take("signals", places * self._outputs)
-        backend.gather_rows(inputs, self._places, self._choice["kept"], self._own_inputs)
+        if not backend.gather_rows(inputs, self._places, self._choice["kept"], self._own_inputs):
+            raise ValueError("expert inputs do not match the selected rows")
         self._rates = take("rates", rates)
         if rates and not backend.run_team(*self._selected_bindings(), self._own_inputs, self._rates,
                                           self._own_answers):
@@ -449,14 +451,16 @@ class ExpertNetwork:
         rows = len(signals) // self._outputs
         self._over = rows if over is None else over
         worth = self._kept.take("worth", rows * kept)
-        backend.credit_expert(signals, self._own_answers, self._places, self._choice["shares"], kept,
-                              self._own_signals, worth)
+        if not backend.credit_expert(signals, self._own_answers, self._places, self._choice["shares"], kept,
+                                     self._own_signals, worth):
+            raise ValueError("expert credit does not match the selected rows")
         below = self._teach_experts(rows if input_signals else 0)
         if kept > 1:
-            backend.credit_shares(self._choice, worth, self.router.signals, len(self.experts))
+            if not backend.credit_shares(self._choice, worth, self.router.signals, len(self.experts)):
+                raise ValueError("router credit does not match the selected experts")
             asked = self._teach_router(input_signals)
-            if input_signals:
-                backend.add_scaled(below, asked, 1.0)
+            if input_signals and not backend.add_scaled(below, asked, 1.0):
+                raise ValueError("router and expert input signals must have the same length")
         return below if input_signals else None
 
     def _teach_experts(self, rows=0):
@@ -481,8 +485,8 @@ class ExpertNetwork:
                 raise ValueError("the experts must keep the shape they had when they answered")
         self._taught = True
         below = zeros(rows * self._inputs)
-        if rows:
-            backend.put_back_rows(own_below, self._places, kept, array("f"), below)
+        if rows and not backend.put_back_rows(own_below, self._places, kept, array("f"), below):
+            raise ValueError("expert input signals do not match the selected rows")
         return below
 
     def _teach_router(self, input_signals=False):
@@ -511,7 +515,8 @@ class ExpertNetwork:
         for position in self._inner_ran:
             places = self._part(self._places, position)
             own = self._kept.take("rewards", len(places))
-            _cpu_backend().gather_rows(rewards, places, self._choice["kept"], own)
+            if not _cpu_backend().gather_rows(rewards, places, self._choice["kept"], own):
+                raise ValueError("nested rewards do not match the selected rows")
             child = self._children[position].owner
             child._reward(own)
         self._rewarded = bool(self._inner_ran)
