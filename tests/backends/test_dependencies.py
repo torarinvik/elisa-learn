@@ -27,16 +27,48 @@ def import_roots(source: str, filename: str = "<sample>") -> set[str]:
     return {name.split(".")[0] for name in names}
 
 
+def native_includes(source: str) -> set[str]:
+    """Recognize Elisa's ordinary, hash-prefixed and Pascal include directives."""
+    names = set(re.findall(r'^\s*#?\s*include\s*"([^"\n]+)"', source, re.MULTILINE))
+    for argument in re.findall(r"^\s*\{\$\s*(?:include|i)\s+([^}\n]+)\}", source, re.I | re.M):
+        name = argument.strip()
+        if len(name) >= 2 and name[0] in ("'", '"') and name[-1] == name[0]:
+            name = name[1:-1]
+        names.add(name)
+    return names
+
+
 class Dependencies(unittest.TestCase):
+    def test_native_include_spellings(self) -> None:
+        source = """
+    include "plain.elisa"
+        #include "hash.elisa"
+    # include "spaced.elisa"
+    {$I bare.elisa}
+    {$ include 'with spaces.elisa'}
+    {$INCLUDE "quoted.elisa"}
+    """
+        expected = {"plain.elisa", "hash.elisa", "spaced.elisa", "bare.elisa", "with spaces.elisa", "quoted.elisa"}
+        self.assertEqual(native_includes(source), expected)
+
     def test_native_includes_are_local_or_standard(self) -> None:
-        for path in SOURCE.rglob("*.elisa*"):
-            if not path.name.endswith((".elisa", ".elisa.inc")):
+        pending = {p for p in SOURCE.rglob("*.elisa*") if p.name.endswith((".elisa", ".elisa.inc"))}
+        seen = set()
+        while pending:
+            path = pending.pop()
+            if path in seen:
                 continue
-            for name in re.findall(r'^\s*include\s+"([^"]+)"', path.read_text(), re.MULTILINE):
-                if name.startswith("std:"):
+            seen.add(path)
+            for name in native_includes(path.read_text()):
+                if name.startswith(("std:", "@std/")):
+                    relative = Path(name[4:] if name.startswith("std:") else name[5:])
+                    self.assertTrue(relative.parts and not relative.is_absolute() and ".." not in relative.parts,
+                                    (path, name))
                     continue
+                self.assertFalse(Path(name).is_absolute(), (path, name))
                 target = (path.parent / name).resolve()
                 self.assertTrue(target.is_relative_to(SOURCE) and target.is_file(), (path, name))
+                pending.add(target)
 
     @unittest.skipUnless(sys.version_info >= (3, 11), "reading project metadata requires tomllib")
     def test_package_does_not_require_agent(self) -> None:
