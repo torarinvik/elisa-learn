@@ -1,0 +1,46 @@
+include "std:elisacore_math.elisa"
+include "../../src/matrices/rows.elisa"
+include "../../src/dense_activation.elisa"
+include "../../src/credit/fast_activation.elisa"
+include "../../src/objectives/outcomes.elisa"
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    _ =
+        shares: mutable f32[4] = []
+        _ =
+            scores: f32[4] = [0.0, 0.0, 1.0, 1.0]
+            return 1 if not Outcomes::probabilities(scores[:], 2, shares[:])
+        return 2 if any share in shares where share != 0.5
+    _ =
+        signals: mutable f32[4] = []
+        _ =
+            loss =
+                rates: f32[4] = []
+                targets: f32[2] = [1.0, -1.0]
+                Outcomes::normal(rates[:], targets[:], 1, 0.1, 0.0, 1.0, signals[:])
+            return 3 if not (loss > 1.0 and loss < 2.0)
+        return 4 if signals[0] <= 0.0 or signals[0] != -signals[2] or signals[1] != signals[3]
+    _ =
+        signals: mutable f32[6] = []
+        _ =
+            loss =
+                rates: f32[6] = []
+                targets: f32[1] = [1.0]
+                Outcomes::mixture(rates[:], targets[:], 1, 2, 0.1, 1.0, signals[:])
+            return 5 if not (loss > 1.0 and loss < 2.0)
+        return 6 if signals[0] != 0.0 or signals[1] != 0.0
+        return 7 if signals[2] <= 0.0 or signals[2] != signals[3] or signals[4] != signals[5]
+    _ =
+        signals: mutable f32[3] = [3.0, 4.0, 5.0]
+        _ =
+            rates: f32[3] = []
+            targets: f32[1] = [1.0]
+            _ =
+                invalid = Outcomes::normal(rates[:2], targets[:], 0x8000000000000000.usize(), 0.1, 0.0, 1.0, signals[:2])
+                return 8 if invalid == invalid
+            _ =
+                # Three outputs per component would wrap to two in 64-bit arithmetic.
+                invalid = Outcomes::mixture(rates[:2], targets[:], 1, 0x5555555555555556.usize(), 0.1, 1.0, signals[:2])
+                return 9 if invalid == invalid
+        return 10 if signals[0] != 3.0 or signals[1] != 4.0 or signals[2] != 5.0
+    0

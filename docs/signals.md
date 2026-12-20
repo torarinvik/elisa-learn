@@ -148,6 +148,11 @@ do.
 ## Ready-made objectives
 
 `elisa_learn.objectives` turns common aims into signals.
+
+Native callers can use `Outcomes::normal` and `Outcomes::mixture` with
+flat rows. Both reject empty targets or inconsistent dimensions with a
+NaN loss before changing the signal buffer. The standalone tests in
+`make test-native-objectives` cover both layouts and their shape checks.
 `Objectives` adds several up under names of your own:
 
 ```python

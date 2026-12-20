@@ -31,7 +31,9 @@ module Outcomes:
         large variance does not excuse a poor mean.
         """
         def normal(rates: view[f32], targets: view[f32], features: usize, floor: f32, even: f32, weight: f32, signals: mutable view[f32]) -> f64:
-            return no_loss() if features == 0 or rates.len % (2 * features) != 0 or targets.len * 2 != rates.len or signals.len != rates.len
+            return no_loss() if:
+                features == 0 or targets.len == 0 or targets.len % features != 0
+                rates.len % 2 != 0 or rates.len / 2 != targets.len or signals.len != rates.len
             return normal_rows(rates, targets, features, floor, weight, signals) / (targets.len / features).f64() if even == 0.0
             total: f64 = for position in 0..<targets.len |total: f64 = 0.0| -> total:
                 mean: usize = position + position / features * features
@@ -45,7 +47,12 @@ module Outcomes:
         """
         def mixture(rates: view[f32], targets: view[f32], features: usize, parts: usize, floor: f32, weight: f32, signals: mutable view[f32]) -> f64:
             return no_loss() if parts == 0 or features == 0 or targets.len == 0 or targets.len % features != 0
-            return no_loss() if rates.len != targets.len / features * parts * (1 + 2 * features) or signals.len != rates.len
+            _ =
+                width =
+                    rows = targets.len / features
+                    return no_loss() if rates.len % rows != 0 or signals.len != rates.len
+                    rates.len / rows
+                return no_loss() if width % parts != 0 or width / parts % 2 != 1 or width / parts / 2 != features
             total: f64 =
                 shares: mutable darray[f64] = []
                 shares <- shares.resize(parts)
@@ -211,6 +218,7 @@ module Outcomes:
 
         def softmax(scores: view[f32], shares: mutable view[f32]) -> void:
             requires scores.len == shares.len
+            return if shares.len == 0
             Matrices::copy_row(scores, shares)
             _ = probabilities_in_place(shares)
 
@@ -224,8 +232,14 @@ module Outcomes:
             losses: mutable darray[f32] = []
             losses <- losses.resize(features)
             for row in 0..<targets.len / features |total: f64 = 0.0| -> total:
-                normal_row(rates[2 * row * features:2 * (row + 1) * features], targets[row * features:(row + 1) * features], floor, weight, losses[0:features], signals[2 * row * features:2 * (row + 1) * features])
-                total <- total + Matrices::total(losses[0:features]).f64()
+                _ = |signals, losses|
+                    answers = rates[2 * row * features:2 * (row + 1) * features]
+                    expected = targets[row * features:(row + 1) * features]
+                    credit: mutable view[f32] = signals[2 * row * features:2 * (row + 1) * features]
+                    terms: mutable view[f32] = losses[:]
+                    return no_loss() if answers.len != 2 * expected.len or credit.len != answers.len or terms.len != expected.len
+                    normal_row(answers, expected, floor, weight, terms, credit)
+                total <- total + Matrices::total(losses[:]).f64()
 
         def normal_row(rates: view[f32], targets: view[f32], floor: f32, weight: f32, losses: mutable view[f32], signals: mutable view[f32]) -> void:
             requires rates.len == 2 * targets.len and signals.len == rates.len and losses.len == targets.len
@@ -272,6 +286,7 @@ module Outcomes:
         def mixture_row(rates: view[f32], targets: view[f32], floor: f32, weight: f32, shares: mutable view[f64], signals: mutable view[f32]) -> f64:
             for part in 0..<shares.len:
                 shares[part] <- rates[part].f64() + part_likelihood(rates, targets, part, shares.len, floor)
+            return no_loss() if shares.len == 0
             joint: f64 = share_out(shares)
             prior: f64 = log_sum(rates[0:shares.len])
             for part in 0..<shares.len:
@@ -306,6 +321,7 @@ module Outcomes:
 
         # The logarithm of the sum of what `values` are the logarithms of.
         def log_sum(values: view[f32]) -> f64:
+            return no_loss() if values.len == 0
             highest: f32 = largest(values)
             total: f64 = for value in values |total: f64 = 0.0| -> total:
                 total <- total + exp((value - highest).f64())

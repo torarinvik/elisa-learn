@@ -13,3 +13,9 @@ module Matrices:
         def fill(values: mutable view[f32], value: f32) -> void:
             for position in 0..<values.len:
                 values[position] <- value
+
+        # The sum of a row, in no particular order.
+        @fast_math
+        def total(values: view[f32]) -> f32:
+            for value in values |total: f32 = 0.0| -> total:
+                total <- total + value

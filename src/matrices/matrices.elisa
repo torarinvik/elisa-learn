@@ -120,12 +120,6 @@ extend Matrices:
             for position in 0..<values.len:
                 values[position] <- values[position] * factors[position]
 
-        # The sum of a row, in no particular order.
-        @fast_math
-        def total(values: view[f32]) -> f32:
-            for value in values |total: f32 = 0.0| -> total:
-                total <- total + value
-
         # The sum of two rows' products, in no particular order.
         @fast_math
         def dot_product(left: view[f32], right: view[f32]) -> f32:

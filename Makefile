@@ -67,6 +67,8 @@ test-native-objectives:
 	mkdir -p build
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_objectives tests/objectives/custom.elisa
 	./build/test_objectives
+	"$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit exe -o build/test_outcomes tests/objectives/outcomes.elisa
+	./build/test_outcomes
 
 .PHONY: test
 test: $(CPU_MODULE)
