@@ -153,6 +153,26 @@ class SuccessorAdaptation(unittest.TestCase):
         adapter.load_state_dict(initial)
         self.assertEqual(check(), prior)
 
+    def test_repeated_default_menus_follow_learning_and_restored_state(self):
+        predictor = SuccessorPredictor(1, 2, (3,), 5, 2, seed=38, **TIMING)
+        predictor.observe([(.25, -.5)])
+        adapter = SuccessorAdapter(predictor)
+        snapshot = adapter.capture()
+        initial = adapter.state_dict()
+        before = adapter.predict_packed(snapshot)
+        # Each change comes straight after a default-menu forecast, which reuses its packed arguments.
+        adapter.update(snapshot, 3, (1., -1.))
+        learned = adapter.predict_packed(snapshot)
+        self.assertNotEqual(learned, before)
+        adapter.load_state_dict(initial)
+        self.assertEqual(adapter.predict_packed(snapshot), before)
+        adapter.update(snapshot, 3, (1., -1.))
+        self.assertEqual(adapter.predict_packed(snapshot), learned)
+        means, variances = array("d", [0.]) * 10, array("d", [0.]) * 5
+        adapter.predict_into(means, variances, snapshot=snapshot)
+        self.assertEqual((means, variances), learned)
+        self.assertEqual(learned, adapter.predict_packed(snapshot, actions=range(5)))
+
     def test_direct_prediction_freezes_activity_before_iterating_actions(self):
         for descriptors in (None, ((1.,), (-1.,))):
             predictor = SuccessorPredictor(1, 2, (3,), 2, 2, seed=38, action_descriptors=descriptors, **TIMING)

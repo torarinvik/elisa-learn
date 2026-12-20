@@ -157,7 +157,10 @@ class SuccessorAdapter:
         self._all_actions = array("Q", self._default_menu)
         self._design_buffer = _ZERO * self._width
         self._heads = None
+        # The independent heads' arguments for the snapshot and menu last forecast.
+        self._prepared = None
         self._readout = (None, None)
+        self._shape = model.layers[-2].outputs, model.layers[-1].outputs
         self._source = _predictor_signature(predictor)
         geometry = self._source, self._indices, self._catalog, self._precision, self._noise
         self._identity = sha256(repr(geometry).encode()).hexdigest()
@@ -192,9 +195,8 @@ class SuccessorAdapter:
         return SuccessorSnapshot(tuple(hidden), tuple(rates), self._source)
 
     def _check_snapshot(self, snapshot):
-        layers = self.predictor.network.layers
-        if (snapshot.source != self._source or len(snapshot.hidden) != layers[-2].outputs
-                or len(snapshot.rates) != layers[-1].outputs):
+        hidden, rates = self._shape
+        if snapshot.source != self._source or len(snapshot.hidden) != hidden or len(snapshot.rates) != rates:
             raise ValueError("snapshot does not belong to this predictor")
 
     def _point(self, hidden):
@@ -316,31 +318,42 @@ class SuccessorAdapter:
         return means, variances
 
     def _score_into(self, hidden, actions, rates, means, variances):
-        predict = rates is not None
         backend = _cpu_backend()
-        codes = self._all_actions if actions is self._default_menu else array("Q", actions)
         try:
-            point = self._point(hidden)
-            if not predict:
-                rates = ()
             if self._catalog is None:
-                if self._heads is None:
-                    self._heads = _IndependentHeads(self)
-                heads = self._heads
-                original, packed = self._readout
-                if predict and rates is original:
-                    rates = packed
-                score = (backend.ridge_independent_f32 if type(rates) is array and rates.typecode == "f"
-                         else backend.ridge_independent)
-                score(heads.upper, heads.rows, heads.solved, heads.slots, self._precision,
-                      point, codes, rates, self._design_buffer, heads.work, means, variances)
+                prepared = self._prepared
+                if (prepared is None or prepared[0] is not hidden or prepared[1] is not rates
+                        or prepared[2] is not actions or prepared[3] is not self._heads):
+                    prepared = self._prepare_independent(hidden, actions, rates)
+                score = backend.ridge_independent_f32 if prepared[4] else backend.ridge_independent
+                score(*prepared[5], means, variances)
             else:
+                predict = rates is not None
+                codes = self._all_actions if actions is self._default_menu else array("Q", actions)
+                point = self._point(hidden)
                 model = self._models.get(0)
                 weights = model.coefficients() if predict and model is not None else ()
                 backend.ridge_forecast(model.upper if model is not None else (), weights, self._precision,
-                                       point, self._packed_catalog, codes, rates, self._design_buffer, means, variances)
+                                       point, self._packed_catalog, codes, rates if predict else (),
+                                       self._design_buffer, means, variances)
         except backend.RidgeError as error:
             raise FloatingPointError("successor forecast exceeded the finite range") from error
+
+    def _prepare_independent(self, hidden, actions, rates):
+        """Pack the independent heads' arguments once for a snapshot and menu; the lock is held."""
+        if self._heads is None:
+            self._heads = _IndependentHeads(self)
+        heads = self._heads
+        codes = self._all_actions if actions is self._default_menu else array("Q", actions)
+        packed_rates = ()
+        if rates is not None:
+            original, packed = self._readout
+            packed_rates = packed if rates is original else rates
+        single = type(packed_rates) is array and packed_rates.typecode == "f"
+        arguments = (heads.upper, heads.rows, heads.solved, heads.slots, self._precision,
+                     array("d", self._point(hidden)), codes, packed_rates, self._design_buffer, heads.work)
+        self._prepared = prepared = hidden, rates, actions, heads, single, arguments
+        return prepared
 
     def _correction(self, prediction, design, model, uncertainty):
         if model is not None:
