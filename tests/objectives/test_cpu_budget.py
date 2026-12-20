@@ -115,6 +115,28 @@ class ObjectiveBudget(unittest.TestCase):
             measure_sequences(3, False, budget, optimizer="adam", packed_routes=True,
                               retained_parameters=True, sustained_calls=1)
 
+    def test_rate_reference_checks_every_crossing_and_binds_to_scheduled_training(self):
+        from benchmarks.flat_routes import RATE_ENTRIES, measure_rate_schedules
+
+        clock = Mock()
+        budget = Budget(clock, 10, resolution=0)
+        clock.learn_calls.side_effect = [0, 28, 28, 29]
+        clock.learn_entry.side_effect = [name.encode() for name in RATE_ENTRIES]
+        clock.learn_elapsed.side_effect = [0, 50, 50, 145]
+        clock.learn_calls_train_flat_routes_with_workspace.side_effect = [0, 28]
+        clock.learn_calls_train_flat_routes_scheduled.side_effect = [0, 1]
+        with patch("benchmarks.flat_routes.process_time_ns", side_effect=[0, 100, 100, 200]), redirect_stdout(StringIO()):
+            measure_rate_schedules(3, False, "adam", budget, samples=1)
+        self.assertTrue(budget.passed)
+        self.assertEqual(budget.native_counts, {"scheduled rates, 3 experts": 1})
+
+        clock.learn_calls.side_effect = [0, 28]
+        clock.learn_entry.side_effect = [RATE_ENTRIES[0].encode()]
+        clock.learn_elapsed.side_effect = [0, 50]
+        clock.learn_calls_train_flat_routes_with_workspace.side_effect = [0, 27]
+        with self.assertRaisesRegex(RuntimeError, "unexpected crossing count"):
+            measure_rate_schedules(3, False, "adam", budget, samples=1)
+
     def test_wraps_only_the_expected_call(self):
         call = "    bool native_result = elisa_pymodule_example_apply(value);\n"
         wrapper = "prepare();\n" + call + "report();\n"

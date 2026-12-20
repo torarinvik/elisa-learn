@@ -1,9 +1,9 @@
 """Compare routed training with identical separately stored and flat expert parameters."""
 
+import ctypes
 import os
 from argparse import ArgumentParser
 from array import array
-from copy import copy
 from hashlib import sha256
 from itertools import chain
 from pathlib import Path
@@ -129,6 +129,10 @@ def measure_rate_schedules(count, accumulate, optimizer, budget, samples=8):
             team.prepare_flat_routes()
             warm = PackedTrainingRoutes(inputs, signals, groups, batch_size=32, flags=flags)
             team.train_routes(warm, eta=rates[0])
+            entry = RATE_ENTRIES[1] if mode == "scheduled" else RATE_ENTRIES[0]
+            counter = getattr(budget.clock, f"learn_calls_{entry}")
+            counter.restype = ctypes.c_uint64
+            initial = counter()
             previous, calls = budget.elapsed(), budget.calls()
             start = process_time_ns()
             if mode == "scheduled":
@@ -136,24 +140,25 @@ def measure_rate_schedules(count, accumulate, optimizer, budget, samples=8):
                                                 flags=flags * len(rates), rates=rates)
                 result = team.train_routes(schedule)
                 panels = [result]
-                entry = RATE_ENTRIES[1]
             else:
                 schedule = PackedTrainingRoutes(inputs, signals, groups, batch_size=32, flags=flags)
                 panels = [team.train_routes(schedule, eta=rate) for rate in rates]
-                entry = RATE_ENTRIES[0]
             elapsed = process_time_ns() - start
             reports[mode].append((elapsed, budget.elapsed() - previous, budget.calls() - calls))
-            if budget.entry() != entry.encode():
-                raise RuntimeError(f"expected native {entry}")
+            measured = counter() - initial
+            if budget.entry() != entry.encode() or measured != (1 if mode == "scheduled" else len(rates)):
+                raise RuntimeError(f"unexpected crossing count for {entry}: {measured}")
+            print(f"{count} experts sample {sample + 1} {entry} crossings {measured}")
             answers = sum((panel.answers for panel in panels), array("f"))
             below = sum((panel.input_signals for panel in panels), array("f"))
             digests.append(sequence_digest(team, [(answers, below)], optimizer))
         if len(set(digests)) != 1:
             raise RuntimeError("native rate schedule differs from separate updates")
-    for mode, timings in reports.items():
-        print(f"{count} experts {mode} {digests[0]}")
-        observed = budget if mode == "scheduled" else copy(budget)
-        check_samples(count, timings, observed, 1 if mode == "scheduled" else len(rates))
+    name = f"scheduled rates, {count} experts"
+    print(f"{count} experts scheduled and separate {digests[0]}")
+    check_samples(count, reports["scheduled"], budget, 1, name=name)
+    check_samples(count, reports["separate"], budget, len(rates), ("reference", name),
+                  f"separate rates, {count} experts")
     return reports
 
 
