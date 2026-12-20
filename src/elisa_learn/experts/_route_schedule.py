@@ -75,10 +75,13 @@ class PackedTrainingRoutes:
             self._requested_input_signals = sum(map(encoded.count, _BACKWARD_FLAGS))
         self._rates = None
         if rates is not None:
-            rates = array("f", rates)
+            # Validate the immutable snapshot that the native call will read.
+            if type(rates) is not array or rates.typecode != "f":
+                rates = array("f", rates)
+            rates = memoryview(rates.tobytes()).cast("f")
             if len(rates) != self._updates or not all(map(isfinite, rates)):
                 raise ValueError("supply one finite learning rate per packed route update")
-            self._rates = memoryview(rates.tobytes()).cast("f")
+            self._rates = rates
 
     def __len__(self):
         return len(self._flags)
@@ -91,7 +94,7 @@ class PackedTrainingRoutes:
             raise ValueError("packed routes select outside complete input batches")
         if len(self._signals) != catalog_size * answer_size:
             raise ValueError("packed inputs and signals must contain the same number of complete batches")
-        answers = zeros(len(self) * answer_size)
+        answers = zeros(len(self._flags) * answer_size)
         below = zeros(self._requested_input_signals * input_size)
         schedule = {"inputs": self._inputs, "signals": self._signals, "batches": self._batches,
                     "flags": self._flags, "answers": answers, "below": below, "input_size": input_size,

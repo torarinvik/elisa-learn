@@ -378,8 +378,6 @@ def train_routes(team, routes, eta):
     experts = {"depths": layout["depths"], "awake": team._awake, "gradients": team._gradients,
                "steps": taken, "usage": usage, "pending": team._route_pending, "active": team._active,
                "nested": team._nested}
-    empty = zeros(0)
-    gradients = empty
     if kept > 1:
         known = team._router_gradient_size
         if known is None or known[0] is not router_layers:
@@ -389,6 +387,8 @@ def train_routes(team, routes, eta):
         gradients = team._router_gradients
         if gradients is None or len(gradients) != size:
             gradients = zeros(size)
+    else:
+        gradients = zeros(0)
     team._forward_valid = False
     team._fit_choice(places)
     if use_flat:
@@ -406,6 +406,7 @@ def train_routes(team, routes, eta):
                 "widest": team._widest, "normalization": router._batch, "threads": router._threads})
         work = known[3]
     else:
+        empty = zeros(0)
         take = team._kept.take
         grouped = {"inputs": take("inputs", places * team._inputs),
                    "answers": take("answers", places * team._outputs),
@@ -439,7 +440,7 @@ def train_routes(team, routes, eta):
             team._gradients = None
         else:
             team._bound_at = None
-            team._gradients = empty
+            team._gradients = zeros(0)
         raise
     team._router_gradients = gradients
     team._step += route_count
