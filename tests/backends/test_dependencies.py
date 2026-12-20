@@ -1,10 +1,10 @@
 """Learn must build and run independently of the agent runtime."""
 
 import ast
-from pathlib import Path
 import re
+import sys
 import unittest
-
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "src"
@@ -37,6 +37,23 @@ class Dependencies(unittest.TestCase):
                     continue
                 target = (path.parent / name).resolve()
                 self.assertTrue(target.is_relative_to(SOURCE) and target.is_file(), (path, name))
+
+    @unittest.skipUnless(sys.version_info >= (3, 11), "reading project metadata requires tomllib")
+    def test_package_does_not_require_agent(self) -> None:
+        import tomllib
+
+        config = tomllib.loads((ROOT / "pyproject.toml").read_text())
+        project = config["project"]
+        requirements = [
+            *config["build-system"]["requires"],
+            *project.get("dependencies", []),
+            *(item for group in project.get("optional-dependencies", {}).values() for item in group),
+            *(item for group in config.get("dependency-groups", {}).values() for item in group),
+        ]
+        for requirement in requirements:
+            if isinstance(requirement, str):
+                name = re.split(r"[<>=!~\[;@\s]", requirement.strip(), maxsplit=1)[0]
+                self.assertNotIn(re.sub(r"[-_.]+", "-", name.lower()), {"nca", "elisa-agent"}, requirement)
 
     def test_python_does_not_depend_on_agent(self) -> None:
         for path in [ROOT / "setup.py", *SOURCE.rglob("*.py"), *(ROOT / "tests").rglob("*.py")]:
