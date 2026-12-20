@@ -624,6 +624,14 @@ grid. It returns mean negative log-likelihoods in grid order. Set
 `recover_overflow` to retry overflowing sums with scaled contributions.
 Invalid shapes, group indices and nonfinite inputs raise `TemperatureError`.
 
+For prediction, use `Temperature::grouped_into` for packed binary64 rows
+or `Temperature::selected_into` with a row width and ordered column indices.
+An empty selection uses all columns. Supply one group index per selected
+column and space for one binary64 result per row and group. Selection
+widens only the scores it reads. Negative infinity masks a score. Each row
+needs finite mass. Empty groups receive zero probability or negative
+infinity in log mode. Discard the entire output on error.
+
 The Python wheel does not supply this source tree.
 
 ## Test and benchmark

@@ -32,7 +32,81 @@ module Temperature:
                 [try summarize(logits[row * width:(row + 1) * width], groups, labels[row]) can Abort.Panic for row in 0..<labels.len]
             [grid_loss(logits, labels, groups, anchors[:], temperature, recover_overflow) can Abort.Panic for temperature in temperatures]
 
+        # Rows are independent. Masked columns have score -infinity.
+        # On error the caller must discard the output, including any completed rows.
+        def grouped_into(logits: view[f64], groups: view[i64], output: mutable view[f64], entries: i64, temperature: f64, logarithmic: bool) -> void error[TemperatureError] can[Memory.Allocate, Abort.Panic]:
+            try selected_into(logits, groups.len, groups[:0], groups, output, entries, temperature, logarithmic) can[Memory.Allocate, Abort.Panic]
+
+        # An empty selection denotes all columns in their original order.
+        def selected_into[T](logits: view[T], width: usize, columns: view[i64], groups: view[i64], output: mutable view[f64], entries: i64, temperature: f64, logarithmic: bool) -> void error[TemperatureError] can[Memory.Allocate, Abort.Panic]:
+            raise TemperatureError.Shape if:
+                entries <= 0 or width == 0 or groups.len == 0
+                (width if columns.len == 0 else columns.len) != groups.len
+                logits.len % width != 0 or output.len % entries.usize() != 0
+                logits.len / width != output.len / entries.usize()
+            raise TemperatureError.Numeric if not (temperature > 0.0 and temperature < -log(0.0))
+            for group in groups:
+                raise TemperatureError.Label if group < 0 or group >= entries
+            for column in columns:
+                raise TemperatureError.Label if column < 0 or column.usize() >= width
+            return if logits.len == 0
+            workspace: mutable darray[f64] = [0.0 for _ in 0..<(entries.usize() if logarithmic else groups.len)]
+            selected: mutable darray[f64] = [0.0 for _ in groups]
+            for row in 0..<(logits.len / width) |workspace, output, selected|:
+                source = logits[row * width:(row + 1) * width]
+                if columns.len == 0:
+                    for index, value in source.enumerate() |selected|:
+                        selected[index] <- value.f64()
+                else:
+                    for index, column in columns.enumerate() |selected|:
+                        selected[index] <- source[column].f64()
+                values = selected[:]
+                start = row * entries.usize()
+                if logarithmic:
+                    try log_groups(values, groups, temperature, workspace[:], output[start:start + entries.usize()]) can Abort.Panic
+                else:
+                    try probabilities(values, groups, temperature, workspace[:], output[start:start + entries.usize()]) can Abort.Panic
+
     private:
+        def probabilities(values: view[f64], groups: view[i64], temperature: f64, weights: mutable view[f64], output: mutable view[f64]) -> void error[TemperatureError] can[Abort.Panic]:
+            total = |weights|
+                maximum =
+                    for value in values |best: mutable f64 = log(0.0)| -> best:
+                        raise TemperatureError.Numeric if value != value
+                        best <- value if value > best
+                raise TemperatureError.Numeric if maximum - maximum != 0.0
+                for index, value in values.enumerate() |weights, total: mutable f64 = 0.0| -> total:
+                    weights[index] <- mass(value, maximum, temperature)
+                    total += weights[index]
+            for index in 0..<output.len |output|:
+                output[index] <- 0.0
+            for index, group in groups.enumerate() |output|:
+                output[group] += weights[index] / total
+
+        # Center each group independently to preserve log probabilities even
+        # when its entire mass underflows relative to the global maximum.
+        def log_groups(values: view[f64], groups: view[i64], temperature: f64, maxima: mutable view[f64], output: mutable view[f64]) -> void error[TemperatureError] can[Abort.Panic]:
+            for group in 0..<output.len |maxima, output|:
+                maxima[group] <- log(0.0)
+                output[group] <- 0.0
+            maximum = |maxima|
+                for index, value in values.enumerate() |maxima, best: mutable f64 = log(0.0)| -> best:
+                    raise TemperatureError.Numeric if value != value
+                    best <- value if value > best
+                    group = groups[index]
+                    maxima[group] <- value if value > maxima[group]
+            raise TemperatureError.Numeric if maximum - maximum != 0.0
+            for index, value in values.enumerate() |output|:
+                group = groups[index]
+                output[group] += mass(value, maxima[group], temperature) if maxima[group] != log(0.0)
+            normalizer =
+                total =
+                    for group, top in maxima.enumerate() |total: mutable f64 = 0.0| -> total:
+                        total += mass(top, maximum, temperature) * output[group]
+                log(total)
+            for group, top in maxima.enumerate() |output|:
+                output[group] <- difference(top, maximum, temperature) + log(output[group]) - normalizer if top != log(0.0) else log(0.0)
+
         struct Anchor:
             maximum: f64
             target: f64

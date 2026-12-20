@@ -27,7 +27,25 @@ def rejects_missing_group() -> bool can[Memory.Allocate, Abort.Panic]:
         _: false
         error _: true
 
+def selected_rows(logarithmic: bool) -> bool can[Memory.Allocate, Abort.Panic]:
+    output: mutable f64[6] = []
+    accepted = |output|
+        logits: f64[8] = [0.0, 0.0 / 0.0, -2000.0, log(0.0), 1.0, 1.0 / 0.0, 1.0, 1.0]
+        columns: i64[3] = [2, 0, 3]
+        groups: i64[3] = [1, 0, 1]
+        catch (Temperature::selected_into(logits[:], 4, columns[:], groups[:], output[:], 3, 2.0, logarithmic) can[Memory.Allocate, Abort.Panic]):
+            _: true
+            error _: false
+    if not accepted:
+        false
+    elif logarithmic:
+        output[0] == 0.0 and output[1] == -1000.0 and output[2] == log(0.0) and output[3] == -log(3.0) and output[4] == log(2.0) - log(3.0) and output[5] == log(0.0)
+    else:
+        output[0] == 1.0 and output[1] == 0.0 and output[2] == 0.0 and output[3] == 1.0 / 3.0 and output[4] == 2.0 / 3.0 and output[5] == 0.0
+
 def main() -> i32:
     return 1 if not (grouped() can[Memory.Allocate, Abort.Panic])
     return 2 if not (recovers_mean() can[Memory.Allocate, Abort.Panic])
-    0 if (rejects_missing_group() can[Memory.Allocate, Abort.Panic]) else 3
+    return 3 if not (rejects_missing_group() can[Memory.Allocate, Abort.Panic])
+    return 4 if not (selected_rows(false) can[Memory.Allocate, Abort.Panic])
+    0 if (selected_rows(true) can[Memory.Allocate, Abort.Panic]) else 5
