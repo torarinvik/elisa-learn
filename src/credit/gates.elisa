@@ -36,31 +36,34 @@ extend DenseLayer:
             if gates.len == 0:
                 run_layer(layer, model, inputs, rates, timing)
             else:
-                read: mutable darray[f32] = []
-                read <- read.resize(inputs.len)
-                Matrices::copy_row(inputs, read[0:read.count])
-                let_through(read[0:read.count], gates)
-                run_layer(layer, model, read[0:read.count], rates, timing)
+                read = gated_inputs(inputs, gates)
+                run_layer(layer, model, read[:], rates, timing)
 
-        # Reverses a layer, adds to `gate_signals` what its gates are asked for and leaves in `below` what the values behind them are.
+        def gated_inputs(inputs: view[f32], gates: view[f32]) -> darray[f32]:
+            requires gates.len != 0
+            read: mutable darray[f32] = darray[f32](inputs)
+            let_through(read[:], gates)
+            read
+
+        # A requested input signal doubles as the workspace for gate credit.
         def reverse_gated_layer(part: BlockLayer, credits: view[f32], below: mutable view[f32], gates: view[f32], gate_signals: mutable view[f32], timing: BlockTiming) -> void:
             requires gates.len != 0
-            asked: mutable darray[f32] = []
-            asked <- asked.resize(part.inputs.len)
-            reverse_read(part, credits, asked[0:asked.count], gates, timing)
+            if below.len == 0:
+                asked: mutable darray[f32] = []
+                asked <- asked.resize(part.inputs.len)
+                reverse_read(part, credits, asked[:], gates, gate_signals, timing)
+            else:
+                reverse_read(part, credits, below, gates, gate_signals, timing)
+                let_through(below, gates)
+
+        # Compute gate credit from the unscaled input signal before applying the gates.
+        def reverse_read(part: BlockLayer, credits: view[f32], asked: mutable view[f32], gates: view[f32], gate_signals: mutable view[f32], timing: BlockTiming) -> void:
+            requires gates.len != 0
+            _ =
+                read = gated_inputs(part.inputs, gates)
+                reverse_layer(BlockLayer{..part, inputs: read[:]}, credits, asked, timing)
             for row in 0..<part.inputs.len / gates.len:
                 Matrices::add_products(gate_signals, asked[row * gates.len:(row + 1) * gates.len], part.inputs[row * gates.len:(row + 1) * gates.len])
-            if below.len != 0:
-                let_through(asked[0:asked.count], gates)
-                Matrices::copy_row(asked[0:asked.count], below)
-
-        # Reverses a layer that reads its inputs through gates, and leaves in `asked` what it asks of what it read.
-        def reverse_read(part: BlockLayer, credits: view[f32], asked: mutable view[f32], gates: view[f32], timing: BlockTiming) -> void:
-            read: mutable darray[f32] = []
-            read <- read.resize(part.inputs.len)
-            Matrices::copy_row(part.inputs, read[0:read.count])
-            let_through(read[0:read.count], gates)
-            reverse_layer(BlockLayer{..part, inputs: read[0:read.count]}, credits, asked, timing)
 
         def let_through(values: mutable view[f32], gates: view[f32]) -> void:
             requires gates.len != 0

@@ -150,6 +150,20 @@ class ActivityTests(unittest.TestCase):
         shut = trainer.forward(INPUTS, gates={0: [0.0] * WIDTHS[0]}).tolist()
         self.assertEqual(shut, trainer.forward(frames(array("f", bytes(INPUTS.nbytes)), WIDTHS[0])).tolist())
 
+    def test_requesting_input_signals_preserves_gate_and_parameter_credit(self):
+        for rows in (None, STEPS * BATCH):
+            with self.subTest(rows=rows):
+                gates = self.given(rows)
+                trainers = [SignalTrainer(network(), **TIMING) for _ in range(2)]
+                for requested in (True, False, True):
+                    for trainer, want in zip(trainers, (requested, not requested)):
+                        trainer.forward(INPUTS, gates=gates)
+                        trainer.backward(SIGNALS, input_signals=want)
+                    left, right = trainers
+                    self.assertEqual(bytes(left._gradients), bytes(right._gradients))
+                    for layer in gates:
+                        self.assertEqual(bytes(left.gate_signals(layer)), bytes(right.gate_signals(layer)))
+
     def test_every_gradient_is_exact(self):
         for rows in (None, STEPS * BATCH):
             with self.subTest(rows=rows):
