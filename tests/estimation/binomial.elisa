@@ -7,9 +7,24 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
         tiny = nextafter(0.0, 1.0)
         return 14 if ProbabilityBound::product(tiny, 0.5) != tiny
         return 15 if ProbabilityBound::product(tiny, 0.0) != 0.0
-        largest = nextafter(infinity, 0.0)
-        for value in [0.0, -0.0, tiny, 0.5, 1.0, largest, infinity, -infinity, -1.0]:
-            return 16 if ProbabilityBound::successor(value) != nextafter(value, infinity)
+        _ =
+            largest = nextafter(infinity, 0.0)
+            for value in [0.0, -0.0, tiny, 0.5, 1.0, largest, infinity, -infinity, -1.0]:
+                return 16 if ProbabilityBound::successor(value) != nextafter(value, infinity)
+            return 19 if ProbabilityBound::add_above(largest, largest) != infinity
+        return 17 if ProbabilityBound::add_above(1.0, tiny) != nextafter(1.0, infinity)
+        return 18 if ProbabilityBound::add_above(1.0, 0.5) != 1.5
+        return 20 if ProbabilityBound::negative_log_above(tiny) != nextafter(-log(tiny), infinity)
+    _ =
+        return 21 if ProbabilityBound::divide_below(0.5, 5) != nextafter(0.1, 0.0)
+        return 22 if ProbabilityBound::divide_below(0.5, 4) != 0.125
+        values: f64[3] = [0.75, 0.75, 0.125]
+        _ =
+            upper = ProbabilityBound::pair_sum_above(values[:])
+            return 23 if not (upper >= 0.75 and upper < 0.75000000000001)
+        return 24 if ProbabilityBound::separated_pair_sum(values[:], 2) != 0.09375
+        return 25 if ProbabilityBound::separated_pair_sum(values[:], 3) != 0.0
+        return 26 if ProbabilityBound::pair_sum_above(values[:0]) != 0.0
     return 1 if BinomialBound::cdf_above(-1, 0, 0.0) != 0.0
     return 2 if BinomialBound::cdf_above(0, 0, 1.0) != 1.0
     return 3 if BinomialBound::cdf_above(2, 3, 1.0) != 0.0

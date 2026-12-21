@@ -1,6 +1,6 @@
 include "std:elisacore_math.elisa"
 
-# Outward-rounded arithmetic for nonnegative inputs. Only product and sum cap at one.
+# Outward-rounded arithmetic for nonnegative inputs. Use strict floating-point evaluation.
 @intrinsic("elisa.f64_to_bits")
 extern probability_bits(value: f64) -> u64
 
@@ -33,3 +33,43 @@ module ProbabilityBound:
             return b if a == 0.0
             return a if b == 0.0
             above(a + b)
+
+        # Uncapped FastTwoSum. Only advance if nearest rounding lost a positive residual.
+        def add_above(a: f64, b: f64) -> f64:
+            infinity = -log(0.0)
+            return log(-1.0) if not (a >= 0.0 and b >= 0.0)
+            return b if a == 0.0
+            return a if b == 0.0
+            return infinity if a == infinity or b == infinity
+            larger, smaller = (a, b) if a >= b else (b, a)
+            total = larger + smaller
+            successor(total) if total != infinity and smaller - (total - larger) > 0.0 else total
+
+        # Assumes libm log is accurate to within the adjacent value.
+        def negative_log_above(level: f64) -> f64:
+            successor(-log(level)) if level > 0.0 and level < 1.0 else log(-1.0)
+
+        # The divisor is exact and the fused remainder cannot underflow in this range.
+        def divide_below(total: f64, count: i64) -> f64:
+            requires count >= 1 and count <= 9007199254740992
+            requires total >= 1.0e-280 and total < 1.0
+            quotient = total / count.f64()
+            nextafter(quotient, 0.0) if fma(quotient, count.f64(), -total) > 0.0 else quotient
+
+        # Bound the sum over unordered pairs of probabilities. The running
+        # prefix can exceed one even when the final pair sum is below one.
+        def pair_sum_above(values: view[f64]) -> f64:
+            for value in values |total: f64 = 0.0, prefix: f64 = 0.0| -> total:
+                total <- sum(total, product(prefix, value))
+                combined = prefix + value
+                prefix <- combined if prefix == 0.0 or value == 0.0 else successor(combined)
+
+        # Ordinary binary64 sum over i < j with j - i >= gap. Accumulate
+        # backwards to avoid subtracting nearly equal partial sums.
+        def separated_pair_sum(values: view[f64], gap: i64) -> f64:
+            count = values.len.i64()
+            return 0.0 if gap <= 0 or gap >= count
+            for step in 0..<(count - gap) |total: f64 = 0.0, suffix: f64 = 0.0| -> total:
+                place = count - gap - 1 - step
+                suffix += values[place + gap]
+                total += values[place] * suffix

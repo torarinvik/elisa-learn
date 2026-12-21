@@ -649,6 +649,18 @@ For outward rounding, `ProbabilityBound::successor` advances the binary64
 encoding of nonnegative finite values with a clear sign bit. It uses
 `nextafter` toward positive infinity for the remaining encodings.
 
+Under strict floating-point evaluation, `ProbabilityBound::add_above`
+rounds nonnegative sums upward without capping at one or advancing exact
+sums. `divide_below` rounds a total in [1e-280, 1) down after division
+by a positive integer up to 2⁵³. `negative_log_above` accepts levels in
+(0, 1) and assumes the system logarithm is accurate to one adjacent value.
+
+For probabilities in [0, 1], `pair_sum_above` bounds the sum of all
+unordered pair products, capped at one. `separated_pair_sum` uses ordinary
+binary64 arithmetic and includes pairs at least a positive index gap
+apart. It returns zero for a nonpositive gap. Both reductions take linear
+time and constant space.
+
 For independent trials with different probabilities, include
 `estimation/confidence/poisson_binomial.elisa` under the same floating-point
 conditions. Pass matching binary64 views of probabilities and complements
