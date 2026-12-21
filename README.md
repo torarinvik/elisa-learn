@@ -646,7 +646,10 @@ returns the log of the remaining mass. It uses a shifted compensated sum
 and returns negative infinity when no positive mass remains.
 `LogWeights::add_present` combines two finite
 log weights. `add` and `checked_add` also accept negative infinity for
-zero mass. `checked_product` takes finite log weights. Both checked
+zero mass. `product_accurate(x, y, tolerance)` checks whether the sum of
+two finite log weights is finite and its absolute rounding error is strictly
+below the positive tolerance. Use it when the caller needs to classify
+failure separately. `checked_product` takes finite log weights. Both checked
 operations take a positive absolute tolerance in log units and return NaN
 on overflow or when the final addition loses at least that much precision.
 This local bound excludes errors in the inputs and transcendental functions.

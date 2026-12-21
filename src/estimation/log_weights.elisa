@@ -5,19 +5,28 @@ extern log1p(x: f64) -> f64
 # Compile with strict FP. Checked operations return NaN on precision loss.
 module LogWeights:
     private:
-        # TwoSum recovers the residual for the sum of finite log weights.
         @inline(always)
         def rounded_sum(x: f64, y: f64, tolerance: f64) -> f64:
-            result: f64 = x + y
-            return log(-1.0) if result - result != 0.0
-            # Below 2^26 the half-ulp is at most 2^-28.
-            return result if tolerance >= 7.450580596923828e-9 and result > -67108864.0 and result < 67108864.0
-            residual: f64 =
-                virtual: f64 = result - x
-                (x - (result - virtual)) + (y - virtual)
-            log(-1.0) if residual != residual or residual >= tolerance or residual <= -tolerance else result
+            x + y if product_accurate(x, y, tolerance) else log(-1.0)
+
+        # Below 2^26 the half-ulp is at most 2^-28. A false result
+        # requires checking the actual residual.
+        @inline(always)
+        def within_rounding_bound(result: f64, tolerance: f64) -> bool:
+            tolerance >= 7.450580596923828e-9 and result > -67108864.0 and result < 67108864.0
 
     public:
+        # TwoSum recovers the residual for the sum of finite log weights.
+        @inline(always)
+        def product_accurate(x: f64, y: f64, tolerance: f64) -> bool:
+            residual =
+                result = x + y
+                return true if within_rounding_bound(result, tolerance)
+                return false if result - result != 0.0
+                virtual = result - x
+                (x - (result - virtual)) + (y - virtual)
+            residual < tolerance and residual > -tolerance
+
         # Negative infinity denotes zero mass. No normalization is required.
         @inline(always)
         def valid(rows: view[f64]) -> bool can[Abort.Panic]:

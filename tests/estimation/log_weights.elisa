@@ -27,4 +27,10 @@ def main() -> i32 can[Abort.Panic]:
         return 15 if LogWeights::excluding(weights[:], 0) != -1000.0 + log(2.0)
         return 16 if LogWeights::excluding(weights[1:4], 2) != -1000.0
         return 17 if LogWeights::excluding(weights[1:4], 1) != -1000.0
+    return 18 if LogWeights::product_accurate(1e16, 1.0, 1.0)
+    return 19 if not LogWeights::product_accurate(1e16, 1.0, 1.01)
+    return 20 if LogWeights::product_accurate(1e308, 1e308, 1e-8)
+    return 21 if LogWeights::product_accurate(1.0, 0.0, 0.0)
+    return 22 if LogWeights::product_accurate(1.0, 0.0, log(-1.0))
+    return 23 if not LogWeights::product_accurate(67108864.0, -67108864.0, 1e-20)
     0
