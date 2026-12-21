@@ -26,19 +26,20 @@ def rows(values, width):
 
 class PanelProjectionTests(unittest.TestCase):
     def test_grouped_samples_match_samples_alone_across_input_chunks(self):
-        # More inputs than a panel adds in one chunk, and outputs that end in a partial panel.
-        for inputs, outputs in ((300, 21), (517, 40)):
-            with self.subTest(inputs=inputs, outputs=outputs):
+        # Cross both chunk and panel boundaries, with complete and trailing groups.
+        for batch_size, inputs, outputs in ((4, 255, 15), (8, 256, 16), (9, 257, 17),
+                                            (BATCH, 300, 21), (BATCH, 517, 40)):
+            with self.subTest(batch=batch_size, inputs=inputs, outputs=outputs):
                 random = Random(inputs + outputs)
                 weights, bias = matrix(random, outputs, inputs), matrix(random, 1, outputs)
-                data, targets = frames(random, BATCH, inputs), frames(random, BATCH, outputs)
+                data, targets = frames(random, batch_size, inputs), frames(random, batch_size, outputs)
 
                 def network(batch):
                     return MultilayerGLE([DenseGLE(batch, inputs, outputs, weights, bias=bias, activation="tanh")])
 
-                together = network(BATCH)
+                together = network(batch_size)
                 together.train(data, targets, eta=0., **SETTINGS)
-                for sample in range(BATCH):
+                for sample in range(batch_size):
                     alone = network(1)
                     alone.train([[frame[sample]] for frame in data], [[frame[sample]] for frame in targets], eta=0.,
                                 **SETTINGS)

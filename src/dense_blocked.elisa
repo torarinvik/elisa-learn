@@ -83,6 +83,8 @@ extend DenseLayer:
         one before it in its own sum rather than on a whole sum before it.
         """
         def project_four_in_order(work: LayerStep&, sample: usize) -> void:
+            assert(work.layer.bias.len == work.outputs and work.outputs * work.width <= work.layer.weights.len)
+            assert((sample + MatrixProducts::RUNS) * work.width <= work.inputs.len and (sample + MatrixProducts::RUNS) * work.outputs <= work.layer.rates.len)
             write_four_drives_in_order(work.layer.weights, work.layer.bias, work.inputs, work.layer.rates, sample, work.width, work.outputs)
 
         # `project_four_in_order` on the layer's buffers.
@@ -90,6 +92,7 @@ extend DenseLayer:
             requires bias.len == output_count and output_count * width <= weights.len
             requires (sample + MatrixProducts::RUNS) * width <= inputs.len and (sample + MatrixProducts::RUNS) * output_count <= rates.len
             for output in 0..<output_count:
+                assert(output * width + width <= weights.len and sample * width + MatrixProducts::RUNS * width <= inputs.len)
                 drives: f32[4] = four_sums_in_order(weights, inputs, bias[output], output * width, sample * width, width)
                 for member in 0..<MatrixProducts::RUNS:
                     rates[(sample + member) * output_count + output] <- drives[member]
@@ -150,10 +153,16 @@ extend DenseLayer:
         # `project_four_reassociated` for outputs `first` up to `stop`, which starts a pair where the whole layer's would.
         def project_four_reassociated_outputs(work: LayerStep&, sample: usize, first: usize, stop: usize) -> void:
             requires first % 2 == 0 and first <= stop and stop <= work.outputs
+            assert(work.layer.bias.len == work.outputs)
+            assert((sample + MatrixProducts::RUNS) * work.outputs <= work.layer.rates.len and (sample + MatrixProducts::RUNS) * work.width <= work.inputs.len)
             for pair in 0..<(stop - first) / 2:
-                write_four_reassociated_drives[2, 8](work.layer.weights, work.layer.bias, work.inputs, work.layer.rates, sample, first + 2 * pair, work.width, work.outputs)
+                output = first + 2 * pair
+                assert(output + 2 <= work.outputs and (output + 2) * work.width <= work.layer.weights.len)
+                write_four_reassociated_drives[2, 8](work.layer.weights, work.layer.bias, work.inputs, work.layer.rates, sample, output, work.width, work.outputs)
             if (stop - first) % 2 != 0:
-                write_four_reassociated_drives[1, 4](work.layer.weights, work.layer.bias, work.inputs, work.layer.rates, sample, stop - 1, work.width, work.outputs)
+                output = stop - 1
+                assert(output + 1 <= work.outputs and (output + 1) * work.width <= work.layer.weights.len)
+                write_four_reassociated_drives[1, 4](work.layer.weights, work.layer.bias, work.inputs, work.layer.rates, sample, output, work.width, work.outputs)
 
         # How many outputs one run of a drive phase sums for its four samples: few enough that a phase has many runs to share out.
         const PROJECTED_OUTPUTS: usize = 64
@@ -182,6 +191,7 @@ extend DenseLayer:
             for run in first..<stop:
                 first_output: usize = run / groups * PROJECTED_OUTPUTS
                 last_output: usize = first_output + PROJECTED_OUTPUTS if work.outputs - first_output > PROJECTED_OUTPUTS else work.outputs
+                assert(first_output % 2 == 0 and first_output <= last_output and last_output <= work.outputs)
                 project_four_reassociated_outputs(work, MatrixProducts::RUNS * (run % groups), first_output, last_output)
 
         # Writes the four samples' drives of the `Outputs` outputs from `output`; lane `k` is sample `k % 4` of output `k / 4`.
@@ -190,6 +200,7 @@ extend DenseLayer:
             requires (sample + MatrixProducts::RUNS) * output_count <= rates.len and (output + Outputs) * width <= weights.len and (sample + MatrixProducts::RUNS) * width <= inputs.len
             starts: f32[Size] = for lane in 0..<Size |values: f32[Size] = zeroed| -> values:
                 values[lane] <- bias[output + lane / MatrixProducts::RUNS]
+            assert(output * width + (Size / MatrixProducts::RUNS) * width <= weights.len and sample * width + MatrixProducts::RUNS * width <= inputs.len)
             drives: f32[Size] = reassociated_sums[Size](weights, inputs, starts, output * width, sample * width, width)
             for lane in 0..<Size:
                 rates[(sample + lane % MatrixProducts::RUNS) * output_count + output + lane / MatrixProducts::RUNS] <- drives[lane]
@@ -227,7 +238,7 @@ extend DenseLayer:
 
         # How many panels of sixteen outputs cover `outputs`, the last padded when sixteen do not divide them.
         def panel_count(outputs: usize) -> usize:
-            (outputs + MatrixProducts::LANES - 1) / MatrixProducts::LANES
+            0 if outputs == 0 else 1 + (outputs - 1) / MatrixProducts::LANES
 
         # Whether a layer keeps transposed weights a panel or more wide, so that it sums its drives and learns a panel at a time.
         def sums_by_panel(work: LayerStep&) -> bool:
@@ -245,15 +256,28 @@ extend DenseLayer:
 
         # Writes the drives of panels `first` up to `stop` for every sample that goes four at a time.
         def project_panels(work: LayerStep&, first: usize, stop: usize) -> void:
-            for panel in first..<stop:
-                project_panel(work.transposed, work.layer.bias, work.inputs, work.drives, 0, grouped_count(work.batch), work.width, work.outputs, panel)
+            project_panel_range(work, first, stop, 0, grouped_count(work.batch))
 
-        # Moves the drives of samples `sample` to `sample + 3` into their rates, summing them first, panel by panel, where no panel phase did.
+        # Both the panel sweep and a single group project the same rectangular slice.
+        def project_panel_range(work: LayerStep&, first: usize, stop: usize, begin_sample: usize, end_sample: usize) -> void:
+            for panel in first..<stop:
+                assert(panel < panel_count(work.outputs))
+                assert(begin_sample <= end_sample and begin_sample % MatrixProducts::RUNS == 0 and end_sample % MatrixProducts::RUNS == 0)
+                assert(work.layer.bias.len == work.outputs)
+                assert(work.transposed.len == panel_count(work.outputs) * MatrixProducts::LANES * work.width)
+                assert(end_sample * work.width <= work.inputs.len and end_sample * panel_count(work.outputs) * MatrixProducts::LANES <= work.drives.len)
+                project_panel(work.transposed, work.layer.bias, work.inputs, work.drives, begin_sample, end_sample, work.width, work.outputs, panel)
+
+        # Move a group into its rates, projecting it here if the panel phase did not.
         def take_four_drives(work: LayerStep&, sample: usize) -> void:
-            if not projects_by_panel(work):
-                for panel in 0..<panel_count(work.outputs):
-                    project_panel(work.transposed, work.layer.bias, work.inputs, work.drives, sample, sample + MatrixProducts::RUNS, work.width, work.outputs, panel)
-            take_drives(work.drives, work.layer.rates, sample, work.outputs, panel_count(work.outputs) * MatrixProducts::LANES)
+            padded =
+                panels = panel_count(work.outputs)
+                if not projects_by_panel(work):
+                    project_panel_range(work, 0, panels, sample, sample + MatrixProducts::RUNS)
+                panels * MatrixProducts::LANES
+            assert(work.outputs <= padded and (sample + MatrixProducts::RUNS) * padded <= work.drives.len)
+            assert((sample + MatrixProducts::RUNS) * work.outputs <= work.layer.rates.len)
+            take_drives(work.drives, work.layer.rates, sample, work.outputs, padded)
 
         """
         Writes into `drives` the drives of samples `first_sample` up to
@@ -271,6 +295,7 @@ extend DenseLayer:
             requires stop_sample * input_count <= inputs.len and stop_sample * panel_count(output_count) * MatrixProducts::LANES <= drives.len
             padded_count: usize = panel_count(output_count) * MatrixProducts::LANES
             first_output: usize = MatrixProducts::LANES * panel
+            assert(first_output + MatrixProducts::LANES <= padded_count and stop_sample * padded_count <= drives.len)
             start_panel(bias, drives, first_sample, stop_sample, first_output, padded_count)
             rows: view[f32] = transposed[panel * MatrixProducts::LANES * input_count:(panel + 1) * MatrixProducts::LANES * input_count]
             for chunk in 0..<(input_count + PANEL_CHUNK - 1) / PANEL_CHUNK:
@@ -283,6 +308,9 @@ extend DenseLayer:
 
         # Adds a chunk of a panel's rows to the drives of four samples, rounding each product first when `rounded`.
         def add_chunk_to_four_samples(totals: mutable view[f32], rows: view[f32], scales: view[f32], shape: MatrixProducts::RunShape, rounded: bool) -> void:
+            assert(3 * shape.total_stride + MatrixProducts::LANES <= totals.len)
+            assert(shape.row_count == 0 or (shape.row_count - 1) * shape.row_stride + MatrixProducts::LANES <= rows.len)
+            assert(shape.row_count == 0 or 3 * shape.scale_stride + (shape.row_count - 1) * shape.scale_step < scales.len)
             if rounded:
                 add_rows_to_four_rounded_runs[16, 64](totals, rows, scales, shape, 0)
             else:
@@ -300,6 +328,7 @@ extend DenseLayer:
             first: usize = sample * input_count
             for position in first..<first + MatrixProducts::RUNS * input_count:
                 feedback[position] <- 0.0
+            assert(MatrixProducts::NARROWEST <= input_count)
             MatrixProducts::add_rows_to_four(feedback[first:first + MatrixProducts::RUNS * input_count], weights, errors[sample * output_count:(sample + MatrixProducts::RUNS) * output_count], MatrixProducts::RunShape{total_stride: input_count, row_stride: input_count, row_count: output_count, scale_stride: output_count, scale_step: 1}, input_count)
 
         # Learns the weights of four outputs, in the widest pieces of sixteen, eight or four features their rows hold, moved the way `Carries` names.
@@ -321,9 +350,14 @@ extend DenseLayer:
         def learn_in_pieces[Lanes: usize, Size: usize, Carries: usize](group: OutputGroup) -> void:
             requires Lanes <= group.input_count
             for piece in 0..<group.input_count / Lanes:
-                learn_four_output_lanes[Lanes, Size, Carries](group, piece * Lanes, 0)
+                feature = piece * Lanes
+                assert(feature + Lanes <= group.input_count and 0 < Lanes and group.output + MatrixProducts::RUNS <= group.output_count)
+                learn_four_output_lanes[Lanes, Size, Carries](group, feature, 0)
             if group.input_count % Lanes != 0:
-                learn_four_output_lanes[Lanes, Size, Carries](group, group.input_count - Lanes, Lanes - group.input_count % Lanes)
+                feature = group.input_count - Lanes
+                skipped = Lanes - group.input_count % Lanes
+                assert(feature + Lanes <= group.input_count and skipped < Lanes and group.output + MatrixProducts::RUNS <= group.output_count)
+                learn_four_output_lanes[Lanes, Size, Carries](group, feature, skipped)
 
         """
         Learns `Lanes` features, from `feature`, of the four outputs, skipping
@@ -336,7 +370,11 @@ extend DenseLayer:
             gradients: f32[Size] = MatrixProducts::summed_lanes[Lanes, Size](zeroed, group.inputs[feature:group.inputs.len], group.errors[group.output:group.errors.len], MatrixProducts::RunShape{total_stride: Lanes, row_stride: group.input_count, row_count: group.batch_size, scale_stride: 1, scale_step: group.output_count}, 0)
             for member in 0..<MatrixProducts::RUNS:
                 output: usize = group.output + member
-                learn_row_piece[Carries](group.weights, group.moments, gradients[member * Lanes + first_learned:(member + 1) * Lanes], output * group.input_count + feature + first_learned, group.descent, group.batch_size)
+                _ =
+                    piece = gradients[member * Lanes + first_learned:(member + 1) * Lanes]
+                    position = output * group.input_count + feature + first_learned
+                    assert(group.batch_size > 0 and position + piece.len <= group.weights.len)
+                    learn_row_piece[Carries](group.weights, group.moments, piece, position, group.descent, group.batch_size)
                 copy_to_transposed(group.weights, group.transposed, output, feature + first_learned, Lanes - first_learned, group.input_count, group.output_count)
 
         # Learns the neighbouring weights from `first_position`, one for each of `gradients`, the way `Carries` names.
@@ -360,8 +398,14 @@ extend DenseLayer:
         def learn_panel_range[Carries: usize](work: LayerStep&, first: usize, stop: usize) -> void:
             for panel in first..<stop:
                 first_output: usize = panel * MatrixProducts::LANES
-                learn_panel_weights[Carries](OutputGroup{weights: work.layer.weights, transposed: work.transposed, moments: weight_moments(work.layer), errors: work.layer.errors, inputs: work.inputs, batch_size: work.batch, input_count: work.width, output_count: work.outputs, output: first_output, descent: work.descent}, work.drives[panel * work.batch * MatrixProducts::LANES:(panel + 1) * work.batch * MatrixProducts::LANES])
-                learn_biases[Carries](work.layer.bias, bias_moments(work.layer), work.layer.errors, work.batch, work.outputs, first_output, (first_output + MatrixProducts::LANES if first_output + MatrixProducts::LANES < work.outputs else work.outputs), work.descent)
+                _ =
+                    group = OutputGroup{weights: work.layer.weights, transposed: work.transposed, moments: weight_moments(work.layer), errors: work.layer.errors, inputs: work.inputs, batch_size: work.batch, input_count: work.width, output_count: work.outputs, output: first_output, descent: work.descent}
+                    gathered: mutable view[f32] = work.drives[panel * work.batch * MatrixProducts::LANES:(panel + 1) * work.batch * MatrixProducts::LANES]
+                    assert(gathered.len == group.batch_size * MatrixProducts::LANES and MatrixProducts::NARROWEST <= group.input_count)
+                    learn_panel_weights[Carries](group, gathered)
+                end_output = first_output + MatrixProducts::LANES if first_output + MatrixProducts::LANES < work.outputs else work.outputs
+                assert(work.batch > 0 and end_output <= work.outputs)
+                learn_biases[Carries](work.layer.bias, bias_moments(work.layer), work.layer.errors, work.batch, work.outputs, first_output, end_output, work.descent)
 
         """
         Learns the weights of the sixteen outputs from `group.output`, four
@@ -373,9 +417,12 @@ extend DenseLayer:
         """
         def learn_panel_weights[Carries: usize](group: OutputGroup, gathered: mutable view[f32]) -> void:
             requires gathered.len == group.batch_size * MatrixProducts::LANES and MatrixProducts::NARROWEST <= group.input_count
+            assert(group.errors.len == group.batch_size * group.output_count)
             gather_panel_errors(group.errors, gathered, group.batch_size, group.output, group.output_count)
             for piece in 0..<group.input_count / MatrixProducts::RUNS:
-                learn_panel_inputs[Carries](group, gathered, MatrixProducts::RUNS * piece, 0)
+                feature = MatrixProducts::RUNS * piece
+                assert(feature + MatrixProducts::RUNS <= group.input_count)
+                learn_panel_inputs[Carries](group, gathered, feature, 0)
             if group.input_count % MatrixProducts::RUNS != 0:
                 learn_panel_inputs[Carries](group, gathered, group.input_count - MatrixProducts::RUNS, MatrixProducts::RUNS - group.input_count % MatrixProducts::RUNS)
 
@@ -392,6 +439,7 @@ extend DenseLayer:
             gradients: f32[64] = MatrixProducts::summed_lanes[16, 64](zeroed, gathered, group.inputs[feature:group.inputs.len], MatrixProducts::RunShape{total_stride: MatrixProducts::LANES, row_stride: MatrixProducts::LANES, row_count: group.batch_size, scale_stride: 1, scale_step: group.input_count}, 0)
             for lane in 0..<MatrixProducts::RUNS * MatrixProducts::LANES:
                 if lane / MatrixProducts::LANES >= first_learned and group.output + lane % MatrixProducts::LANES < group.output_count:
+                    assert(group.batch_size > 0)
                     store_learned_weight[Carries](group.weights, group.transposed, group.moments, group.output + lane % MatrixProducts::LANES, feature + lane / MatrixProducts::LANES, gradients[lane], group.descent, group.batch_size, group.input_count, group.output_count)
 
         # Learns one weight from its gradient, the way `Carries` names, and copies it into the transposed weights, when the layer keeps them.
