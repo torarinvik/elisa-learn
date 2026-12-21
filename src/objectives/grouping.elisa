@@ -102,11 +102,11 @@ module Grouping:
 
         def epoch_order_from_seed(seed: u64, order: mutable view[u64]) -> bool can[Abort.Panic]:
             state: mutable u32[625] = []
-            seed_shuffle(seed, state[:]) and epoch_order(state[:], order)
+            (seed_shuffle(seed, state[:]) can Abort.Panic) and epoch_order(state[:], order)
 
         def epoch_order_from_words(words: view[u32], order: mutable view[u64]) -> bool can[Abort.Panic]:
             state: mutable u32[625] = []
-            seed_shuffle_words(words, state[:]) and epoch_order(state[:], order)
+            (seed_shuffle_words(words, state[:]) can Abort.Panic) and epoch_order(state[:], order)
 
         # Read the permutation and repetition together. A chunk can start
         # halfway through either a shuffled block or a repeated frame.
@@ -433,8 +433,9 @@ module Grouping:
         # reads the exact snapshot that will be submitted to the device.
         def snapshot_wide_replay(observed: view[u32], numbers: view[u64], batch: usize, coordinates: usize, features: usize, scratch: mutable view[u32], scales: mutable view[f64]) -> void error[ReplayScheduleError]:
             raise ReplayScheduleError.Shape if scratch.len != numbers.len
-            limit: u64 = observed.len.u64() if observed.len.u64() < 4294967296 else 4294967296
-            raise ReplayScheduleError.Example if not narrow_example_indices(numbers, limit, scratch)
+            _ =
+                limit: u64 = observed.len.u64() if observed.len.u64() < 4294967296 else 4294967296
+                raise ReplayScheduleError.Example if not narrow_example_indices(numbers, limit, scratch)
             raise ReplayScheduleError.Empty if not checked_scales(observed, scratch, batch, coordinates, features, scales)
 
         def replay_scales(observed: view[u32], numbers: view[u32], batch: usize, coordinates: usize, features: usize, scales: mutable view[f64]) -> bool:
@@ -505,9 +506,10 @@ module Grouping:
             requires copies > 0 and first < last
             for row in (first / copies)..<((last - 1) / copies + 1) |frames, wanted|:
                 begin, end =
-                    expanded = row * copies
-                    begin = first if first > expanded else expanded
-                    remaining = copies - (begin - expanded)
+                    begin, remaining =
+                        expanded = row * copies
+                        begin = first if first > expanded else expanded
+                        (begin, copies - (begin - expanded))
                     (begin, begin + remaining if remaining < last - begin else last)
                 inputs_row, targets_row =
                     origin = BlockIndex.at(row)
