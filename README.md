@@ -650,6 +650,15 @@ rounds the mean divided by one minus the level upward. Above this threshold
 the CDF is at least the level by Markov's inequality. The threshold alone
 cannot prove that a smaller count passes a lower-tail test.
 
+`BinomialBound::lower_cutoff(trials, level, rate)` returns a count whose
+CDF upper bound is strictly below the level, or −1 if none was verified.
+Bisection can return a conservative count if rounding makes successive
+bounds nonmonotone. For several nonincreasing levels, use
+`BinomialBound::lower_cutoffs(levels, cutoffs, trials, rate)` with an
+equally long mutable output view and a positive trial count. Levels in
+[0, 1] share midpoint evaluations and give the same results as separate
+scalar calls. A zero level always gives −1.
+
 For outward rounding, include `estimation/confidence/probability.elisa`
 directly. Compile with `-fstrict-fp` and preserve subnormals.
 `ProbabilityBound::sum` and `ProbabilityBound::product` give upper bounds

@@ -44,6 +44,17 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
     _ =
         one = BinomialBound::clopper_upper(1, 3, 0.5)
         return 8 if not (one >= 0.5 and one < 0.50000000000001)
+    _ =
+        return 33 if BinomialBound::lower_cutoff(4, BinomialBound::cdf_above(0, 4, 0.5), 0.5) != -1
+        levels: f64[6] = [0.95, 0.5, 0.5, 0.1, 0.01, 0.0]
+        counts: mutable i64[6] = []
+        BinomialBound::lower_cutoffs(levels[:0], counts[:0], 4, 0.5) can Abort.Panic
+        BinomialBound::lower_cutoffs(levels[:], counts[:], 4, 0.5) can Abort.Panic
+        # Exact cumulative probabilities are 1, 5, 11 and 15 sixteenths.
+        expected: i64[6] = [3, 1, 1, 0, -1, -1]
+        for index, level in levels.enumerate():
+            return 31 if counts[index] != expected[index]
+            return 32 if counts[index] != BinomialBound::lower_cutoff(4, level, 0.5)
     can[Memory.Allocate, Abort.Panic]:
         events: f64[5] = [1.0, 0.0, 0.5, 0.25, 0.5]
         misses: f64[5] = [0.0, 1.0, 0.5, 0.75, 0.5]

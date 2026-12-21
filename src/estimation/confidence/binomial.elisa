@@ -109,3 +109,58 @@ module BinomialBound:
                     low <- mid
                 else:
                     high <- mid
+
+    private:
+        # Skip only leading bisection steps where every level must fail. Strict
+        # comparison remains safe if converting a large midpoint to f64 rounds up.
+        def initial_high(trials: i64, level: f64, rate: f64) -> i64:
+            threshold = markov_threshold(trials, rate, level)
+            while true |high: mutable i64 = trials| -> high:
+                middle = high / 2
+                break if middle.f64() <= threshold
+                high <- middle
+
+        def passing(levels: view[f64], bound: f64) -> usize can[Abort.Panic]:
+            for level in levels |count: mutable usize = 0| -> count:
+                break if not (bound < level)
+                count += 1
+
+        # All members reached the same scalar interval. Split only on
+        # their actual midpoint comparison. No CDF monotonicity is needed.
+        def settle(levels: view[f64], cutoffs: mutable view[i64], trials: i64, rate: f64, low: i64, high: i64) -> void can[Abort.Panic]:
+            return if levels.len == 0
+            if high - low == 1:
+                for place in 0..<cutoffs.len |cutoffs|:
+                    cutoffs[place] <- low
+                return
+            middle: i64 = low + (high - low) / 2
+            split: usize = passing(levels, cdf_above(middle, trials, rate)) can Abort.Panic
+            if split > 0:
+                settle(levels[:split], cutoffs[:split], trials, rate, middle, high) can Abort.Panic
+            if split < levels.len:
+                settle(levels[split:], cutoffs[split:], trials, rate, low, middle) can Abort.Panic
+
+    public:
+        # A count with CDF strictly below level, or -1 if none was verified.
+        def lower_cutoff(trials: i64, level: f64, rate: f64) -> i64:
+            return -1 if trials < 1 or not (cdf_above(0, trials, rate) < level)
+            while true |low: mutable i64 = 0, high: mutable i64 = initial_high(trials, level, rate)| -> low:
+                break if low + 1 >= high
+                middle = low + (high - low) / 2
+                if cdf_above(middle, trials, rate) < level:
+                    low <- middle
+                else:
+                    high <- middle
+
+        # Nonincreasing levels share midpoint evaluations, including ties.
+        def lower_cutoffs(levels: view[f64], cutoffs: mutable view[i64], trials: i64, rate: f64) -> void can[Abort.Panic]:
+            assert(levels.len == cutoffs.len and trials > 0)
+            return if levels.len == 0
+            assert(all index in 1..<levels.len where levels[index] <= levels[index - 1])
+            # Only the prefix passing the zero-count test needs bisection.
+            viable: usize = passing(levels, cdf_above(0, trials, rate)) can Abort.Panic
+            for place in viable..<cutoffs.len |cutoffs|:
+                cutoffs[place] <- -1
+            return if viable == 0
+            high = initial_high(trials, levels[0], rate)
+            settle(levels[:viable], cutoffs[:viable], trials, rate, 0, high) can Abort.Panic
