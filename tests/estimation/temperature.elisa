@@ -52,7 +52,31 @@ def rounded_rows() -> bool can[Memory.Allocate, Abort.Panic]:
         _: output[0] == 0.5 and output[1] == 0.5 and output[2] == 1.0 and output[3] == 0.0
         error _: false
 
+def complement() -> bool can[Abort.Panic]:
+    mass, present =
+        groups: i64[3] = [0, 0, 1]
+        tied: f64[3] = [1.0, 1.0, 1.0]
+        Temperature::outside_group(tied[:], groups[:], 0, 1.0, 1.0) can Abort.Panic
+    return false if not present or mass != 1.0 / 3.0
+    # Each tail weight rounds to zero, but their combined mass is representable.
+    recovered, supported_tail =
+        groups: i64[5] = [0, 1, 1, 1, 1]
+        scores: f64[5] = [0.0, -746.0, -746.0, -746.0, -746.0]
+        Temperature::outside_group(scores[:], groups[:], 0, 1.0, 0.0) can Abort.Panic
+    return false if not supported_tail or recovered != exp(-746.0 + log(4.0))
+    rounded, possible =
+        empty: i64[1] = []
+        tiny: f64[2] = [0.0, -1000.0]
+        Temperature::outside_group(tiny[:], empty[0:0], 0, 1.0, 0.0) can Abort.Panic
+    return false if not possible or rounded != 0.0
+    zero, supported =
+        empty: i64[1] = []
+        absent: f64[2] = [0.0, log(0.0)]
+        Temperature::outside_group(absent[:], empty[0:0], 0, 1.0, 0.0) can Abort.Panic
+    zero == 0.0 and not supported
+
 def main() -> i32:
+    return 7 if not (complement() can Abort.Panic)
     return 6 if not (rounded_rows() can[Memory.Allocate, Abort.Panic])
     return 1 if not (grouped() can[Memory.Allocate, Abort.Panic])
     return 2 if not (recovers_mean() can[Memory.Allocate, Abort.Panic])

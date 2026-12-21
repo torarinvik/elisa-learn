@@ -17,6 +17,31 @@ module Temperature:
             else:
                 gap / temperature
 
+        # One validated row with finite maximum largest and finite positive temperature.
+        # Empty groups means one group per column. Report whether any outside logit
+        # is finite separately, even when its probability rounds to zero.
+        def outside_group(logits: view[f64], groups: view[i64], chosen: i64, temperature: f64, largest: f64) -> (probability: f64, possible: bool) can[Abort.Panic]:
+            requires groups.len == 0 or groups.len == logits.len
+            total, outside =
+                for i, value in logits.enumerate() |total: f64 = 0.0, outside: f64 = 0.0| -> (total, outside):
+                    weight: f64 = exp(difference(value, largest, temperature))
+                    total += weight
+                    group: i64 = i.i64() if groups.len.i64() == 0 else groups[i]
+                    outside += weight if group != chosen else 0.0
+            return (outside / total, true) if outside / total != 0.0
+            recovered: f64 =
+                largest_outside: f64 =
+                    for i, value in logits.enumerate() |largest: f64 = log(0.0)| -> largest:
+                        group: i64 = i.i64() if groups.len.i64() == 0 else groups[i]
+                        largest <- value if group != chosen and value > largest else largest
+                return (0.0, false) if largest_outside == log(0.0)
+                scaled: f64 =
+                    for i, value in logits.enumerate() |sum: f64 = 0.0| -> sum:
+                        group: i64 = i.i64() if groups.len.i64() == 0 else groups[i]
+                        sum += exp(difference(value, largest_outside, temperature)) if group != chosen else 0.0
+                exp(difference(largest_outside, largest, temperature) + log(scaled) - log(total))
+            (recovered, true)
+
         # Each column belongs to one group. A label selects the sum of that
         # group's probabilities. Preserve ordinary summation when representable.
         def losses(logits: view[f64], labels: view[i64], groups: view[i64], entries: i64, temperatures: view[f64], recover_overflow: bool) -> darray[f64] error[TemperatureError] can[Memory.Allocate, Abort.Panic]:
