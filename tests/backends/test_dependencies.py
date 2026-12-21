@@ -8,6 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "src"
+TREES = (SOURCE, ROOT / "tests", ROOT / "benchmarks", ROOT / "examples")
 
 
 def import_roots(source: str, filename: str = "<sample>") -> set[str]:
@@ -38,7 +39,7 @@ def import_roots(source: str, filename: str = "<sample>") -> set[str]:
 def native_includes(source: str) -> set[str]:
     """Recognize Elisa's ordinary, hash-prefixed and Pascal include directives."""
     names = set(re.findall(r'^\s*#?\s*include\s*"([^"\n]+)"', source, re.MULTILINE))
-    for argument in re.findall(r"^\s*\{\$\s*(?:include|i)\s+([^}\n]+)\}", source, re.I | re.M):
+    for argument in re.findall(r"^\s*\{\$\s*(?:include|i)\s+([^}\n]+)\}", source, re.IGNORECASE | re.MULTILINE):
         name = argument.strip()
         if len(name) >= 2 and name[0] in ("'", '"') and name[-1] == name[0]:
             name = name[1:-1]
@@ -60,13 +61,14 @@ class Dependencies(unittest.TestCase):
         self.assertEqual(native_includes(source), expected)
 
     def test_native_includes_are_local_or_standard(self) -> None:
-        pending = {p for p in SOURCE.rglob("*.elisa*") if p.name.endswith((".elisa", ".elisa.inc"))}
+        pending = {p for tree in TREES for p in tree.rglob("*.elisa*") if p.name.endswith((".elisa", ".elisa.inc"))}
         seen = set()
         while pending:
             path = pending.pop()
             if path in seen:
                 continue
             seen.add(path)
+            tree = next(folder for folder in TREES if path.is_relative_to(folder))
             for name in native_includes(path.read_text()):
                 if name.startswith(("std:", "@std/")):
                     relative = Path(name[4:] if name.startswith("std:") else name[5:])
@@ -75,7 +77,8 @@ class Dependencies(unittest.TestCase):
                     continue
                 self.assertFalse(Path(name).is_absolute(), (path, name))
                 target = (path.parent / name).resolve()
-                self.assertTrue(target.is_relative_to(SOURCE) and target.is_file(), (path, name))
+                self.assertTrue(target.is_file() and (target.is_relative_to(SOURCE) or target.is_relative_to(tree)),
+                                (path, name))
                 pending.add(target)
 
     @unittest.skipUnless(sys.version_info >= (3, 11), "reading project metadata requires tomllib")
@@ -96,7 +99,7 @@ class Dependencies(unittest.TestCase):
                 self.assertNotIn(re.sub(r"[-_.]+", "-", name.lower()), {"nca", "elisa-agent"}, requirement)
 
     def test_python_does_not_depend_on_agent(self) -> None:
-        for path in [ROOT / "setup.py", *SOURCE.rglob("*.py"), *(ROOT / "tests").rglob("*.py")]:
+        for path in [ROOT / "setup.py", *(p for tree in TREES for p in tree.rglob("*.py"))]:
             self.assertNotIn("nca", import_roots(path.read_text(), str(path)), path)
 
     def test_literal_imports_inside_functions(self) -> None:

@@ -2,5 +2,5 @@ include Makefile
 recursive-include src *.elisa
 recursive-include docs *.md *.html *.png
 recursive-include examples *.py
-recursive-include tests *.py
-recursive-include benchmarks *.py *.md
+recursive-include tests *.py *.elisa
+recursive-include benchmarks *.py *.md *.elisa
