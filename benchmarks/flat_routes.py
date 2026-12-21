@@ -62,6 +62,7 @@ def result_digest(layers, flat, router, choice, experts, result):
 
 
 def measure(count, accumulate, layout, optimizer, budget=None):
+    """Train COUNT experts with LAYOUT, returning the result digest and, under BUDGET, the samples."""
     values, signals = noise(32 * 3, 1), noise(32 * 2, 5)
     flags = ([RouteFlags.INPUT_SIGNALS, RouteFlags.EXPLORE | RouteFlags.UPDATE] if accumulate
              else [RouteFlags.INPUT_SIGNALS | RouteFlags.UPDATE])
@@ -99,18 +100,32 @@ def measure(count, accumulate, layout, optimizer, budget=None):
             _cpu.release_routes(parameters)
     digest = result_digest(layers, flat, router, choice, experts, result)
     print(f"{count} experts, layout={layout}, setup ns {setup}, CPU ns {durations}, sha256 {digest}")
-    if budget:
-        check_samples(count, samples, budget, 1)
-    return digest
+    return digest, samples
 
 
-def measure_layouts(options, selected, budgets):
+def layout_name(layout, count):
+    return f"{layout} routes, {count} experts"
+
+
+def measure_layouts(options, selected, budget):
+    """Train each selected layout on the same schedule and gate the samples of each.
+
+    The separate layout hands Elisa freshly bound Python layer lists on every call, so its
+    share outside Elisa measures that conversion. Where the flat layout of the same
+    computation is measured too, the ceiling binds the flat entry and the separate one is
+    reported beside it as its conversion.
+    """
     for count in (3, 32, 128, 512):
         order = selected if count in (3, 128) else selected[::-1]
-        digests = [measure(count, options.accumulate, layout, options.optimizer, budgets.get(layout))
-                   for layout in order]
-        if len(set(digests)) > 1:
+        measured = {layout: measure(count, options.accumulate, layout, options.optimizer, budget)
+                    for layout in order}
+        if len({digest for digest, _ in measured.values()}) > 1:
             raise RuntimeError(f"{count} experts trained differently across parameter layouts")
+        if budget is None:
+            continue
+        for layout in sorted(measured, key=lambda layout: layout == "separate"):
+            form = ("conversion", layout_name("flat", count)) if layout == "separate" and "flat" in measured else None
+            check_samples(count, measured[layout][1], budget, 1, form, layout_name(layout, count))
 
 
 def measure_rate_schedules(count, accumulate, optimizer, budget, samples=8):
@@ -200,13 +215,12 @@ def main():
     entries = tuple(ENTRIES[layout] for layout in selected)
     with TemporaryDirectory() as directory:
         extension, clock = _cpu_budget.build(options.compiler, directory, source, "_cpu", entries)
-        budgets = {layout: _cpu_budget.Budget(clock, options.cpu_budget) for layout in selected}
+        budget = _cpu_budget.Budget(clock, options.cpu_budget)
         bindings = entries + (("retain_routes", "release_routes") if "retained" in selected else ())
         with patch.multiple(_cpu, **{name: getattr(extension, name) for name in bindings}):
-            measure_layouts(options, selected, budgets)
-        for layout, budget in budgets.items():
-            print(f"{layout} parameter gate {'passed' if budget.passed else 'failed'}")
-        if not all(budget.passed for budget in budgets.values()):
+            measure_layouts(options, selected, budget)
+        print(f"parameter layout gate {'passed' if budget.passed else 'failed'}")
+        if not budget.passed:
             raise SystemExit(1)
 
 

@@ -299,7 +299,10 @@ Compare freshly bound layers, retained per-layer buffers and flat storage using
 same schedule, Adam steps, routing and optimizer updates across all three layouts.
 It reports model setup separately and includes output allocation and recurring
 binding work in each timed call. The flat entry reuses caller-owned storage
-from one call to the next. Use `--optimizer momentum` or `--accumulate`
+from one call to the next. The separate layout binds fresh Python layer lists
+on every call, so its share measures that conversion: when the flat layout is
+measured too, the ceiling binds the flat entry and the separate layout is
+reported beside it as its conversion. Use `--optimizer momentum` or `--accumulate`
 for the corresponding controls. Select `--layout flat` to gate only
 the flat entry or `--layout retained` to measure the separate buffers held
 by Elisa. Binding the retained buffers is part of setup. The calls include

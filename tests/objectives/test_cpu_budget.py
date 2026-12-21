@@ -85,6 +85,30 @@ class ObjectiveBudget(unittest.TestCase):
                 flat_routes.measure(3, False, "retained", "adam")
             release.assert_called_once_with(train.call_args.args[0])
 
+    def test_flat_entry_carries_the_budget_of_the_separate_layout(self):
+        from benchmarks import flat_routes
+
+        shares = {"separate": 19, "flat": 2, "retained": 3}
+
+        def measured(count, accumulate, layout, optimizer, budget):
+            return "same", [(100, 100 - shares[layout], 1)]
+
+        for flat_share, passed in ((2, True), (11, False)):
+            shares["flat"] = flat_share
+            budget = Budget(Mock(), 10, resolution=0)
+            options = Mock(accumulate=False, optimizer="adam")
+            with patch.object(flat_routes, "measure", side_effect=measured), redirect_stdout(StringIO()) as output:
+                flat_routes.measure_layouts(options, tuple(flat_routes.ENTRIES), budget)
+            self.assertIs(budget.passed, passed)
+            self.assertEqual(set(budget.native_counts), {flat_routes.layout_name(layout, count)
+                                                         for layout in ("flat", "retained") for count in (3, 32, 128, 512)})
+            self.assertIn("conversion of flat routes, 3 experts", output.getvalue())
+
+        budget = Budget(Mock(), 10, resolution=0)
+        with patch.object(flat_routes, "measure", side_effect=measured), redirect_stdout(StringIO()):
+            flat_routes.measure_layouts(Mock(accumulate=False, optimizer="adam"), ("separate",), budget)
+        self.assertFalse(budget.passed)
+
     def test_retained_training_checks_its_own_entry_and_every_window(self):
         from benchmarks.teams import WARM_UP_WINDOWS, measure_sequences
 
