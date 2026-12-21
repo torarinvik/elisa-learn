@@ -25,6 +25,11 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
         return 24 if ProbabilityBound::separated_pair_sum(values[:], 2) != 0.09375
         return 25 if ProbabilityBound::separated_pair_sum(values[:], 3) != 0.0
         return 26 if ProbabilityBound::pair_sum_above(values[:0]) != 0.0
+    _ =
+        threshold = BinomialBound::markov_threshold(100, 0.125, 0.5)
+        return 27 if not (threshold >= 25.0 and threshold < 25.0000000000001)
+    return 28 if BinomialBound::markov_threshold(9007199254740993, 0.5, 0.5) <= 9007199254740992.0
+    return 29 if BinomialBound::markov_threshold(100, 0.5, 1.0) != -log(0.0)
     return 1 if BinomialBound::cdf_above(-1, 0, 0.0) != 0.0
     return 2 if BinomialBound::cdf_above(0, 0, 1.0) != 1.0
     return 3 if BinomialBound::cdf_above(2, 3, 1.0) != 0.0

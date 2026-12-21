@@ -72,6 +72,15 @@ module BinomialBound:
                 factor <- ProbabilityBound::product(factor, factor) if remaining > 0 else factor
 
     public:
+        # Markov gives P(X > k) <= E[X] / (k + 1). For integer k above
+        # this outward-rounded threshold the CDF is at least level.
+        def markov_threshold(n: i64, rate: f64, level: f64) -> f64:
+            return -log(0.0) if not (n > 0 and rate >= 0.0 and rate <= 1.0 and level > 0.0 and level < 1.0)
+            mean =
+                trials = ProbabilityBound::successor(n.f64()) if n > 9007199254740992 else n.f64()
+                product_above(trials, rate)
+            ProbabilityBound::successor(mean / nextafter(1.0 - level, 0.0))
+
         # An upper bound on P(Binomial(n, rate) ≤ k): the chance of no failure times the sum, over
         # at most k failures, of the ways to place them times the odds of each. Every operation
         # rounds up, with the failure chance and the no-failure chance both rounded up first, so
