@@ -1,0 +1,21 @@
+include "../../src/estimation/similarity.elisa"
+
+def score(left: view[f64], right: view[f64]) -> f64 can[Abort.Panic]:
+    requires left.len == right.len
+    Similarity::cosine(left, right, Similarity::norm_hint(left), Similarity::norm_hint(right)) can Abort.Panic
+
+def main() -> i32 can[Abort.Panic]:
+    can Abort.Panic:
+        large: f64[2] = [1e308, -1e308]
+        tiny: f64[2] = [1e-300, -1e-300]
+        _ =
+            opposite: f64[2] = [-1.0, 1.0]
+            return 1 if not (score(large[:], opposite[:]) < -0.999999999999999)
+            return 2 if not (score(tiny[:], opposite[:]) < -0.999999999999999)
+        _ =
+            zero: f64[2] = []
+            return 3 if score(zero[:], tiny[:]) != 0.0
+        _ =
+            orthogonal: f64[2] = [1e308, 1e308]
+            return 4 if score(large[:], orthogonal[:]) != 0.0
+        0 if score(large[:], tiny[:]) > 0.999999999999999 else 5

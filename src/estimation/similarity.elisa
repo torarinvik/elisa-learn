@@ -1,0 +1,46 @@
+extern sqrt(x: f64) -> f64
+
+module Similarity:
+    private:
+        def largest_magnitude(values: view[f64]) -> f64:
+            for value in values |largest: f64 = 0.0| -> largest:
+                magnitude = value if value >= 0.0 else -value
+                largest <- magnitude if magnitude > largest else largest
+
+        # Divide directly because the reciprocal of a subnormal can overflow.
+        def scaled_cosine(left: view[f64], right: view[f64]) -> f64 can[Abort.Panic]:
+            requires left.len == right.len
+            dot, first, second =
+                a = largest_magnitude(left)
+                b = largest_magnitude(right)
+                return 0.0 if a == 0.0 or b == 0.0
+                for index, value in left.enumerate() |dot: f64 = 0.0, first: f64 = 0.0, second: f64 = 0.0| -> (dot, first, second):
+                    rebind dot, first, second =
+                        x = value / a
+                        y = right[index] / b
+                        (dot + x * y, first + x * x, second + y * y)
+            dot / (sqrt(first) * sqrt(second))
+
+    public:
+        # Cache only alongside the unchanged finite vector. Zero and infinity
+        # are valid hints and cause cosine to recompute in scaled coordinates.
+        def norm_hint(values: view[f64]) -> f64:
+            squares =
+                for value in values |total: f64 = 0.0| -> total:
+                    total += value * value
+            sqrt(squares)
+
+        @inline(always)
+        def cosine(left: view[f64], right: view[f64], left_norm: f64, right_norm: f64) -> f64 can[Abort.Panic]:
+            requires left.len == right.len
+            # Round the square roots of the normal binary64 limits inward.
+            # The common path then has a finite, normal denominator.
+            score =
+                if left_norm < 1.5e-154 or right_norm < 1.5e-154 or left_norm > 1.34e154 or right_norm > 1.34e154:
+                    scaled_cosine(left, right) can Abort.Panic
+                else:
+                    dot =
+                        for index, value in left.enumerate() |total: f64 = 0.0| -> total:
+                            total += value * right[index]
+                    dot / (left_norm * right_norm)
+            1.0 if score > 1.0 else (-1.0 if score < -1.0 else score)

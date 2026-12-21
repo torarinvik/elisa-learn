@@ -637,6 +637,12 @@ success. Constant inputs select zero slope and the mean target. A zero
 variance for distinct inputs signals numeric failure. Compile with
 `-fstrict-fp` to preserve the rounding of intermediate statistics.
 
+For finite binary64 vectors of equal length, include `estimation/similarity.elisa`
+and compile with `-fstrict-fp`. Pass `Similarity::cosine(left, right, left_norm, right_norm)`
+the results of `Similarity::norm_hint` on the corresponding vectors. Reuse a hint
+only while its vector is unchanged. The cosine is clamped to [−1, 1] and
+is zero if either vector is zero. Extreme magnitudes use scaled coordinates.
+
 For unnormalized log weights, include `estimation/log_weights.elisa` and
 compile with `-fstrict-fp`. `LogWeights::valid` accepts empty inputs and
 sequences containing only finite values or negative infinity. It checks

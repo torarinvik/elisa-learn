@@ -25,6 +25,8 @@ test-native-estimation:
 	./build/test_prototypes
 	"$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit exe -o build/test_log_weights tests/estimation/log_weights.elisa
 	./build/test_log_weights
+	"$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit exe -o build/test_similarity tests/estimation/similarity.elisa
+	./build/test_similarity
 	"$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit exe -o build/test_softmax tests/estimation/softmax.elisa
 	./build/test_softmax
 	"$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit exe -o build/test_log_mixture tests/estimation/log_mixture.elisa
