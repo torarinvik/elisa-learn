@@ -5,6 +5,8 @@ A schedule with an `observe(loss)` method also hears each pass's loss.
 from math import cos, pi
 from operator import index
 
+from ._workflow import _min_delta
+
 
 def _positive(value, name):
     if not value > 0:
@@ -110,12 +112,13 @@ def reduce_on_plateau(eta, factor=0.5, patience=3, *, floor=0.0, min_delta=0.0):
     """A schedule that starts at eta and multiplies it by factor after `patience` passes without improvement.
 
     A pass improves when its loss falls more than min_delta below the
-    best so far. eta never falls below floor.
+    best so far. min_delta must be finite and nonnegative. eta never
+    falls below floor.
     """
     patience = index(patience)
     _positive(patience, "patience")
     if not 0 < factor < 1:
         raise ValueError("factor must lie between 0 and 1")
-    if min_delta < 0 or floor < 0:
-        raise ValueError("floor and min_delta must not be negative")
-    return PlateauSchedule(eta, factor, patience, floor, min_delta)
+    if floor < 0:
+        raise ValueError("floor must not be negative")
+    return PlateauSchedule(eta, factor, patience, floor, _min_delta(min_delta))

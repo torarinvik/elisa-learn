@@ -575,6 +575,11 @@ class ScheduleTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 wrong()
 
+    def test_plateau_requires_a_finite_improvement_threshold(self):
+        for delta in (float("nan"), float("inf"), -float("inf")):
+            with self.subTest(delta=delta), self.assertRaisesRegex(ValueError, "min_delta"):
+                reduce_on_plateau(1.0, min_delta=delta)
+
     def test_reduce_on_plateau_waits_for_patience_and_keeps_the_floor(self):
         schedule = reduce_on_plateau(1., factor=.5, patience=2, floor=.3, min_delta=.01)
         rates = []
