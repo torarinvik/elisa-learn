@@ -20,4 +20,11 @@ def main() -> i32 can[Abort.Panic]:
         return 10 if not LogWeights::valid(samples[0:0]) or not LogWeights::valid(samples[0:1])
         return 11 if not LogWeights::valid(samples[0:3])
         return 12 if LogWeights::valid(samples[0:4]) or LogWeights::valid(samples[4:5])
+    can Abort.Panic:
+        weights: f64[5] = [1000.0, log(0.0), -1000.0, -1000.0, log(0.0)]
+        return 13 if LogWeights::excluding(weights[:1], 0) != log(0.0)
+        return 14 if LogWeights::excluding(weights[:2], 0) != log(0.0)
+        return 15 if LogWeights::excluding(weights[:], 0) != -1000.0 + log(2.0)
+        return 16 if LogWeights::excluding(weights[1:4], 2) != -1000.0
+        return 17 if LogWeights::excluding(weights[1:4], 1) != -1000.0
     0

@@ -641,6 +641,9 @@ For unnormalized log weights, include `estimation/log_weights.elisa` and
 compile with `-fstrict-fp`. `LogWeights::valid` accepts empty inputs and
 sequences containing only finite values or negative infinity. It checks
 neither normalization nor the presence of positive mass.
+For valid weights and an in-range index, `LogWeights::excluding(weights, index)`
+returns the log of the remaining mass. It uses a shifted compensated sum
+and returns negative infinity when no positive mass remains.
 `LogWeights::add_present` combines two finite
 log weights. `add` and `checked_add` also accept negative infinity for
 zero mass. `checked_product` takes finite log weights. Both checked

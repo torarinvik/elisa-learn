@@ -23,6 +23,26 @@ module LogWeights:
         def valid(rows: view[f64]) -> bool can[Abort.Panic]:
             all value in rows where value < -log(0.0)
 
+        # Sum the other weights directly so a dominant excluded entry
+        # cannot erase the tail through subtraction from the total.
+        @inline(always)
+        def excluding(weights: view[f64], excluded: usize) -> f64 can[Abort.Panic]:
+            requires excluded < weights.len
+            peak, position =
+                for index, value in weights.enumerate() |peak: f64 = log(0.0), position: usize = weights.len| -> (peak, position):
+                    if index != excluded and value > peak:
+                        peak <- value
+                        position <- index
+            return peak if position == weights.len
+            rest, _ =
+                for index, value in weights.enumerate() |rest: f64 = 0.0, correction: f64 = 0.0| -> (rest, correction):
+                    if index != excluded and index != position and value != log(0.0):
+                        rebind rest, correction =
+                            adjusted = exp(value - peak) - correction
+                            next = rest + adjusted
+                            (next, (next - rest) - adjusted)
+            peak + log1p(rest)
+
         # Both operands represent positive mass.
         @inline(always)
         def add_present(x: f64, y: f64) -> f64:
