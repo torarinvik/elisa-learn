@@ -29,9 +29,9 @@ class ObjectiveBudget(unittest.TestCase):
         for command in (estimation, objectives, stateful):
             argv = [command.__name__, "--cpu-budget", "10", "--repeats", "1"]
             with self.subTest(command=command.__name__), patch("sys.argv", argv):
-                with redirect_stderr(StringIO()) as error, patch("benchmarks._cpu_budget.build") as build:
-                    with self.assertRaises(SystemExit) as result:
-                        command.main()
+                with redirect_stderr(StringIO()) as error, patch("benchmarks._cpu_budget.build") as build, \
+                        self.assertRaises(SystemExit) as result:
+                    command.main()
                 self.assertEqual(result.exception.code, 2)
                 self.assertIn("at least one measured sample", error.getvalue())
                 build.assert_not_called()
@@ -303,13 +303,13 @@ class ObjectiveBudget(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 thread_outside_percent(82000, native, 82000, workers)
 
-    def run_gate(self, limit, native, entry=b"apply"):
+    def run_gate(self, limit, native, entry=b"apply", total=10000):
         clock = Mock()
         clock.learn_calls.side_effect = [0, 1, 1, 2]
         clock.learn_elapsed.side_effect = [0, native, native, 2 * native]
         clock.learn_entry.return_value = entry
         budget = Budget(clock, limit, resolution=0)
-        with clocks([0, 10000, 10000, 20000]), redirect_stdout(StringIO()):
+        with clocks([0, total, total, 2 * total]), redirect_stdout(StringIO()):
             budget.check("example", "apply", lambda: None, 2)
         return budget.passed
 
@@ -319,6 +319,25 @@ class ObjectiveBudget(unittest.TestCase):
             self.assertTrue(self.run_gate(limit, boundary + 1))
             self.assertTrue(self.run_gate(limit, boundary))
             self.assertFalse(self.run_gate(limit, boundary - 1))
+
+    def test_exact_clock_ratios_at_all_thresholds(self):
+        from benchmarks.teams import check_samples
+
+        total = 10**19
+        for limit in (1, 5, 10):
+            for delta in (-1, 0, 1):
+                host = total * limit // 100 + delta
+                native = total - host
+                self.assertEqual(100 * host / total, limit)
+                self.assertEqual(self.run_gate(limit, native, total=total), delta <= 0)
+                self.assertEqual(thread_outside_percent(total, native, total) <= limit, delta <= 0)
+                workers = total // 2
+                share = thread_outside_percent(total - workers, native - workers, total, workers)
+                self.assertEqual(share <= limit, delta <= 0)
+                budget = Budget(Mock(), limit, resolution=1)
+                with redirect_stdout(StringIO()):
+                    check_samples(2, [(total - 1, native, 1)], budget, 1)
+                self.assertEqual(budget.passed, delta <= 0)
 
     def sampled_budget(self, outside: list[int]) -> Budget:
         """A budget whose successive two-run controls spend `outside` ns of 10,000 outside Elisa in each run."""
@@ -377,7 +396,7 @@ class ObjectiveBudget(unittest.TestCase):
         self.assertIn("outside Elisa 99.000", output.getvalue())
 
     def test_only_measured_worker_durations_count_toward_both_limits(self):
-        def check(tasks, worker, interval, limit=5):
+        def check(tasks, worker, interval, limit=5, extra_caller=0):
             clock = Mock()
             clock.learn_calls.side_effect = [10, 11, 11, 12]
             clock.learn_elapsed.side_effect = [200, 1200, 1200, 2200]
@@ -387,7 +406,7 @@ class ObjectiveBudget(unittest.TestCase):
             clock.learn_entry.return_value = b"apply"
             budget = Budget(clock, limit, process_interval=True, worker_cpu=True, resolution=0)
             # The process spends 10 µs a call; the workers' part of it is not the calling thread's.
-            caller = 10000 - worker
+            caller = 10000 - worker + extra_caller
             with patch("benchmarks._cpu_budget.process_time_ns", side_effect=[0, 10000, 10000, 20000]), \
                     patch("benchmarks._cpu_budget.thread_time_ns", side_effect=[0, caller, caller, 2 * caller]), \
                     redirect_stdout(StringIO()):
@@ -398,6 +417,10 @@ class ObjectiveBudget(unittest.TestCase):
             boundary = 9000 - 100 * limit
             self.assertTrue(check(2, boundary, 9999, limit))
             self.assertFalse(check(2, boundary - 1, 9999, limit))
+        # The native bodies fit in the interval, but the whole caller plus
+        # workers would exceed the process clock by one nanosecond.
+        with self.assertRaisesRegex(RuntimeError, "inconsistent worker"):
+            check(2, 8900, 9999, extra_caller=1)
         self.assertFalse(check(0, 0, 9900))
         self.assertFalse(check(1, 0, 9900))
         for invalid in ((0, 100, 9900), (2, 9000, 9900), (-1, 0, 9900), (2, -1, 9900)):
@@ -477,7 +500,13 @@ class RouteBudget(unittest.TestCase):
             sequence_digest(team, results, "momentum")
 
     def test_selected_moment_replacement_changes_only_the_requested_storage(self):
-        from benchmarks.teams import TrainingRoute, make_team, noise, replace_selected_moment, sequence_digest
+        from benchmarks.teams import (
+            TrainingRoute,
+            make_team,
+            noise,
+            replace_selected_moment,
+            sequence_digest,
+        )
 
         for optimizer in ("adam", "momentum"):
             team = make_team(3, optimizer)

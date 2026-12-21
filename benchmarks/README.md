@@ -44,9 +44,12 @@ count against the allowance. The residual is an upper bound on Python CPU,
 except that CPU on other threads below one tick of the process clock (1 µs on
 macOS) can go unseen; the calling thread's clock resolves 42 ns there, so a
 single call of tens of microseconds is gated without charging the coarser
-clock's tick to it. The command checks one
-crossing of the expected entry per sample, reports both ceilings, and
-fails if any sample exceeds the selected ceiling. The first run of each
+clock's tick to it. Worker CPU must fit both the process sample alongside
+the caller (allowing one process clock tick) and any measured native call
+interval alongside the native part of the caller. The command checks the
+expected crossings per sample and compares exact CPU ratios against 10%,
+5% and 1%. Only displayed percentages are rounded. A single sample above
+the selected ceiling fails the control. The first run of each
 control warms up lazily bound symbols and caches: it is printed and its
 crossings are checked, but it is not gated. Keep the default
 workload sizes for comparisons. For objectives, stateful dispatch and estimation,

@@ -1,11 +1,14 @@
 """Measure synchronous CPU kernels inside the generated Python binding."""
+from __future__ import annotations
+
 import ctypes
 import os
 import subprocess
 import sys
 import sysconfig
-from importlib.util import module_from_spec, spec_from_file_location
 from collections.abc import Callable
+from fractions import Fraction
+from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from time import get_clock_info, process_time_ns, thread_time_ns
 
@@ -256,7 +259,7 @@ def outside_percent(total, native, calls, *, expected=1, resolution=0):
     bound = total + resolution
     if expected < 1 or calls != expected or resolution < 0 or not 0 < native <= bound:
         raise RuntimeError(f"invalid CPU sample ({calls} calls, {native} native ns, {total} process ns)")
-    return 100 * (bound - native) / bound
+    return Fraction(100 * (bound - native), bound)
 
 
 def thread_outside_percent(thread_total, native, process_total, workers=0):
@@ -270,7 +273,7 @@ def thread_outside_percent(thread_total, native, process_total, workers=0):
         raise RuntimeError(f"invalid CPU sample ({native} native ns, {thread_total} thread ns)")
     unattributed = max(0, process_total - thread_total - workers)
     cpu = thread_total + workers + unattributed
-    return 100 * (thread_total - native + unattributed) / cpu
+    return Fraction(100 * (thread_total - native + unattributed), cpu)
 
 
 class Budget:
@@ -293,7 +296,7 @@ class Budget:
         self.limit = limit
         self.passed = True
         # The peak of every native control by name; a name measured twice cannot be bound to.
-        self.native_peaks: dict[str, float] = {}
+        self.native_peaks: dict[str, Fraction] = {}
         self.native_counts: dict[str, int] = {}
 
     def check(self, name: str, entry: str, run: Callable[[], object], repeats: int, *, expected_calls: int | dict[str, int] = 1,
@@ -349,13 +352,13 @@ class Budget:
             if self.worker_elapsed is not None:
                 extra = self.worker_elapsed() - prior_cpu
                 tasks = self.worker_tasks() - prior_tasks
-                # Workers run inside the process. Without an interval around each crossing,
-                # the calling thread and the workers together are bounded by the sample's process CPU.
-                overclaimed = (native + extra > interval if self.process_elapsed is not None
-                               else thread_total + extra > total + self.resolution)
+                # The whole caller plus workers must fit the process sample.
+                # Timed bodies also have to fit any narrower crossing interval.
+                overclaimed = (thread_total + extra > total + self.resolution
+                               or (self.process_elapsed is not None and native + extra > interval))
                 if extra < 0 or tasks < 0 or (not tasks and extra) or (extra and overclaimed):
                     raise RuntimeError(f"inconsistent worker CPU accounting {tasks=} {native=} {extra=} {thread_total=} {total=}")
-                workers.append((tasks, extra, caller))
+                workers.append((tasks, extra, float(caller)))
             samples.append(thread_outside_percent(thread_total, native, total, extra))
         if schedule:
             print(f"  {name} verified crossings per sample {schedule}")
@@ -364,13 +367,13 @@ class Budget:
         if intervals:
             durations, outside = zip(*intervals)
             print(f"  {name} all-thread CPU during call ns {durations}, "
-                  f"outside interval {min(outside):.3f}–{max(outside):.3f}% (diagnostic)")
+                  f"outside interval {float(min(outside)):.3f}–{float(max(outside)):.3f}% (diagnostic)")
         warm_up = samples.pop(0)
         print(f"  {name} {entry} (process ns, calling-thread ns, calling-thread native ns) {raw}, the first a warm-up "
-              f"at {warm_up:.3f}%")
+              f"at {float(warm_up):.3f}%")
         peak = max(samples)
         crossings_label = "one crossing" if expected_calls == 1 else f"{expected_calls} crossings"
-        print(f"  {name} outside Elisa {min(samples):.3f}–{peak:.3f}%, {len(samples)} measured, {crossings_label} each, "
+        print(f"  {name} outside Elisa {float(min(samples)):.3f}–{float(peak):.3f}%, {len(samples)} measured, {crossings_label} each, "
               f"10% {peak <= 10}, 5% {peak <= 5}, 1% {peak <= 1}, {self.record(name, peak, form)}")
 
     def bindable(self, name: str, form: tuple[str, str] | None) -> None:
@@ -383,7 +386,7 @@ class Budget:
         if self.native_counts.get(native) != 1:
             raise ValueError(f"{name}: measure {native!r} once, as a native control, before its {kind}")
 
-    def record(self, name: str, peak: float, form: tuple[str, str] | None = None) -> str:
+    def record(self, name: str, peak: Fraction, form: tuple[str, str] | None = None) -> str:
         """Count the control's highest sample against the limit, or its form against its native control's."""
         self.bindable(name, form)
         if form is None:

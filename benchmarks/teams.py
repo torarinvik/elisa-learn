@@ -44,7 +44,7 @@ def check_samples(count, samples, budget, crossings, form=None, name=None):
     shares = [outside_percent(*sample, expected=crossings, resolution=budget.resolution) for sample in samples]
     peak = max(shares)
     print(f"{count} experts (process ns, native ns, crossings) {samples}")
-    print(f"{count} outside Elisa {min(shares):.3f}–{peak:.3f}%, "
+    print(f"{count} outside Elisa {float(min(shares)):.3f}–{float(peak):.3f}%, "
           f"10% {peak <= 10}, 5% {peak <= 5}, 1% {peak <= 1}, {budget.record(name or f'{count} experts', peak, form)}")
 
 
