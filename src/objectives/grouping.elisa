@@ -433,7 +433,8 @@ module Grouping:
         # reads the exact snapshot that will be submitted to the device.
         def snapshot_wide_replay(observed: view[u32], numbers: view[u64], batch: usize, coordinates: usize, features: usize, scratch: mutable view[u32], scales: mutable view[f64]) -> void error[ReplayScheduleError]:
             raise ReplayScheduleError.Shape if scratch.len != numbers.len
-            raise ReplayScheduleError.Example if not narrow_example_indices(numbers, min(observed.len.u64(), 4294967296), scratch)
+            limit: u64 = observed.len.u64() if observed.len.u64() < 4294967296 else 4294967296
+            raise ReplayScheduleError.Example if not narrow_example_indices(numbers, limit, scratch)
             raise ReplayScheduleError.Empty if not checked_scales(observed, scratch, batch, coordinates, features, scales)
 
         def replay_scales(observed: view[u32], numbers: view[u32], batch: usize, coordinates: usize, features: usize, scales: mutable view[f64]) -> bool:
@@ -506,7 +507,8 @@ module Grouping:
                 begin, end =
                     expanded = row * copies
                     begin = first if first > expanded else expanded
-                    (begin, begin + min(copies - (begin - expanded), last - begin))
+                    remaining = copies - (begin - expanded)
+                    (begin, begin + remaining if remaining < last - begin else last)
                 inputs_row, targets_row =
                     origin = BlockIndex.at(row)
                     (inputs[origin * input_width:(origin + 1) * input_width],

@@ -69,6 +69,8 @@ test-native-objectives:
 	./build/test_objectives
 	"$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit exe -o build/test_outcomes tests/objectives/outcomes.elisa
 	./build/test_outcomes
+	"$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit exe -o build/test_grouping tests/objectives/grouping.elisa
+	./build/test_grouping
 
 .PHONY: test
 test: $(CPU_MODULE)
