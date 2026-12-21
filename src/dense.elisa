@@ -93,7 +93,10 @@ module DenseLayer:
             first: usize = sample * output_count
             blocked: usize = output_count / NEURON_BLOCK * NEURON_BLOCK
             for block in 0..<blocked / NEURON_BLOCK:
-                advance_neuron_block(signals, soma, error_state, rates, errors, first + NEURON_BLOCK * block, time_step, membrane_time, rate_time)
+                position = first + NEURON_BLOCK * block
+                assert(position + NEURON_BLOCK <= signals.len and position + NEURON_BLOCK <= soma.len)
+                assert(position + NEURON_BLOCK <= error_state.len and position + NEURON_BLOCK <= rates.len and position + NEURON_BLOCK <= errors.len)
+                advance_neuron_block(signals, soma, error_state, rates, errors, position, time_step, membrane_time, rate_time)
             for position in first + blocked..<first + output_count:
                 error_state[position], errors[position] <- advance_trace(error_state[position], signals[position], time_step, rate_time, membrane_time)
                 soma[position], rates[position] <- advance_trace(soma[position], rates[position], time_step, membrane_time, rate_time)
@@ -112,6 +115,7 @@ module DenseLayer:
 
         # Stores a trace's moved lanes from `position`, as `advance_trace` stores them.
         def store_moved_lanes(state: mutable view[f32], prospective: mutable view[f32], position: usize, moved: MovedLanes) -> void:
+            requires position + NEURON_BLOCK <= prospective.len and position + NEURON_BLOCK <= state.len
             store_neuron_lanes(prospective, position, moved.prospective)
             store_neuron_lanes(state, position, moved.state)
 
@@ -138,16 +142,25 @@ module DenseLayer:
                 moved[lane] <- before[lane] + span * slope[lane]
 
         def propagate_feedback(weights: view[f32], errors: view[f32], feedback: mutable view[f32], sample: usize, input_count: usize, output_count: usize) -> void:
-            feedback_offset: usize = sample * input_count
-            for feature in 0..<input_count:
-                feedback[feedback_offset + feature] <- 0.0
-            Matrices::add_scaled_rows(feedback[feedback_offset:feedback_offset + input_count], weights, errors[sample * output_count:(sample + 1) * output_count], input_count, 1, output_count)
+            totals: mutable view[f32] = feedback[sample * input_count:(sample + 1) * input_count]
+            Matrices::fill(totals, 0.0)
+            scales = errors[sample * output_count:(sample + 1) * output_count]
+            assert(output_count == 0 or (output_count - 1) * input_count + totals.len <= weights.len)
+            assert(output_count == 0 or (output_count - 1) * 1 < scales.len)
+            Matrices::add_scaled_rows(totals, weights, scales, input_count, 1, output_count)
+
+        # Sum a contiguous band of features against a single column across the batch.
+        @inline(always)
+        def batch_correlations(totals: mutable view[f32], features: view[f32], scales: view[f32], width: usize, stride: usize, batch: Dimension) -> void:
+            assert(batch == 0 or (batch - 1) * width + totals.len <= features.len)
+            assert(batch == 0 or (batch - 1) * stride < scales.len)
+            Matrices::add_scaled_rows(totals, features, scales, width, stride, batch)
 
         # Learns `count` neighbouring weights of one output from the batch's errors and inputs, as `descent` moves them the way `Carries` names.
         def learn_block[BlockWidth: usize, Carries: usize](weights: mutable view[f32], moments: Moments, errors: view[f32], inputs: view[f32], batch_size: Dimension, input_count: usize, output_count: usize, output: usize, first_feature: usize, count: usize, descent: Descent) -> void:
             requires batch_size > 0 and count <= BlockWidth
             gradients: mutable f32[BlockWidth] = zeroed
-            Matrices::add_scaled_rows(gradients[0:count], inputs[first_feature:inputs.len], errors[output:errors.len], input_count, output_count, batch_size)
+            batch_correlations(gradients[0:count], inputs[first_feature:inputs.len], errors[output:errors.len], input_count, output_count, batch_size)
             for lane in 0..<count:
                 position: usize = output * input_count + first_feature + lane
                 weights[position] <- moved_weight[Carries](weights[position], moments, position, gradients[lane], descent, batch_size)
@@ -158,16 +171,19 @@ module DenseLayer:
         enough to share, then one at a time, moved the way `Carries` names.
         """
         def learn_weights[BlockWidth: usize, Carries: usize](weights: mutable view[f32], transposed: mutable view[f32], moments: Moments, errors: view[f32], inputs: view[f32], batch_size: Dimension, input_count: usize, output_count: usize, first_output: usize, stop_output: usize, descent: Descent) -> void:
-            requires batch_size > 0 and stop_output <= output_count
+            requires batch_size > 0 and first_output <= stop_output and stop_output <= output_count
             grouped_stop: usize = first_output + (grouped_count(stop_output - first_output) if input_count >= MatrixProducts::NARROWEST else 0)
             for group in 0..<(grouped_stop - first_output) / MatrixProducts::RUNS:
-                learn_four_outputs[Carries](OutputGroup{weights: weights, transposed: transposed, moments: moments, errors: errors, inputs: inputs, batch_size: batch_size, input_count: input_count, output_count: output_count, output: first_output + MatrixProducts::RUNS * group, descent: descent})
+                band = OutputGroup{weights: weights, transposed: transposed, moments: moments, errors: errors, inputs: inputs, batch_size: batch_size, input_count: input_count, output_count: output_count, output: first_output + MatrixProducts::RUNS * group, descent: descent}
+                assert(MatrixProducts::NARROWEST <= band.input_count and band.output + MatrixProducts::RUNS <= band.output_count)
+                learn_four_outputs[Carries](band)
             for output in grouped_stop..<stop_output:
                 # Reduce independent features together.
                 while first_feature < input_count |first_feature: usize = 0|:
                     count: usize =
                         remaining: usize = input_count - first_feature
                         remaining if remaining < BlockWidth else BlockWidth
+                    assert(batch_size > 0 and count <= BlockWidth)
                     learn_block[BlockWidth, Carries](weights, moments, errors, inputs, batch_size, input_count, output_count, output, first_feature, count, descent)
                     copy_to_transposed(weights, transposed, output, first_feature, count, input_count, output_count)
                     first_feature <- first_feature + count
@@ -235,6 +251,8 @@ module DenseLayer:
             if work.supervised:
                 work.squared_errors[sample] <- target_neurons(work.layer, drives_written, work.inputs, work.signals, sample, work.width, work.outputs, work.rule.dt, work.rule.tau_m, work.rule.tau_r, work.rule.vectorized)
             elif drives_written:
+                assert((sample + 1) * work.outputs <= work.signals.len and work.signals.len == work.layer.soma.len)
+                assert(work.layer.soma.len == work.layer.error_state.len and work.layer.error_state.len == work.layer.rates.len and work.layer.rates.len == work.layer.errors.len)
                 update_neurons_from_drives(work.signals, work.layer.soma, work.layer.error_state, work.layer.rates, work.layer.errors, sample, work.outputs, work.rule.dt, work.rule.tau_m, work.rule.tau_r)
             else:
                 update_neurons(work.layer.weights, drives_written, work.layer.bias, work.inputs, work.signals, work.layer.soma, work.layer.error_state, work.layer.rates, work.layer.errors, sample, work.width, work.outputs, work.rule.dt, work.rule.tau_m, work.rule.tau_r, work.rule.vectorized)
@@ -283,6 +301,7 @@ module DenseLayer:
                 project_reassociated_runs(work, 0, reassociated_run_count(work))
             forward_samples(work, 0, work.batch)
             if learns_by_panel(work):
+                assert(work.drives.len == work.batch * panel_count(work.outputs) * MatrixProducts::LANES)
                 learn_panels(work, 0, panel_count(work.outputs))
             else:
                 learn_outputs(work, 0, work.outputs)
@@ -294,6 +313,7 @@ module DenseLayer:
         a chunk's final step, for the caller to see.
         """
         def layer_step(layers: darray[LayerBuffers], models: darray[LayerModel], memory: StepMemory, frame: Frame, batch: Dimension, rule: Rule, position: usize) -> LayerStep:
+            assert(models.count == 0 or position < models.count)
             layer: LayerBuffers = layers[position]
             upstream: view[f32] = frame.inputs if position == 0 else layers[position - 1].rates
             downstream: view[f32] = frame.signals if position + 1 == layers.count else layers[position + 1].feedback

@@ -146,6 +146,7 @@ extend DenseLayer:
             if Panels == 1:
                 learn_panel_range[Carries](work, first, stop)
             else:
+                assert(work.batch > 0 and first <= stop and stop <= work.outputs)
                 learn_weights[BlockWidth, Carries](work.layer.weights, work.transposed, weight_moments(work.layer), work.layer.errors, work.inputs, work.batch, work.width, work.outputs, first, stop, work.descent)
                 learn_biases[Carries](work.layer.bias, bias_moments(work.layer), work.layer.errors, work.batch, work.outputs, first, stop, work.descent)
 

@@ -34,11 +34,11 @@ def fp32(value):
     return array("f", [value])[0]
 
 
-def build(seed, activations=("tanh", "logistic", "softmax")):
+def build(seed, activations=("tanh", "logistic", "softmax"), *, widths=WIDTHS):
     """A backend network whose every layer has backward weights, and reference layers that start alike."""
     random = Random(seed)
     layers, reference = [], []
-    for (inputs, outputs), activation in zip(zip(WIDTHS, WIDTHS[1:]), activations):
+    for (inputs, outputs), activation in zip(zip(widths, widths[1:]), activations):
         weights, backward = matrix(random, outputs, inputs, .6), matrix(random, inputs, outputs, .6)
         tau_m = [random.uniform(.2, 1.) for _ in range(outputs)]
         tau_r = [random.uniform(.2, 1.) for _ in range(outputs)]
@@ -60,6 +60,7 @@ def transposed(weights, inputs, outputs):
 
 class AlignmentTests(unittest.TestCase):
     def assert_close(self, actual, expected, label):
+        self.assertEqual(len(actual), len(expected), label)
         for position, (x, y) in enumerate(zip(actual, expected)):
             self.assertTrue(isclose(x, y, rel_tol=2e-3, abs_tol=2e-5), (label, position, x, y))
 
@@ -90,6 +91,14 @@ class AlignmentTests(unittest.TestCase):
         # The first layer's inputs are data, which receive no noise, so its aligned weights stay.
         self.assertEqual(list(network.layers[0].aligned_weights), first)
         self.assertNotEqual(list(network.layers[-1].aligned_weights), last)
+
+    def test_alignment_across_complete_and_partial_correlation_bands(self):
+        for outputs in (32, 33, 63, 64, 128, 129):
+            with self.subTest(outputs=outputs):
+                network, reference = build(17, widths=(4, 6, outputs, 3))
+                before = list(network.layers[1].aligned_weights)
+                self.compare(network, reference, False, frames(2, 4, steps=3), frames(3, 3, .3, steps=3))
+                self.assertNotEqual(network.layers[1].aligned_weights[-1], before[-1])
 
     def test_error_signals_match_the_reference(self):
         for activations in (("relu", "tanh", "logistic"), ("linear", "linear", "linear")):

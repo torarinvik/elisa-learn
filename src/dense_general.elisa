@@ -68,6 +68,7 @@ extend DenseLayer:
         def project_each(weights: view[f32], bias: view[f32], inputs: view[f32], drives: mutable view[f32], sample: usize, input_count: usize, output_count: usize, vectorized: bool) -> void:
             grouped: usize = 0 if reassociates(vectorized, input_count) else grouped_count(output_count)
             for group in 0..<grouped / MatrixProducts::RUNS:
+                assert(MatrixProducts::RUNS * group + MatrixProducts::RUNS <= output_count)
                 project_four(weights, bias, inputs, drives, sample, input_count, output_count, MatrixProducts::RUNS * group)
             for output in grouped..<output_count:
                 drives[sample * output_count + output] <- project_rate(weights, inputs, bias[output], output * input_count, sample * input_count, input_count, vectorized)
@@ -117,6 +118,7 @@ extend DenseLayer:
             note_time_sensitivities(work, sample)
             settle_sample(work.layer, work.model, sample, work.outputs, work.rule)
             if work.model.activation == Activation::Kind.Softmax:
+                assert(work.outputs > 0 and sample * work.outputs + work.outputs <= work.layer.rates.len)
                 Activation::normalise(work.layer.rates, sample * work.outputs, work.outputs)
             note_rate_changes(work, sample)
 
@@ -247,6 +249,7 @@ extend DenseLayer:
         # Learns the backward and aligned weights of inputs `first` up to `stop`. They keep no transposed copy.
         def learn_backward(work: LayerStep&, first: usize, stop: usize) -> void:
             if learns_backward(work):
+                assert(work.batch > 0 and first <= stop and stop <= work.width)
                 if work.outputs >= 64:
                     learn_weights[128, 0](work.model.backward, work.transposed[0:0], Moments{velocity: work.scratch.rate_change[0:0], second: work.scratch.input_noise[0:0], plasticity: work.inputs[0:0]}, work.scratch.pull, work.scratch.corrected_m, work.batch, work.outputs, work.width, first, stop, Descent{learning_rate: work.rule.eta_backward, keep: 1.0, momentum: 0.0, nesterov: false, adam: quiet_adam_step()})
                 else:

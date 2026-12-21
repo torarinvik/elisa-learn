@@ -52,20 +52,24 @@ extend DenseLayer:
         # Adds each neuron's noise to one sample's drives, which its rates hold until they advance.
         def add_noise(work: LayerStep&, sample: usize) -> void:
             if work.alignment.noisy:
+                assert((sample + 1) * work.outputs <= work.layer.rates.len)
                 add_drawn_noise(work.layer.rates, work.alignment.key, work.alignment.scale, sample * work.outputs, (sample + 1) * work.outputs)
 
         # Keeps one sample's rates before they move, for `note_rate_changes` to subtract.
         def keep_rates(work: LayerStep&, sample: usize) -> void:
             if learns_aligned(work):
+                assert((sample + 1) * work.outputs <= work.layer.rates.len and (sample + 1) * work.outputs <= work.scratch.rate_change.len)
                 copy_run(work.layer.rates, work.scratch.rate_change, sample * work.outputs, (sample + 1) * work.outputs)
 
         def note_rate_changes(work: LayerStep&, sample: usize) -> void:
             if learns_aligned(work):
+                assert((sample + 1) * work.outputs <= work.layer.rates.len and (sample + 1) * work.outputs <= work.scratch.rate_change.len)
                 subtract_run(work.layer.rates, work.scratch.rate_change, sample * work.outputs, (sample + 1) * work.outputs)
 
         # Draws again the noise that one sample's inputs received as the neurons of the layer below.
         def note_input_noise(work: LayerStep&, sample: usize) -> void:
             if learns_aligned(work):
+                assert((sample + 1) * work.width <= work.scratch.input_noise.len)
                 draw_noise(work.scratch.input_noise, work.alignment.input_key, work.alignment.scale, sample * work.width, (sample + 1) * work.width)
 
         def copy_run(source: view[f32], destination: mutable view[f32], first: usize, stop: usize) -> void:
@@ -92,6 +96,7 @@ extend DenseLayer:
         # Learns the aligned weights of inputs `first` up to `stop`. They keep no transposed copy.
         def learn_aligned(work: LayerStep&, first: usize, stop: usize) -> void:
             if learns_aligned(work):
+                assert(stop <= work.width)
                 if work.outputs >= WIDE_ALIGNED_ROW:
                     learn_aligned_rows[128](work, first, stop)
                 else:
@@ -104,6 +109,7 @@ extend DenseLayer:
                     count: usize =
                         remaining: usize = work.outputs - first_output
                         remaining if remaining < BlockWidth else BlockWidth
+                    assert(count <= BlockWidth and first_output + count <= work.outputs)
                     learn_aligned_block[BlockWidth](work, feature, first_output, count)
                     first_output <- first_output + count
 
@@ -115,8 +121,13 @@ extend DenseLayer:
         def learn_aligned_block[BlockWidth: usize](work: LayerStep&, feature: usize, first_output: usize, count: usize) -> void:
             requires count <= BlockWidth and first_output + count <= work.outputs
             correlations: mutable f32[BlockWidth] = zeroed
-            Matrices::add_scaled_rows(correlations[0:count], work.scratch.rate_change[first_output:work.batch * work.outputs], work.scratch.input_noise[feature:work.batch * work.width], work.outputs, work.width, work.batch)
-            move_aligned(work.model.aligned[feature * work.outputs + first_output:feature * work.outputs + first_output + count], correlations[0:count], work.batch, work.alignment)
+            totals: mutable view[f32] = correlations[0:count]
+            batch_correlations(totals, work.scratch.rate_change[first_output:work.batch * work.outputs], work.scratch.input_noise[feature:work.batch * work.width], work.outputs, work.width, work.batch)
+            aligned: mutable view[f32] =
+                offset = feature * work.outputs + first_output
+                work.model.aligned[offset:offset + count]
+            assert(totals.len == aligned.len)
+            move_aligned(aligned, totals, work.batch, work.alignment)
 
         # Moves each aligned weight toward its batch correlation, less its decay.
         def move_aligned(aligned: mutable view[f32], correlations: view[f32], batch: Dimension, alignment: AlignmentStep) -> void:

@@ -63,14 +63,18 @@ extend DenseLayer:
             for output in 0..<output_count:
                 drives[row + output] <- bias[output]
             for panel in 0..<panel_count(output_count):
-                first_output: usize = panel * MatrixProducts::LANES
-                stop_output: usize = first_output + MatrixProducts::LANES if first_output + MatrixProducts::LANES < output_count else output_count
                 panel_rows: view[f32] = transposed[panel * MatrixProducts::LANES * input_count:(panel + 1) * MatrixProducts::LANES * input_count]
                 sample_inputs: view[f32] = inputs[sample * input_count:(sample + 1) * input_count]
+                totals: mutable view[f32] =
+                    first_output: usize = panel * MatrixProducts::LANES
+                    stop_output: usize = first_output + MatrixProducts::LANES if first_output + MatrixProducts::LANES < output_count else output_count
+                    drives[row + first_output:row + stop_output]
+                assert(input_count == 0 or (input_count - 1) * MatrixProducts::LANES + totals.len <= panel_rows.len)
+                assert(input_count == 0 or (input_count - 1) * 1 < sample_inputs.len)
                 if rounds_products(output_count):
-                    add_rounded_rows(drives[row + first_output:row + stop_output], panel_rows, sample_inputs, MatrixProducts::LANES, 1, input_count)
+                    add_rounded_rows(totals, panel_rows, sample_inputs, MatrixProducts::LANES, 1, input_count)
                 else:
-                    Matrices::add_scaled_rows(drives[row + first_output:row + stop_output], panel_rows, sample_inputs, MatrixProducts::LANES, 1, input_count)
+                    Matrices::add_scaled_rows(totals, panel_rows, sample_inputs, MatrixProducts::LANES, 1, input_count)
 
         # The fewest inputs at which a layer narrower than a panel gains from summing its drives by input.
         const NARROW_BY_INPUT: usize = 64
@@ -112,7 +116,10 @@ extend DenseLayer:
                 layer: LayerBuffers = layers[position]
                 transposed: mutable view[f32] = transposed_of(scratch, layers, position, vectorized)
                 if transposed.len != 0:
-                    transpose_weights(layer.weights, transposed, layer.weights.len / layer.bias.len, layer.bias.len)
+                    width = layer.weights.len / layer.bias.len
+                    assert(layer.weights.len == width * layer.bias.len)
+                    assert(transposed.len == panel_count(layer.bias.len) * MatrixProducts::LANES * width)
+                    transpose_weights(layer.weights, transposed, width, layer.bias.len)
 
         # Zeroed memory for every layer's transposed weights.
         def scratch_for(layers: darray[LayerBuffers]) -> mutable darray[f32]:
