@@ -8,6 +8,19 @@ include "../../src/experts/routing.elisa"
 include "../../src/experts/rivalry.elisa"
 
 def main() -> i32:
+    _ =
+        answers: f32[2] = [1.0, 3.0]
+        targets: f32[1] = [2.0]
+        places: u32[2] = [0, 2]
+        signals: mutable f32[2] = [7.0, 8.0]
+        misses: mutable f32[2] = [9.0, 10.0]
+        return 5 if Rivalry::miss(answers[:], targets[:], places[:], 2, signals[:], misses[:])
+        return 6 if signals[0] != 7.0 or misses[0] != 9.0
+        _ =
+            shares: f32[2] = [0.5, 0.5]
+            return 7 if Rivalry::share_out(signals[:], places[:], shares[:])
+        return 8 if signals[0] != 7.0 or signals[1] != 8.0
+        return 9 if Rivalry::miss(answers[:], targets[:], places[0:1], 4, signals[:], misses[:])
     summary =
         rows: mutable f32[2] = [9.0, 9.0]
         errors: mutable f32[2] = [9.0, 9.0]

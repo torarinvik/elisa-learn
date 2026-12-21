@@ -66,16 +66,24 @@ module Routing:
         def gather(values: view[f32], places: view[u32], kept: usize, rows: mutable view[f32]) -> bool:
             return false if not rows_fit(values, places, kept, rows)
             for position in 0..<places.len |width: usize = rows.len / places.len|:
-                row: usize = places[position].usize() / kept
-                Matrices::copy_row(values[row * width:(row + 1) * width], rows[position * width:(position + 1) * width])
+                source =
+                    row: usize = places[position].usize() / kept
+                    values[row * width:(row + 1) * width]
+                destination: mutable view[f32] = rows[position * width:(position + 1) * width]
+                assert(source.len == destination.len)
+                Matrices::copy_row(source, destination)
             true
 
         # Adds the rows of some places to the rows they came from, each times its place's share where `shares` holds any.
         def put_back(rows: view[f32], places: view[u32], kept: usize, shares: view[f32], total: mutable view[f32]) -> bool:
             return false if not rows_fit(total, places, kept, rows, shares.len)
             for position in 0..<places.len |width: usize = rows.len / places.len|:
-                row: usize = places[position].usize() / kept
-                Matrices::add_scaled(total[row * width:(row + 1) * width], rows[position * width:(position + 1) * width], 1.0 if shares.len == 0 else shares[places[position].usize()])
+                source = rows[position * width:(position + 1) * width]
+                destination: mutable view[f32] =
+                    row: usize = places[position].usize() / kept
+                    total[row * width:(row + 1) * width]
+                assert(destination.len == source.len)
+                Matrices::add_scaled(destination, source, 1.0 if shares.len == 0 else shares[places[position].usize()])
             true
 
         """
@@ -90,9 +98,13 @@ module Routing:
             for position in 0..<places.len |width: usize = answers.len / places.len|:
                 place: usize = places[position].usize()
                 asked: view[f32] = signals[place / kept * width:(place / kept + 1) * width]
-                worth[place] <- Matrices::dot_product(asked, answers[position * width:(position + 1) * width])
-                Matrices::fill(own[position * width:(position + 1) * width], 0.0)
-                Matrices::add_scaled(own[position * width:(position + 1) * width], asked, shares[place])
+                answer = answers[position * width:(position + 1) * width]
+                credit: mutable view[f32] = own[position * width:(position + 1) * width]
+                assert(asked.len == answer.len)
+                assert(credit.len == asked.len)
+                worth[place] <- Matrices::dot_product(asked, answer)
+                Matrices::fill(credit, 0.0)
+                Matrices::add_scaled(credit, asked, shares[place])
             true
 
         # Adds to the signals at the router's scores what the mixed answers ask of them.
@@ -213,6 +225,7 @@ module Routing:
                     shares[0] <- scores[row * experts + winner]
                 else:
                     _ = |selected, shares|
+                        assert(candidates.len == awake.len)
                         first, second = best_pair(candidates, awake)
                         selected[0] <- first.u32()
                         selected[1] <- second.u32()

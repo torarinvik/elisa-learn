@@ -101,6 +101,7 @@ extend Routing:
         def select_rows(choice: Choice, awake: view[u32], rows: RoutedRows, grouped: GroupedRows, exploring: bool, seed: usize, step: usize) -> void error[TrainingFailure] can[Memory.Allocate, Abort.Panic]:
             # Router credit is dead until the mixed answers are available.
             if exploring:
+                assert(rows.scores.len == rows.credit.len)
                 explore_rows(rows.scores, awake, choice, seed, step, rows.credit)
             else:
                 choose_best(rows.scores, rows.scores, awake, choice)
