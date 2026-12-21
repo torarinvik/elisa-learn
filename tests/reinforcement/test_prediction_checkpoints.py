@@ -3,8 +3,9 @@
 from array import array
 from random import Random
 import unittest
+from unittest.mock import patch
 
-from elisa_learn import SuccessorPredictor
+from elisa_learn import SuccessorPredictor, _cpu
 
 TIMING = dict(dt=0.125, tau_m=0.625, tau_r=0.375)
 
@@ -28,6 +29,27 @@ class PredictionCheckpoints(unittest.TestCase):
                 encoded.train_blocks(observations, codes, targets, encoded_actions=True, **options)
             self.assertEqual(plain.network.state_dict(), encoded.network.state_dict())
             codes[2, 1] = 1
+
+    def test_native_plan_rejects_inconsistent_dimensions_before_reset(self):
+        predictor = SuccessorPredictor(2, 1, (3,), 2, 1, **TIMING)
+        frames = [[(0.1,), (0.2,)]] * 3
+        actions = [(0, 1)] * 3
+        options = dict(block=2, eta=0.01, checkpoint_steps=1, start=True)
+        predictor.train_blocks(frames, actions, frames, **options)
+        before = predictor.network.state_dict()
+        train = _cpu.train_indexed_prediction
+
+        # Change only the native plan, after the public API has validated the inputs.
+        for field, value in (("batch", 0), ("block", 0), ("features", 0), ("actions", 0),
+                             ("features", 3), ("actions", 3), ("passes", 0)):
+            def invalid(layers, models, inputs, targets, plan, *rest):
+                return train(layers, models, inputs, targets, {**plan, field: value}, *rest)
+
+            with self.subTest(field=field, value=value):
+                with patch.object(_cpu, "train_indexed_prediction", invalid):
+                    with self.assertRaisesRegex(ValueError, "predictor dimensions"):
+                        predictor.train_blocks(frames, actions, frames, **options)
+                self.assertEqual(predictor.network.state_dict(), before)
 
     def test_losses_weights_moments_and_live_state_match_across_updates(self):
         generator = Random(97)

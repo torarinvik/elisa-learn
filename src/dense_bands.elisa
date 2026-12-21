@@ -66,8 +66,8 @@ extend DenseLayer:
         # How many counts apart the barrier and the two run counters lie, so that each has a cache line to itself.
         const SYNC_SPACING: usize = 16
 
-        def address_of_slot(memory: mutable darray[i64]&, index: usize) -> uintptr can[Unsafe.PointerCast]:
-            requires index < memory.count
+        def address_of_slot(memory: mutable view[i64], index: usize) -> uintptr can[Unsafe.PointerCast]:
+            requires index < memory.len
             (&memory[index]).cast[uintptr]
 
         def address_of_chunk_work(work: ChunkWork&) -> uintptr can[Unsafe.PointerCast]:
@@ -113,7 +113,10 @@ extend DenseLayer:
 
         def project_reassociated_phase_runs(step: LayerStep&, runs: Runs) -> void can[Unsafe.PointerCast]:
             while first < runs.stop |first: usize = next_run(runs)|:
-                project_reassociated_runs(step, first, run_end(runs, first))
+                _ =
+                    stop = run_end(runs, first)
+                    assert(stop <= reassociated_run_count(step))
+                    project_reassociated_runs(step, first, stop)
                 first <- next_run(runs)
 
         def forward_runs(step: LayerStep&, runs: Runs) -> void can[Unsafe.PointerCast]:
@@ -128,6 +131,7 @@ extend DenseLayer:
 
         def learn_panel_runs(step: LayerStep&, runs: Runs) -> void can[Unsafe.PointerCast]:
             while first < runs.stop |first: usize = next_run(runs)|:
+                assert(learns_by_panel(step) and step.drives.len == step.batch * panel_count(step.outputs) * MatrixProducts::LANES)
                 learn_panels(step, first, run_end(runs, first))
                 first <- next_run(runs)
 
@@ -261,6 +265,7 @@ extend DenseLayer:
         # Learns run `run` of a layer: one panel, or four outputs.
         def learn_run(step: LayerStep&, run: usize) -> void:
             if learns_by_panel(step):
+                assert(step.drives.len == step.batch * panel_count(step.outputs) * MatrixProducts::LANES)
                 learn_panels(step, run, run + 1)
             else:
                 first: usize = run * RUN_LENGTH
@@ -314,7 +319,10 @@ extend DenseLayer:
             sync_memory: mutable darray[i64] = zeroed_sync_memory()
             total: mutable darray[f64] = zeroed_errors(1)
             region work_scope:
-                work: ChunkWork = ChunkWork{layers: layers, models: models, memory: memory, chunk: chunk, thread_count: thread_count, barrier: barrier_make(&sync_memory, thread_count.i64()), even_taken: address_of_slot(&sync_memory, SYNC_SPACING), odd_taken: address_of_slot(&sync_memory, 2 * SYNC_SPACING), total: total[0:1]}
+                barrier = barrier_make(&sync_memory, thread_count.i64())
+                counters: mutable view[i64] = sync_memory[:]
+                assert(SYNC_SPACING < counters.len and 2 * SYNC_SPACING < counters.len)
+                work: ChunkWork = ChunkWork{layers: layers, models: models, memory: memory, chunk: chunk, thread_count: thread_count, barrier: barrier, even_taken: address_of_slot(counters, SYNC_SPACING), odd_taken: address_of_slot(counters, 2 * SYNC_SPACING), total: total[0:1]}
                 run_chunk_workers(address_of_chunk_work(&work), thread_count)
             total[0]
 

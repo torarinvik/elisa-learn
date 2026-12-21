@@ -32,8 +32,11 @@ extend DenseLayer:
 
         # The address of count `index` of the progress memory.
         def progress_slot(work: PieceWork&, index: usize) -> uintptr can[Unsafe.PointerCast]:
-            pieces: mutable PieceWork& = address_of_pieces(work).cast[mutable PieceWork&] can Unsafe.PointerCast
-            address_of_slot(&pieces.progress, index)
+            counters: mutable view[i64] =
+                pieces: mutable PieceWork& = address_of_pieces(work).cast[mutable PieceWork&] can Unsafe.PointerCast
+                pieces.progress[:]
+            assert(index < counters.len)
+            address_of_slot(counters, index)
 
         # Whether a worker holds network `network`: its first count.
         def holder_slot(work: PieceWork&, network: usize) -> uintptr can[Unsafe.PointerCast]:
@@ -174,7 +177,7 @@ extend DenseLayer:
 
         # How many pieces each network's chunk has.
         def pieces_per_network(run: PopulationRun&) -> usize:
-            (run.steps + PIECE_STEPS - 1) / PIECE_STEPS
+            0 if run.steps == 0 else 1 + (run.steps - 1) / PIECE_STEPS
 
         # Writes each network's mean squared error from its summed one, or -1 where its buffers do not fit its layers.
         def write_piece_losses(run: PopulationRun&, totals: darray[f64]) -> void can[Unsafe.PointerCast]:

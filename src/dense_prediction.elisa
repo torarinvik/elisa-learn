@@ -132,12 +132,17 @@ extend DenseLayer:
             restore_prediction_state(layers, saved.ending, 0, true)
             step_prediction(layers, saved.tape.gradients, chunk.rule, chunk.batch, forward_loss if mix.len != 0 else reverse_loss)
 
+        # Both replay checkpoints and indexed updates may end with a short piece.
+        def prediction_span(total: usize, first: usize, limit: usize) -> Dimension:
+            assert(first < total and limit > 0)
+            remaining = total - first
+            assert(remaining > 0)
+            limit if limit < remaining else remaining
+
         def prediction_piece(chunk: Chunk, tape: PredictionTape, piece: usize, checkpoint_steps: Dimension) -> (section: Chunk, piece_tape: PredictionTape):
             first, steps, past =
                 first: usize = piece * checkpoint_steps
-                steps: Dimension =
-                    remaining: usize = chunk.steps - first
-                    checkpoint_steps if checkpoint_steps < remaining else remaining
+                steps = prediction_span(chunk.steps, first, checkpoint_steps)
                 (first, steps, first + steps)
             section: Chunk =
                 inputs: usize = chunk.inputs.len / chunk.steps

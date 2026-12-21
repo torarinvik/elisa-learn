@@ -31,7 +31,7 @@ extend DenseLayer:
             passes: usize
 
         def train_indexed_prediction(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], targets: IndexedTargets, plan: IndexedPrediction, dt: f32, tau_m: f32, tau_r: f32, eta: f32, momentum: f32, adam: AdamRule) -> f64:
-            return -1.0 if layers.count == 0 or plan.batch == 0 or plan.block == 0 or plan.features == 0 or plan.actions == 0 or plan.passes == 0
+            return -1.0 if layers.count == 0 or plan.batch == 0 or plan.block == 0 or plan.passes == 0
             return -1.0 if targets.actions.len % plan.batch != 0
             steps: usize = targets.actions.len / plan.batch
             return -1.0 if steps == 0
@@ -48,19 +48,28 @@ extend DenseLayer:
     private:
         # The public boundary checks the whole history before any parameter moves.
         def indexed_shape_valid(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], targets: IndexedTargets, plan: IndexedPrediction, steps: Dimension, rule: Rule) -> bool:
-            return false if:
-                inputs.len % steps != 0 or not models_valid(layers, models) or not predictive_models(models)
-                not prediction_moments_valid(layers, rule)
-                not sequence_shape_valid(layers, inputs[0:inputs.len / steps], layers[layers.count - 1].rates, plan.batch)
-            outputs: usize = layers[layers.count - 1].bias.len
-            return false if:
-                outputs % plan.features != 0
-                targets.catalog.len == 0 and outputs / plan.features != plan.actions
-                targets.catalog.len != 0 and not matches_matrix(targets.catalog.len, plan.actions, outputs / plan.features)
-            if targets.events.len == 0:
-                return false if not matches_matrix(targets.features.len, targets.actions.len, plan.features)
-            else:
-                return false if targets.events.len != targets.actions.len or targets.features.len != 0
+            _ =
+                batch = plan.batch
+                return false if:
+                    batch == 0 or inputs.len % steps != 0 or not models_valid(layers, models) or not predictive_models(models)
+                    not prediction_moments_valid(layers, rule)
+                    not sequence_shape_valid(layers, inputs[0:inputs.len / steps], layers[layers.count - 1].rates, batch)
+            outputs = layers[layers.count - 1].bias.len
+            _ =
+                features = plan.features
+                return false if features == 0 or outputs % features != 0
+                _ =
+                    actions = plan.actions
+                    basis = outputs / features
+                    return false if:
+                        actions == 0 or basis == 0
+                        targets.catalog.len == 0 and basis != actions
+                        targets.catalog.len != 0 and not matches_matrix(targets.catalog.len, actions, basis)
+                if targets.events.len == 0:
+                    rows = targets.actions.len
+                    return false if rows == 0 or not matches_matrix(targets.features.len, rows, features)
+                else:
+                    return false if targets.events.len != targets.actions.len or targets.features.len != 0
             return true if not plan.forward
             layers.count == 2 and plan.checkpoint == 0 and
                 forward_credit_timing(model_of(models, layers, 0), model_of(models, layers, 1), outputs, rule)
@@ -114,7 +123,7 @@ extend DenseLayer:
             count: usize = 1 + (steps - 1) / plan.block
             for block in 0..<count |loss: f64 = 0.0| -> loss:
                 first: usize = block * plan.block
-                length: Dimension = (steps - first) if steps - first < plan.block else plan.block
+                length = prediction_span(steps, first, plan.block)
                 if plan.reset_each_block or (plan.start and block == 0):
                     reset_indexed_state(layers)
                 learned: Rule =
@@ -131,6 +140,7 @@ extend DenseLayer:
             rows: usize = steps * plan.batch
             values: mutable view[f32] = scratch.values[0:rows * scratch.width]
             mix: mutable view[f32] = scratch.coefficients[0:rows * (0 if plan.forward else scratch.basis)]
+            assert(plan.features > 0)
             pack_prediction_targets(targets, plan.features, scratch, first, rows, plan.forward)
             if plan.forward:
                 chunk: Chunk = Chunk{inputs: inputs, signals: values, trajectory: layers[0].rates[0:0], record_layer: layers.count, batch: plan.batch, steps: steps, rule: rule}
