@@ -642,7 +642,20 @@ and call `BinomialBound::cdf_above(k, n, rate)` with a nonnegative trial
 count and a probability in [0, 1]. It bounds the probability of at most
 `k` events from above. Compile with `-fstrict-fp` and preserve subnormals.
 The calculation uses constant storage, repeated squaring and one recurrence
-step per count up to `k`. The caller chooses the confidence level.
+step per count up to `k`. For a one-sided Clopper–Pearson upper endpoint,
+call `BinomialBound::clopper_upper(k, n, alpha)` with the observed event
+count and a tail probability in (0, 1). The confidence level is 1 − alpha.
+
+For independent trials with different probabilities, include
+`estimation/confidence/poisson_binomial.elisa` under the same floating-point
+conditions. Pass matching binary64 views of probabilities and complements
+to `PoissonBinomial::mass` for the ordinary distribution indexed by count.
+For an upper bound on the probability of at least `k` events, pass upper
+bounds in [0, 1] on **both** the probabilities and their complements to
+`PoissonBinomial::tail_above(probabilities, complements, k)`. Subtracting
+an inflated probability from one can underestimate its complement.
+Mismatched lengths return an empty distribution or the conservative
+tail bound one.
 
 For finite binary64 vectors of equal length, include `estimation/similarity.elisa`
 and compile with `-fstrict-fp`. Pass `Similarity::cosine(left, right, left_norm, right_norm)`

@@ -1,0 +1,17 @@
+include "std:elisacore_math.elisa"
+
+# Outward-rounded arithmetic for nonnegative inputs, capped at one.
+module ProbabilityBound:
+    public:
+        def product(a: f64, b: f64) -> f64:
+            return 0.0 if a == 0.0 or b == 0.0
+            product: f64 = a * b
+            return 1.0 if product >= 1.0
+            nextafter(product, 1.0)
+
+        def sum(a: f64, b: f64) -> f64:
+            return b if a == 0.0
+            return a if b == 0.0
+            total: f64 = a + b
+            return 1.0 if total >= 1.0
+            nextafter(total, 1.0)

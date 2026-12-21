@@ -1,0 +1,88 @@
+include "./probability.elisa"
+
+# Independent Bernoulli counts. Descending updates preserve the previous
+# distribution in place. Fixed events need no recurrence.
+module PoissonBinomial:
+    private:
+        def fixed_event(p: f64, q: f64) -> bool:
+            (p == 0.0 and q == 1.0) or (p == 1.0 and q == 0.0)
+
+        @inline(always)
+        def next_mass(current: f64, previous: f64, stay: f64, advance: f64) -> f64:
+            ProbabilityBound::sum(ProbabilityBound::product(stay, current),
+                                  ProbabilityBound::product(advance, previous))
+
+        # Track the tail directly while retaining only counts below the threshold.
+        def upper_success_tail(probabilities: view[f64], complements: view[f64], threshold: i64) -> f64 can[Memory.Allocate, Abort.Panic]:
+            result: f64 =
+                for i, p in probabilities.enumerate() |pmf: darray[f64] = [1.0 if j == 0 else 0.0 for j in 0..<threshold], result: f64 = 0.0, active: i64 = 0| -> result:
+                    q: f64 = complements[i]
+                    continue if fixed_event(p, q)
+                    active <- active + 1
+                    result <- ProbabilityBound::sum(result, ProbabilityBound::product(p, pmf[threshold - 1]))
+                    _ =
+                        high: i64 = active if active < threshold else threshold - 1
+                        for step in 0..<high:
+                            k: i64 = high - step
+                            pmf[k] <- next_mass(pmf[k], pmf[k - 1], q, p)
+                    pmf[0] <- ProbabilityBound::product(q, pmf[0])
+            result
+
+        # The chance of at most `width` failures among the events that are not fixed, tracked directly.
+        def upper_failure_head(probabilities: view[f64], complements: view[f64], width: i64) -> f64 can[Memory.Allocate, Abort.Panic]:
+            requires width >= 0 and complements.len == probabilities.len
+            pmf: darray[f64] =
+                for i, p in probabilities.enumerate() |pmf: darray[f64] = [1.0 if j == 0 else 0.0 for j in 0..<(width + 1)], active: i64 = 0| -> pmf:
+                    continue if fixed_event(p, complements[i])
+                    active <- active + 1
+                    _ =
+                        q = complements[i]
+                        high: i64 = active if active < width else width
+                        for step in 0..<high:
+                            k: i64 = high - step
+                            pmf[k] <- next_mass(pmf[k], pmf[k - 1], p, q)
+                    pmf[0] <- ProbabilityBound::product(p, pmf[0])
+            (ProbabilityBound::sum(total, chance) for chance in pmf with total: f64 = 0.0)
+
+        # Shift once for all certain events, descending to preserve the source.
+        def shifted_by_certain(pmf: mutable darray[f64], certain: i64) -> darray[f64] can[Abort.Panic]:
+            return pmf if certain == 0
+            for j in 0..<pmf.count |pmf| -> pmf:
+                k: i64 = pmf.count.i64() - 1 - j.i64()
+                pmf[k] <- 0.0 if k < certain else pmf[k - certain]
+
+    public:
+        # Upper bound on P(successes >= observed), using a short count range.
+        def tail_above(probabilities: view[f64], complements: view[f64], observed: i64) -> f64 can[Memory.Allocate, Abort.Panic]:
+            return 1.0 if complements.len != probabilities.len or observed <= 0
+            return 0.0 if observed > probabilities.len.i64()
+            certain, active =
+                for i, p in probabilities.enumerate() |certain: i64 = 0, active: i64 = 0| -> (certain, active):
+                    q: f64 = complements[i]
+                    certain <- certain + 1 if p == 1.0 and q == 0.0 else certain
+                    active <- active + 1 if not fixed_event(p, q) else active
+            return 1.0 if observed <= certain
+            return 0.0 if observed - certain > active
+            if observed - certain < active - (observed - certain):
+                return upper_success_tail(probabilities, complements, observed - certain) can[Memory.Allocate, Abort.Panic]
+            assert(active - (observed - certain) >= 0 and complements.len == probabilities.len)
+            upper_failure_head(probabilities, complements, active - (observed - certain)) can[Memory.Allocate, Abort.Panic]
+
+        def mass(probabilities: view[f64], complements: view[f64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
+            return [] if complements.len != probabilities.len
+            pmf, certain =
+                bounded: bool =
+                    for i, p in probabilities.enumerate() |valid: bool = true| -> valid:
+                        q: f64 = complements[i]
+                        valid <- valid and p >= 0.0 and p <= 1.0 and q >= 0.0 and q <= 1.0
+                for i, p in probabilities.enumerate() |pmf: mutable darray[f64] = [1.0 if j == 0 else 0.0 for j in 0..<(probabilities.len + 1)], active: i64 = 0, certain: i64 = 0| -> (pmf, certain):
+                    q: f64 = complements[i]
+                    continue if bounded and p == 0.0 and q == 1.0
+                    if bounded and p == 1.0 and q == 0.0:
+                        certain <- certain + 1
+                        continue
+                    active <- active + 1
+                    for j in 0..<(active + 1):
+                        k: i64 = active - j
+                        pmf[k] <- pmf[k] * q + pmf[k - 1] * p if k > 0 else pmf[0] * q
+            shifted_by_certain(pmf, certain) can Abort.Panic

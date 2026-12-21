@@ -1,4 +1,4 @@
-include "std:elisacore_math.elisa"
+include "./probability.elisa"
 
 module BinomialBound:
     private:
@@ -65,6 +65,13 @@ module BinomialBound:
             sum: Scaled = odds_sum_above(k, n, nextafter(nextafter(1.0 - success, 1.0) / success, -log(0.0)))
             settled(Scaled{mantissa: product_above(none.mantissa, sum.mantissa), steps: none.steps + sum.steps})
 
+        def upper_power(base: f64, n: i64) -> f64:
+            for _ in 0..<63 |value: f64 = 1.0, factor: f64 = base, remaining: i64 = n| -> value:
+                break if remaining == 0
+                value <- ProbabilityBound::product(value, factor) if remaining % 2 == 1 else value
+                remaining <- remaining / 2
+                factor <- ProbabilityBound::product(factor, factor) if remaining > 0 else factor
+
     public:
         # An upper bound on P(Binomial(n, rate) ≤ k): the chance of no failure times the sum, over
         # at most k failures, of the ways to place them times the odds of each. Every operation
@@ -78,3 +85,18 @@ module BinomialBound:
             return 1.0 if not (success > 0.0 and success < 1.0)
             assert(k >= 0 and k < n and success > 0.0 and success < 1.0)
             chance_above(scaled_cdf_above(k, n, success))
+
+        # One-sided Clopper–Pearson upper endpoint for a tail level in (0, 1).
+        def clopper_upper(k: i64, n: i64, alpha: f64) -> f64:
+            return 1.0 if n <= 0 or k < 0 or k >= n
+            for _ in 0..<60 |low: f64 = 0.0, high: f64 = 1.0| -> high:
+                mid = (low + high) / 2.0
+                cumulative =
+                    if k == 0:
+                        0.0 if mid >= 1.0 else upper_power(nextafter(1.0 - mid, 1.0), n)
+                    else:
+                        cdf_above(k, n, mid)
+                if cumulative >= alpha:
+                    low <- mid
+                else:
+                    high <- mid
