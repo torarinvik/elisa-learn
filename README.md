@@ -650,7 +650,13 @@ rounds the mean divided by one minus the level upward. Above this threshold
 the CDF is at least the level by Markov's inequality. The threshold alone
 cannot prove that a smaller count passes a lower-tail test.
 
-For outward rounding, `ProbabilityBound::successor` advances the binary64
+For outward rounding, include `estimation/confidence/probability.elisa`
+directly. Compile with `-fstrict-fp` and preserve subnormals.
+`ProbabilityBound::sum` and `ProbabilityBound::product` give upper bounds
+capped at one for inputs in [0, 1]. Use `add_above` when a running total
+can exceed one.
+
+`ProbabilityBound::successor` advances the binary64
 encoding of nonnegative finite values with a clear sign bit. It uses
 `nextafter` toward positive infinity for the remaining encodings.
 
