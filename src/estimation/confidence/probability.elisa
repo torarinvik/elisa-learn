@@ -1,17 +1,35 @@
 include "std:elisacore_math.elisa"
 
-# Outward-rounded arithmetic for nonnegative inputs, capped at one.
+# Outward-rounded arithmetic for nonnegative inputs. Only product and sum cap at one.
+@intrinsic("elisa.f64_to_bits")
+extern probability_bits(value: f64) -> u64
+
+@intrinsic("elisa.f64_from_bits")
+extern probability_value(bits: u64) -> f64
+
 module ProbabilityBound:
+    private:
+        @inline(always)
+        def above(rounded: f64) -> f64:
+            1.0 if rounded >= 1.0 else successor(rounded)
+
     public:
+        # Positive binary64 encodings are ordered, from +0 through the
+        # subnormal range to the largest finite value. Delegate
+        # negative zero, negatives, infinities and NaNs.
+        @inline(always)
+        def successor(value: f64) -> f64:
+            bits = probability_bits(value)
+            if bits < 0x7ff0000000000000.u64():
+                probability_value(bits + 1)
+            else:
+                nextafter(value, -log(0.0))
+
         def product(a: f64, b: f64) -> f64:
             return 0.0 if a == 0.0 or b == 0.0
-            product: f64 = a * b
-            return 1.0 if product >= 1.0
-            nextafter(product, 1.0)
+            above(a * b)
 
         def sum(a: f64, b: f64) -> f64:
             return b if a == 0.0
             return a if b == 0.0
-            total: f64 = a + b
-            return 1.0 if total >= 1.0
-            nextafter(total, 1.0)
+            above(a + b)

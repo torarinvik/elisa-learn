@@ -2,6 +2,14 @@ include "../../src/estimation/confidence/binomial.elisa"
 include "../../src/estimation/confidence/poisson_binomial.elisa"
 
 def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    _ =
+        infinity = -log(0.0)
+        tiny = nextafter(0.0, 1.0)
+        return 14 if ProbabilityBound::product(tiny, 0.5) != tiny
+        return 15 if ProbabilityBound::product(tiny, 0.0) != 0.0
+        largest = nextafter(infinity, 0.0)
+        for value in [0.0, -0.0, tiny, 0.5, 1.0, largest, infinity, -infinity, -1.0]:
+            return 16 if ProbabilityBound::successor(value) != nextafter(value, infinity)
     return 1 if BinomialBound::cdf_above(-1, 0, 0.0) != 0.0
     return 2 if BinomialBound::cdf_above(0, 0, 1.0) != 1.0
     return 3 if BinomialBound::cdf_above(2, 3, 1.0) != 0.0

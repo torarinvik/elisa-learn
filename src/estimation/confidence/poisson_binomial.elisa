@@ -82,7 +82,8 @@ module PoissonBinomial:
                         certain <- certain + 1
                         continue
                     active <- active + 1
-                    for j in 0..<(active + 1):
+                    for j in 0..<active:
                         k: i64 = active - j
-                        pmf[k] <- pmf[k] * q + pmf[k - 1] * p if k > 0 else pmf[0] * q
+                        pmf[k] <- pmf[k] * q + pmf[k - 1] * p
+                    pmf[0] <- pmf[0] * q
             shifted_by_certain(pmf, certain) can Abort.Panic

@@ -645,6 +645,9 @@ The calculation uses constant storage, repeated squaring and one recurrence
 step per count up to `k`. For a one-sided Clopper–Pearson upper endpoint,
 call `BinomialBound::clopper_upper(k, n, alpha)` with the observed event
 count and a tail probability in (0, 1). The confidence level is 1 − alpha.
+For outward rounding, `ProbabilityBound::successor` advances the binary64
+encoding of nonnegative finite values with a clear sign bit. It uses
+`nextafter` toward positive infinity for the remaining encodings.
 
 For independent trials with different probabilities, include
 `estimation/confidence/poisson_binomial.elisa` under the same floating-point

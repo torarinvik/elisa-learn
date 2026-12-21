@@ -13,7 +13,7 @@ module BinomialBound:
 
         # A product of positive finite numbers, rounded up.
         def product_above(left: f64, right: f64) -> f64:
-            nextafter(left * right, -log(0.0))
+            ProbabilityBound::successor(left * right)
 
         # The mantissa brought back between 2^-256 and 2^256.
         def settled(value: Scaled) -> Scaled:
@@ -36,16 +36,15 @@ module BinomialBound:
         # An upper bound on the sum over j ≤ k of C(n, j) × odds^j, each term from the one before.
         def odds_sum_above(k: i64, n: i64, odds: f64) -> Scaled:
             requires k >= 0 and k < n
-            infinity: f64 = -log(0.0)
             for j in 0..<k |term: mutable f64 = 1.0, total: mutable f64 = 1.0, steps: mutable i64 = 0| -> Scaled{mantissa: total, steps: steps}:
                 term <-
                     # Above 2^53, bound the numerator upward and denominator downward.
-                    remaining: f64 = nextafter((n - j).f64(), infinity) if n > 9007199254740992 else (n - j).f64()
+                    remaining: f64 = ProbabilityBound::successor((n - j).f64()) if n > 9007199254740992 else (n - j).f64()
                     divisor = nextafter((j + 1).f64(), 0.0) if j >= 9007199254740992 else (j + 1).f64()
-                    product_above(term, product_above(nextafter(remaining / divisor, infinity), odds))
-                total <- nextafter(total + term, infinity)
+                    product_above(term, product_above(ProbabilityBound::successor(remaining / divisor), odds))
+                total <- ProbabilityBound::successor(total + term)
                 if total > large():
-                    term, total, steps <- (nextafter(term / large(), infinity), total / large(), steps - 1)
+                    term, total, steps <- (ProbabilityBound::successor(term / large()), total / large(), steps - 1)
 
         # mantissa × 2^(-256 × steps) as a chance: rounded up, and never above one.
         def chance_above(value: Scaled) -> f64:
@@ -62,7 +61,7 @@ module BinomialBound:
             assert(n >= 0)
             assert(k >= 0 and k < n)
             none: Scaled = power_above(success, n)
-            sum: Scaled = odds_sum_above(k, n, nextafter(nextafter(1.0 - success, 1.0) / success, -log(0.0)))
+            sum: Scaled = odds_sum_above(k, n, ProbabilityBound::successor(nextafter(1.0 - success, 1.0) / success))
             settled(Scaled{mantissa: product_above(none.mantissa, sum.mantissa), steps: none.steps + sum.steps})
 
         def upper_power(base: f64, n: i64) -> f64:
@@ -91,6 +90,7 @@ module BinomialBound:
             return 1.0 if n <= 0 or k < 0 or k >= n
             for _ in 0..<60 |low: f64 = 0.0, high: f64 = 1.0| -> high:
                 mid = (low + high) / 2.0
+                break if mid == low or mid == high
                 cumulative =
                     if k == 0:
                         0.0 if mid >= 1.0 else upper_power(nextafter(1.0 - mid, 1.0), n)
