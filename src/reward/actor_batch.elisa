@@ -125,23 +125,6 @@ extend DenseLayer:
             for position in row * (values.len / rows)..<(row + 1) * (values.len / rows):
                 values[position] <- 0.0
 
-        def advance_actor_rows(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], observation: ActorObservation, rows: usize) -> bool can[Unsafe.PointerCast]:
-            steps: Dimension = inputs.len / layers[0].feedback.len
-            silence: mutable darray[f32] = []
-            silence <- silence.resize(steps * layers[layers.count - 1].rates.len)
-            rule: Rule =
-                base: Rule = block_rule(observation.dt, observation.tau_m, observation.tau_r, 0.0, 0.0, quiet_adam(), inputs[0:0])
-                Rule{..base, supervised: false}
-            sequence(layers, models, inputs, silence[0:silence.count], layers[0].rates[0:0], layers.count, rows, steps, rule, observation.threads) >= 0.0
-
-        # Each row's recorded rates followed by the constant one that the bias weights read.
-        def record_actor_rows(recorded: view[f32], features: mutable view[f64], rows: usize) -> void:
-            hidden: usize = recorded.len / rows
-            for row in 0..<rows:
-                for feature in 0..<hidden:
-                    features[row * (hidden + 1) + feature] <- recorded[row * hidden + feature].f64()
-                features[row * (hidden + 1) + hidden] <- 1.0
-
         def credit_actor_rows(heads: ActorHeads, batch: ActorBatch, feedback: ActorFeedback, rates: ActorRates) -> void:
             for row in 0..<batch.actions.len:
                 batch.errors[row] <- update_actor(row_heads(heads, row, batch.actions.len), row_transition(batch, feedback, row, heads.critic.len / rates.gamma.len, rates.gamma.len), rates)

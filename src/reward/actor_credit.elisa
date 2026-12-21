@@ -225,26 +225,10 @@ extend DenseLayer:
             return false if:
                 layers.count == 0 or observation.layer >= layers.count
                 features.len != layers[observation.layer].rates.len + 1
-                layers[0].feedback.len == 0
                 not actor_times_valid(models, observation.dt)
-            advanced: bool =
-                steps: Dimension =
-                    width: Dimension = layers[0].feedback.len
-                    return false if inputs.len == 0 or inputs.len % width != 0
-                    inputs.len / width
-                silence: mutable darray[f32] = []
-                silence <- silence.resize(steps * layers[layers.count - 1].rates.len)
-                rule: Rule =
-                    base: Rule = block_rule(observation.dt, observation.tau_m, observation.tau_r, 0.0, 0.0, quiet_adam(), inputs[0:0])
-                    Rule{..base, supervised: false}
-                sequence(layers, models, inputs, silence[0:silence.count], layers[0].rates[0:0], layers.count, 1, steps, rule, observation.threads) >= 0.0
-            if advanced:
-                for feature in 0..<features.len - 1:
-                    features[feature] <- layers[observation.layer].rates[feature].f64()
-                features[features.len - 1] <- 1.0
-                true
-            else:
-                false
+                not advance_actor_rows(layers, models, inputs, observation, 1)
+            record_actor_rows(layers[observation.layer].rates, features, 1)
+            true
 
         def observe_actor_reward(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], observation: ActorObservation, heads: ActorHeads, transition: ActorTransition, rates: ActorRates) -> f64 can[Unsafe.PointerCast]:
             return 0.0 / 0.0 if not actor_compatible(heads, transition, rates)
@@ -259,6 +243,30 @@ extend DenseLayer:
             delta
 
     private:
+        # A nonempty observation must consist of complete frames.
+        def observation_steps(length: usize, width: usize) -> Dimension?:
+            return null if width == 0 or length == 0 or length % width != 0
+            count = length / width
+            return null if count == 0
+            count
+
+        def advance_actor_rows(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], observation: ActorObservation, rows: usize) -> bool can[Unsafe.PointerCast]:
+            steps = get observation_steps(inputs.len, layers[0].feedback.len) else return false
+            silence: mutable darray[f32] = []
+            silence <- silence.resize(steps * layers[layers.count - 1].rates.len)
+            rule: Rule =
+                base: Rule = block_rule(observation.dt, observation.tau_m, observation.tau_r, 0.0, 0.0, quiet_adam(), inputs[0:0])
+                Rule{..base, supervised: false}
+            sequence(layers, models, inputs, silence[0:silence.count], layers[0].rates[0:0], layers.count, rows, steps, rule, observation.threads) >= 0.0
+
+        # Each row's recorded rates followed by the constant one that the bias weights read.
+        def record_actor_rows(recorded: view[f32], features: mutable view[f64], rows: usize) -> void:
+            hidden: usize = recorded.len / rows
+            for row in 0..<rows:
+                for feature in 0..<hidden:
+                    features[row * (hidden + 1) + feature] <- recorded[row * hidden + feature].f64()
+                features[row * (hidden + 1) + hidden] <- 1.0
+
         def actor_times_valid(models: darray[LayerModel], dt: f32) -> bool:
             for position in 0..<models.count:
                 for value in models[position].tau_m:

@@ -84,6 +84,23 @@ class HiddenSensitivity(unittest.TestCase):
 
 
 class HiddenReward(unittest.TestCase):
+    def test_native_credit_rejects_ragged_weights_before_decay_or_update(self):
+        model = MultilayerGLE.from_widths(1, (2, 2, 1), seed=3)
+        agent = ActorCritic(model, 2, **TIMING, actor_learning_rate=0.1, critic_learning_rate=0.1,
+                            hidden_learning_rate=0.1)
+        agent.select_action(CHOICE)
+        state = agent._environments[0]
+        layers, models = agent._native._bindings(state)
+        # Seven traces match the parameter count but five weights cannot
+        # form two complete neuron rows.
+        weights = array("f", [1.0] * 5)
+        traces = array("f", [1.0] * 7)
+        ragged = [dict(layers[0], weights=weights), *layers[1:]]
+        hidden = dict(state.hidden, eligibility=traces)
+        before = (weights[:], traces[:], list(layers[0]["bias"]))
+        self.assertFalse(agent._native._backend.learn_hidden_from_error(ragged, models, hidden, 1.0, 1.0, False))
+        self.assertEqual((weights, traces, list(layers[0]["bias"])), before)
+
     def test_a_late_reward_reaches_the_earlier_choice_through_forced_waits(self):
         for reward, change in ((2.0, 0.0064), (-2.0, -0.0064)):
             with self.subTest(reward=reward):

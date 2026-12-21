@@ -107,13 +107,27 @@ extend DenseLayer:
                 widest <- layers[position].bias.len if layers[position].bias.len > widest else widest
 
         def hidden_credit_fits(layers: darray[LayerBuffers], models: darray[LayerModel], hidden: HiddenCredit, rows: usize) -> bool:
-            return false if layers.count == 0 or hidden.top >= layers.count or rows == 0 or not models_valid(layers, models)
-            for position in 0..<hidden.top + 1:
-                return false if:
-                    layers[position].rates.len != rows * layers[position].bias.len
-                    not neurons_share_inputs(model_of(models, layers, position))
-            return false if hidden.membrane.len != rows * hidden_inputs(layers, hidden.top) or hidden.prospective.len != hidden.membrane.len
-            hidden.eligibility.len == rows * hidden_parameters(layers, hidden.top)
+            return false if:
+                layers.count == 0 or hidden.top >= layers.count or rows == 0 or not models_valid(layers, models)
+                hidden.membrane.len != hidden.prospective.len or hidden.membrane.len % rows != 0
+                hidden.eligibility.len % rows != 0
+            # Consume one row of each workspace without forming products of unchecked dimensions.
+            inputs, parameters =
+                for position in 0..<hidden.top + 1 |slots: usize = hidden.membrane.len / rows, traces: usize = hidden.eligibility.len / rows| -> (slots, traces):
+                    layer = layers[position]
+                    neurons = layer.bias.len
+                    return false if:
+                        neurons == 0 or layer.weights.len == 0 or layer.weights.len % neurons != 0
+                        not matches_matrix(layer.rates.len, rows, neurons)
+                        layer.weights.len > traces or neurons > traces - layer.weights.len
+                        layer.plasticity.len != 0 and layer.plasticity.len != layer.weights.len + neurons
+                        not neurons_share_inputs(model_of(models, layers, position))
+                    slots <-
+                        width = layer.weights.len / neurons
+                        return false if width >= slots or (position != 0 and width != layers[position - 1].bias.len)
+                        slots - width - 1
+                    traces <- traces - layer.weights.len - neurons
+            inputs == 0 and parameters == 0
 
         def hidden_choice_fits(read: LayerBuffers, heads: view[f64], choice: HiddenChoice) -> bool:
             return false if:
@@ -129,14 +143,15 @@ extend DenseLayer:
         records what each layer read at every step, and follows those inputs.
         """
         def advance_hidden_rows(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], observation: ActorObservation, hidden: HiddenCredit, rows: usize) -> bool:
-            return false if:
-                not hidden_credit_fits(layers, models, hidden, rows) or not actor_times_valid(models, observation.dt)
-                inputs.len == 0 or inputs.len % layers[0].feedback.len != 0
+            return false if not hidden_credit_fits(layers, models, hidden, rows) or not actor_times_valid(models, observation.dt)
             _ =
-                timing: BlockTiming = BlockTiming{batch: rows, steps: inputs.len / layers[0].feedback.len, dt: observation.dt, tau_m: observation.tau_m, tau_r: observation.tau_r, elapsed: inputs[0:0], gates: inputs[0:0], threads: 1, fresh: false}
+                timing: BlockTiming =
+                    steps = get observation_steps(inputs.len, layers[0].feedback.len) else return false
+                    BlockTiming{batch: rows, steps: steps, dt: observation.dt, tau_m: observation.tau_m, tau_r: observation.tau_r, elapsed: inputs[0:0], gates: inputs[0:0], threads: 1, fresh: false}
                 recorded: mutable darray[f32] = []
-                recorded <- recorded.resize(recorded_neurons(layers) * rows * timing.steps)
+                recorded <- recorded.resize(neuron_count(layers) * rows * timing.steps)
                 return false if not run_block(layers, models, inputs, recorded[0:recorded.count], timing)
+                assert(timing.batch > 0)
                 for position in 0..<hidden.top + 1 |first_rate: usize = 0, first_input: usize = 0|:
                     width: usize = layers[position].weights.len / layers[position].bias.len
                     follow_rows(hidden, layer_inputs(layers, inputs, recorded[0:recorded.count], position, first_rate), timing, first_input, width)
@@ -144,19 +159,20 @@ extend DenseLayer:
                     first_input <- first_input + width + 1
             true
 
-        def recorded_neurons(layers: darray[LayerBuffers]) -> usize:
-            for layer in layers |count: usize = 0| -> count:
-                count <- count + layer.bias.len
-
         # Follows one layer's inputs, whose places in each row start at `first`.
         def follow_rows(hidden: HiddenCredit, inputs: view[f32], timing: BlockTiming, first: usize, width: usize) -> void:
             requires timing.batch > 0
             stride: usize = hidden.membrane.len / timing.batch
             for step in 0..<timing.steps:
                 for row in 0..<timing.batch:
-                    frame: usize = (step * timing.batch + row) * width
-                    place: usize = row * stride + first
-                    follow_inputs(hidden.membrane[place:place + width + 1], hidden.prospective[place:place + width + 1], inputs[frame:frame + width], timing.dt / timing.tau_m, timing.tau_r / timing.tau_m)
+                    values =
+                        frame = (step * timing.batch + row) * width
+                        inputs[frame:frame + width]
+                    membrane, prospective =
+                        place = row * stride + first
+                        (hidden.membrane[place:place + width + 1], hidden.prospective[place:place + width + 1])
+                    assert(membrane.len == values.len + 1 and prospective.len == membrane.len)
+                    follow_inputs(membrane, prospective, values, timing.dt / timing.tau_m, timing.tau_r / timing.tau_m)
 
         def follow_inputs(membrane: mutable view[f32], prospective: mutable view[f32], inputs: view[f32], leak: f32, lookahead: f32) -> void:
             requires membrane.len == inputs.len + 1 and prospective.len == membrane.len
@@ -181,6 +197,7 @@ extend DenseLayer:
         # Takes one row's choice from the layer the policy reads down to the first.
         def credit_row(layers: darray[LayerBuffers], models: darray[LayerModel], heads: view[f64], choice: HiddenChoice, hidden: HiddenCredit, row: usize, credits: mutable view[f32], below: mutable view[f32]) -> void:
             fill_choice_slopes(heads, choice, row, credits[0:layers[hidden.top].bias.len])
+            assert(choice.actions.len > 0)
             for turn in 0..<hidden.top + 1:
                 credit_row_layer(layers, models, choice.actions.len, hidden, row, hidden.top - turn, credits, below, row_decay(hidden, choice, row))
 
@@ -194,16 +211,21 @@ extend DenseLayer:
             neurons: usize = layer.bias.len
             width: usize = layer.weights.len / neurons
             credit: mutable view[f32] = credits[0:neurons]
-            Activation::scale_by_slope(model_of(models, layers, position).activation, layer.rates[row * neurons:(row + 1) * neurons], credit)
+            _ =
+                rates = layer.rates[row * neurons:(row + 1) * neurons]
+                assert(rates.len == credit.len)
+                Activation::scale_by_slope(model_of(models, layers, position).activation, rates, credit)
             first_input, first_parameter =
                 input: usize = row * (hidden.prospective.len / rows) + (0 if position == 0 else hidden_inputs(layers, position - 1))
                 parameter: usize = row * (hidden.eligibility.len / rows) + (0 if position == 0 else hidden_parameters(layers, position - 1))
                 (input, parameter)
             add_layer_traces(hidden.eligibility[first_parameter:first_parameter + layer.weights.len + neurons], hidden.prospective[first_input:first_input + width + 1], credit, decay)
             if position != 0:
-                Matrices::fill(below[0:width], 0.0)
-                Matrices::add_scaled_rows(below[0:width], layer.weights, credit, width, 1, neurons)
-                Matrices::copy_row(below[0:width], credits[0:width])
+                propagate_feedback(layer.weights, credit, below, 0, width, neurons)
+                source = below[0:width]
+                destination: mutable view[f32] = credits[0:width]
+                assert(source.len == destination.len)
+                Matrices::copy_row(source, destination)
 
         # How fast the chosen action's log probability rises with each rate the policy reads.
         def fill_choice_slopes(heads: view[f64], choice: HiddenChoice, row: usize, slopes: mutable view[f32]) -> void:
@@ -214,7 +236,9 @@ extend DenseLayer:
                 if choice.shared:
                     add_head(heads, score, slopes[action * heads.len:(action + 1) * heads.len])
                 else:
-                    add_head(heads[action * (slopes.len + 1):(action + 1) * (slopes.len + 1)], score, slopes)
+                    weights = heads[action * (slopes.len + 1):(action + 1) * (slopes.len + 1)]
+                    assert(slopes.len <= weights.len)
+                    add_head(weights, score, slopes)
 
         def add_head(weights: view[f64], score: f64, slopes: mutable view[f32]) -> void:
             requires slopes.len <= weights.len
@@ -225,7 +249,11 @@ extend DenseLayer:
         def add_layer_traces(traces: mutable view[f32], prospective: view[f32], credits: view[f32], decay: f32) -> void:
             width: usize = prospective.len - 1
             for neuron in 0..<credits.len:
-                fade_and_add(traces[neuron * width:(neuron + 1) * width], prospective[0:width], credits[neuron], decay)
+                _ =
+                    row: mutable view[f32] = traces[neuron * width:(neuron + 1) * width]
+                    values = prospective[0:width]
+                    assert(row.len == values.len)
+                    fade_and_add(row, values, credits[neuron], decay)
                 traces[credits.len * width + neuron] <- decay * traces[credits.len * width + neuron] + credits[neuron] * prospective[width]
 
         def fade_and_add(traces: mutable view[f32], gained: view[f32], scale: f32, decay: f32) -> void:
@@ -260,12 +288,19 @@ extend DenseLayer:
         # Moves one layer along the traces that start `traces`, and returns how many of them it has.
         def teach_hidden_layer(layer: LayerBuffers, traces: view[f32], gain: f32) -> usize:
             size: usize = layer.weights.len + layer.bias.len
-            if layer.plasticity.len == 0:
-                Matrices::add_scaled(layer.weights, traces[0:layer.weights.len], gain)
-                Matrices::add_scaled(layer.bias, traces[layer.weights.len:size], gain)
-            else:
-                Matrices::add_shared_out(layer.weights, traces[0:layer.weights.len], gain, layer.plasticity[0:layer.weights.len])
-                Matrices::add_shared_out(layer.bias, traces[layer.weights.len:size], gain, layer.plasticity[layer.weights.len:size])
+            _ =
+                weights = traces[0:layer.weights.len]
+                biases = traces[layer.weights.len:size]
+                assert(layer.weights.len == weights.len and layer.bias.len == biases.len)
+                if layer.plasticity.len == 0:
+                    Matrices::add_scaled(layer.weights, weights, gain)
+                    Matrices::add_scaled(layer.bias, biases, gain)
+                else:
+                    weight_share = layer.plasticity[0:layer.weights.len]
+                    bias_share = layer.plasticity[layer.weights.len:size]
+                    assert(layer.weights.len == weight_share.len and layer.bias.len == bias_share.len)
+                    Matrices::add_shared_out(layer.weights, weights, gain, weight_share)
+                    Matrices::add_shared_out(layer.bias, biases, gain, bias_share)
             size
 
         # Forgets how far one row's membranes have moved and, with `traces`, what its choices have earned.

@@ -58,21 +58,30 @@ extend Amounts:
         def put_columns(source: view[f32], source_width: usize, target: mutable view[f32], target_width: usize, first: usize) -> bool:
             return false if not columns_fit(source, source_width, target, target_width, first)
             for row in 0..<source.len / source_width:
-                Matrices::copy_row(source[row * source_width:(row + 1) * source_width], target[row * target_width + first:row * target_width + first + source_width])
+                values = source[row * source_width:(row + 1) * source_width]
+                destination: mutable view[f32] = target[row * target_width + first:row * target_width + first + source_width]
+                assert(values.len == destination.len)
+                Matrices::copy_row(values, destination)
             true
 
         # Adds rows of `source` to columns of the rows of `target`.
         def add_columns(source: view[f32], source_width: usize, target: mutable view[f32], target_width: usize, first: usize) -> bool:
             return false if not columns_fit(source, source_width, target, target_width, first)
             for row in 0..<source.len / source_width:
-                Matrices::add_row(source[row * source_width:(row + 1) * source_width], target[row * target_width + first:row * target_width + first + source_width])
+                values = source[row * source_width:(row + 1) * source_width]
+                destination: mutable view[f32] = target[row * target_width + first:row * target_width + first + source_width]
+                assert(values.len == destination.len)
+                Matrices::add_row(values, destination)
             true
 
         # Copies columns of the rows of `source` into the rows of `target`.
         def take_columns(source: view[f32], source_width: usize, first: usize, target: mutable view[f32], target_width: usize) -> bool:
             return false if not columns_fit(target, target_width, source, source_width, first)
             for row in 0..<target.len / target_width:
-                Matrices::copy_row(source[row * source_width + first:row * source_width + first + target_width], target[row * target_width:(row + 1) * target_width])
+                values = source[row * source_width + first:row * source_width + first + target_width]
+                destination: mutable view[f32] = target[row * target_width:(row + 1) * target_width]
+                assert(values.len == destination.len)
+                Matrices::copy_row(values, destination)
             true
 
         # Writes one in the column that each row's index names, counted from one, and zero in all others. An index of zero names none.
