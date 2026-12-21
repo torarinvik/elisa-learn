@@ -129,7 +129,10 @@ module Pairs:
             sqrtf(Matrices::dot_product(line, line)) + 1.0e-8
 
         def row_cosine(left: view[f32], right: view[f32], left_row: usize, right_row: usize, width: usize) -> f32:
-            Matrices::dot_product(left[left_row * width:(left_row + 1) * width], right[right_row * width:(right_row + 1) * width]) / (length_of(left, left_row, width) * length_of(right, right_row, width))
+            first = left[left_row * width:(left_row + 1) * width]
+            second = right[right_row * width:(right_row + 1) * width]
+            assert(first.len == second.len)
+            Matrices::dot_product(first, second) / (length_of(left, left_row, width) * length_of(right, right_row, width))
 
         # Adds `push` times how the pair's cosine rises with each rate.
         def turn(left: view[f32], right: view[f32], change: Turn, left_signals: mutable view[f32], right_signals: mutable view[f32]) -> void:
@@ -154,7 +157,9 @@ module Pairs:
             for other in 0..<room.len / 2:
                 room[other] <- row_cosine(left, right, row, other, width)
                 room[room.len / 2 + other] <- room[other] / temperature
-            _ = Outcomes::probabilities_in_place(room[room.len / 2:room.len])
+            probabilities: mutable view[f32] = room[room.len / 2:room.len]
+            assert(probabilities.len > 0)
+            _ = Outcomes::probabilities_in_place(probabilities)
 
         # The mean distance per neuron between two rows.
         def mean_gap(rates: view[f32], row: usize, other: usize, width: usize) -> f32:

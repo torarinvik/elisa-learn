@@ -46,7 +46,7 @@ module Representations:
         correlation between different neurons.
         """
         def measure(rates: view[f32], width: usize, quiet: f32, found: mutable view[f64]) -> bool:
-            return false if width == 0 or rates.len < 2 * width or rates.len % width != 0 or found.len != 3
+            return false if width == 0 or rates.len / width < 2 or rates.len % width != 0 or found.len != 3
             _ =
                 covariance: mutable darray[f32] = []
                 covariance <- covariance.resize(width * width)
@@ -71,7 +71,7 @@ module Representations:
         const SMALLEST_VARIANCE: f32 = 1.0e-4
 
         def rows_fit(rates: view[f32], width: usize, signals: view[f32]) -> bool:
-            width > 0 and rates.len >= 2 * width and rates.len % width == 0 and signals.len == rates.len
+            width > 0 and rates.len / width >= 2 and rates.len % width == 0 and signals.len == rates.len
 
         # Centered rows, square covariance and one output row for the largest group.
         def workspace(rows: usize, size: usize) -> darray[f32]:
@@ -136,6 +136,7 @@ module Representations:
             gram(work.centered, group.count, work.covariance)
             for neuron in 0..<group.count:
                 work.covariance[neuron * group.count + neuron] <- 0.0
+            assert(group.width > 0 and rates.len / group.width > 1)
             push_apart(work.centered, work.covariance, group, push_of(rates.len / group.width, group.width, weight), signals, work.asked)
             squares(work.covariance)
 
@@ -157,7 +158,11 @@ module Representations:
             for neuron in 0..<width |scale: f32 = 1.0 / (rows - 1).f32()|:
                 line: mutable view[f32] = covariance[neuron * width:(neuron + 1) * width]
                 Matrices::fill(line, 0.0)
-                Matrices::add_scaled_rows(line, centered, centered[neuron:centered.len], width, width, rows)
+                _ = |line|
+                    column = centered[neuron:centered.len]
+                    assert(rows == 0 or (rows - 1) * width + line.len <= centered.len)
+                    assert(rows == 0 or (rows - 1) * width < column.len)
+                    Matrices::add_scaled_rows(line, centered, column, width, width, rows)
                 for other in 0..<width:
                     line[other] <- line[other] * scale
 
@@ -166,7 +171,13 @@ module Representations:
             for row in 0..<centered.len / group.count:
                 for place in 0..<group.count:
                     asked[place] <- 0.0 + covariance[place] * centered[row * group.count]
-                Matrices::add_scaled_rows(asked, covariance[group.count:covariance.len], centered[row * group.count + 1:(row + 1) * group.count], group.count, 1, group.count - 1)
+                _ = |asked|
+                    remaining = group.count - 1
+                    others = covariance[group.count:covariance.len]
+                    scales = centered[row * group.count + 1:(row + 1) * group.count]
+                    assert(remaining == 0 or (remaining - 1) * group.count + asked.len <= others.len)
+                    assert(remaining == 0 or remaining - 1 < scales.len)
+                    Matrices::add_scaled_rows(asked, others, scales, group.count, 1, remaining)
                 for place in 0..<group.count:
                     position: usize = row * group.width + member(group, place)
                     signals[position] <- signals[position] + push * asked[place]

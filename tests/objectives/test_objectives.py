@@ -241,6 +241,22 @@ class CollectionTests(unittest.TestCase):
         batch.add(shaped(noise(12), 3, 4), noise(12))
         self.assertLess(batch.losses["low"], batch.losses["high"])
 
+    def test_invalid_last_option_preserves_quantile_outputs(self):
+        from elisa_learn import _cpu
+
+        values = array("f", [1, 2, 3, 4])
+        taken = array("I", [0, 1])
+        rewards = array("f", [5, 6])
+        gains = dict(rewards=rewards, ended=array("I"), elapsed=array("f"), gamma=0.5)
+        outputs = array("f", [7, 8, 9, 10])
+        before = outputs[:]
+        self.assertFalse(_cpu.look_ahead(values, taken, gains, outputs))
+        self.assertEqual(outputs, before)
+        self.assertTrue(isnan(_cpu.teach_quantiles(values, taken, 2, rewards, 1.0, 1.0, outputs)))
+        self.assertEqual(outputs, before)
+        self.assertTrue(isnan(_cpu.teach_quantiles(values, array("I", [0, 0]), 2, array("f"), 1.0, 1.0, outputs)))
+        self.assertEqual(outputs, before)
+
     def test_quantiles_match_single_option_lessons(self):
         from elisa_learn import _cpu
 
