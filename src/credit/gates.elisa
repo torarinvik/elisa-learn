@@ -72,9 +72,11 @@ extend DenseLayer:
             for lower in 0..<position |count: usize = 0| -> count:
                 count <- count + layers[lower].weights.len / layers[lower].bias.len
 
-        def gates_fit(layers: darray[LayerBuffers], timing: BlockTiming) -> bool:
+        def gates_fit(layers: darray[LayerBuffers], gates: view[f32], rows: usize) -> bool:
+            return true if gates.len == 0
             row: usize = values_read(layers, layers.count)
-            timing.gates.len == 0 or timing.gates.len == row or timing.gates.len == row * timing.batch * timing.steps
+            return false if row == 0 or rows == 0
+            gates.len == row or matches_matrix(gates.len, rows, row)
 
         # The part of the gates, or of their signals, that belongs to what layer `position` reads.
         def gate_bounds(layers: darray[LayerBuffers], count: usize, position: usize) -> (first: usize, stop: usize):
@@ -121,7 +123,10 @@ extend DenseLayer:
                 read = gated_inputs(part.inputs, gates)
                 reverse_layer(BlockLayer{..part, inputs: read[:]}, credits, asked, timing)
             for row in 0..<part.inputs.len / gates.len:
-                Matrices::add_products(gate_signals, asked[row * gates.len:(row + 1) * gates.len], part.inputs[row * gates.len:(row + 1) * gates.len])
+                requested = asked[row * gates.len:(row + 1) * gates.len]
+                inputs = part.inputs[row * gates.len:(row + 1) * gates.len]
+                assert(gate_signals.len == requested.len and gate_signals.len == inputs.len)
+                Matrices::add_products(gate_signals, requested, inputs)
 
         def let_through(values: mutable view[f32], gates: view[f32]) -> void:
             requires gates.len != 0

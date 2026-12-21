@@ -135,23 +135,40 @@ extend DenseLayer:
         def block_fits(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], rates: view[f32], timing: BlockTiming) -> bool:
             return false if:
                 layers.count == 0 or timing.batch == 0 or timing.steps == 0 or not models_valid(layers, models)
-                inputs.len % timing.steps != 0 or (timing.elapsed.len != 0 and timing.elapsed.len != timing.steps)
+                inputs.len / timing.steps < timing.batch or inputs.len % timing.steps != 0
+                (timing.elapsed.len != 0 and timing.elapsed.len != timing.steps)
                 not stands_alone(layers, models, inputs, timing) and not sequence_shape_valid(layers, inputs[0:inputs.len / timing.steps], layers[layers.count - 1].rates, timing.batch)
-            rates.len == neuron_count(layers) * timing.batch * timing.steps and gates_fit(layers, timing)
+            # At least one input per row bounds the product. Account for each
+            # layer against the remaining tape before constructing any slices.
+            rows = timing.batch * timing.steps
+            return false if rates.len % rows != 0
+            remaining = for layer in layers |left: usize = rates.len / rows| -> left:
+                return false if layer.bias.len > left
+                left <- left - layer.bias.len
+            remaining == 0 and gates_fit(layers, timing.gates, rows)
 
         # Whether every row can be answered on its own, so that a block may have any number of them.
         def stands_alone(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], timing: BlockTiming) -> bool:
-            for position in 0..<layers.count:
+            return false if:
+                timing.steps == 0 or timing.batch == 0 or inputs.len == 0
+                inputs.len % timing.steps != 0 or inputs.len / timing.steps % timing.batch != 0
+                inputs.len / timing.steps < timing.batch
+            for position in 0..<layers.count |width: usize = inputs.len / timing.steps / timing.batch|:
+                outputs = layers[position].bias.len
                 return false if:
                     not settles_at_once(model_of(models, layers, position), timing)
-                    layers[position].bias.len == 0 or layers[position].weights.len == 0
-                values: usize = inputs.len if position == 0 else layers[position - 1].bias.len * timing.batch * timing.steps
-                return false if layers[position].weights.len * timing.batch * timing.steps != values * layers[position].bias.len
+                    outputs == 0 or width == 0
+                return false if not matches_matrix(layers[position].weights.len, outputs, width)
+                width <- outputs
             true
 
         def reverse_fits(layers: darray[LayerBuffers], inputs: view[f32], signals: view[f32], gradients: view[f32], input_signals: view[f32], timing: BlockTiming) -> bool:
             return false if signals.len != layers[layers.count - 1].bias.len * timing.batch * timing.steps
-            gradients.len == parameter_count(layers) and (input_signals.len == 0 or input_signals.len == inputs.len)
+            return false if input_signals.len != 0 and input_signals.len != inputs.len
+            remaining = for layer in layers |left: usize = gradients.len| -> left:
+                return false if layer.weights.len > left or layer.bias.len > left - layer.weights.len
+                left <- left - layer.weights.len - layer.bias.len
+            remaining == 0
 
         def run_layers(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], rates: mutable view[f32], timing: BlockTiming) -> void:
             for position in 0..<layers.count |first: usize = 0|:
@@ -165,22 +182,28 @@ extend DenseLayer:
             rates[first - inputs.len / (layers[0].weights.len / layers[0].bias.len) * below.bias.len:first]
 
         def run_layer(layer: LayerBuffers, model: LayerModel, inputs: view[f32], rates: mutable view[f32], timing: BlockTiming) -> void:
+            assert(layer.bias.len > 0 and layer.weights.len % layer.bias.len == 0)
             Matrices::project_rows(inputs, layer.weights, layer.bias, rates, timing.threads)
             if settles_at_once(model, timing):
                 keep_last(rates, layer.soma, timing)
             else:
                 for step in 0..<timing.steps:
-                    settle_frame(layer.soma, rates[step * layer.soma.len:(step + 1) * layer.soma.len], model, layer.bias.len, timing, step_time(timing, step))
+                    drives: mutable view[f32] = rates[step * layer.soma.len:(step + 1) * layer.soma.len]
+                    assert(layer.soma.len == drives.len and layer.bias.len > 0)
+                    settle_frame(layer.soma, drives, model, layer.bias.len, timing, step_time(timing, step))
             Activation::apply(model.activation, rates)
             if model.activation == Activation::Kind.Softmax:
                 for row in 0..<timing.batch * timing.steps:
+                    assert(layer.bias.len > 0 and row * layer.bias.len + layer.bias.len <= rates.len)
                     Activation::normalise(rates, row * layer.bias.len, layer.bias.len)
             keep_last(rates, layer.rates, timing)
 
         # Leaves a block's last frame as a layer's activity, which rows that each stand alone need not have room for.
         def keep_last(frames: view[f32], activity: mutable view[f32], timing: BlockTiming) -> void:
-            if activity.len * timing.steps == frames.len:
-                Matrices::copy_row(frames[frames.len - activity.len:frames.len], activity)
+            if timing.steps != 0 and frames.len / timing.steps == activity.len and frames.len % timing.steps == 0:
+                last = frames[frames.len - activity.len:frames.len]
+                assert(last.len == activity.len)
+                Matrices::copy_row(last, activity)
 
         # Whether every membrane reaches its drive within a step and shows just that, so that no step knows of the ones before.
         def settles_at_once(model: LayerModel, timing: BlockTiming) -> bool:
@@ -284,7 +307,9 @@ extend DenseLayer:
                 else:
                     width: usize = whole.inputs.len / stretch.all_rows
                     gate_signals: mutable view[f32] = layer_gate_signals(layers, tape.gate_signals, position)
-                    reverse_gated_layer(part, signals, below, gates_in(stretch, layer_gates(layers, stretch.timing.gates, position), width), (gate_signals if gate_signals.len == width else signal_rows(stretch, gate_signals)), stretch.timing)
+                    gates = gates_in(stretch, layer_gates(layers, stretch.timing.gates, position), width)
+                    assert(gates.len != 0)
+                    reverse_gated_layer(part, signals, below, gates, (gate_signals if gate_signals.len == width else signal_rows(stretch, gate_signals)), stretch.timing)
 
         def block_layer(layers: darray[LayerBuffers], models: darray[LayerModel], tape: BlockTape, position: usize, rows: usize) -> BlockLayer:
             first, first_gradient = for lower in 0..<position |first: usize = 0, first_gradient: usize = 0| -> (first, first_gradient):
@@ -295,6 +320,7 @@ extend DenseLayer:
 
         # Turns the credits at the layer's drives into its gradient and, where anything reads them, the signals `below` at its inputs.
         def reverse_layer(part: BlockLayer, credits: view[f32], below: mutable view[f32], timing: BlockTiming) -> void:
+            assert(part.layer.bias.len > 0)
             Matrices::gather_gradient(part.inputs, credits, part.layer.bias.len, part.gradient, timing.threads)
             if below.len != 0:
                 Matrices::carry_rows(credits, part.layer.weights, part.layer.bias.len, below, timing.threads)
@@ -304,10 +330,13 @@ extend DenseLayer:
 
         # Turns the signals at a layer's rates into credits at its drives, from the last step to the first. `owed` holds what still later steps ask of its membranes.
         def credit_drives(part: BlockLayer, signals: mutable view[f32], owed: mutable view[f32], timing: BlockTiming) -> void:
+            assert(part.rates.len == signals.len)
             Activation::scale_by_slope(part.model.activation, part.rates, signals)
             if not settles_at_once(part.model, timing):
                 for turn in 1..<timing.steps + 1 |frame: usize = owed.len|:
-                    owe_frame(owed, signals[(timing.steps - turn) * frame:(timing.steps - turn + 1) * frame], part.model, part.layer.bias.len, timing, step_time(timing, timing.steps - turn))
+                    credits: mutable view[f32] = signals[(timing.steps - turn) * frame:(timing.steps - turn + 1) * frame]
+                    assert(owed.len == credits.len and part.layer.bias.len > 0)
+                    owe_frame(owed, credits, part.model, part.layer.bias.len, timing, step_time(timing, timing.steps - turn))
 
         # `owed` holds what later frames ask of each membrane.
         def owe_frame(owed: mutable view[f32], signals: mutable view[f32], model: LayerModel, outputs: usize, timing: BlockTiming, elapsed: f32) -> void:
