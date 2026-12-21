@@ -637,6 +637,13 @@ success. Constant inputs select zero slope and the mean target. A zero
 variance for distinct inputs signals numeric failure. Compile with
 `-fstrict-fp` to preserve the rounding of intermediate statistics.
 
+For a binomial lower tail, include `estimation/confidence/binomial.elisa`
+and call `BinomialBound::cdf_above(k, n, rate)` with a nonnegative trial
+count and a probability in [0, 1]. It bounds the probability of at most
+`k` events from above. Compile with `-fstrict-fp` and preserve subnormals.
+The calculation uses constant storage, repeated squaring and one recurrence
+step per count up to `k`. The caller chooses the confidence level.
+
 For finite binary64 vectors of equal length, include `estimation/similarity.elisa`
 and compile with `-fstrict-fp`. Pass `Similarity::cosine(left, right, left_norm, right_norm)`
 the results of `Similarity::norm_hint` on the corresponding vectors. Reuse a hint

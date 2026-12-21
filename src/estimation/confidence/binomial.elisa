@@ -1,0 +1,80 @@
+include "std:elisacore_math.elisa"
+
+module BinomialBound:
+    private:
+        # A positive value represents mantissa × 2^(-256 × steps).
+        struct Scaled:
+            mantissa: f64
+            steps: i64
+
+        # 2^256, by exact squarings; multiplying or dividing a normal number by it is exact.
+        def large() -> f64:
+            (value * value for _ in 0..<8 with value: f64 = 2.0)
+
+        # A product of positive finite numbers, rounded up.
+        def product_above(left: f64, right: f64) -> f64:
+            nextafter(left * right, -log(0.0))
+
+        # The mantissa brought back between 2^-256 and 2^256.
+        def settled(value: Scaled) -> Scaled:
+            if value.mantissa > large():
+                Scaled{mantissa: value.mantissa / large(), steps: value.steps - 1}
+            elif value.mantissa < 1.0 / large():
+                Scaled{mantissa: value.mantissa * large(), steps: value.steps + 1}
+            else:
+                value
+
+        # An upper bound on base^n for a base in (0, 1], by squaring.
+        def power_above(base: f64, n: i64) -> Scaled:
+            requires n >= 0
+            for _ in 0..<63 |value: mutable Scaled = Scaled{mantissa: 1.0, steps: 0}, factor: mutable Scaled = Scaled{mantissa: base, steps: 0}, remaining: mutable i64 = n| -> value:
+                break if remaining == 0
+                value <- settled(Scaled{mantissa: product_above(value.mantissa, factor.mantissa), steps: value.steps + factor.steps}) if remaining % 2 == 1 else value
+                remaining <- remaining / 2
+                factor <- settled(Scaled{mantissa: product_above(factor.mantissa, factor.mantissa), steps: 2 * factor.steps})
+
+        # An upper bound on the sum over j ≤ k of C(n, j) × odds^j, each term from the one before.
+        def odds_sum_above(k: i64, n: i64, odds: f64) -> Scaled:
+            requires k >= 0 and k < n
+            infinity: f64 = -log(0.0)
+            for j in 0..<k |term: mutable f64 = 1.0, total: mutable f64 = 1.0, steps: mutable i64 = 0| -> Scaled{mantissa: total, steps: steps}:
+                term <-
+                    # Above 2^53, bound the numerator upward and denominator downward.
+                    remaining: f64 = nextafter((n - j).f64(), infinity) if n > 9007199254740992 else (n - j).f64()
+                    divisor = nextafter((j + 1).f64(), 0.0) if j >= 9007199254740992 else (j + 1).f64()
+                    product_above(term, product_above(nextafter(remaining / divisor, infinity), odds))
+                total <- nextafter(total + term, infinity)
+                if total > large():
+                    term, total, steps <- (nextafter(term / large(), infinity), total / large(), steps - 1)
+
+        # mantissa × 2^(-256 × steps) as a chance: rounded up, and never above one.
+        def chance_above(value: Scaled) -> f64:
+            for _ in 0..<(value.steps if value.steps > 0 else -value.steps) |chance: mutable f64 = value.mantissa| -> (1.0 if chance >= 1.0 else chance):
+                break if (value.steps < 0 and chance >= 1.0) or chance == 0.0
+                # Further downward scaling maps the smallest subnormal to
+                # itself after outward rounding, even for enormous trial counts.
+                break if value.steps > 0 and chance == nextafter(0.0, 1.0)
+                chance <- nextafter(chance / large(), 1.0) if value.steps > 0 else chance * large()
+
+        # The bound for a chance `success` of no failure in one trial, at least the true one.
+        def scaled_cdf_above(k: i64, n: i64, success: f64) -> Scaled:
+            requires k >= 0 and k < n and success > 0.0 and success < 1.0
+            assert(n >= 0)
+            assert(k >= 0 and k < n)
+            none: Scaled = power_above(success, n)
+            sum: Scaled = odds_sum_above(k, n, nextafter(nextafter(1.0 - success, 1.0) / success, -log(0.0)))
+            settled(Scaled{mantissa: product_above(none.mantissa, sum.mantissa), steps: none.steps + sum.steps})
+
+    public:
+        # An upper bound on P(Binomial(n, rate) ≤ k): the chance of no failure times the sum, over
+        # at most k failures, of the ways to place them times the odds of each. Every operation
+        # rounds up, with the failure chance and the no-failure chance both rounded up first, so
+        # the bound holds for every rate at least the one given. It takes k steps.
+        def cdf_above(k: i64, n: i64, rate: f64) -> f64:
+            return 0.0 if k < 0
+            return 1.0 if rate <= 0.0 or k >= n
+            return 0.0 if rate >= 1.0
+            success: f64 = nextafter(1.0 - rate, 1.0)
+            return 1.0 if not (success > 0.0 and success < 1.0)
+            assert(k >= 0 and k < n and success > 0.0 and success < 1.0)
+            chance_above(scaled_cdf_above(k, n, success))
