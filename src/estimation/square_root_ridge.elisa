@@ -35,6 +35,19 @@ module SquareRootRidge:
                 prior[column] <- cosine * previous + sine * value
                 incoming[column] <- cosine * value - sine * previous
 
+        # Apply two successive rotations without writing the intermediate
+        # factor row to memory. The two incoming rows are one stride apart.
+        def rotate_pair(prior: mutable view[f64], incoming: mutable view[f64], stride: usize, first_cosine: f64, first_sine: f64, second_cosine: f64, second_sine: f64) -> void error[RidgeError]:
+            raise RidgeError.Shape if prior.len > stride or stride > incoming.len or incoming.len - stride != prior.len
+            for column, previous in prior.enumerate() |prior, incoming|:
+                intermediate: f64 = |incoming|
+                    first = incoming[column]
+                    incoming[column] <- first_cosine * first - first_sine * previous
+                    first_cosine * previous + first_sine * first
+                second = incoming[stride + column]
+                prior[column] <- second_cosine * intermediate + second_sine * second
+                incoming[stride + column] <- second_cosine * second - second_sine * intermediate
+
         const TileRows: usize = 16
 
         # Each diagonal sees samples in arrival order. Each sample sees
@@ -45,16 +58,29 @@ module SquareRootRidge:
                 end = first + TileRows if samples - first > TileRows else samples
                 for row in 0..<width |offset: mutable usize = 0, upper, targets, features, responses|:
                     stop = offset + (width - row)
-                    for sample in first..<end |upper, targets, features, responses|:
+                    while sample < end |sample: mutable usize = first, upper, targets, features, responses|:
                         position = sample * width + row
-                        if features[position] != 0.0:
+                        if features[position] == 0.0:
+                            sample += 1
+                        else:
                             length, cosine, sine =
                                 diagonal = upper[offset]
                                 length = hypot(diagonal, features[position])
                                 (length, diagonal / length, features[position] / length)
-                            upper[offset] <- length
-                            try rotate(upper[offset + 1:stop], features[position + 1:(sample + 1) * width], cosine, sine)
-                            try rotate(targets[row * outputs:(row + 1) * outputs], responses[sample * outputs:(sample + 1) * outputs], cosine, sine)
+                            if sample + 1 < end and features[position + width] != 0.0:
+                                combined, next_cosine, next_sine =
+                                    value = features[position + width]
+                                    combined = hypot(length, value)
+                                    (combined, length / combined, value / combined)
+                                upper[offset] <- combined
+                                try rotate_pair(upper[offset + 1:stop], features[position + 1:(sample + 2) * width], width, cosine, sine, next_cosine, next_sine)
+                                try rotate_pair(targets[row * outputs:(row + 1) * outputs], responses[sample * outputs:(sample + 2) * outputs], outputs, cosine, sine, next_cosine, next_sine)
+                                sample += 2
+                            else:
+                                upper[offset] <- length
+                                try rotate(upper[offset + 1:stop], features[position + 1:(sample + 1) * width], cosine, sine)
+                                try rotate(targets[row * outputs:(row + 1) * outputs], responses[sample * outputs:(sample + 1) * outputs], cosine, sine)
+                                sample += 1
                     offset <- stop
                 first <- end
 

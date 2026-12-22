@@ -29,6 +29,18 @@ def solve(matrix, right):
 
 
 class NativeRidge(unittest.TestCase):
+    def test_paired_rotations_match_streaming_at_extreme_scales(self):
+        for width in (1, 3, 16):
+            batched = _SquareRootRidge(width, 2, 1.0)
+            stepped = _SquareRootRidge(width, 2, 1.0)
+            scales = (1e200, -1e200, 0.0, 1e-150, 3.0)
+            rows = [[scale / (column + 1) for column in range(width)] for scale in scales]
+            batched.update([x for row in rows for x in row], [1.0, -2.0] * len(rows))
+            for row in rows:
+                stepped.update(row, [1.0, -2.0])
+            self.assertEqual(batched.upper, stepped.upper)
+            self.assertEqual(batched.targets, stepped.targets)
+
     def test_tiled_update_matches_streaming_across_partial_tiles(self):
         random = Random(43)
         batched = _SquareRootRidge(7, 3, 0.25)
