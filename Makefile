@@ -80,6 +80,15 @@ test-native-objectives:
 test: $(CPU_MODULE) library
 	PYTHONPATH="src$${PYTHONPATH:+:$$PYTHONPATH}" "$(PYTHON)" -m unittest discover -s tests -v
 
+# What needs no compiler: ruff on the code, and that no Python file loops more than its entry in
+# tests/python_loops.txt. The private packages import what they pass on; E731 and F402 still have older findings.
+RUFF ?= ruff
+
+.PHONY: check
+check:
+	$(RUFF) check --select E4,E7,E9,F --ignore E731,F402 --per-file-ignores '__init__.py:F401' .
+	"$(PYTHON)" tests/test_python_loops.py
+
 # The GPU tests under NVIDIA's compute-sanitizer: a run fails where any kernel or copy reaches device memory outside
 # an allocation (memcheck) or reads device memory that nothing wrote (initcheck).
 COMPUTE_SANITIZER ?= compute-sanitizer
@@ -231,7 +240,7 @@ LIBRARY := src/elisa_learn/_library$(if $(filter Windows_NT,$(OS)),.dll,$(if $(f
 # Lists the libraries a program needs.
 LINKED := $(if $(filter Darwin,$(shell uname -s 2>/dev/null)),otool -L,ldd)
 
-.PHONY: library test-library
+.PHONY: library test-library test-without-python
 library: $(LIBRARY) build/libelisa_learn.a $(LIBRARY_HEADERS)
 
 build/elisa_learn.o: $(LIBRARY_SOURCES)
@@ -287,6 +296,13 @@ test-library: library build/ridge_direct build/ridge_consumer build/schedule_con
 		if grep -i 'libpython\|Python\.framework' build/library_test/linked; then echo "$$file needs Python" >&2; exit 1; fi; \
 	done
 	if [ -n "$(PYTHON)" ]; then PYTHONPATH=src "$(PYTHON)" -m unittest discover -s tests/interface -v; fi
+
+# Builds the library anew and tests its Elisa and C callers while Python can neither start nor load, after a check
+# that the script which withholds Python stops programs that use it. The compiler's launcher would use Python to
+# check that it is up to date, and is told not to.
+test-without-python:
+	scripts/without_python.sh --self-test
+	ELISA_ALLOW_STALE_STAGE1=1 scripts/without_python.sh $(MAKE) --always-make test-library PYTHON=
 
 .PHONY: ridge-qr test-ridge-qr
 ridge-qr: $(QR_MODULE)

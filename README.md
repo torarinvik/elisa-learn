@@ -826,6 +826,10 @@ The Python wheel does not supply this source tree.
 
 ## Test and benchmark
 
+Run `make check` first, which needs no compiler: it runs `ruff` and fails
+when Python gains loops beyond those listed in `tests/python_loops.txt`,
+since recurring work belongs in Elisa.
+
 Run `make test` for the CPU suite. Build the GPU backend first, then set
 `ELISA_TEST_DEVICE` to `metal`, `cuda` or `rocm` on the test command to
 check GPU training and checkpoint moves. On CUDA, `make sanitize-cuda`
