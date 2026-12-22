@@ -206,7 +206,7 @@ module DenseNetworks:
 
         # A copy that starts from rest and keeps no moments, for running without learning.
         def rested_counts(network: DenseNetwork) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
-            counts: mutable darray[u64] = [count for count in network.counts]
+            counts: mutable darray[u64] = network.counts.clone()
             counts[4] <- 0
             counts
 
