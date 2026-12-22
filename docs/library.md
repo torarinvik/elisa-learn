@@ -204,16 +204,20 @@ as [`OutcomeSuccessor`](outcome_successors.md) does. Save the network with
 
 To plan ahead, `elisa_learn_successor_imagine` moves copies of the network's
 state on by one observation each, all in one call, while the network stays
-where it is.
+where it is. `elisa_learn_search_offer` takes the scores you give the
+candidates of one round and answers which of them to follow next, as
+[`SuccessorPlanner`](successor_planning.md) does.
 
 A correction learns, while an agent acts, what a trained predictor gets wrong,
 and says how sure it is. It is two arrays that you own. In Python,
 [`SuccessorAdapter`](continual_adaptation.md) holds one, and its `save` writes
 a file that `elisa_learn_correction_load` reads.
 
-[`successors.elisa`](../src/interface/successors.elisa) and
+[`successors.elisa`](../src/interface/successors.elisa),
+[`searches.elisa`](../src/interface/searches.elisa) and
 [`corrections.elisa`](../src/interface/corrections.elisa) are the contracts,
-and [`prediction_consumer.c`](../tests/interface/prediction_consumer.c) and
+and [`prediction_consumer.c`](../tests/interface/prediction_consumer.c),
+[`search_consumer.c`](../tests/interface/search_consumer.c) and
 [`correction_consumer.c`](../tests/interface/correction_consumer.c) complete
 programs. Python calls the same code through its CPU module, where a call
 costs less than one through the shared library.

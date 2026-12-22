@@ -2,7 +2,6 @@
 
 from array import array
 from contextlib import nullcontext
-from heapq import heappop, heappush, nlargest
 from itertools import islice
 from math import isfinite
 from operator import index
@@ -13,6 +12,7 @@ from .._prediction._successor import _action_coefficients
 from ._contingent import (ContingentDecision, ContingentPlan, ContingentSuccessorPlanner, ObservationBranch,
                           ObservationOutcome)
 from ._rollout import _RolloutBatch
+from ._search import _BranchSearch
 
 
 class PlannedSuccessor(NamedTuple):
@@ -33,7 +33,7 @@ class _Trail(NamedTuple):
     observation: tuple
     state: bytes
     effects: tuple
-    seen: tuple
+    number: int
 
 
 class _Branch(NamedTuple):
@@ -43,11 +43,6 @@ class _Branch(NamedTuple):
     value: float
     terminal: bool
     parent_state: bytes
-    seen: tuple
-
-
-def _score(branch):
-    return branch.terminal, branch.value
 
 
 class SuccessorPlanner:
@@ -119,99 +114,46 @@ class SuccessorPlanner:
                 available = actions if callable(actions) else self._menu(actions)
                 start, effects = self._rollout.start()
                 observed = tuple(observation)
-                seen = () if self._state_key is None else (self._state_key(observed),)
-                root = _Trail((), (), observed, start, effects, seen)
-                if search == "beam":
-                    return self._beam(root, available, score, steps, terminal, budget)
-                return self._graph(root, available, score, steps, terminal, budget)
+                # States are numbered in the order they are first reached.
+                states = None if self._state_key is None else {self._state_key(observed): 0}
+                root = _Trail((), (), observed, start, effects, 0)
+                choice = _BranchSearch(queueing=search == "graph", width=self._width, horizon=steps, budget=budget)
+                return self._search(root, available, score, terminal, states, choice, budget)
         finally:
             self._lock.release()
 
-    @staticmethod
-    def _result(best, evaluated, imagined):
+    def _search(self, root, available, score, terminal, states, choice, budget):
+        frontier = [root]
+        # Candidates that may still be continued, by number.
+        waiting, best = {}, None
+        while frontier:
+            parents, branches, reached = [], [], []
+            for parent, branch in self._expand(frontier, available, score, terminal, budget - choice.evaluated):
+                parents.append(parent.number)
+                branches.append(branch)
+                if states is not None:
+                    reached.append(states.setdefault(self._state_key(branch.features), len(states)))
+            first = choice.evaluated + 1
+            waiting.update(enumerate(branches, first))
+            chosen = choice.offer(parents, [branch.value for branch in branches],
+                                  [branch.terminal for branch in branches], reached)
+            if choice.best >= first:
+                best = branches[choice.best - first]
+            frontier = self._continue([(number, waiting.pop(number)) for number in chosen])
+            if not choice.queueing:
+                waiting.clear()
         if best is None:
             return None
-        return PlannedSuccessor(best.path, best.features, best.predictions, best.value, best.terminal, evaluated, imagined)
+        return PlannedSuccessor(best.path, best.features, best.predictions, best.value, best.terminal,
+                                choice.evaluated, choice.followed)
 
-    def _beam(self, root, available, score, horizon, terminal, budget):
-        frontier = [root]
-        evaluated = imagined = 0
-        best = None
-        for depth in range(horizon):
-            candidates = self._expand(frontier, available, score, terminal, budget - evaluated)
-
-            def counted():
-                nonlocal evaluated
-                for candidate in candidates:
-                    evaluated += 1
-                    if candidate is not None:
-                        yield candidate
-
-            branches = counted() if self._state_key is None else self._distinct(counted())
-            beam = nlargest(self._width, branches, key=_score)
-            if not beam:
-                break
-            best = beam[0]
-            if best.terminal or evaluated == budget or depth + 1 == horizon:
-                break
-            frontier = self._continue(beam)
-            imagined += len(frontier)
-        return self._result(best, evaluated, imagined)
-
-    def _graph(self, root, available, score, horizon, terminal, budget):
-        frontier = [root]
-        # Queue entries share one immutable copy of their parent's membrane state.
-        queued = []
-        best_depth = {root.seen[0]: 0}
-        evaluated = imagined = 0
-        best = None
-        while frontier:
-            solved = None
-            for branch in self._expand(frontier, available, score, terminal, budget - evaluated):
-                evaluated += 1
-                if branch is None:
-                    continue
-                if branch.terminal:
-                    if solved is None or (len(branch.path), -branch.value) < (len(solved.path), -solved.value):
-                        solved = branch
-                    continue
-                if best is None or branch.value > best.value:
-                    best = branch
-                depth = len(branch.path)
-                key = branch.seen[-1]
-                if depth < horizon and depth < best_depth.get(key, horizon):
-                    best_depth[key] = depth
-                    heappush(queued, (depth - branch.value, evaluated, branch))
-            if solved is not None:
-                return self._result(solved, evaluated, imagined)
-            if evaluated == budget:
-                break
-            batch = []
-            while queued and len(batch) < self._width:
-                _, _, candidate = heappop(queued)
-                if best_depth[candidate.seen[-1]] == len(candidate.path):
-                    batch.append(candidate)
-            if not batch:
-                break
-            frontier = self._continue(batch)
-            imagined += len(frontier)
-        return self._result(best, evaluated, imagined)
-
-    def _continue(self, branches):
-        observations = [self._next_observation(candidate.features) for candidate in branches]
-        states = self._rollout.advance(observations, [candidate.parent_state for candidate in branches])
-        return [_Trail(candidate.path, candidate.predictions, observation, state, effects, candidate.seen)
-                for candidate, observation, (state, effects) in zip(branches, observations, states)]
-
-    @staticmethod
-    def _distinct(branches):
-        best = {}
-        for branch in branches:
-            key = branch.seen[-1]
-            previous = best.get(key)
-            if previous is None or _score(branch) > _score(previous):
-                best[key] = branch
-        return best.values()
+    def _continue(self, chosen):
+        if not chosen:
+            return ()
+        observations = [self._next_observation(branch.features) for _, branch in chosen]
+        states = self._rollout.advance(observations, [branch.parent_state for _, branch in chosen])
+        return [_Trail(branch.path, branch.predictions, observation, state, effects, number)
+                for (number, branch), observation, (state, effects) in zip(chosen, observations, states)]
 
     def _menu(self, actions):
         count = self._actions
@@ -241,12 +183,7 @@ class SuccessorPlanner:
                     raise ValueError("score must return a finite number")
                 finished = terminal is not None and bool(terminal(features, path))
                 predictions = (*parent.predictions, features)
-                if self._state_key is None:
-                    yield _Branch(path, predictions, features, value, finished, parent.state, ())
-                    continue
-                key = self._state_key(features)
-                yield (None if key in parent.seen and not finished
-                       else _Branch(path, predictions, features, value, finished, parent.state, (*parent.seen, key)))
+                yield parent, _Branch(path, predictions, features, value, finished, parent.state)
             remaining -= len(actions)
             if remaining == 0:
                 break

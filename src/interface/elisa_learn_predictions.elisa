@@ -6,3 +6,4 @@ threads and compatibility hold here too.
 """
 include "./successors.elisa"
 include "./corrections.elisa"
+include "./searches.elisa"

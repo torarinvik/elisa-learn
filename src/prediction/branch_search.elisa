@@ -1,0 +1,313 @@
+"""
+Which branches of a search to follow. A caller evaluates candidates in rounds
+and offers them with their scores, and the search answers with those to expand
+next. It knows nothing of what a branch means: candidates are numbered from one
+in the order they are offered, zero being where the search starts, and states
+that branches can meet in are numbered by the caller, zero being the first.
+"""
+const module SearchCount:
+    # Whether the search queues every branch, or only follows the best of each round.
+    Queueing: usize = 0
+    # How many branches it follows at once, how many steps a branch may have, and how many candidates it may see.
+    Width: usize = 1
+    Horizon: usize = 2
+    Budget: usize = 3
+    # How many candidates there is room for, and how many it has seen.
+    Room: usize = 4
+    Evaluated: usize = 5
+    # The best candidate, or zero, and how many branches have been handed out to be followed.
+    Best: usize = 6
+    Followed: usize = 7
+    Queued: usize = 8
+    Fixed: usize = 9
+
+# Columns after the counts, each with a cell for the start and for every candidate there is room for.
+const module SearchColumn:
+    Parent: usize = 0
+    State: usize = 1
+    Depth: usize = 2
+    Finished: usize = 3
+    # Decides between equal candidates.
+    Order: usize = 4
+    # By state: the best candidate of the round that reached it, or one more than the fewest steps to it where branches queue.
+    Reached: usize = 5
+    # A heap of candidates.
+    Queue: usize = 6
+    Columns: usize = 7
+
+struct BranchSearch:
+    counts: mutable view[u64]
+    # Each candidate's score.
+    scores: mutable view[f64]
+
+struct SearchRule:
+    queueing: bool
+    width: u64
+    horizon: u64
+    budget: u64
+    room: u64
+
+# One round: each candidate's parent, score, whether it ends the search, and state. The states are empty where branches never meet.
+struct SearchOffer:
+    parents: view[u64]
+    scores: view[f64]
+    finished: view[u32]
+    states: view[u64]
+
+error SearchError:
+    Shape
+    Setting
+    Nonfinite
+    Full
+
+module BranchSearches:
+    private:
+        const Largest: u64 = 1152921504606846975
+
+        def column(search: BranchSearch, index: usize) -> mutable view[u64] can[Abort.Panic]:
+            cells = search.counts[SearchCount::Room].usize() + 1
+            search.counts[SearchCount::Fixed + index * cells:SearchCount::Fixed + (index + 1) * cells]
+
+        def finite(value: f64) -> bool:
+            value - value == 0.0
+
+        def checked(search: BranchSearch) -> void error[SearchError] can[Abort.Panic]:
+            raise SearchError.Shape if search.counts.len < SearchCount::Fixed or search.counts[SearchCount::Room] == 0
+            raise SearchError.Shape if:
+                search.counts.len.u64() != counts_length(search.counts[SearchCount::Room])
+                search.scores.len.u64() != search.counts[SearchCount::Room] + 1
+                search.counts[SearchCount::Evaluated] > search.counts[SearchCount::Room]
+                search.counts[SearchCount::Queued] > search.counts[SearchCount::Room]
+
+        def acceptable(search: BranchSearch, offer: SearchOffer) -> void error[SearchError] can[Abort.Panic]:
+            raise SearchError.Shape if:
+                offer.scores.len != offer.parents.len or offer.finished.len != offer.parents.len
+                offer.states.len != offer.parents.len and (offer.states.len != 0 or search.counts[SearchCount::Queueing] != 0)
+            raise SearchError.Setting if offer.parents.len.u64() > search.counts[SearchCount::Budget] - search.counts[SearchCount::Evaluated]
+            raise SearchError.Full if offer.parents.len.u64() > search.counts[SearchCount::Room] - search.counts[SearchCount::Evaluated]
+            raise SearchError.Nonfinite if any score in offer.scores where not finite(score)
+            raise SearchError.Shape if:
+                any parent in offer.parents where parent > search.counts[SearchCount::Evaluated]
+                any state in offer.states where state > search.counts[SearchCount::Room]
+            raise SearchError.Shape if any parent in offer.parents where ended(search, parent.usize())
+
+        # Whether no branch may go on from a candidate.
+        def ended(search: BranchSearch, candidate: usize) -> bool can[Abort.Panic]:
+            column(search, SearchColumn::Depth)[candidate] >= search.counts[SearchCount::Horizon]
+
+        # Note the round's candidates, the first of which gets number FIRST.
+        def noted(search: BranchSearch, offer: SearchOffer, first: usize) -> void can[Abort.Panic]:
+            parents = column(search, SearchColumn::Parent)
+            states = column(search, SearchColumn::State)
+            depths = column(search, SearchColumn::Depth)
+            finished = column(search, SearchColumn::Finished)
+            orders = column(search, SearchColumn::Order)
+            for index, parent in offer.parents.enumerate() |parents, states, depths, finished, orders|:
+                parents[first + index] <- parent
+                states[first + index] <- offer.states[index] if offer.states.len != 0 else 0
+                depths[first + index] <- depths[parent.usize()] + 1
+                finished[first + index] <- 1 if offer.finished[index] != 0 else 0
+                orders[first + index] <- (first + index).u64()
+                search.scores[first + index] <- offer.scores[index]
+
+        # Whether a branch has been in the candidate's state before.
+        def returned(search: BranchSearch, candidate: usize) -> bool can[Abort.Panic]:
+            parents = column(search, SearchColumn::Parent)
+            states = column(search, SearchColumn::State)
+            while place != 0 and states[place] != states[candidate] |place: mutable usize = parents[candidate].usize()| -> states[place] == states[candidate]:
+                place <- parents[place].usize()
+
+        # Whether a candidate that ends the search, or one with a higher score, comes before another.
+        def surpasses(search: BranchSearch, candidate: usize, rival: usize) -> bool can[Abort.Panic]:
+            finished = column(search, SearchColumn::Finished)
+            finished[candidate] > finished[rival] or (finished[candidate] == finished[rival] and search.scores[candidate] > search.scores[rival])
+
+        # How early the queue hands out a candidate: fewer steps and a higher score come first.
+        def urgency(search: BranchSearch, candidate: usize) -> f64 can[Abort.Panic]:
+            column(search, SearchColumn::Depth)[candidate].f64() - search.scores[candidate]
+
+        def precedes(search: BranchSearch, candidate: usize, rival: usize) -> bool can[Abort.Panic]:
+            if search.counts[SearchCount::Queueing] != 0:
+                early = urgency(search, candidate)
+                late = urgency(search, rival)
+                return early < late if early != late
+            else:
+                return true if surpasses(search, candidate, rival)
+                return false if surpasses(search, rival, candidate)
+            orders = column(search, SearchColumn::Order)
+            orders[candidate] < orders[rival]
+
+        def queued(search: BranchSearch, candidate: usize) -> void can[Abort.Panic]:
+            _ =
+                queue: mutable view[u64] = column(search, SearchColumn::Queue)
+                place =
+                    while place > 0 and precedes(search, candidate, queue[(place - 1) / 2].usize()) |place: mutable usize = search.counts[SearchCount::Queued].usize(), queue| -> place:
+                        queue[place] <- queue[(place - 1) / 2]
+                        place <- (place - 1) / 2
+                queue[place] <- candidate.u64()
+            search.counts[SearchCount::Queued] <- search.counts[SearchCount::Queued] + 1
+
+        # The place below PLACE whose candidate comes first, or SIZE where there is none.
+        def below(search: BranchSearch, place: usize, size: usize) -> usize can[Abort.Panic]:
+            left = 2 * place + 1
+            return size if left >= size
+            return left if left + 1 >= size
+            queue = column(search, SearchColumn::Queue)
+            left + 1 if precedes(search, queue[left + 1].usize(), queue[left].usize()) else left
+
+        # Take the candidate that comes first out of the queue.
+        def taken(search: BranchSearch) -> usize can[Abort.Panic]:
+            requires search.counts[SearchCount::Queued] > 0
+            queue = column(search, SearchColumn::Queue)
+            first = queue[0].usize()
+            search.counts[SearchCount::Queued] <- search.counts[SearchCount::Queued] - 1
+            settled(search, queue[search.counts[SearchCount::Queued].usize()].usize(), search.counts[SearchCount::Queued].usize())
+            first
+
+        # Put a candidate where it belongs in a queue of SIZE whose first place is free.
+        def settled(search: BranchSearch, candidate: usize, size: usize) -> void can[Abort.Panic]:
+            queue: mutable view[u64] = column(search, SearchColumn::Queue)
+            place =
+                while child < size and precedes(search, queue[child].usize(), candidate) |place: mutable usize = 0, child: mutable usize = below(search, 0, size), queue| -> place:
+                    queue[place] <- queue[child]
+                    place <- child
+                    child <- below(search, place, size)
+            queue[place] <- candidate.u64()
+
+        # Queue a round's candidates. Of those that met in one state only the best goes in, in the place of the first.
+        def gathered(search: BranchSearch, first: usize, count: usize, meeting: bool) -> void can[Abort.Panic]:
+            search.counts[SearchCount::Queued] <- 0
+            if meeting:
+                for candidate in first..<first + count:
+                    met(search, candidate, first)
+            _ =
+                reached = column(search, SearchColumn::Reached)
+                states = column(search, SearchColumn::State)
+                for candidate in first..<first + count:
+                    queued(search, candidate) if not meeting or reached[states[candidate].usize()] == candidate.u64()
+
+        # Let a candidate stand for its state in the round that began with FIRST, unless one as good already does or its branch has been there.
+        def met(search: BranchSearch, candidate: usize, first: usize) -> void can[Abort.Panic]:
+            reached = column(search, SearchColumn::Reached)
+            states = column(search, SearchColumn::State)
+            orders = column(search, SearchColumn::Order)
+            rival = reached[states[candidate].usize()].usize()
+            if finishes(search, candidate) or not returned(search, candidate):
+                if rival < first:
+                    reached[states[candidate].usize()] <- candidate.u64()
+                elif surpasses(search, candidate, rival):
+                    orders[candidate] <- orders[rival]
+                    reached[states[candidate].usize()] <- candidate.u64()
+
+        def finishes(search: BranchSearch, candidate: usize) -> bool can[Abort.Panic]:
+            column(search, SearchColumn::Finished)[candidate] != 0
+
+        # Follow the best of the round, unless one of them ends the search.
+        def narrowed(search: BranchSearch, chosen: mutable view[u64]) -> usize can[Abort.Panic]:
+            return 0 if search.counts[SearchCount::Queued] == 0
+            count = drained(search, chosen)
+            search.counts[SearchCount::Best] <- chosen[0]
+            0 if finishes(search, chosen[0].usize()) or ended(search, chosen[0].usize()) else count
+
+        # Take as many candidates out of the queue as there are places for.
+        def drained(search: BranchSearch, chosen: mutable view[u64]) -> usize can[Abort.Panic]:
+            while count < chosen.len and search.counts[SearchCount::Queued] != 0 |count: mutable usize = 0, chosen| -> count:
+                chosen[count] <- taken(search).u64()
+                count <- count + 1
+
+        # Queue a round's candidates that reach their state in fewer steps than any before, and answer with the one that ends the search soonest, or zero.
+        def spread(search: BranchSearch, first: usize, count: usize) -> usize can[Abort.Panic]:
+            for candidate in first..<first + count |solved: mutable usize = 0| -> solved:
+                if finishes(search, candidate):
+                    solved <- candidate if solved == 0 or sooner(search, candidate, solved) else solved
+                elif not returned(search, candidate):
+                    waited(search, candidate)
+
+        # Whether a candidate ends the search in fewer steps than another, or in as many with a higher score.
+        def sooner(search: BranchSearch, candidate: usize, rival: usize) -> bool can[Abort.Panic]:
+            depths = column(search, SearchColumn::Depth)
+            depths[candidate] < depths[rival] or (depths[candidate] == depths[rival] and search.scores[candidate] > search.scores[rival])
+
+        # Weigh a candidate against the best, and queue it where it may go on and nothing has reached its state as soon.
+        def waited(search: BranchSearch, candidate: usize) -> void can[Abort.Panic]:
+            search.counts[SearchCount::Best] <- better(search, candidate, search.counts[SearchCount::Best].usize()).u64()
+            queued(search, candidate) if not ended(search, candidate) and hastened(search, candidate)
+
+        def better(search: BranchSearch, candidate: usize, best: usize) -> usize can[Abort.Panic]:
+            candidate if best == 0 or search.scores[candidate] > search.scores[best] else best
+
+        # Whether a candidate reaches its state in fewer steps than any before, which is noted if so.
+        def hastened(search: BranchSearch, candidate: usize) -> bool can[Abort.Panic]:
+            depths = column(search, SearchColumn::Depth)
+            states = column(search, SearchColumn::State)
+            reached = column(search, SearchColumn::Reached)
+            fewest = reached[states[candidate].usize()]
+            reached[states[candidate].usize()] <- depths[candidate] + 1 if fewest == 0 or depths[candidate] + 1 < fewest else fewest
+            fewest == 0 or depths[candidate] + 1 < fewest
+
+        # Follow the first in the queue that nothing has overtaken.
+        def drawn(search: BranchSearch, chosen: mutable view[u64]) -> usize can[Abort.Panic]:
+            reached = column(search, SearchColumn::Reached)
+            states = column(search, SearchColumn::State)
+            depths = column(search, SearchColumn::Depth)
+            while count < chosen.len and search.counts[SearchCount::Queued] != 0 |count: mutable usize = 0, chosen| -> count:
+                candidate = taken(search)
+                if reached[states[candidate].usize()] == depths[candidate] + 1:
+                    chosen[count] <- candidate.u64()
+                    count <- count + 1
+
+        # Which of a round's candidates, or of those that wait, to follow, once the best is known: none if the search has seen all it may.
+        def followed(search: BranchSearch, offer: SearchOffer, first: usize, chosen: mutable view[u64]) -> usize can[Abort.Panic]:
+            spent = search.counts[SearchCount::Evaluated] == search.counts[SearchCount::Budget]
+            if search.counts[SearchCount::Queueing] == 0:
+                gathered(search, first, offer.parents.len, offer.states.len != 0)
+                count = narrowed(search, chosen)
+                return 0 if spent else count
+            solved = spread(search, first, offer.parents.len)
+            search.counts[SearchCount::Best] <- solved.u64() if solved != 0 else search.counts[SearchCount::Best]
+            0 if solved != 0 or spent else drawn(search, chosen)
+
+    public:
+        # How many counts a search with ROOM for so many candidates has, or zero where none can.
+        def counts_length(room: u64) -> u64:
+            return 0 if room == 0 or room > Largest / SearchColumn::Columns.u64() - 1
+            SearchCount::Fixed.u64() + SearchColumn::Columns.u64() * (room + 1)
+
+        def begin(search: BranchSearch, rule: SearchRule) -> void error[SearchError] can[Abort.Panic]:
+            raise SearchError.Setting if rule.width == 0 or rule.horizon == 0 or rule.budget == 0 or rule.room == 0
+            raise SearchError.Shape if search.counts.len.u64() != counts_length(rule.room) or search.scores.len.u64() != rule.room + 1
+            for index in 0..<search.counts.len |search|:
+                search.counts[index] <- 0
+            search.counts[SearchCount::Queueing] <- 1 if rule.queueing else 0
+            search.counts[SearchCount::Width] <- rule.width
+            search.counts[SearchCount::Horizon] <- rule.horizon
+            search.counts[SearchCount::Budget] <- rule.budget
+            search.counts[SearchCount::Room] <- rule.room
+            _ =
+                reached = column(search, SearchColumn::Reached)
+                reached[0] <- 1 if rule.queueing else 0
+
+        # Take a round of candidates, write those to follow to CHOSEN, and answer how many: none ends the search. CHOSEN has a place for each branch followed at once.
+        def offer(search: BranchSearch, offer: SearchOffer, chosen: mutable view[u64]) -> usize error[SearchError] can[Abort.Panic]:
+            try checked(search)
+            raise SearchError.Shape if chosen.len.u64() != search.counts[SearchCount::Width]
+            try acceptable(search, offer)
+            noted(search, offer, search.counts[SearchCount::Evaluated].usize() + 1)
+            search.counts[SearchCount::Evaluated] <- search.counts[SearchCount::Evaluated] + offer.parents.len.u64()
+            count = followed(search, offer, search.counts[SearchCount::Evaluated].usize() + 1 - offer.parents.len, chosen)
+            search.counts[SearchCount::Followed] <- search.counts[SearchCount::Followed] + count.u64()
+            count
+
+        # Copy a search into one with more room.
+        def move(search: BranchSearch, larger: BranchSearch, room: u64) -> void error[SearchError] can[Abort.Panic]:
+            try checked(search)
+            raise SearchError.Setting if room < search.counts[SearchCount::Room]
+            try begin(larger, SearchRule{queueing: search.counts[SearchCount::Queueing] != 0, width: search.counts[SearchCount::Width], horizon: search.counts[SearchCount::Horizon], budget: search.counts[SearchCount::Budget], room: room})
+            for number in SearchCount::Evaluated..<SearchCount::Fixed:
+                larger.counts[number] <- search.counts[number]
+            for index in 0..<SearchColumn::Columns:
+                target = column(larger, index)
+                for place, value in column(search, index).enumerate() |target|:
+                    target[place] <- value
+            for place, score in search.scores.enumerate():
+                larger.scores[place] <- score

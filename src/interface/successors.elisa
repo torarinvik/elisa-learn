@@ -30,7 +30,8 @@ and writes where they get to: `next` the states, which may be `states` itself,
 last layer's. The network stays as it is.
 
 `effects` combines the last layer's rates into the features each of `actions`
-leads to, the actions counted from 0. `read` works them out from the last
+leads to, the actions counted from 0, where the predictor has descriptors:
+without them those rates already are each action's features in turn. `read` works them out from the last
 hidden layer's rates. `chances` turns a forecast over events, one score for
 each, into probabilities for the events one action can lead to, which `columns`
 lists from 0.

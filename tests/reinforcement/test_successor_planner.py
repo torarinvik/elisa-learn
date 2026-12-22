@@ -118,6 +118,15 @@ class SuccessorSearch(unittest.TestCase):
         self.assertEqual(found.imagined_steps, 3)
         self.assertEqual(model.network.state_dict(), checkpoint)
 
+    def test_equal_scores_keep_the_first_candidate_in_searches_of_any_length(self):
+        model = predictor()
+        model.encode([(0.7, 0.2)])
+        planner = SuccessorPlanner(model, beam_width=20, state_key=tuple)
+        beam = planner.plan((0.7, 0.2), (1, 0), lambda f, path: 0.5, horizon=6)
+        self.assertEqual((beam.actions, beam.evaluations, beam.imagined_steps), ((1,) * 6, 102, 50))
+        graph = planner.plan((0.7, 0.2), (1, 0), lambda f, path: 0.5, horizon=6, search="graph")
+        self.assertEqual((graph.actions, graph.evaluations, graph.imagined_steps), ((1,), 126, 62))
+
     def test_can_search_a_catalog_only_available_at_decision_time(self):
         model = predictor(((-1.0,), (1.0,)))
         observation = (0.8, 0.3)
