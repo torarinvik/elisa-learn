@@ -121,7 +121,10 @@ them to. Their checkpoints are files of their own: Python's
 neurons, or only some of them. The `elisa_learn_capacity_` functions tell from the
 error of each lesson when a hidden layer needs either, as
 [`AdaptiveCapacity`](plasticity.md#give-a-network-the-size-it-needs) does;
-[`capacity.elisa`](../src/interface/capacity.elisa) is their contract.
+[`capacity.elisa`](../src/interface/capacity.elisa) is their contract. A program
+that finds gradients itself can also let each neuron learn as freely as
+[its gradients agree](plasticity.md#learn-freely-where-it-helps), and find how slowly its traces should fade,
+with the functions of [`neurons.elisa`](../src/interface/neurons.elisa).
 
 Cells for several networks, one after another, are a population: every call
 takes one in place of a network, shares its networks out among threads and

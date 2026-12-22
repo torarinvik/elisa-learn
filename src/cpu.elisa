@@ -16,7 +16,6 @@ include "./reward/acting.elisa"
 include "./estimation/averages.elisa"
 include "./estimation/planning.elisa"
 include "./estimation/progress.elisa"
-include "./estimation/linear.elisa"
 include "./estimation/least_squares.elisa"
 include "./estimation/square_root_ridge.elisa"
 include "./interface/corrections.elisa"
@@ -55,6 +54,7 @@ include "./plasticity/rehearsal.elisa"
 include "./plasticity/feature_gates.elisa"
 include "./plasticity/capacity.elisa"
 include "./plasticity/picking.elisa"
+include "./plasticity/neurons.elisa"
 include "./hierarchy/hierarchies.elisa"
 include "./python_buffer.elisa"
 
@@ -556,12 +556,12 @@ export pymodule _cpu:
     fn pull_parameters = DenseLayer::pull_parameters
     fn follow_path = DenseLayer::follow_path
     fn limit_change = DenseLayer::limit_change
-    fn weigh_agreement = DenseLayer::weigh_agreement
+    fn weigh_neurons = Neurons::weigh
     fn weigh_parameters = DenseLayer::weigh_parameters
     fn draw_signals = DenseLayer::draw_signals
     fn keep_examples = Rehearsal::keep
     fn draw_examples = Rehearsal::draw
-    fn weigh_decays = DenseLayer::weigh_decays
+    fn choose_decays = Neurons::choose_decays
     fn see_hierarchy = PredictiveCoding::see
     fn learn_hierarchy = PredictiveCoding::learn
     fn draw_hierarchy = Hierarchies::draw

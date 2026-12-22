@@ -1,0 +1,71 @@
+"""
+The part of the C interface that lets each neuron learn at its own pace.
+`elisa_learn_networks.elisa` includes it and has the rules for all of it.
+
+For a program that finds a network's gradients itself: `elisa_learn_neurons_weigh`
+takes them, laid out as every layer's weights and then its biases, before the step
+they are for. It fills in the plasticity of the network, whose layers all need it,
+extra 8: neurons whose gradients agree from step to step learn freely, and those
+that are pulled this way and that hardly. `averages` has as many floats as
+`elisa_learn_neurons_cells` answers for the network, and `track` two doubles. All
+start at zero.
+
+`elisa_learn_neurons_decays` finds how slowly the traces of each neuron should fade.
+`rates` and `signals` hold what every neuron did in a block and what was asked of
+it, each layer's for all steps after those of the layer below, and `explained` as
+many doubles, at first zero, as two for each neuron and candidate. The earlier blocks
+count by `kept`, which is below one, for every block since. `decays` receives the
+best candidate for each neuron, the first layer's first.
+"""
+include "../plasticity/neurons.elisa"
+
+struct ElisaLearnNeuronRule layout(c):
+    # How much the latest gradient counts, over 0 and below 1.
+    rate: f64
+    # The least share of a step that a neuron takes, and the agreement over 0 at which it learns freely, both up to 1.
+    least: f64
+    full: f64
+
+extend DenseNetworks:
+    public:
+        def neuron_layers(network: DenseNetwork) -> darray[NeuronLayer] can[Abort.Panic, Memory.Allocate]:
+            [NeuronLayer{neurons: NetworkLayout::width(network.counts, layer + 1).usize(), plasticity: part(network, place, NetworkPart::Plasticity)} for layer, place in NetworkLayout::places(network.counts).enumerate()]
+
+module NeuronInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Setting: i32 = 11
+
+        def shaped(network: DenseNetwork) -> bool can[Abort.Panic]:
+            catch DenseNetworks::shaped(network):
+                _: true
+                error _: false
+
+        def decays_fit(counts: view[u64], candidates: view[f32], explained: view[f64], decays: view[f32]) -> bool can[Abort.Panic]:
+            return false if counts.len <= NetworkLayout::Fixed or NetworkLayout::layers(counts) > NetworkLayout::MostLayers.usize() or counts.len != NetworkLayout::count(NetworkLayout::layers(counts))
+            decays.len != 0 and candidates.len != 0 and explained.len % (2 * candidates.len) == 0 and explained.len / (2 * candidates.len) == decays.len
+
+    public:
+        def cells(counts: view[u64]) -> u64 can[Abort.Panic]:
+            catch DenseNetworks::cells(counts):
+                _: (total + (counts[NetworkLayout::Fixed + layer] + 2) * counts[NetworkLayout::Fixed + layer + 1] for layer in 0..<NetworkLayout::layers(counts) with total: u64 = 0)
+                error _: 0
+
+        def weigh(counts: mutable view[u64], cells: mutable view[f32], averages: mutable view[f32], track: mutable view[f64], rule: ElisaLearnNeuronRule&, gradients: view[f32]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            network = DenseNetwork{counts: counts, cells: cells}
+            return Shape if not shaped(network) or averages.len.u64() != NeuronInterface::cells(counts) or gradients.len >= averages.len
+            wanted = NeuronRule{rate: rule.rate, least: rule.least, full: rule.full}
+            return Setting if not Neurons::valid(wanted)
+            Success if Neurons::weigh(DenseNetworks::neuron_layers(network), gradients, NeuronAverages{means: averages[0:gradients.len], powers: averages[gradients.len:averages.len]}, track, wanted) else Shape
+
+        def decays(counts: view[u64], candidates: view[f32], explained: mutable view[f64], kept: f64, rates: view[f32], signals: view[f32], decays: mutable view[f32]) -> i32 can[Abort.Panic]:
+            return Shape if not decays_fit(counts, candidates, explained, decays)
+            return Setting if not (kept >= 0.0 and kept < 1.0) or not (all candidate in candidates where candidate >= 0.0 and candidate <= 1.0)
+            half = explained.len / 2
+            widths = counts[NetworkLayout::Fixed + 1:NetworkLayout::Fixed + NetworkLayout::layers(counts) + 1]
+            Success if Neurons::choose_decays(rates, signals, widths, counts[0].usize(), candidates, DecayRecord{products: explained[0:half], squares: explained[half:explained.len]}, kept, decays) else Shape
+
+export fn elisa_learn_neurons_cells(counts: view[u64]) -> u64 = NeuronInterface::cells
+export fn elisa_learn_neurons_weigh(counts: mutable view[u64], cells: mutable view[f32], averages: mutable view[f32], track: mutable view[f64], rule: ElisaLearnNeuronRule&, gradients: view[f32]) -> i32 = NeuronInterface::weigh
+export fn elisa_learn_neurons_decays(counts: view[u64], candidates: view[f32], explained: mutable view[f64], kept: f64, rates: view[f32], signals: view[f32], decays: mutable view[f32]) -> i32 = NeuronInterface::decays

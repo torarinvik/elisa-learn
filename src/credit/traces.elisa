@@ -24,61 +24,10 @@ extend DenseLayer:
             trace_down(layers, models, BlockTape{inputs: inputs, rates: rates, gradients: gradients, input_signals: gradients[0:0], gate_signals: gradients[0:0]}, layers.count - 1, signals, TraceWork{decays: decays, asked: asked}, timing)
             true
 
-        """
-        Gathers how far each neuron's activity, let fade by each of some decays,
-        foretells the signals that reach it: after every block, `products` and
-        `squares` hold, for each neuron and decay, what a regression of the signals
-        on those traces has summed up, of which `kept` of what went before remains.
-        Both are measured from their means over the block. `decays` receives each
-        neuron's best, the first unless another explains the signals better.
-        """
-        def weigh_decays(rates: view[f32], signals: view[f32], batch: usize, candidates: view[f32], products: mutable view[f64], squares: mutable view[f64], kept: f64, decays: mutable view[f32]) -> bool:
-            return false if:
-                batch == 0 or decays.len == 0 or rates.len % (batch * decays.len) != 0 or signals.len != rates.len
-                products.len != decays.len * candidates.len or squares.len != products.len or candidates.len == 0
-            for neuron in 0..<decays.len:
-                for candidate in 0..<candidates.len |rate_mean: f64 = column_mean(rates, neuron, decays.len), signal_mean: f64 = column_mean(signals, neuron, decays.len)|:
-                    weigh_decay(rates, signals, DecayTrial{neuron: neuron, neurons: decays.len, batch: batch, rate_mean: rate_mean, signal_mean: signal_mean, decay: candidates[candidate].f64(), kept: kept}, products[neuron * candidates.len + candidate:neuron * candidates.len + candidate + 1], squares[neuron * candidates.len + candidate:neuron * candidates.len + candidate + 1])
-                decays[neuron] <- best_decay(candidates, products[neuron * candidates.len:(neuron + 1) * candidates.len], squares[neuron * candidates.len:(neuron + 1) * candidates.len])
-            true
-
     private:
         struct TraceWork:
             decays: view[f32]
             asked: mutable view[f32]
-
-        struct DecayTrial:
-            neuron: usize
-            neurons: usize
-            batch: usize
-            rate_mean: f64
-            signal_mean: f64
-            decay: f64
-            kept: f64
-
-        def column_mean(values: view[f32], column: usize, columns: usize) -> f64:
-            requires columns > 0
-            for row in 0..<values.len / columns |mean: f64 = 0.0, rows: f64 = (values.len / columns).f64()| -> mean:
-                mean <- mean + values[row * columns + column].f64() / rows
-
-        def weigh_decay(rates: view[f32], signals: view[f32], trial: DecayTrial, product: mutable view[f64], square: mutable view[f64]) -> void:
-            found_product, found_square = for sample in 0..<trial.batch |found_product: f64 = 0.0, found_square: f64 = 0.0| -> (found_product, found_square):
-                for step in 0..<rates.len / (trial.batch * trial.neurons) |trace: f64 = 0.0|:
-                    found_product <- |trace|
-                        place: usize = (step * trial.batch + sample) * trial.neurons + trial.neuron
-                        trace <- trial.decay * trace + rates[place].f64() - trial.rate_mean
-                        found_product + trace * (signals[place].f64() - trial.signal_mean)
-                    found_square <- found_square + trace * trace
-            product[0] <- trial.kept * product[0] + found_product
-            square[0] <- trial.kept * square[0] + found_square
-
-        def best_decay(candidates: view[f32], products: view[f64], squares: view[f64]) -> f32:
-            best, _ = for candidate in 0..<candidates.len |best: usize = 0, highest: f64 = 0.0| -> (best, highest):
-                explained: f64 = products[candidate] * products[candidate] / squares[candidate] if squares[candidate] > 0.0 else 0.0
-                if explained > highest:
-                    best <- candidate
-                    highest <- explained
-            candidates[best]
 
         # Teaches layer `position` from the signals at its rates, and then every layer beneath it.
         def trace_down(layers: darray[LayerBuffers], models: darray[LayerModel], tape: BlockTape, position: usize, signals: view[f32], work: TraceWork, timing: BlockTiming) -> void:

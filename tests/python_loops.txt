@@ -78,6 +78,6 @@
 7 23 src/elisa_learn/plasticity/_controls.py
 2 4 src/elisa_learn/plasticity/_feature_gates.py
 4 12 src/elisa_learn/plasticity/_importance.py
-6 47 src/elisa_learn/plasticity/_neurons.py
+4 32 src/elisa_learn/plasticity/_neurons.py
 2 11 src/elisa_learn/plasticity/_regulator.py
 5 25 src/elisa_learn/plasticity/_rehearsal.py

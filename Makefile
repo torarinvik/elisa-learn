@@ -230,7 +230,7 @@ LIBRARY_SOURCES := src/interface/elisa_learn.elisa src/estimation/ridge_checkpoi
 NETWORK_SOURCES := src/interface/elisa_learn_networks.elisa $(wildcard src/networks/*.elisa) src/checkpoints/files.elisa \
 	src/interface/flag.elisa src/interface/network_settings.elisa src/interface/observed_fits.elisa src/control/cancellation.elisa src/objectives/grouping.elisa \
 	$(filter-out src/cpu.elisa src/python_buffer.elisa,$(wildcard src/*.elisa)) \
-	src/interface/capacity.elisa src/plasticity/capacity.elisa src/plasticity/picking.elisa src/estimation/linear.elisa src/estimation/progress.elisa src/checkpoints/doubles.elisa \
+	src/interface/capacity.elisa src/interface/neurons.elisa $(patsubst %,src/plasticity/%.elisa,capacity picking neurons) src/estimation/linear.elisa src/estimation/progress.elisa src/checkpoints/doubles.elisa \
 	src/matrices/system_library.elisa src/matrices/products.elisa src/matrices/matrices.elisa src/matrices/rows.elisa \
 	src/interface/blocks.elisa $(wildcard src/blocks/*.elisa) src/matrices/curvature.elisa src/matrices/double_products.elisa \
 	src/matrices/newton_blocks.elisa src/matrices/pivoted.elisa \
@@ -385,6 +385,9 @@ build/world_consumer: tests/interface/world_consumer.c build/libelisa_learn.a $(
 build/hierarchy_consumer: tests/interface/hierarchy_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
 	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
 
+build/neuron_consumer: tests/interface/neuron_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
+	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
+
 build/ridge_direct: tests/interface/ridge_direct.elisa $(LIBRARY_SOURCES)
 	"$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit exe -o "$@" "$<"
 
@@ -407,7 +410,8 @@ LIBRARY_TESTS := build/ridge_direct \
 	build/search_consumer \
 	build/context_consumer \
 	build/world_consumer \
-	build/hierarchy_consumer
+	build/hierarchy_consumer \
+	build/neuron_consumer
 # The Elisa and C callers need no Python: `make test-library PYTHON=` tests them alone. The last line compares
 # the Python binding with both.
 test-library: library $(LIBRARY_TESTS)
@@ -432,6 +436,7 @@ test-library: library $(LIBRARY_TESTS)
 	./build/context_consumer
 	./build/world_consumer build/library_test/world
 	./build/hierarchy_consumer build/library_test/hierarchy build/library_test/capacity
+	./build/neuron_consumer
 	cmp build/library_test/direct_half build/library_test/consumer_half
 	cmp build/library_test/direct build/library_test/consumer
 	for file in "$(LIBRARY)" $(LIBRARY_TESTS); do \

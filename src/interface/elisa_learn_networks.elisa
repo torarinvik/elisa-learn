@@ -79,6 +79,7 @@ include "../networks/network_checkpoint.elisa"
 include "./observed_fits.elisa"
 include "./blocks.elisa"
 include "./capacity.elisa"
+include "./neurons.elisa"
 
 module NetworkInterface:
     private:
