@@ -9,6 +9,7 @@ from typing import Any
 from unittest import mock
 
 from elisa_learn import MultilayerGLE, cosine_decay, warmup
+from elisa_learn.networks._dense_network import _functions
 from elisa_learn.networks._native_fit import NativeFit
 
 BATCH, WIDTHS, FRAMES = 2, (3, 6, 2), 12
@@ -92,10 +93,15 @@ class NativeFitTest(unittest.TestCase):
 
         if not hasattr(signal, "setitimer"):
             self.skipTest("no timers here")
+        library = _functions()["fit"]
+
+        def interrupted(*arguments: Any) -> int:
+            signal.setitimer(signal.ITIMER_REAL, 0.1)
+            return library(*arguments)
+
         model, previous = network(), signal.signal(signal.SIGALRM, stop)
         try:
-            signal.setitimer(signal.ITIMER_REAL, 0.1)
-            with self.assertRaises(InterruptedError):
+            with mock.patch.dict(_functions(), fit=interrupted), self.assertRaises(InterruptedError):
                 self.fits(model, self.inputs, self.targets, epochs=5_000_000, eta=1e-6)
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
