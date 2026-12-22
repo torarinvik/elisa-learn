@@ -1,0 +1,112 @@
+"""
+Trains, stops, resumes and uses a ridge learner through Elisa's own interface.
+`ridge_consumer.c` and `test_library.py` do the same from C and Python, and the
+test compares the checkpoints of all three byte for byte.
+"""
+include "../../src/estimation/ridge_checkpoint.elisa"
+
+error Failure:
+    # A step answered something else than it should.
+    Unexpected
+
+const Width: usize = 24
+const Outputs: usize = 3
+const FirstRows: usize = 300
+const Rows: usize = 633
+
+struct Lessons:
+    features: darray[f64]
+    responses: darray[f64]
+
+handler static Requested for Cancellation:
+    def requested() -> bool:
+        true
+
+module RidgeDirect:
+    private:
+        # Whole numbers scaled by powers of two, so every language makes the same values.
+        def lessons() -> Lessons can[Abort.Panic, Memory.Allocate]:
+            Lessons{
+                features: [((index * index * 7 + index * 3) % 1009).f64() / 512.0 - 1.0 for index in 0..<(Rows * Width)],
+                responses: [((index * 37) % 101).f64() / 64.0 - 1.0 for index in 0..<(Rows * Outputs)]
+            }
+
+        def fresh(learner: RidgeLearner) -> void error[Failure] can[Abort.Panic]:
+            catch RidgeLearners::begin(learner, Width.u64(), Outputs.u64(), 0.5):
+                _:
+                    pass
+                error _:
+                    raise Failure.Unexpected
+
+        def taught(learner: RidgeLearner, lesson: Lessons&, first: usize, last: usize) -> void error[Failure] can[Abort.Panic, Memory.Allocate]:
+            can Cancellation with Uncancelled:
+                catch RidgeLearners::observe(learner, lesson.features[first * Width:last * Width], lesson.responses[first * Outputs:last * Outputs]):
+                    _:
+                        pass
+                    error _:
+                        raise Failure.Unexpected
+
+        def saved(learner: RidgeLearner, path: cstr) -> void error[Failure] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch RidgeCheckpoints::save(learner, path):
+                _:
+                    pass
+                error _:
+                    raise Failure.Unexpected
+
+        def resumed(learner: RidgeLearner, path: cstr) -> void error[Failure] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch RidgeCheckpoints::resume(learner, path):
+                _:
+                    pass
+                error _:
+                    raise Failure.Unexpected
+
+        def cancelled(learner: RidgeLearner, lesson: Lessons&) -> bool can[Abort.Panic, Memory.Allocate]:
+            can Cancellation with Requested:
+                catch RidgeLearners::observe(learner, lesson.features[:], lesson.responses[:]):
+                    _: false
+                    error reason: reason == LearnerError.Cancelled
+
+        def unsolved(learner: RidgeLearner, lesson: Lessons&) -> bool can[Abort.Panic, Memory.Allocate]:
+            catch RidgeLearners::evaluate(learner, lesson.features[:], lesson.responses[:]):
+                _: false
+                error reason: reason == LearnerError.Unsolved
+
+        def finished(learner: RidgeLearner, lesson: Lessons&) -> bool can[Abort.Panic, Memory.Allocate]:
+            catch RidgeLearners::solve(learner):
+                _:
+                    pass
+                error _:
+                    return false
+            catch RidgeLearners::evaluate(learner, lesson.features[:], lesson.responses[:]):
+                remaining: remaining > 0.0 and remaining < 1.0
+                error _: false
+
+        def cells() -> darray[f64] error[Failure] can[Abort.Panic, Memory.Allocate]:
+            catch RidgeLearners::cells(Width.u64(), Outputs.u64()):
+                count: [0.0 for _ in 0..<count]
+                error _: raise Failure.Unexpected
+
+        def steps(learner: RidgeLearner, lesson: Lessons&, half: cstr, whole: cstr) -> void error[Failure] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try fresh(learner)
+            try taught(learner, lesson, 0, FirstRows)
+            try saved(learner, half)
+            # Nothing of the first learner is left but its file.
+            try fresh(learner)
+            try resumed(learner, half)
+            raise Failure.Unexpected if not cancelled(learner, lesson) or not unsolved(learner, lesson)
+            try taught(learner, lesson, FirstRows, Rows)
+            raise Failure.Unexpected if not finished(learner, lesson)
+            try saved(learner, whole)
+
+    public:
+        def trained(half: cstr, whole: cstr) -> void error[Failure] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            counts: mutable darray[u64] = [0 for _ in 0..<RidgeLearners::Counts]
+            storage: mutable darray[f64] = try cells()
+            lesson = lessons()
+            try steps(RidgeLearner{counts: counts[:], cells: storage[:]}, &lesson, half, whole)
+
+def main(count: i32, values: cstr&) -> i32:
+    return 2 if count != 3
+    catch (RidgeDirect::trained(values[1], values[2]) can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe{PointerCast,PointerArithmetic}]):
+        _: 0
+        error _: 1

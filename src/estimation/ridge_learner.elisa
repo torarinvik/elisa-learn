@@ -1,0 +1,197 @@
+"""
+A ridge learner that owns no memory. The caller lends one array of counts and
+one of cells, so the same operations serve arrays of a native program and the
+block behind a foreign handle.
+
+A failed or cancelled operation leaves the learner as it was: every change is
+worked out on private copies and written back once it has succeeded.
+"""
+include "./square_root_ridge.elisa"
+
+error LearnerError:
+    Shape
+    Nonfinite
+    Diagonal
+    # The coefficients do not include every observation. Solve first.
+    Unsolved
+    Cancelled
+
+# Asked between tiles of rows, so a long update can be abandoned.
+effect Cancellation:
+    def requested() -> bool
+
+handler static Uncancelled for Cancellation:
+    def requested() -> bool:
+        false
+
+struct RidgeLearner:
+    # Width, outputs, observations, revision, and whether the coefficients are current.
+    counts: mutable view[u64]
+    # The packed factor, its transformed targets and the coefficients.
+    cells: mutable view[f64]
+
+module RidgeLearners:
+    private:
+        # A multiple of the kernel's own tile, so that the arithmetic does not
+        # depend on where the rows are divided.
+        const ChunkRows: usize = 256
+        const LargestCells: u64 = 0x1fffffffffffff
+
+        def translated(reason: RidgeError) -> LearnerError:
+            match reason:
+                RidgeError.Shape: LearnerError.Shape
+                RidgeError.Nonfinite: LearnerError.Nonfinite
+                RidgeError.Diagonal: LearnerError.Diagonal
+                RidgeError.Backend: LearnerError.Shape
+
+        def triangle(width: usize) -> usize:
+            width * (width + 1) / 2
+
+        def checked(learner: RidgeLearner) -> void error[LearnerError] can[Abort.Panic]:
+            raise LearnerError.Shape if learner.counts.len != Counts
+            raise LearnerError.Shape if learner.cells.len != try cells(learner.counts[0], learner.counts[1])
+
+        def committed(learner: RidgeLearner, upper: view[f64], targets: view[f64], added: u64) -> void can[Abort.Panic]:
+            for index, value in upper.enumerate() |learner|:
+                learner.cells[index] <- value
+            for index, value in targets.enumerate() |learner|:
+                learner.cells[upper.len + index] <- value
+            learner.counts[2] <- learner.counts[2] + added
+            learner.counts[3] <- learner.counts[3] + 1
+            learner.counts[4] <- 0
+
+        def tile(rows: view[f64], columns: usize, first: usize, last: usize) -> view[f64] can[Abort.Panic]:
+            rows[first * columns:last * columns]
+
+        def appended(upper: mutable view[f64], targets: mutable view[f64], width: usize, features: view[f64], responses: view[f64]) -> void error[LearnerError] can[Abort.Panic, Memory.Allocate]:
+            rows: mutable darray[f64] = darray[f64](features)
+            answers: mutable darray[f64] = darray[f64](responses)
+            catch SquareRootRidge::update(upper, targets, width, rows[:], answers[:]):
+                _:
+                    pass
+                error reason:
+                    raise translated(reason)
+
+    public:
+        const Counts: usize = 5
+
+        # How many cells a learner of these dimensions needs.
+        def cells(width: u64, outputs: u64) -> usize error[LearnerError]:
+            raise LearnerError.Shape if width == 0 or outputs == 0 or width > 0x3ffffff or outputs > LargestCells / width / 4
+            triangle(width.usize()) + 2 * width.usize() * outputs.usize()
+
+        def width(learner: RidgeLearner) -> usize can[Abort.Panic]:
+            learner.counts[0].usize()
+
+        def outputs(learner: RidgeLearner) -> usize can[Abort.Panic]:
+            learner.counts[1].usize()
+
+        def upper(learner: RidgeLearner) -> view[f64] can[Abort.Panic]:
+            learner.cells[0:triangle(width(learner))]
+
+        def targets(learner: RidgeLearner) -> view[f64] can[Abort.Panic]:
+            learner.cells[triangle(width(learner)):triangle(width(learner)) + width(learner) * outputs(learner)]
+
+        def weights(learner: RidgeLearner) -> view[f64] can[Abort.Panic]:
+            learner.cells[triangle(width(learner)) + width(learner) * outputs(learner):]
+
+        # Start from the prior alone: coefficients of nought with this penalty.
+        def begin(learner: RidgeLearner, width: u64, outputs: u64, penalty: f64) -> void error[LearnerError] can[Abort.Panic]:
+            raise LearnerError.Shape if learner.counts.len != Counts or learner.cells.len != try cells(width, outputs)
+            raise LearnerError.Diagonal if not (penalty > 0.0 and penalty < 1.0 / 0.0)
+            for index in 0..<learner.cells.len |learner|:
+                learner.cells[index] <- 0.0
+            for row in 0..<width.usize() |learner, offset: mutable usize = 0|:
+                learner.cells[offset] <- sqrt(penalty)
+                offset <- offset + (width.usize() - row)
+            initial: u64[5] = [width, outputs, 0, 0, 1]
+            for index in 0..<Counts |learner|:
+                learner.counts[index] <- initial[index]
+
+        # Keep SHARES learners' worth of one prior from being counted more than once
+        # when they are merged. Use before the first observation of a share.
+        def share(learner: RidgeLearner, shares: u64) -> void error[LearnerError] can[Abort.Panic, Memory.Allocate]:
+            try checked(learner)
+            raise LearnerError.Shape if shares == 0
+            factor: mutable darray[f64] = darray[f64](upper(learner))
+            projected: mutable darray[f64] = darray[f64](targets(learner))
+            catch SquareRootRidge::share_prior(factor[:], projected[:], width(learner), shares.usize()):
+                _:
+                    pass
+                error reason:
+                    raise translated(reason)
+            committed(learner, factor[:], projected[:], 0)
+
+        # Add rows of features and their responses. No rows is no change.
+        def observe(learner: RidgeLearner, features: view[f64], responses: view[f64]) -> void error[LearnerError] can[Abort.Panic, Memory.Allocate, Cancellation]:
+            try checked(learner)
+            rows = features.len / width(learner)
+            raise LearnerError.Shape if features.len % width(learner) != 0 or responses.len % outputs(learner) != 0 or responses.len / outputs(learner) != rows
+            return if rows == 0
+            factor: mutable darray[f64] = darray[f64](upper(learner))
+            projected: mutable darray[f64] = darray[f64](targets(learner))
+            while first < rows |first: mutable usize = 0, factor, projected|:
+                raise LearnerError.Cancelled if Cancellation.requested()
+                last = first + ChunkRows if rows - first > ChunkRows else rows
+                try appended(factor[:], projected[:], width(learner), tile(features, width(learner), first, last), tile(responses, outputs(learner), first, last))
+                first <- last
+            raise LearnerError.Cancelled if Cancellation.requested()
+            committed(learner, factor[:], projected[:], rows.u64())
+
+        # Add everything OTHER has seen, its share of the prior included.
+        def merge(learner: RidgeLearner, other: RidgeLearner) -> void error[LearnerError] can[Abort.Panic, Memory.Allocate]:
+            try checked(learner)
+            try checked(other)
+            raise LearnerError.Shape if width(learner) != width(other) or outputs(learner) != outputs(other)
+            factor: mutable darray[f64] = darray[f64](upper(learner))
+            projected: mutable darray[f64] = darray[f64](targets(learner))
+            _ = |factor, projected|
+                responses: mutable darray[f64] = darray[f64](targets(other))
+                catch SquareRootRidge::merge(factor[:], projected[:], width(learner), upper(other), responses[:]):
+                    _:
+                        pass
+                    error reason:
+                        raise translated(reason)
+            committed(learner, factor[:], projected[:], other.counts[2])
+
+        # Work out the coefficients from everything observed so far.
+        def solve(learner: RidgeLearner) -> void error[LearnerError] can[Abort.Panic, Memory.Allocate]:
+            try checked(learner)
+            solved: mutable darray[f64] = darray[f64](weights(learner))
+            catch SquareRootRidge::coefficients(upper(learner), targets(learner), width(learner), solved[:]):
+                _:
+                    pass
+                error reason:
+                    raise translated(reason)
+            _ =
+                start = learner.cells.len - solved.count
+                for index, value in solved.enumerate() |learner|:
+                    learner.cells[start + index] <- value
+            learner.counts[4] <- 1
+
+        # Copy out one row of coefficients per feature.
+        def coefficients(learner: RidgeLearner, output: mutable view[f64]) -> void error[LearnerError] can[Abort.Panic]:
+            try checked(learner)
+            raise LearnerError.Unsolved if learner.counts[4] == 0
+            raise LearnerError.Shape if output.len != width(learner) * outputs(learner)
+            for index, value in weights(learner).enumerate() |output|:
+                output[index] <- value
+
+        # One row of means per row of features.
+        def predict(learner: RidgeLearner, features: view[f64], means: mutable view[f64]) -> void error[LearnerError] can[Abort.Panic]:
+            try checked(learner)
+            raise LearnerError.Unsolved if learner.counts[4] == 0
+            catch SquareRootRidge::predict(weights(learner), width(learner), features, means):
+                _:
+                    pass
+                error reason:
+                    raise translated(reason)
+
+        # The mean squared error over every output of every row.
+        def evaluate(learner: RidgeLearner, features: view[f64], responses: view[f64]) -> f64 error[LearnerError] can[Abort.Panic, Memory.Allocate]:
+            raise LearnerError.Shape if responses.len == 0
+            means: mutable darray[f64] = [0.0 for _ in responses]
+            try predict(learner, features, means[:])
+            total = (sum + (mean - responses[index]) * (mean - responses[index]) for index, mean in means.enumerate() with sum: f64 = 0.0)
+            raise LearnerError.Nonfinite if not (total < 1.0 / 0.0)
+            total / responses.len.f64()

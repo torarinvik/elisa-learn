@@ -1,0 +1,163 @@
+"""
+The C interface of Elisa Learn, from which `make library` also generates
+`elisa_learn.h`. The library needs nothing but the system's C library.
+
+Ownership. The library holds no state and keeps no memory between calls. A
+ridge learner is two arrays the caller owns: ELISA_LEARN_RIDGE_COUNTS = 5
+counts of uint64_t, and as many doubles as `elisa_learn_ridge_cells` answers.
+The counts hold the width, the outputs, the observations, the revision and
+whether the coefficients are current. The cells are private to the library.
+Copying both arrays copies the learner, and freeing them ends it.
+
+Buffers. Every array is a pointer and a length in elements, borrowed for the
+call only. Rows of features and of responses are dense and row major. An array
+that a call writes must not overlap another argument.
+
+Errors. Every call that can fail returns a status, 0 on success, which
+`elisa_learn_status_text` describes. No error unwinds into the caller. A call
+that fails leaves the learner as it was, except that a failed `begin` or
+`load` leaves no usable learner. A failed `predict` may have written to
+`means`. Running out of memory ends the process, as everywhere in Elisa.
+
+Threads. Calls on different learners may run at the same time on any threads.
+Calls on one learner may do so only if none of them changes it. Any thread may
+store a nonzero value where `cancelled` points, which makes the running
+`observe` give up before its next tile of rows. `cancelled` may be null.
+
+Compatibility. `elisa_learn_abi_version` is 1 for every library with this
+interface. A change that would break a caller raises it. New functions and
+new status numbers do not. Compare it before the first call.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "std:elisacore_runtime_atomics.elisa"
+include "../estimation/ridge_checkpoint.elisa"
+
+module LearnInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Nonfinite: i32 = 2
+        const Diagonal: i32 = 3
+        const Unsolved: i32 = 4
+        const Cancelled: i32 = 5
+        const Storage: i32 = 6
+        const Format: i32 = 7
+
+        handler static Flagged(flag: u32&?) for Cancellation:
+            def requested() -> bool:
+                place: u32& = get flag else return false
+                (load[u32](place.cast[AtomicSlot[u32]&], MemoryOrder.Acquire) != 0) can Atomics.Load, Unsafe.PointerCast
+
+        def learning(reason: LearnerError) -> i32:
+            match reason:
+                LearnerError.Shape: Shape
+                LearnerError.Nonfinite: Nonfinite
+                LearnerError.Diagonal: Diagonal
+                LearnerError.Unsolved: Unsolved
+                LearnerError.Cancelled: Cancelled
+
+        def keeping(reason: CheckpointError) -> i32:
+            match reason:
+                CheckpointError.Storage: Storage
+                CheckpointError.Format: Format
+
+    public:
+        def version() -> u32:
+            1
+
+        def text(status: i32) -> cstr:
+            match status:
+                0: "success"
+                1: "the arrays do not have the shape the learner needs"
+                2: "a value is infinite or not a number"
+                3: "the penalty or the factor's diagonal is not positive"
+                4: "the coefficients are out of date: solve first"
+                5: "cancelled"
+                6: "the file could not be read or written"
+                7: "the file is damaged or is not a learner's checkpoint"
+                _: "unknown status"
+
+        # Nought where no learner can have these dimensions.
+        def cells(width: u64, outputs: u64) -> u64:
+            catch RidgeLearners::cells(width, outputs):
+                count: count.u64()
+                error _: 0
+
+        def begin(counts: mutable view[u64], cells: mutable view[f64], width: u64, outputs: u64, penalty: f64) -> i32 can[Abort.Panic]:
+            catch RidgeLearners::begin(RidgeLearner{counts: counts, cells: cells}, width, outputs, penalty):
+                _: Success
+                error reason: learning(reason)
+
+        def share(counts: mutable view[u64], cells: mutable view[f64], shares: u64) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch RidgeLearners::share(RidgeLearner{counts: counts, cells: cells}, shares):
+                _: Success
+                error reason: learning(reason)
+
+        def observe(counts: mutable view[u64], cells: mutable view[f64], features: view[f64], responses: view[f64], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate]:
+            can Cancellation with Flagged(cancelled):
+                catch RidgeLearners::observe(RidgeLearner{counts: counts, cells: cells}, features, responses):
+                    _: Success
+                    error reason: learning(reason)
+
+        def merge(counts: mutable view[u64], cells: mutable view[f64], other_counts: mutable view[u64], other_cells: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch RidgeLearners::merge(RidgeLearner{counts: counts, cells: cells}, RidgeLearner{counts: other_counts, cells: other_cells}):
+                _: Success
+                error reason: learning(reason)
+
+        def solve(counts: mutable view[u64], cells: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch RidgeLearners::solve(RidgeLearner{counts: counts, cells: cells}):
+                _: Success
+                error reason: learning(reason)
+
+        def coefficients(counts: mutable view[u64], cells: mutable view[f64], weights: mutable view[f64]) -> i32 can[Abort.Panic]:
+            catch RidgeLearners::coefficients(RidgeLearner{counts: counts, cells: cells}, weights):
+                _: Success
+                error reason: learning(reason)
+
+        def means(counts: mutable view[u64], cells: mutable view[f64], features: view[f64], means: mutable view[f64]) -> i32 can[Abort.Panic]:
+            catch RidgeLearners::predict(RidgeLearner{counts: counts, cells: cells}, features, means):
+                _: Success
+                error reason: learning(reason)
+
+        def evaluate(counts: mutable view[u64], cells: mutable view[f64], features: view[f64], responses: view[f64], mean_squared_error: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Shape if mean_squared_error.len != 1
+            catch RidgeLearners::evaluate(RidgeLearner{counts: counts, cells: cells}, features, responses):
+                result:
+                    mean_squared_error[0] <- result
+                    Success
+                error reason:
+                    learning(reason)
+
+        def save(counts: mutable view[u64], cells: mutable view[f64], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch RidgeCheckpoints::save(RidgeLearner{counts: counts, cells: cells}, path):
+                _: Success
+                error reason: keeping(reason)
+
+        def saved(path: cstr, needed: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if needed.len != 1
+            catch RidgeCheckpoints::needed(path):
+                count:
+                    needed[0] <- count.u64()
+                    Success
+                error reason:
+                    keeping(reason)
+
+        def resume(counts: mutable view[u64], cells: mutable view[f64], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch RidgeCheckpoints::resume(RidgeLearner{counts: counts, cells: cells}, path):
+                _: Success
+                error reason: keeping(reason)
+
+export fn elisa_learn_abi_version() -> u32 = LearnInterface::version
+export fn elisa_learn_status_text(status: i32) -> cstr = LearnInterface::text
+export fn elisa_learn_ridge_cells(width: u64, outputs: u64) -> u64 = LearnInterface::cells
+export fn elisa_learn_ridge_begin(counts: mutable view[u64], cells: mutable view[f64], width: u64, outputs: u64, penalty: f64) -> i32 = LearnInterface::begin
+export fn elisa_learn_ridge_share(counts: mutable view[u64], cells: mutable view[f64], shares: u64) -> i32 = LearnInterface::share
+export fn elisa_learn_ridge_observe(counts: mutable view[u64], cells: mutable view[f64], features: view[f64], responses: view[f64], cancelled: u32&?) -> i32 = LearnInterface::observe
+export fn elisa_learn_ridge_merge(counts: mutable view[u64], cells: mutable view[f64], other_counts: mutable view[u64], other_cells: mutable view[f64]) -> i32 = LearnInterface::merge
+export fn elisa_learn_ridge_solve(counts: mutable view[u64], cells: mutable view[f64]) -> i32 = LearnInterface::solve
+export fn elisa_learn_ridge_coefficients(counts: mutable view[u64], cells: mutable view[f64], weights: mutable view[f64]) -> i32 = LearnInterface::coefficients
+export fn elisa_learn_ridge_predict(counts: mutable view[u64], cells: mutable view[f64], features: view[f64], means: mutable view[f64]) -> i32 = LearnInterface::means
+export fn elisa_learn_ridge_evaluate(counts: mutable view[u64], cells: mutable view[f64], features: view[f64], responses: view[f64], mean_squared_error: mutable view[f64]) -> i32 = LearnInterface::evaluate
+export fn elisa_learn_ridge_save(counts: mutable view[u64], cells: mutable view[f64], path: cstr) -> i32 = LearnInterface::save
+export fn elisa_learn_ridge_saved_cells(path: cstr, needed: mutable view[u64]) -> i32 = LearnInterface::saved
+export fn elisa_learn_ridge_load(counts: mutable view[u64], cells: mutable view[f64], path: cstr) -> i32 = LearnInterface::resume
