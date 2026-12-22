@@ -281,8 +281,8 @@ mixture.learn(0.05, signals)
 
 ## Learning from whole rollouts
 
-`elisa_learn_rollout_start`, `_step` and `_learn`, in the same header, teach a
-network to act from everything that happened over some steps, as
+`elisa_learn_rollout_start`, `_step` and `_learn`, in `elisa_learn_policies.h`,
+teach a network to act from everything that happened over some steps, as
 [`PolicyTrainer`](rollouts.md) does, with the same results. The network stays
 yours and stays a network: predict with it or save it as before. The record of
 the rollout is three more arrays, which can be saved in the middle of a rollout
