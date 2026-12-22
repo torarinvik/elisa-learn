@@ -219,7 +219,7 @@ LIBRARY_SOURCES := src/interface/elisa_learn.elisa src/estimation/ridge_checkpoi
 	src/interface/flag.elisa src/control/cancellation.elisa
 # The networks may fuse a product and a sum, as in the module Python loads. The rest must not.
 NETWORK_SOURCES := src/interface/elisa_learn_networks.elisa $(wildcard src/networks/*.elisa) src/checkpoints/files.elisa \
-	src/interface/flag.elisa src/control/cancellation.elisa src/objectives/grouping.elisa \
+	src/interface/flag.elisa src/interface/network_settings.elisa src/control/cancellation.elisa src/objectives/grouping.elisa \
 	$(filter-out src/cpu.elisa src/python_buffer.elisa,$(wildcard src/*.elisa)) \
 	src/matrices/system_library.elisa src/matrices/products.elisa src/matrices/matrices.elisa src/matrices/rows.elisa
 LIBRARY_OBJECTS := build/elisa_learn.o build/elisa_learn_networks.o

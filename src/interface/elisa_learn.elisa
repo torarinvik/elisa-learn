@@ -73,6 +73,7 @@ module LearnInterface:
                 10: "a plateau schedule cannot have these settings"
                 11: "a network cannot have or use these settings"
                 12: "the loss became infinite or not a number: lower the learning rate"
+                13: "another process with networks of this population ended the fit"
                 _: "unknown status"
 
         # Nought where no learner can have these dimensions.

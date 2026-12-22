@@ -354,8 +354,16 @@ class GLEPopulation(PopulationFitting):
             raise ValueError("every network's inputs and targets must hold the same number of frames")
         return sources, wanted, steps
 
-    def _native_fit(self, lessons, sequences, steps, epochs, schedule, timing, validation, settings, **plan):
+    def _native_fit(self, *fit, **plan):
         """The history of every pass, taken in one call to the library, or None where Python has to take them."""
+        take = self._prepared_fit(*fit, **plan)
+        return None if take is None else _fit_history(take())
+
+    def _prepared_fit(self, lessons, sequences, steps, epochs, schedule, timing, validation, settings, **plan):
+        """A function that has the library take every pass, or None where Python has to take them.
+
+        `take(companions=...)` takes them together with networks elsewhere.
+        """
         overridden = type(self) is not GLEPopulation or not {"train", "evaluate"}.isdisjoint(vars(self))
         if overridden or self._gpu is not None or not (schedule is None or foreseeable(schedule)) or "eta_tau" in settings:
             return None
@@ -371,10 +379,15 @@ class GLEPopulation(PopulationFitting):
             if count == 0:
                 raise ValueError("targets must contain at least one frame")
             validation = self._joined(validation, held)
-        try:
-            return _fit_history(native.run(*self._joined(lessons, sequences), validation, **plan))
-        finally:
-            self._steps, self._adam_steps = self._members[0]._steps, self._members[0]._adam_steps
+        frames = self._joined(lessons, sequences)
+
+        def take(**company):
+            try:
+                return native.run(*frames, validation, **plan, **company)
+            finally:
+                self._steps, self._adam_steps = self._members[0]._steps, self._members[0]._adam_steps
+
+        return take
 
     def _joined(self, lessons, sequences):
         """Inputs and targets as two flat buffers, copied only where they are not one buffer each already."""

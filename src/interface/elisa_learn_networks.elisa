@@ -50,80 +50,26 @@ many passes were taken and how many it took to reach the best one, or zero for
 none. A cancelled or diverged fit fills in the passes it finished.
 """
 include "./flag.elisa"
+include "./network_settings.elisa"
 include "../networks/network_checkpoint.elisa"
-include "../networks/fitting.elisa"
-
-# How a network integrates and learns, as `NetworkRule` describes.
-struct ElisaLearnNetworkRule layout(c):
-    dt: f64
-    tau_m: f64
-    tau_r: f64
-    eta: f64
-    weight_decay: f64
-    momentum: f64
-    second_decay: f64
-    epsilon: f64
-    # The learning rate of backward weights.
-    eta_backward: f64
-    # Above zero, Phaseless Alignment Learning trains them: its noise's deviation, and how the aligned weights learn and decay.
-    noise: f64
-    noise_rate: f64
-    noise_decay: f64
-    # How far a step moves time constants that learn.
-    time_rate: f64
-    # Nonzero to look one step ahead along the velocity.
-    nesterov: u32
-    # Nonzero to train with Adam, whose first moments decay by `momentum`.
-    adam: u32
-    # The most threads to use, and 0 for one.
-    threads: u32
-    noise_seed: u32
-
-# How `fit` takes its passes, as `FitPlan` describes.
-struct ElisaLearnFitPlan layout(c):
-    margin: f64
-    chunk: u64
-    copies: u64
-    hold: u64
-    seed: u64
-    patience: u64
-    shuffled: u32
-    rested: u32
-    restored: u32
-    reserved: u32
 
 module NetworkInterface:
     private:
         const Success: i32 = 0
         const Shape: i32 = 1
-        const Cancelled: i32 = 5
         const Storage: i32 = 6
         const Format: i32 = 7
         const Setting: i32 = 11
-        const Diverged: i32 = 12
 
         def refused(reason: NetworkError) -> i32:
             match reason:
                 NetworkError.Shape: Shape
                 NetworkError.Setting: Setting
 
-        def fitting(reason: FitError) -> i32:
-            match reason:
-                FitError.Shape: Shape
-                FitError.Setting: Setting
-                FitError.Diverged: Diverged
-                FitError.Cancelled: Cancelled
-
-        def plan_of(plan: ElisaLearnFitPlan&, rates: view[f64]) -> NetworkFitting::FitPlan:
-            NetworkFitting::FitPlan{rates: rates, chunk: plan.chunk.usize(), copies: plan.copies.usize(), shuffled: plan.shuffled != 0, hold: plan.hold.usize(), seed: plan.seed, rested: plan.rested != 0, patience: plan.patience, margin: plan.margin, restored: plan.restored != 0}
-
         def keeping(reason: CheckpointError) -> i32:
             match reason:
                 CheckpointError.Storage: Storage
                 CheckpointError.Format: Format
-
-        def rule_of(rule: ElisaLearnNetworkRule&) -> NetworkRule:
-            NetworkRule{dt: rule.dt, tau_m: rule.tau_m, tau_r: rule.tau_r, eta: rule.eta, weight_decay: rule.weight_decay, momentum: rule.momentum, nesterov: rule.nesterov != 0, adam: rule.adam != 0, second_decay: rule.second_decay, epsilon: rule.epsilon, feedback: FeedbackRule{eta: rule.eta_backward, noise: rule.noise, noise_rate: rule.noise_rate, noise_decay: rule.noise_decay, noise_seed: rule.noise_seed}, time_rate: rule.time_rate, threads: rule.threads if rule.threads > 0 else 1}
 
     public:
         def counts(layers: u64) -> u64:
@@ -162,23 +108,24 @@ module NetworkInterface:
                 error reason: refused(reason)
 
         def train(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, inputs: view[f32], targets: view[f32], losses: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            catch DenseNetworks::train(DenseNetwork{counts: counts, cells: cells}, rule_of(rule), inputs, targets, losses):
+            catch DenseNetworks::train(DenseNetwork{counts: counts, cells: cells}, NetworkSettings::rule_of(rule), inputs, targets, losses):
                 _: Success
                 error reason: refused(reason)
 
         def fit(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, plan: ElisaLearnFitPlan&, rates: view[f64], inputs: view[f32], targets: view[f32], held_inputs: view[f32], held_targets: view[f32], losses: mutable view[f64], validation: mutable view[f64], seconds: mutable view[f64], passes: mutable view[u64], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             can Cancellation with Flagged(cancelled):
-                catch NetworkFitting::fit(DenseNetwork{counts: counts, cells: cells}, rule_of(rule), plan_of(plan, rates), NetworkFitting::Lessons{inputs: inputs, targets: targets}, NetworkFitting::Lessons{inputs: held_inputs, targets: held_targets}, NetworkFitting::FitRecord{losses: losses, validation: validation, seconds: seconds, passes: passes}):
-                    _: Success
-                    error reason: fitting(reason)
+                can Companions with Alone():
+                    catch NetworkFitting::fit(DenseNetwork{counts: counts, cells: cells}, NetworkSettings::rule_of(rule), NetworkSettings::plan_of(plan, rates), NetworkFitting::Lessons{inputs: inputs, targets: targets}, NetworkFitting::Lessons{inputs: held_inputs, targets: held_targets}, NetworkFitting::FitRecord{losses: losses, validation: validation, seconds: seconds, passes: passes}):
+                        _: Success
+                        error reason: NetworkSettings::status(reason)
 
         def evaluate(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, inputs: view[f32], targets: view[f32], losses: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            catch DenseNetworks::evaluate(DenseNetwork{counts: counts, cells: cells}, rule_of(rule), inputs, targets, losses):
+            catch DenseNetworks::evaluate(DenseNetwork{counts: counts, cells: cells}, NetworkSettings::rule_of(rule), inputs, targets, losses):
                 _: Success
                 error reason: refused(reason)
 
         def predict(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, inputs: view[f32], rates: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            catch DenseNetworks::predict(DenseNetwork{counts: counts, cells: cells}, rule_of(rule), inputs, rates):
+            catch DenseNetworks::predict(DenseNetwork{counts: counts, cells: cells}, NetworkSettings::rule_of(rule), inputs, rates):
                 _: Success
                 error reason: refused(reason)
 

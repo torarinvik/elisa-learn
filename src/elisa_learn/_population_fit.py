@@ -37,7 +37,8 @@ class PopulationFitting:
       targets and the number of frames they hold.
 
     It may override `_scores(score)`, which turns what `score(self)` returns
-    into one number per network. elisa-distributed's
+    into one number per network, `_report(line)`, which prints a line of
+    `verbose`, and `_native_fit`, which may take every pass at once. elisa-distributed's
     DistributedPopulation, whose networks are shared out among processes,
     is one such class.
     """
@@ -122,7 +123,7 @@ class PopulationFitting:
             if checkpoint is not None and (history.best_epoch == epoch or (validation is None and score is None)):
                 self.save(checkpoint)
             if verbose:
-                print(_spread(epoch, epochs, history))
+                self._report(_spread(epoch, epochs, history))
             if callback is not None and callback(epoch, history[-1]) is False:
                 break
             if patience is not None and waited >= patience:
@@ -134,6 +135,10 @@ class PopulationFitting:
     def _native_fit(self, lessons, sequences, steps, epochs, schedule, timing, validation, settings, **plan):
         """The history of every pass, taken in one call to the library, or None where Python has to take them."""
         return None
+
+    def _report(self, line):
+        """Show one line of what `verbose` asks for."""
+        print(line)
 
     def _scores(self, score):
         """The scores `score` gives this population, one number per network."""

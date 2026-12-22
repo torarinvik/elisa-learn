@@ -25,7 +25,7 @@ from .. import _library_binding
 from .._layers import _ACTIVATIONS
 
 if TYPE_CHECKING:
-    from collections.abc import Buffer, Collection, Sequence
+    from collections.abc import Buffer, Callable, Collection, Sequence
     from typing import Self
 
     from .._library_binding import Cancellation
@@ -110,6 +110,20 @@ class Fitted(Generic[Loss]):
     validation: Sequence[Loss]
     seconds: array[float]
     best_epoch: int | None
+
+
+@dataclass(frozen=True)
+class Companions:
+    """Networks of the same population that learn elsewhere, for a fit that all of them take together.
+
+    `everyone` counts the networks in all places, and every loss of the fit then covers them all. `fit` takes the
+    arguments of the library's own, whose types are `SIGNATURES["fit"]`, and answers a status that `explained` puts
+    into words.
+    """
+
+    everyone: int
+    fit: Callable[..., int]
+    explained: Callable[[int], str]
 
 
 @lru_cache(maxsize=1)
@@ -237,8 +251,8 @@ class NetworkArrays(Generic[Loss]):
         self._places[layer, name] = found[0], found[1]
         return found[0], found[1]
 
-    def _entries(self, losses: array[float]) -> Sequence[Loss]:
-        """The losses of successive passes or calls, each as this class reports one."""
+    def _entries(self, losses: array[float], networks: int) -> Sequence[Loss]:
+        """The losses of successive passes or calls of `networks` networks, each as this class reports one."""
         raise NotImplementedError
 
     def _rule(self, dt: float, tau_m: float, tau_r: float, eta: float = 0.0, weight_decay: float = 0.0,
@@ -261,7 +275,7 @@ class NetworkArrays(Generic[Loss]):
     def _measured(self, name: str, inputs: Buffer, targets: Buffer, rule: dict[str, Any]) -> Loss:
         losses = array("d", bytes(8 * self._networks))
         _call(name, *self._network, self._rule(**rule), *_frames(inputs), *_frames(targets), *_reals(losses))
-        return self._entries(losses)[0]
+        return self._entries(losses, self._networks)[0]
 
     def train(self, inputs: Buffer, targets: Buffer, **rule: Any) -> Loss:
         """Learn from every step in turn and return the mean squared error before each step's update.
@@ -288,30 +302,32 @@ class NetworkArrays(Generic[Loss]):
             validation: tuple[Buffer, Buffer] | None = None, patience: int = 0, min_delta: float = 0.0,
             restore_best: bool = False, chunk_steps: int = 0, repeat: int = 1, shuffle: bool = False, hold: int = 1,
             seed: int = 0, reset_each_epoch: bool = True, cancelled: Cancellation | None = None,
-            **rule: Any) -> Fitted[Loss]:
+            companions: Companions | None = None, **rule: Any) -> Fitted[Loss]:
         """Take one pass over the frames for each of `rates`, the passes' learning rates, in one call.
 
         The other settings mean what they do in `MultilayerGLE.fit`, and the losses are the same. chunk_steps is
         how often a cancellation is looked for, and zero takes a pass whole. A fit that is cancelled or diverges
-        raises FitStopped.
+        raises FitStopped. With `companions`, networks elsewhere take the same passes.
         """
         if min(patience, chunk_steps, repeat, hold, seed) < 0:
             raise ValueError("patience, chunk_steps, repeat, hold and seed are not negative")
-        networks, passes = self._networks, (c_uint64 * 2)()
+        if companions is None:
+            companions = Companions(self._networks, _functions()["fit"], _library_binding.explained)
+        networks, passes = companions.everyone, (c_uint64 * 2)()
         losses = array("d", bytes(8 * networks * len(rates)))
         held, seconds = array("d", losses if validation else ()), array("d", bytes(8 * len(rates)))
         held_inputs, held_targets = (array("f"), array("f")) if validation is None else validation
         plan = Plan(min_delta, chunk_steps, repeat, hold, seed, patience, shuffle, reset_each_epoch, restore_best)
-        status = _functions()["fit"](*self._network, self._rule(**rule), byref(plan), *_reals(array("d", rates)),
-                                     *_frames(inputs), *_frames(targets), *_frames(held_inputs), *_frames(held_targets),
-                                     *_reals(losses), *_reals(held), *_reals(seconds), passes, 2, _library_binding.flag(cancelled))
+        status = companions.fit(*self._network, self._rule(**rule), byref(plan), *_reals(array("d", rates)),
+                                *_frames(inputs), *_frames(targets), *_frames(held_inputs), *_frames(held_targets),
+                                *_reals(losses), *_reals(held), *_reals(seconds), passes, 2, _library_binding.flag(cancelled))
         taken = passes[0]
-        fitted = Fitted(self._entries(losses[:networks * taken]), self._entries(held[:networks * taken]), seconds[:taken],
-                        passes[1] - 1 if passes[1] else None)
+        fitted = Fitted(self._entries(losses[:networks * taken], networks),
+                        self._entries(held[:networks * taken], networks), seconds[:taken], passes[1] - 1 if passes[1] else None)
         if status in (_CANCELLED, _DIVERGED):
-            raise FitStopped(status, _library_binding.explained(status), fitted)
+            raise FitStopped(status, companions.explained(status), fitted)
         if status:
-            raise NetworkError(status, _library_binding.explained(status))
+            raise NetworkError(status, companions.explained(status))
         return fitted
 
 
@@ -358,7 +374,7 @@ class DenseNetwork(NetworkArrays[float]):
         rates = self._predicted(inputs, rule)
         return rates.cast("B").cast("f", rates.shape[1:])
 
-    def _entries(self, losses: array[float]) -> Sequence[float]:
+    def _entries(self, losses: array[float], networks: int) -> Sequence[float]:
         return losses
 
 
@@ -391,6 +407,5 @@ class DensePopulation(NetworkArrays[tuple[float, ...]]):
         """The last layers' rates from rest, of shape (networks, steps, batch, outputs). Nothing changes."""
         return self._predicted(inputs, rule)
 
-    def _entries(self, losses: array[float]) -> Sequence[tuple[float, ...]]:
-        networks = self._networks
+    def _entries(self, losses: array[float], networks: int) -> Sequence[tuple[float, ...]]:
         return [tuple(losses[first:first + networks]) for first in range(0, len(losses), networks)]

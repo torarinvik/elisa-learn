@@ -1,0 +1,19 @@
+"""How networks in several places take one fit together: each place trains its own, and all see every loss."""
+
+# Performed by a fit. Every place performs the same operations in the same order.
+effect Companions:
+    # How many networks there are in all places, where OWN of them are here. Zero ends the fit.
+    def everyone(own: usize) -> usize
+    # Fill in every network's loss from those of the networks here. False ends the fit.
+    def assembled(own: view[f64], losses: mutable view[f64]) -> bool
+
+# All the networks are here.
+handler static Alone for Companions:
+    def everyone(own: usize) -> usize:
+        own
+
+    def assembled(own: view[f64], losses: mutable view[f64]) -> bool:
+        return false if own.len != losses.len
+        for index, loss in own.enumerate() |losses|:
+            losses[index] <- loss
+        true
