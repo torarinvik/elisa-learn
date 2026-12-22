@@ -143,6 +143,23 @@ class DenseGLE(InitializedLayer):
         views = self.__dict__.get("_packed_views")
         return type(value) is memoryview and views is not None and views.get(name) is value
 
+    def _slot_values(self) -> dict[str, object]:
+        return {name: getattr(self, name) for name in DenseGLE.__slots__ if hasattr(self, name)}
+
+    def __copy__(self) -> "DenseGLE":
+        """A layer that shares this one's buffers."""
+        layer = type(self).__new__(type(self))
+        layer.__dict__.update(self.__dict__)
+        for name, value in self._slot_values().items():
+            object.__setattr__(layer, name, value)
+        return layer
+
+    def __getstate__(self) -> tuple[dict[str, object], dict[str, object]]:
+        """What a deep or pickled copy keeps. Buffers lent by a native owner become arrays of the copy's own."""
+        state = dict(self.__dict__)
+        state.update((name, array("f", view)) for name, view in state.pop("_packed_views", {}).items())
+        return state, self._slot_values()
+
     def _moment_buffers(self, size, velocity, second):
         """Keep existing moments and prepare zero storage for the missing ones."""
         zeros = _ZERO * size

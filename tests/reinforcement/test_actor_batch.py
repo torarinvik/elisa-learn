@@ -135,6 +135,13 @@ class BatchActorCriticChecks(unittest.TestCase):
         for _ in range(4):
             turn(copies)
 
+    def test_the_network_can_be_copied_away_from_the_agent(self) -> None:
+        network = self.batch.network
+        for copied in (deepcopy(network), pickle.loads(pickle.dumps(network))):
+            self.assertEqual(copied.state_dict(), network.state_dict())
+            copied.layers[0].weights[0] += 1.0
+            self.assertNotEqual(copied.layers[0].weights[0], network.layers[0].weights[0])
+
     def test_rejects_misuse_without_changing_weights(self):
         observation = packed([[(0.5, -0.5)] * ROWS])
         with self.assertRaisesRegex(RuntimeError, "start"):
