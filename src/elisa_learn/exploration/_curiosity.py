@@ -135,7 +135,8 @@ class IntrinsicReward:
 
     def _transfer(self, context: Hashable) -> float:
         """How fast the other contexts improve."""
-        tracks = self.progress._tracks
-        if len(tracks) == (context in tracks):
-            return 0.0
-        return sum(self.progress.progress(other) for other in tracks if other != context)
+        progress, others = self.progress, array("d")
+        for other, track in progress._tracks.items():
+            if other != context:
+                others.extend(track)
+        return _cpu_backend().progress_made_together(others, *progress._rates, progress._confidence) if others else 0.0

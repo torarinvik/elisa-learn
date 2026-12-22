@@ -60,9 +60,9 @@ class ContextRecognition(unittest.TestCase):
         self.assertAlmostEqual(scores[0], scores[1])
         self.assertEqual(scores[2], 0.0)
         self.assertIsNone(recognizer.belief.resolve())
-        with patch.object(recognizer, "_predictions", wraps=recognizer._predictions) as predictions:
+        with patch.object(recognizer, "_forecast", wraps=recognizer._forecast) as forecasts:
             updated = recognizer.probe_scores(moment, actions=(0, 1, 2))
-            self.assertEqual(predictions.call_count, 0)
+            self.assertEqual(forecasts.call_count, 0)
         dynamic = recognizer.probe_scores(moment, actions=(0, 1, 2))
         self.assertEqual(updated, dynamic)
         self.assertGreater(updated[1], updated[0])

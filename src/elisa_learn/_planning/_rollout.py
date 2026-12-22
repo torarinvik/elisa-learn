@@ -1,84 +1,68 @@
-"""Batch imagined EVLE states without copying the live network's parameters."""
+"""Imagined steps of a network that stays as it is, made by the native library."""
+
+from __future__ import annotations
 
 from array import array
+from struct import Struct
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .._arguments import _matrix
-from .._descent import _QUIET_ADAM
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping, Sequence
+
+    from .._network import MultilayerGLE
 
 _EMPTY = array("f")
-_SILENT = dict(deviation=0.0, rate=0.0, decay=0.0, seed=0, first_step=0)
 
 
-class _LayerScratch:
-    """Independent dynamic buffers for the active rows of one speculative layer."""
+class Imagined(NamedTuple):
+    """Where one branch has got to: its membrane potentials, and the rates its forecasts are read from."""
 
-    def __init__(self, shape, capacity):
-        self.inputs, self.outputs = shape
-        self._neurons = tuple(memoryview(array("f", [0.0]) * (capacity * self.outputs)) for _ in range(4))
-        self._feedback = memoryview(array("f", [0.0]) * (capacity * self.inputs))
-
-    def prepare(self, live, states):
-        length = len(states) * self.outputs
-        soma, error, rates, errors = (buffer[:length] for buffer in self._neurons)
-        for row, saved in enumerate(states):
-            start = row * self.outputs
-            soma[start:start + self.outputs] = saved
-        return dict(weights=live.weights, bias=live.bias, soma=soma, error_state=error, rates=rates, errors=errors,
-                    feedback=self._feedback[:len(states) * self.inputs], eta_scale=0.0, velocity=_EMPTY,
-                    second_moment=_EMPTY, plasticity=_EMPTY)
-
-    def state(self, row):
-        offset = row * self.outputs
-        return self._neurons[0][offset:offset + self.outputs]
-
-    def rates(self, row):
-        offset = row * self.outputs
-        return self._neurons[2][offset:offset + self.outputs]
+    state: bytes
+    activity: tuple[Any, ...]
 
 
 class _RolloutBatch:
-    def __init__(self, network, beam_width, timing, *, capture_hidden=False):
+    """Branches from a live batch-one network. States hold every layer's membrane potentials, first layer first."""
+
+    def __init__(self, network: MultilayerGLE, timing: Mapping[str, float], *, capture_hidden: bool = False) -> None:
         from .._layers import _cpu_backend
 
         self._backend = _cpu_backend()
         self._network = network
-        self._capture_hidden = capture_hidden
-        self._parameters = (timing["dt"], timing["tau_m"], timing["tau_r"], 0.0, 0.0, 1.0, 0.0, False,
-                            _QUIET_ADAM, _SILENT, 1)
+        self._timing = timing["dt"], timing["tau_m"], timing["tau_r"]
         self._shapes = tuple((layer.inputs, layer.outputs) for layer in network._layers)
-        # A reordered or duplicated child must never overwrite a sibling's parent row.
-        self._arenas = tuple(tuple(_LayerScratch(shape, beam_width) for shape in self._shapes) for _ in range(2))
-        self._destination = 0
-        self._silence = memoryview(array("f", [0.0]) * (beam_width * self._shapes[-1][1]))
+        self._neurons = sum(outputs for _, outputs in self._shapes)
+        self._rates = Struct(f"={self._shapes[-1][1]}f")
+        self._hidden = Struct(f"={self._shapes[-2][1]}f") if capture_hidden else None
+        self._bound: tuple[Any, Any] = (), ()
 
-    def start(self):
-        """Refresh only small layer metadata, then read the live row without advancing it."""
+    def start(self) -> Imagined:
+        """Read the live row without advancing it."""
         live = self._network._layers
         if tuple((layer.inputs, layer.outputs) for layer in live) != self._shapes:
             raise RuntimeError("predictor layer shapes changed; make a new planner")
         if any(layer.backward_weights is not None for layer in live):
             raise ValueError("planning expects a forward-only successor predictor")
-        self._models = self._network._models(self._parameters[0])
-        self._destination = 0
-        rates = (tuple(live[-2].rates), tuple(live[-1].rates)) if self._capture_hidden else tuple(live[-1].rates)
-        return tuple(memoryview(layer.soma) for layer in live), rates
+        self._bound = self._network._cpu_bindings(self._timing[0])
+        rates = tuple(live[-1].rates)
+        return Imagined(b"".join(bytes(layer.soma) for layer in live),
+                        rates if self._hidden is None else (tuple(live[-2].rates), rates))
 
-    def advance(self, observations, parent_states):
-        """Copy each survivor's membrane state into one scratch row and advance those rows once."""
+    def advance(self, observations: Sequence[Iterable[float]], parents: Iterable[bytes]) -> list[Imagined]:
+        """Show each parent state one observation, and return where each of them gets to."""
         rows = len(observations)
         inputs = _matrix(observations, rows, self._shapes[0][0], "imagined observations")
-        scratch_layers = self._arenas[self._destination]
-        self._destination = 1 - self._destination
-        records = [scratch.prepare(live, states)
-                   for scratch, live, states in zip(scratch_layers, self._network._layers, zip(*parent_states))]
-        silence = self._silence[:rows * self._shapes[-1][1]]
-        valid = self._backend.advance_sequence(records, self._models, inputs, silence, _EMPTY,
-                                               len(records), rows, 1, *self._parameters)
-        if not valid:
+        states = array("f", bytes(4 * rows * self._neurons))
+        rates = array("f", bytes(rows * self._rates.size))
+        hidden = _EMPTY if self._hidden is None else array("f", bytes(rows * self._hidden.size))
+        given = array("f", b"".join(parents))
+        if not self._backend.imagine(*self._bound, given, inputs, rows, *self._timing, states, hidden, rates):
             raise RuntimeError("the CPU backend refused the imagined batch")
-        return [(tuple(layer.state(row) for layer in scratch_layers), self._activities(scratch_layers, row))
-                for row in range(rows)]
-
-    def _activities(self, layers, row):
-        readout = tuple(layers[-1].rates(row))
-        return (tuple(layers[-2].rates(row)), readout) if self._capture_hidden else readout
+        packed, size = states.tobytes(), 4 * self._neurons
+        activities = self._rates.iter_unpack(rates)
+        if self._hidden is not None:
+            activities = zip(self._hidden.iter_unpack(hidden), activities)
+        return [Imagined(packed[start:start + size], activity)
+                for start, activity in zip(range(0, len(packed), size), activities)]

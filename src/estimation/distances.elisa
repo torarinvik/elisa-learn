@@ -1,0 +1,44 @@
+"""
+Euclidean distances as Python's `math.dist` and `math.hypot` round them. The
+differences are scaled by a power of two before squaring, and the square root
+is corrected by what rounding the products and their sum lost.
+"""
+extern ilogb(value: f64) -> i32
+extern scalbn(value: f64, exponent: i32) -> f64
+
+module Distances:
+    private:
+        def infinity() -> f64:
+            1.0 / 0.0
+
+        def largest(left: view[f64], right: view[f64]) -> f64 can[Abort.Panic]:
+            for index, value in left.enumerate() |largest: f64 = 0.0| -> largest:
+                difference = fabs(value - right[index])
+                return infinity() if difference - difference != 0.0
+                largest <- difference if difference > largest else largest
+
+        # The sum of the squared differences over the square of 2^EXPONENT, and what rounding lost of it.
+        def squares(left: view[f64], right: view[f64], exponent: i32) -> (total: f64, lost: f64) can[Abort.Panic]:
+            for index, value in left.enumerate() |total: f64 = 0.0, lost: f64 = 0.0| -> (total, lost):
+                total, lost <-
+                    scaled = scalbn(value - right[index], -exponent)
+                    square = scaled * scaled
+                    next = total + square
+                    rounding = (total - next) + square if total >= square else (square - next) + total
+                    (next, lost + (rounding + fma(scaled, scaled, -square)))
+
+    public:
+        # How far two points are apart: infinitely where a difference or the distance is not finite.
+        def between(left: view[f64], right: view[f64]) -> f64 can[Abort.Panic]:
+            requires left.len == right.len
+            most = largest(left, right)
+            return most if most == 0.0 or most == infinity() or left.len == 1
+            sum = squares(left, right, ilogb(most))
+            root = sqrt(sum.total)
+            scalbn(root + (fma(-root, root, sum.total) + sum.lost) / (2.0 * root), ilogb(most))
+
+        # The length of the hypotenuse.
+        def joined(first: f64, second: f64) -> f64 can[Abort.Panic]:
+            sides: f64[2] = [first, second]
+            origin: f64[2] = []
+            between(sides[:], origin[:])

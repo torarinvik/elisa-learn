@@ -3,7 +3,7 @@ Samples made ready for training: rows of features scaled by their columns, held
 as frames for a network, and results averaged over steps. Everything is dense
 and row major.
 """
-include "./exact_sum.elisa"
+include "../estimation/exact_sum.elisa"
 
 module Samples:
     private:

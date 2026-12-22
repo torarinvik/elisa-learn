@@ -2,6 +2,7 @@
 Whether errors are falling: a quick average and a slow one of the same
 errors, and how far apart noise alone would put them.
 """
+include "./linear.elisa"
 
 module Progress:
     public:
@@ -21,6 +22,11 @@ module Progress:
             return 0.0 if track.len != SIZE or track[3] < 2.0
             fall: f64 = track[1] - track[0] - confidence * sqrt(track[2] * apart(quick, slow))
             fall if fall > 0.0 else 0.0
+
+        # How far all kinds of errors have fallen of late, whose tracks follow one another.
+        def made_together(tracks: view[f64], quick: f64, slow: f64, confidence: f64) -> f64 can[Abort.Panic]:
+            for index in 0..<tracks.len / SIZE |sum: (high: f64, low: f64) = (high: 0.0, low: 0.0)| -> Linear::settled(sum):
+                sum <- Linear::accumulate(sum, made(tracks[index * SIZE:(index + 1) * SIZE], quick, slow, confidence))
 
         # What the errors call for: 0 to go on learning, where there is progress or fewer than SETTLE were seen, 1 to preserve what is known, where they are at most LOW, and 2 to doubt.
         def verdict(track: view[f64], quick: f64, slow: f64, confidence: f64, low: f64, settle: f64) -> u32:

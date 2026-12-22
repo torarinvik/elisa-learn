@@ -152,7 +152,7 @@ module RolloutLearners:
             size = (RolloutLayout::number(learner, RolloutCount::Frames) - 1) * rows
             answers =
                 last = (size + rows) * RolloutLayout::number(learner, RolloutCount::Neurons)
-                RolloutLayout::rates(learner)[last - (size + rows) * RolloutLayout::number(learner, RolloutCount::Outputs):last]
+                RolloutLayout::rates(learner)[last - (size + rows) * RolloutLayout::number(learner, RolloutCount::OutputNeurons):last]
             Rollouts::Rollout{rates: answers, actions: RolloutLayout::actions(learner)[0:size], rewards: RolloutLayout::column(learner, 1)[0:size], ended: RolloutLayout::ended(learner)[0:size], elapsed: RolloutLayout::column(learner, 2)[0:size], batch: rows}
 
     public:
@@ -177,7 +177,7 @@ module RolloutLearners:
                 error reason:
                     raise refused(reason)
             shape = dimensions(network)
-            raise RolloutError.Shape if room < 2 or room > 0xffffffff or shape[RolloutCount::Outputs] < 2
+            raise RolloutError.Shape if room < 2 or room > 0xffffffff or shape[RolloutCount::OutputNeurons] < 2
             counts: u64[RolloutCount::Fixed] = [shape[0], shape[1], shape[2], shape[3], shape[4], room, 0, 0, 0, 0, 0, 0, 0]
             lengths = RolloutLayout::lengths(counts[:])
             raise RolloutError.Shape if lengths.choices > RolloutLayout::Largest or lengths.cells > RolloutLayout::Largest
@@ -189,7 +189,7 @@ module RolloutLearners:
             _ =
                 lengths = RolloutLayout::lengths(learner.counts)
                 raise RolloutError.Shape if lengths.choices != learner.choices.len.f64() or lengths.cells != learner.cells.len.f64()
-            raise RolloutError.Shape if learner.counts[RolloutCount::Rows] == 0 or learner.counts[RolloutCount::Outputs] < 2 or learner.counts[RolloutCount::Room] < 2 or learner.counts[RolloutCount::Frames] > learner.counts[RolloutCount::Room]
+            raise RolloutError.Shape if learner.counts[RolloutCount::Rows] == 0 or learner.counts[RolloutCount::OutputNeurons] < 2 or learner.counts[RolloutCount::Room] < 2 or learner.counts[RolloutCount::Frames] > learner.counts[RolloutCount::Room]
             raise RolloutError.Setting if not aims_valid(learner.cells[0:RolloutAim::Count])
 
         # Get ready for rollouts of a network with the counts NETWORK. On failure the contents are not a learner.

@@ -36,7 +36,7 @@ module RolloutCheckpoints:
                     pass
                 error _:
                     raise CheckpointError.Format
-            raise CheckpointError.Format if (any action in RolloutLayout::actions(learner) where action.u64() + 1 >= learner.counts[RolloutCount::Outputs]) or (any cell in learner.cells where not (cell - cell == 0.0))
+            raise CheckpointError.Format if (any action in RolloutLayout::actions(learner) where action.u64() + 1 >= learner.counts[RolloutCount::OutputNeurons]) or (any cell in learner.cells where not (cell - cell == 0.0))
 
     public:
         # How long the choices and the cells of the learner saved at PATH are.

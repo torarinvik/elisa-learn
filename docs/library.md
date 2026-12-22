@@ -2,7 +2,8 @@
 
 Parts of Elisa Learn can be used without Python: from an Elisa program, or
 from any language that can call C. The library holds the ridge learner,
-dense networks on the CPU, policies that learn from rewards, the
+dense networks on the CPU, policies that learn from rewards, models that
+predict what actions lead to, the
 learning-rate schedules and the evaluation measures.
 
 The ridge learner fits a linear map to rows of features and responses, a few
@@ -27,7 +28,8 @@ make test-library           # the Elisa and C callers, and the Python binding ag
 `make library` writes `build/elisa_learn.h`, `build/elisa_learn_networks.h`,
 `build/elisa_learn_policies.h`, `build/elisa_learn_exploration.h`,
 `build/elisa_learn_estimation.h`, `build/elisa_learn_mixtures.h`,
-`build/libelisa_learn.a` and the shared library that the Python bindings load.
+`build/elisa_learn_predictions.h`, `build/libelisa_learn.a` and the shared library
+that the Python bindings load.
 The compiler generates the headers from the interface's own source, so the two
 cannot disagree. The library needs only the system's C library, and on a
 Mac also Accelerate, which the networks use for large matrix products: link
@@ -301,6 +303,59 @@ for _ in range(8):
     actions = learner.step(rewards, observations, ended)
 report = learner.learn(0.02)
 ```
+
+## Predictions from C
+
+A successor predictor is a network whose last layer has a group of features for
+each action. It learns from the action that was taken and what came of it, as
+[`SuccessorPredictor`](predictive_learning.md) does on the CPU, with the same
+results:
+
+```c
+#include "elisa_learn_predictions.h"
+
+uint64_t widths[] = {2, 16}, counts[12];                 /* observations of 2, 16 hidden neurons */
+elisa_learn_successor_describe(counts, 12, 4, widths, 2, 3 * 2, 2);  /* 3 actions, 2 features */
+size_t size = elisa_learn_network_cells(counts, 12);
+float *cells = malloc(size * sizeof *cells);
+elisa_learn_successor_begin(counts, 12, cells, size, 0.1, 1);
+
+ElisaLearnSuccessorRule rule = {.dt = 0.1, .tau_m = 0.3, .tau_r = 0.2, .eta = 0.01, .adam = 1,
+                                .momentum = 0.9, .second_decay = 0.999, .epsilon = 1e-8};
+ElisaLearnSuccessorPlan plan = {.features = 2, .actions = 3, .block = 8, .passes = 1, .start = 1};
+elisa_learn_successor_learn(counts, 12, cells, size, &rule, &plan, seen, 64, actions, 32, features, 64,
+                            NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, &loss, 1);
+```
+
+In place of features, `learn` takes events: which one of several things came
+true. `elisa_learn_successor_chances` then turns a forecast into probabilities,
+as [`OutcomeSuccessor`](outcome_successors.md) does. Save the network with
+`elisa_learn_network_save`.
+
+To plan ahead, `elisa_learn_successor_imagine` moves copies of the network's
+state on by one observation each, all in one call, while the network stays
+where it is. `elisa_learn_search_offer` takes the scores you give the
+candidates of one round and answers which of them to follow next, as
+[`SuccessorPlanner`](successor_planning.md) does.
+
+A correction learns, while an agent acts, what a trained predictor gets wrong,
+and says how sure it is. It is two arrays that you own. In Python,
+[`SuccessorAdapter`](continual_adaptation.md) holds one, and its `save` writes
+a file that `elisa_learn_correction_load` reads. With one correction for each
+context an agent may be in, `elisa_learn_context_observe` works out which holds,
+and `elisa_learn_context_spread` which action would tell, as
+[`SuccessorContextFilter`](context_recognition.md) does.
+
+[`successors.elisa`](../src/interface/successors.elisa),
+[`searches.elisa`](../src/interface/searches.elisa),
+[`corrections.elisa`](../src/interface/corrections.elisa) and
+[`contexts.elisa`](../src/interface/contexts.elisa) are the contracts,
+and [`prediction_consumer.c`](../tests/interface/prediction_consumer.c),
+[`search_consumer.c`](../tests/interface/search_consumer.c),
+[`correction_consumer.c`](../tests/interface/correction_consumer.c) and
+[`context_consumer.c`](../tests/interface/context_consumer.c) complete
+programs. Python calls the same code through its CPU module, where a call
+costs less than one through the shared library.
 
 ## From Elisa
 

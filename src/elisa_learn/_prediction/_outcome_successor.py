@@ -5,7 +5,7 @@ from __future__ import annotations
 from array import array
 from collections.abc import Iterable
 from itertools import accumulate, zip_longest
-from math import fsum, isfinite
+from math import isfinite
 from operator import index
 from typing import NamedTuple, SupportsIndex
 
@@ -65,29 +65,6 @@ def _event(value: SuccessorEvent) -> SuccessorEvent:
     return SuccessorEvent(observation, reward, bool(value.terminal))
 
 
-def _probabilities(scores):
-    # Euclidean projection onto the simplex is the feasible forecast closest
-    # to the Brier-trained readout. Shift and bound the gaps before summing.
-    if len(scores) == 1:
-        return (1.0,)
-    if len(scores) == 2:
-        first = min(1.0, max(0.0, 0.5 + 0.5 * (scores[0] - scores[1])))
-        return first, 1.0 - first
-    greatest = max(scores)
-    shifted = tuple(max(-1.0, score - greatest) for score in scores)
-    total = 0.0
-    threshold = -1.0
-    for count, score in enumerate(sorted(shifted, reverse=True), 1):
-        total += score
-        updated = (total - 1.0) / count
-        if score <= updated:
-            break
-        threshold = updated
-    weights = tuple(max(0.0, score - threshold) for score in shifted)
-    mass = fsum(weights)
-    return tuple(weight / mass for weight in weights)
-
-
 class OutcomeSuccessor:
     """Train EVLE on individual draws from finite action outcome sets.
 
@@ -107,6 +84,7 @@ class OutcomeSuccessor:
         self._predictor = predictor
         self._events = events
         self._columns = tuple(tuple(positions[event] for event in offered) for offered in events)
+        self._packed_columns = tuple(array("I", offered) for offered in self._columns)
         self._offsets = array("Q", accumulate(map(len, self._columns), initial=0))
         self._allowed = array("I", (column + 1 for offered in self._columns for column in sorted(offered)))
         # Match the sorted code order in _allowed, retaining each action's own objects.
@@ -233,12 +211,13 @@ class OutcomeSuccessor:
     def distribution(self, action: SupportsIndex, forecast: Iterable[float]) -> tuple[ObservationOutcome, ...]:
         """Decode one raw forecast into feasible joint outcomes for an action."""
         action = self._action(action)
-        scores = tuple(map(float, forecast))
-        if len(scores) != len(self._codes) or not all(map(isfinite, scores)):
+        scores = array("d", forecast)
+        columns = self._packed_columns[action]
+        chances = array("d", bytes(8 * len(columns)))
+        if len(scores) != len(self._codes) or _cpu_backend().successor_chances(scores, columns, chances):
             raise ValueError("forecast must supply one finite score per distinct event")
-        probabilities = _probabilities(tuple(scores[column] for column in self._columns[action]))
         return tuple(ObservationOutcome(event.observation, mass, event.reward, event.terminal)
-                     for event, mass in zip(self._events[action], probabilities) if mass > 0.0)
+                     for event, mass in zip(self._events[action], chances) if mass > 0.0)
 
     def _action(self, action):
         action = index(action)

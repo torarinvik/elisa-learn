@@ -1,0 +1,28 @@
+"""
+How far apart forecasts are, from 0 to 1, each being a round Gaussian.
+"""
+include "../estimation/distances.elisa"
+
+extern log1p(value: f64) -> f64
+extern expm1(value: f64) -> f64
+
+module Separation:
+    public:
+        # The squared Hellinger distance between two round Gaussians, from 0 to 1.
+        def between(first: view[f64], first_deviation: f64, second: view[f64], second_deviation: f64) -> f64 can[Abort.Panic]:
+            return ordered(first, second, second_deviation, first_deviation) if second_deviation < first_deviation
+            ordered(first, second, first_deviation, second_deviation)
+
+    private:
+        # As `between`, with the deviations in order.
+        def ordered(first: view[f64], second: view[f64], low: f64, high: f64) -> f64 can[Abort.Panic]:
+            return 1.0 if low / high == 0.0
+            -expm1(overlap(low / high, first.len.f64()) - parted(Distances::between(first, second) / Distances::joined(low, high)))
+
+        # The logarithm of how far Gaussians with one centre overlap in so many dimensions.
+        def overlap(ratio: f64, dimensions: f64) -> f64:
+            gap = (1.0 - ratio) * (1.0 - ratio)
+            0.5 * dimensions * -log1p(gap / (2.0 * ratio))
+
+        def parted(difference: f64) -> f64:
+            0.25 * difference * difference

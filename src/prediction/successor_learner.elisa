@@ -1,0 +1,145 @@
+"""
+A successor predictor: a dense network that learns what each action leads to.
+The hidden layers are hyperbolic tangents that carry the past, and the last one
+is linear and answers within one step. It has a group of features for each
+action, or for each coefficient that describes one. The network stays the
+caller's, and every operation on networks works on it too.
+"""
+include "../networks/lending.elisa"
+include "../dense_indexed_prediction.elisa"
+include "../credit/rows.elisa"
+include "./imagination.elisa"
+
+# How the observations divide into updates.
+struct SuccessorPlan:
+    features: usize
+    actions: usize
+    # Steps in one update, and in one piece of the tape of rates, or zero for a whole block.
+    block: usize
+    checkpoint: usize
+    # Whether the first block, or every block, starts from rest.
+    start: bool
+    reset: bool
+    # Credit time forward, without a tape. Needs one hidden layer.
+    forward: bool
+    passes: usize
+
+error SuccessorLearningError:
+    # The arrays or the layers do not fit each other.
+    Shape
+    # A setting is outside its range.
+    Setting
+    # An observed feature or a weight for one is infinite or not a number.
+    Nonfinite
+    # There is no such action, or its schema has no such event.
+    Action
+    # No step has an executed action to learn from.
+    Empty
+
+module SuccessorLearning:
+    private:
+        def refused(reason: NetworkError) -> SuccessorLearningError:
+            match reason:
+                NetworkError.Shape: SuccessorLearningError.Shape
+                NetworkError.Setting: SuccessorLearningError.Setting
+
+        # Whether the cells hold one whole network.
+        def single(network: DenseNetwork) -> void error[SuccessorLearningError] can[Abort.Panic]:
+            catch DenseNetworks::networks(network):
+                count:
+                    raise SuccessorLearningError.Shape if count != 1
+                    pass
+                error reason:
+                    raise refused(reason)
+
+        def checked(network: DenseNetwork, rule: NetworkRule) -> void error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate]:
+            catch DenseNetworks::checked(network, rule):
+                _:
+                    pass
+                error reason:
+                    raise refused(reason)
+            try single(network)
+
+        def counted(network: DenseNetwork, steps: usize, plan: SuccessorPlan, adam: bool) -> void can[Abort.Panic]:
+            requires steps > 0 and plan.block > 0
+            network.counts[2] <- network.counts[2] + (steps * plan.passes).u64()
+            network.counts[3] <- network.counts[3] + ((1 + (steps - 1) / plan.block) * plan.passes).u64() if adam
+
+        def failure(answer: f64) -> SuccessorLearningError:
+            return SuccessorLearningError.Action if answer == -2.0 or answer == -5.0
+            return SuccessorLearningError.Nonfinite if answer == -3.0
+            SuccessorLearningError.Empty if answer == -4.0 else SuccessorLearningError.Shape
+
+        def trusted(value: f32) -> bool:
+            value >= 0.0 and value - value == 0.0
+
+    public:
+        # Fill in the counts of a predictor's network. WIDTHS holds the observations' width and each hidden layer's; OUTPUTS is the features times the groups.
+        def describe(counts: mutable view[u64], batch: u64, widths: view[u64], outputs: u64, moments: u64) -> void error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate]:
+            raise SuccessorLearningError.Shape if widths.len < 2
+            _ =
+                every: darray[u64] = [widths[index] if index < widths.len else outputs for index in 0..<widths.len + 1]
+                activations: darray[u64] = [1 if index + 1 < widths.len else 0 for index in 0..<widths.len]
+                extras: darray[u64] = [0 if index + 1 < widths.len else NetworkExtra::MembraneTimes | NetworkExtra::ProspectiveTimes for index in 0..<widths.len]
+                catch DenseNetworks::describe(counts, batch, every[:], activations[:], extras[:], moments):
+                    _:
+                        pass
+                    error reason:
+                        raise refused(reason)
+
+        # Draw the weights from SEED, and let the last layer answer within a step of DT.
+        def begin(network: DenseNetwork, dt: f64, seed: u64) -> void error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate]:
+            raise SuccessorLearningError.Setting if not (dt.f32() > 0.0) or not (dt.f32() - dt.f32() == 0.0)
+            catch DenseNetworks::begin(network, seed):
+                _:
+                    pass
+                error reason:
+                    raise refused(reason)
+            _ =
+                last = NetworkLayout::layers(network.counts) - 1
+                places = NetworkLayout::places(network.counts)
+                for index in places[last].starts[NetworkPart::MembraneTimes]..<places[last].starts[NetworkPart::BackwardWeights] |network|:
+                    network.cells[index] <- dt.f32()
+
+        # Show the network one step of observations after another, without learning. Its rates are then what they lead to.
+        def observe(network: DenseNetwork, rule: NetworkRule, observations: view[f32]) -> void error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            try checked(network, rule)
+            catch DenseNetworks::shown(network, rule, observations):
+                _:
+                    pass
+                error reason:
+                    raise refused(reason)
+
+        # Copy the first row's state, one layer's membrane potentials after another.
+        def state(network: DenseNetwork, membranes: mutable view[f32]) -> void error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate]:
+            try single(network)
+            layers = DenseNetworks::lent_layers(network)
+            raise SuccessorLearningError.Shape if membranes.len != Imagination::neurons(layers)
+            for layer in layers |membranes, first: usize = 0|:
+                for index, value in layer.soma[0:layer.bias.len].enumerate() |membranes|:
+                    membranes[first + index] <- value
+                first <- first + layer.bias.len
+
+        # Move states on by one observation each, which the network does not notice.
+        def imagine(network: DenseNetwork, rule: NetworkRule, states: view[f32], observations: view[f32], next: mutable view[f32], hidden: mutable view[f32], rates: mutable view[f32]) -> void error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            try checked(network, rule)
+            rows = observations.len / NetworkLayout::width(network.counts, 0).usize()
+            lent = DenseNetworks::lent(network)
+            raise SuccessorLearningError.Shape if not Imagination::advance(lent.layers, lent.models, states, observations, rows, rule.dt.f32(), rule.tau_m.f32(), rule.tau_r.f32(), next, hidden, rates)
+
+        """
+        Learn from executed actions and what followed: TARGETS has a row for each row
+        of each step, with actions counted from one and zero where nothing is known.
+        Answers the mean squared error of the features before each update. A refused
+        call changes nothing.
+        """
+        def learn(network: DenseNetwork, rule: NetworkRule, plan: SuccessorPlan, observations: view[f32], targets: DenseLayer::IndexedTargets) -> f64 error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            try checked(network, rule)
+            raise SuccessorLearningError.Setting if rule.weight_decay != 0.0 or rule.nesterov or rule.time_rate != 0.0 or rule.feedback.eta != 0.0
+            raise SuccessorLearningError.Shape if plan.block == 0 or plan.passes == 0 or plan.actions == 0 or plan.features == 0 or targets.catalog.len % plan.actions != 0
+            raise SuccessorLearningError.Nonfinite if any weight in targets.precision where not trusted(weight)
+            lent = DenseNetworks::lent(network)
+            loss = DenseLayer::train_indexed_prediction(lent.layers, lent.models, observations, targets, DenseLayer::IndexedPrediction{batch: network.counts[0].usize(), block: plan.block, checkpoint: plan.checkpoint, features: plan.features, actions: plan.actions, start: plan.start, reset_each_block: plan.reset, forward: plan.forward, passes: plan.passes}, rule.dt.f32(), rule.tau_m.f32(), rule.tau_r.f32(), rule.eta.f32(), rule.momentum.f32(), DenseNetworks::lent_adam(network, rule))
+            raise failure(loss) if loss < 0.0
+            counted(network, targets.actions.len / network.counts[0].usize(), plan, rule.adam)
+            loss

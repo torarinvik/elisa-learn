@@ -55,7 +55,7 @@ class ContingentPlan(NamedTuple):
 
 
 class _Hypothesis(NamedTuple):
-    state: tuple
+    state: bytes
     rates: tuple
     identity: tuple
 
@@ -107,7 +107,7 @@ class ContingentSuccessorPlanner:
             raise TypeError("to_observation must be callable")
         self._limit = limit
         self._observation = to_observation
-        self._rollouts = tuple(_RolloutBatch(model, limit, predictor._timing)
+        self._rollouts = tuple(_RolloutBatch(model, predictor._timing)
                                for model, predictor in zip(models, self._predictors))
         self._lock = Lock()
 
@@ -244,10 +244,7 @@ class ContingentSuccessorPlanner:
 
 
 def _hypothesis(state, rates):
-    # A queued row must outlive the scratch arena that produced it.
-    packed = tuple(layer.tobytes() for layer in state)
-    immutable = tuple(memoryview(row).cast("f") for row in packed)
-    return _Hypothesis(immutable, rates, (packed, rates))
+    return _Hypothesis(state, rates, (state, rates))
 
 
 def _finite_vector(observation):

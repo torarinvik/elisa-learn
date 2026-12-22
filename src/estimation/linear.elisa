@@ -16,6 +16,11 @@ module Linear:
                     (term - combined) + sum.high
             (high: combined, low: sum.low + remainder)
 
+        # A quotient rounded as it is. In a loop of divisions by one number the compiler may multiply by its reciprocal instead.
+        @inline(never)
+        def quotient(value: f64, divisor: f64) -> f64:
+            value / divisor
+
         # What accumulated terms add up to. Where that is not finite, the small terms do not count.
         def settled(sum: (high: f64, low: f64)) -> f64:
             sum.high + sum.low if sum.low < 1.0 / 0.0 and sum.low > -1.0 / 0.0 else sum.high

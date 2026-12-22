@@ -19,6 +19,10 @@ include "./estimation/progress.elisa"
 include "./estimation/linear.elisa"
 include "./estimation/least_squares.elisa"
 include "./estimation/square_root_ridge.elisa"
+include "./interface/corrections.elisa"
+include "./interface/searches.elisa"
+include "./interface/contexts.elisa"
+include "./interface/successors.elisa"
 include "./estimation/kalman.elisa"
 include "./estimation/calibration.elisa"
 include "./estimation/pooling.elisa"
@@ -421,11 +425,35 @@ export pymodule _cpu:
     fn least_squares = LeastSquares::solve
     fn ridge_update = SquareRootRidge::update
     fn ridge_coefficients = SquareRootRidge::coefficients
-    fn ridge_predict = SquareRootRidge::predict
-    fn ridge_variance = SquareRootRidge::variance
-    fn ridge_forecast = SquareRootRidge::forecast
-    fn ridge_independent = SquareRootRidge::independent
-    fn ridge_independent_f32 = SquareRootRidge::independent_f32
+    fn imagine = Imagination::advance
+    fn context_length = ContextInterface::length
+    fn context_begin = ContextInterface::begin
+    fn context_restart = ContextInterface::restart
+    fn context_read = ContextInterface::read
+    fn context_expect = ContextInterface::expect
+    fn context_observe = ContextInterface::observe
+    fn context_spread = ContextInterface::spread
+    fn context_distances = ContextInterface::distances
+    fn context_weigh = ContextInterface::weigh
+    fn search_counts = SearchInterface::counts
+    fn search_begin = SearchInterface::begin
+    fn search_offer = SearchInterface::offer
+    fn search_move = SearchInterface::move
+    fn successor_effects = SuccessorInterface::compose
+    fn successor_read = SuccessorInterface::read
+    fn successor_chances = SuccessorInterface::chances
+    fn correction_counts = CorrectionInterface::counts
+    fn correction_describe = CorrectionInterface::describe
+    fn correction_values = CorrectionInterface::values
+    fn correction_begin = CorrectionInterface::begin
+    fn correction_predict = CorrectionInterface::predict
+    fn correction_predict_wide = CorrectionInterface::predict_wide
+    fn correction_predict_one = CorrectionInterface::predict_one
+    fn correction_update = CorrectionInterface::update
+    fn correction_update_wide = CorrectionInterface::update_wide
+    fn correction_place = CorrectionInterface::place
+    fn correction_restore = CorrectionInterface::restore
+    fn correction_move = CorrectionInterface::move
     fn advance_belief = Beliefs::advance
     fn advance_belief_steps = Beliefs::advance_steps
     fn smooth_belief = Beliefs::smooth
@@ -465,6 +493,7 @@ export pymodule _cpu:
     fn progress_verdict = Progress::verdict
     fn intrinsic_reward = IntrinsicRewards::once
     fn progress_made = Progress::made
+    fn progress_made_together = Progress::made_together
     fn intrinsic_rewards = Progress::rewards
     fn train_sgd_routes = Routing::train_sgd_routes
     fn train_moment_routes = Routing::train_moment_routes

@@ -234,7 +234,7 @@ def measure_menu(budget, extension, *, independent=False):
     expected = tuple(adapter.predict(snapshot, actions=(i,))[0] for i in range(count))
     packed = (array("d", (v for row in expected for v in row.features)), array("d", (row.variance for row in expected)))
     native = f"{layout} predict_into actions={count}"
-    entry = "ridge_independent_f32" if independent else "ridge_forecast"
+    entry = "correction_predict"
     means, variances = (array("d", [float("nan")]) * len(values) for values in packed)
     with patch.object(_cpu, entry, getattr(extension, entry)):
         sustain(lambda: adapter.predict_into(means, variances))
@@ -242,9 +242,6 @@ def measure_menu(budget, extension, *, independent=False):
     if (means, variances) != packed:
         raise RuntimeError(f"{layout} reusable forecasts diverged from scalar forecasts")
     for method in (adapter.predict_packed, adapter.uncertainty, adapter.predict):
-        entry = "ridge_forecast"
-        if independent:
-            entry = "ridge_independent" if method == adapter.uncertainty else "ridge_independent_f32"
         label = f"{layout} {method.__name__} actions={count}"
         reference = packed if method == adapter.predict_packed else tuple(method(snapshot, actions=(i,))[0] for i in range(count))
         durations = []
@@ -264,7 +261,6 @@ def measure_menu(budget, extension, *, independent=False):
 
     # A fresh capture replaces the packed readout the earlier snapshot shares, so these run last.
     if independent:
-        entry = "ridge_independent_f32"
         for mode, run in (("direct", adapter.predict_packed),
                           ("fresh", lambda: adapter.predict_packed(adapter.capture()))):
             fresh = []

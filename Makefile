@@ -224,7 +224,7 @@ QR_LIBRARIES ?= $(if $(filter Darwin,$(shell uname -s)),-link "-framework Accele
 QR_MODULE := src/elisa_learn/ridge_qr$(if $(filter Windows_NT,$(OS)),.pyd,.so)
 # The library any language with a C interface can call, and the header the compiler writes for it. Neither needs Python.
 LIBRARY_SOURCES := src/interface/elisa_learn.elisa src/estimation/ridge_checkpoint.elisa src/estimation/ridge_learner.elisa src/estimation/square_root_ridge.elisa src/estimation/linear.elisa \
-	src/interface/schedules.elisa src/training/schedules.elisa src/interface/evaluation.elisa $(wildcard src/evaluation/*.elisa) src/interface/samples.elisa $(wildcard src/samples/*.elisa) src/objectives/grouping.elisa src/checkpoints/files.elisa \
+	src/interface/schedules.elisa src/training/schedules.elisa src/interface/evaluation.elisa $(wildcard src/evaluation/*.elisa) src/interface/samples.elisa $(wildcard src/samples/*.elisa) src/estimation/exact_sum.elisa src/objectives/grouping.elisa src/checkpoints/files.elisa \
 	src/interface/flag.elisa src/control/cancellation.elisa
 # The networks may fuse a product and a sum, as in the module Python loads. The rest must not.
 NETWORK_SOURCES := src/interface/elisa_learn_networks.elisa $(wildcard src/networks/*.elisa) src/checkpoints/files.elisa \
@@ -245,9 +245,13 @@ ESTIMATION_SOURCES := src/interface/elisa_learn_estimation.elisa src/interface/w
 	$(patsubst %,src/estimation/%.elisa,averages beliefs calibration kalman least_squares linear pooling)
 MIXTURE_SOURCES := src/interface/elisa_learn_mixtures.elisa $(wildcard src/experts/*.elisa) $(wildcard src/checkpoints/*.elisa) \
 	$(wildcard src/credit/*.elisa) src/objectives/outcomes.elisa $(NETWORK_SOURCES)
-LIBRARY_OBJECTS := build/elisa_learn.o build/elisa_learn_networks.o build/elisa_learn_policies.o build/elisa_learn_exploration.o build/elisa_learn_estimation.o build/elisa_learn_mixtures.o
+# The predictions step networks too, and their corrections fuse as in the module Python loads.
+PREDICTION_SOURCES := src/interface/elisa_learn_predictions.elisa src/interface/successors.elisa src/interface/corrections.elisa \
+	src/interface/searches.elisa src/interface/contexts.elisa $(wildcard src/prediction/*.elisa) $(wildcard src/credit/*.elisa) \
+	$(patsubst %,src/estimation/%.elisa,distances exact_sum linear square_root_ridge) $(NETWORK_SOURCES)
+LIBRARY_OBJECTS := build/elisa_learn.o build/elisa_learn_networks.o build/elisa_learn_policies.o build/elisa_learn_exploration.o build/elisa_learn_estimation.o build/elisa_learn_mixtures.o build/elisa_learn_predictions.o
 LIBRARY_HEADERS := build/elisa_learn.h build/elisa_learn_networks.h build/elisa_learn_policies.h build/elisa_learn_exploration.h build/elisa_learn_estimation.h \
-	build/elisa_learn_mixtures.h
+	build/elisa_learn_mixtures.h build/elisa_learn_predictions.h
 # What a program that holds the library links besides it: a Mac's own library takes the large matrix products.
 SYSTEM_LIBRARIES := -lm -lpthread $(if $(filter Darwin,$(shell uname -s 2>/dev/null)),-framework Accelerate)
 LIBRARY := src/elisa_learn/_library$(if $(filter Windows_NT,$(OS)),.dll,$(if $(filter Darwin,$(shell uname -s 2>/dev/null)),.dylib,.so))
@@ -291,6 +295,14 @@ build/elisa_learn_mixtures.o: $(MIXTURE_SOURCES)
 	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
 
 build/elisa_learn_mixtures.h: $(MIXTURE_SOURCES)
+	mkdir -p build
+	"$(ELISAC)" -emit header -o "$@" "$<"
+
+build/elisa_learn_predictions.o: $(PREDICTION_SOURCES)
+	mkdir -p build
+	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
+
+build/elisa_learn_predictions.h: $(PREDICTION_SOURCES)
 	mkdir -p build
 	"$(ELISAC)" -emit header -o "$@" "$<"
 
@@ -348,6 +360,18 @@ build/mixture_consumer: tests/interface/mixture_consumer.c build/libelisa_learn.
 build/rollout_consumer: tests/interface/rollout_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
 	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
 
+build/prediction_consumer: tests/interface/prediction_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
+	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
+
+build/correction_consumer: tests/interface/correction_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
+	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
+
+build/search_consumer: tests/interface/search_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
+	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
+
+build/context_consumer: tests/interface/context_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
+	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
+
 build/ridge_direct: tests/interface/ridge_direct.elisa $(LIBRARY_SOURCES)
 	"$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit exe -o "$@" "$<"
 
@@ -363,7 +387,11 @@ LIBRARY_TESTS := build/ridge_direct \
 	build/rollout_consumer \
 	build/exploration_consumer \
 	build/estimation_consumer \
-	build/mixture_consumer
+	build/mixture_consumer \
+	build/prediction_consumer \
+	build/correction_consumer \
+	build/search_consumer \
+	build/context_consumer
 # The Elisa and C callers need no Python: `make test-library PYTHON=` tests them alone. The last line compares
 # the Python binding with both.
 test-library: library $(LIBRARY_TESTS)
@@ -381,6 +409,10 @@ test-library: library $(LIBRARY_TESTS)
 	./build/exploration_consumer build/library_test/exploration
 	./build/estimation_consumer
 	./build/mixture_consumer build/library_test/mixture
+	./build/prediction_consumer build/library_test/prediction
+	./build/correction_consumer build/library_test/correction
+	./build/search_consumer
+	./build/context_consumer
 	cmp build/library_test/direct_half build/library_test/consumer_half
 	cmp build/library_test/direct build/library_test/consumer
 	for file in "$(LIBRARY)" $(LIBRARY_TESTS); do \

@@ -41,6 +41,9 @@ adapter.load_state_dict(json.loads(saved))
 predictor.reset_state()
 ```
 
+`adapter.save(path)` and `adapter.load(path)` keep the same evidence in a file
+that C and Elisa programs can [carry on from](library.md#predictions-from-c).
+
 `capture`, `predict`, and `update` all use the activity from the original
 observation. They never advance it. The adapter treats the submitted
 next features as an observation, including a final observation when

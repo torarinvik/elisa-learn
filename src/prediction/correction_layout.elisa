@@ -1,0 +1,133 @@
+"""
+Where a correction of a successor predictor keeps what. The counts describe it
+and say which actions have learned something. The values hold its settings, the
+action descriptors, room to work in and the heads.
+
+A head is one ridge regression: a packed factor, its transformed targets, and
+the coefficients that solve them. Where every action answers for itself, each
+gets a head once it has been seen. Actions with descriptors share one head.
+"""
+const module CorrectionCount:
+    # How many rates the predictor's last hidden layer has, and how many of them the correction reads.
+    Hidden: usize = 0
+    Selected: usize = 1
+    # How many coefficients describe an action, the shared intercept among them, or zero where every action answers for itself.
+    Groups: usize = 2
+    Actions: usize = 3
+    # How many features a prediction has.
+    Features: usize = 4
+    # How many heads there is room for, and how many have learned.
+    Room: usize = 5
+    Heads: usize = 6
+    # Rises with everything learned.
+    Revision: usize = 7
+    # Then which hidden rates are read, each action's head counted from one, and whether each head's coefficients are current.
+    Fixed: usize = 8
+
+struct Correction:
+    # `CorrectionCount`, and the lists it names.
+    counts: mutable view[u64]
+    values: mutable view[f64]
+
+# The parts of a head.
+struct CorrectionHead:
+    upper: mutable view[f64]
+    targets: mutable view[f64]
+    weights: mutable view[f64]
+
+module CorrectionLayout:
+    private:
+        # Larger arrays than this would not fit any machine, and their sizes are still exact.
+        const Largest: f64 = 9007199254740991.0
+
+        def count(counts: view[u64], number: usize) -> usize can[Abort.Panic]:
+            counts[number].usize()
+
+        # Everything before the first head: two settings, the descriptors, and the room to work in.
+        def ahead(counts: view[u64]) -> usize can[Abort.Panic]:
+            Settings + catalog_length(counts) + point_length(counts) + count(counts, CorrectionCount::Groups) * outputs(counts) + design_length(counts)
+
+        def triangle(width: usize) -> usize:
+            width * (width + 1) / 2
+
+        def catalog_length(counts: view[u64]) -> usize can[Abort.Panic]:
+            count(counts, CorrectionCount::Actions) * count(counts, CorrectionCount::Groups)
+
+        def largest_length(counts: view[u64]) -> f64 can[Abort.Panic]:
+            groups = counts[CorrectionCount::Groups].f64()
+            outputs = counts[CorrectionCount::Features].f64()
+            point = counts[CorrectionCount::Selected].f64() + 1.0
+            design = point * (groups if groups > 0.0 else 1.0)
+            Settings.f64() + counts[CorrectionCount::Actions].f64() * groups + point + groups * outputs + design + counts[CorrectionCount::Room].f64() * (design * (design + 1.0) / 2.0 + 2.0 * design * outputs)
+
+    public:
+        const Settings: usize = 2
+
+        def outputs(counts: view[u64]) -> usize can[Abort.Panic]:
+            count(counts, CorrectionCount::Features)
+
+        # How many separate heads there can be.
+        def owners(counts: view[u64]) -> usize can[Abort.Panic]:
+            count(counts, CorrectionCount::Actions) if counts[CorrectionCount::Groups] == 0 else 1
+
+        # The intercept and the hidden rates that are read.
+        def point_length(counts: view[u64]) -> usize can[Abort.Panic]:
+            count(counts, CorrectionCount::Selected) + 1
+
+        # The width of the regression.
+        def design_length(counts: view[u64]) -> usize can[Abort.Panic]:
+            point_length(counts) * (1 if counts[CorrectionCount::Groups] == 0 else count(counts, CorrectionCount::Groups))
+
+        # How many counts there are, or zero where no correction can have these sizes.
+        def counts_length(selected: u64, owners: u64, room: u64) -> usize:
+            length = CorrectionCount::Fixed.f64() + selected.f64() + owners.f64() + room.f64()
+            return 0 if owners == 0 or room == 0 or room > owners or length > Largest
+            length.usize()
+
+        # How many values the counts ask for, or zero where there can be no such correction.
+        def values_length(counts: view[u64]) -> usize can[Abort.Panic]:
+            return 0 if:
+                counts.len < CorrectionCount::Fixed
+                counts[CorrectionCount::Actions] == 0 or counts[CorrectionCount::Features] == 0
+                counts[CorrectionCount::Selected] > counts[CorrectionCount::Hidden]
+                counts[CorrectionCount::Heads] > counts[CorrectionCount::Room]
+                counts.len != counts_length(counts[CorrectionCount::Selected], owners(counts).u64(), counts[CorrectionCount::Room])
+                largest_length(counts) > Largest
+            ahead(counts) + count(counts, CorrectionCount::Room) * (triangle(design_length(counts)) + 2 * design_length(counts) * outputs(counts))
+
+        def selected(counts: mutable view[u64]) -> mutable view[u64] can[Abort.Panic]:
+            counts[CorrectionCount::Fixed:CorrectionCount::Fixed + count(counts, CorrectionCount::Selected)]
+
+        def slots(counts: mutable view[u64]) -> mutable view[u64] can[Abort.Panic]:
+            first = CorrectionCount::Fixed + count(counts, CorrectionCount::Selected)
+            counts[first:first + owners(counts)]
+
+        def solved(counts: mutable view[u64]) -> mutable view[u64] can[Abort.Panic]:
+            counts[counts.len - count(counts, CorrectionCount::Room):]
+
+        def catalog(correction: Correction) -> mutable view[f64] can[Abort.Panic]:
+            correction.values[Settings:Settings + catalog_length(correction.counts)]
+
+        def point(correction: Correction) -> mutable view[f64] can[Abort.Panic]:
+            first = Settings + catalog_length(correction.counts)
+            correction.values[first:first + point_length(correction.counts)]
+
+        # Where the last layer's rates are widened, for actions with descriptors only.
+        def basis(correction: Correction) -> mutable view[f64] can[Abort.Panic]:
+            last = ahead(correction.counts) - design_length(correction.counts)
+            correction.values[last - count(correction.counts, CorrectionCount::Groups) * outputs(correction.counts):last]
+
+        def design(correction: Correction) -> mutable view[f64] can[Abort.Panic]:
+            last = ahead(correction.counts)
+            correction.values[last - design_length(correction.counts):last]
+
+        # Where the head at INDEX begins, and where its targets, its weights and it itself end.
+        def bounds(counts: view[u64], index: usize) -> (first: usize, targets: usize, weights: usize, last: usize) can[Abort.Panic]:
+            factor = triangle(design_length(counts))
+            block = design_length(counts) * outputs(counts)
+            first = ahead(counts) + index * (factor + 2 * block)
+            (first, first + factor, first + factor + block, first + factor + 2 * block)
+
+        def head(correction: Correction, index: usize) -> CorrectionHead can[Abort.Panic]:
+            place = bounds(correction.counts, index)
+            CorrectionHead{upper: correction.values[place.first:place.targets], targets: correction.values[place.targets:place.weights], weights: correction.values[place.weights:place.last]}

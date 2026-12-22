@@ -239,9 +239,10 @@ class BatchActorCritic:
                                  in zip("Qfd", (8, 4, 8), lengths))
         _call("load", *_borrowed(counts), *_borrowed(cells), *_borrowed(values), name)
         # Seeds, draws and steps differ between agents of one shape, and so do the pending actions.
-        moving = {4, 5, 6, _STEPS, _STEPS + 1, *range(len(self._counts) - self._rows, len(self._counts))}
-        if len(counts) != len(self._counts) or any(counts[place] != self._counts[place]
-                                                   for place in range(len(counts)) if place not in moving):
+        alike = counts[:]
+        for moving in (slice(4, 7), slice(_STEPS, _STEPS + 2), slice(len(counts) - self._rows, len(counts))):
+            alike[moving] = self._counts[moving]
+        if alike != self._counts:
             raise ValueError("the checkpoint holds an agent of another shape")
         pending = array("I", counts[-self._rows:])
         for kept, loaded in ((self._counts, counts), (self._cells, cells), (self._values, values), (self._pending, pending)):

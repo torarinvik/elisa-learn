@@ -1,0 +1,77 @@
+"""
+The part of the C interface that searches ahead: it decides which imagined
+branches to follow, while the caller works out what each leads to and how good
+that is, for instance with `elisa_learn_successor_imagine`.
+`elisa_learn_predictions.elisa` includes it and has the rules for all of it.
+
+A search is two arrays the caller owns: as many uint64_t counts as
+`elisa_learn_search_counts` answers for the most candidates there is room for,
+and one double more than those candidates.
+
+`begin` takes how many branches to follow at once, how many steps one may have,
+and how many candidates to see at most. With `queueing` 0 the best candidates
+of each round are followed. With 1 every branch waits in a queue, and those with
+the fewest steps less their score go first.
+
+`offer` takes a round of candidates: the number of the branch each continues,
+its score, and 1 where it ends the search. Candidates are numbered from 1 in the
+order they are offered, and 0 is where the search starts. `states` numbers the
+state each gets to, the first being 0, and no number may be larger than the room:
+a branch is not followed back to where it has been, and of several that meet
+only the best goes on. It may be empty when no branches wait in a queue. `chosen`,
+which has a place for each branch followed at once, receives the candidates to
+continue from, and `outcome` four numbers: how many were chosen, where 0 ends the
+search, the best candidate, or 0, how many candidates there have been, and how
+many were chosen in all.
+
+Status 23 says that there is no room for the round, and nothing has changed:
+`move` copies the search into arrays with more. Status 11 says that the round
+has more candidates than the search may still see.
+"""
+include "../prediction/branch_search.elisa"
+
+module SearchInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Nonfinite: i32 = 2
+        const Setting: i32 = 11
+        const Full: i32 = 23
+
+        def refused(reason: SearchError) -> i32:
+            match reason:
+                SearchError.Shape: Shape
+                SearchError.Setting: Setting
+                SearchError.Nonfinite: Nonfinite
+                SearchError.Full: Full
+
+    public:
+        def counts(room: u64) -> u64:
+            BranchSearches::counts_length(room)
+
+        def begin(counts: mutable view[u64], scores: mutable view[f64], queueing: i32, width: u64, horizon: u64, budget: u64, room: u64) -> i32 can[Abort.Panic]:
+            catch BranchSearches::begin(BranchSearch{counts: counts, scores: scores}, SearchRule{queueing: queueing != 0, width: width, horizon: horizon, budget: budget, room: room}):
+                _: Success
+                error reason: refused(reason)
+
+        def offer(counts: mutable view[u64], scores: mutable view[f64], parents: view[u64], values: view[f64], finished: view[u32], states: view[u64], chosen: mutable view[u64], outcome: mutable view[u64]) -> i32 can[Abort.Panic]:
+            return Shape if outcome.len != 4
+            catch BranchSearches::offer(BranchSearch{counts: counts, scores: scores}, SearchOffer{parents: parents, scores: values, finished: finished, states: states}, chosen):
+                count:
+                    outcome[0] <- count.u64()
+                    outcome[1] <- counts[SearchCount::Best]
+                    outcome[2] <- counts[SearchCount::Evaluated]
+                    outcome[3] <- counts[SearchCount::Followed]
+                    Success
+                error reason:
+                    refused(reason)
+
+        def move(counts: mutable view[u64], scores: mutable view[f64], larger_counts: mutable view[u64], larger_scores: mutable view[f64], room: u64) -> i32 can[Abort.Panic]:
+            catch BranchSearches::move(BranchSearch{counts: counts, scores: scores}, BranchSearch{counts: larger_counts, scores: larger_scores}, room):
+                _: Success
+                error reason: refused(reason)
+
+export fn elisa_learn_search_counts(room: u64) -> u64 = SearchInterface::counts
+export fn elisa_learn_search_begin(counts: mutable view[u64], scores: mutable view[f64], queueing: i32, width: u64, horizon: u64, budget: u64, room: u64) -> i32 = SearchInterface::begin
+export fn elisa_learn_search_offer(counts: mutable view[u64], scores: mutable view[f64], parents: view[u64], values: view[f64], finished: view[u32], states: view[u64], chosen: mutable view[u64], outcome: mutable view[u64]) -> i32 = SearchInterface::offer
+export fn elisa_learn_search_move(counts: mutable view[u64], scores: mutable view[f64], larger_counts: mutable view[u64], larger_scores: mutable view[f64], room: u64) -> i32 = SearchInterface::move

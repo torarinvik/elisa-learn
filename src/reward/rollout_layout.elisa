@@ -9,7 +9,7 @@ const module RolloutCount:
     Rows: usize = 0
     Inputs: usize = 1
     Neurons: usize = 2
-    Outputs: usize = 3
+    OutputNeurons: usize = 3
     Parameters: usize = 4
     # How many frames there is room for, and how many there are.
     Room: usize = 5
