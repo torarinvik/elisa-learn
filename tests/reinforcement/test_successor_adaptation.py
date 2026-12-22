@@ -29,6 +29,19 @@ def solve(matrix, right):
 
 
 class NativeRidge(unittest.TestCase):
+    def test_tiled_update_matches_streaming_across_partial_tiles(self):
+        random = Random(43)
+        batched = _SquareRootRidge(7, 3, 0.25)
+        stepped = _SquareRootRidge(7, 3, 0.25)
+        for count in (1, 15, 16, 17, 35):
+            features = [random.uniform(-1, 1) if i % 5 else 0 for i in range(count * 7)]
+            responses = [random.uniform(-1, 1) for _ in range(count * 3)]
+            batched.update(features, responses)
+            for row in range(count):
+                stepped.update(features[7 * row:7 * (row + 1)], responses[3 * row:3 * (row + 1)])
+            self.assertEqual(batched.upper, stepped.upper)
+            self.assertEqual(batched.targets, stepped.targets)
+
     def test_batched_factor_and_predictions(self):
         batched = _SquareRootRidge(2, 2, 1.0)
         stepped = _SquareRootRidge(2, 2, 1.0)

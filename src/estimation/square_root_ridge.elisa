@@ -35,18 +35,28 @@ module SquareRootRidge:
                 prior[column] <- cosine * previous + sine * value
                 incoming[column] <- cosine * value - sine * previous
 
-        def append_row(upper: mutable view[f64], targets: mutable view[f64], features: mutable view[f64], response: mutable view[f64]) -> void error[RidgeError]:
-            for row in 0..<features.len |offset: mutable usize = 0, upper, targets, features, response|:
-                stop = offset + (features.len - row)
-                if features[row] != 0.0:
-                    length, cosine, sine =
-                        diagonal = upper[offset]
-                        length = hypot(diagonal, features[row])
-                        (length, diagonal / length, features[row] / length)
-                    upper[offset] <- length
-                    try rotate(upper[offset + 1:stop], features[row + 1:features.len], cosine, sine)
-                    try rotate(targets[row * response.len:(row + 1) * response.len], response, cosine, sine)
-                offset <- stop
+        const TileRows: usize = 16
+
+        # Each diagonal sees samples in arrival order. Each sample sees
+        # diagonals in ascending order. Keep the active factor row hot.
+        def append_rows(upper: mutable view[f64], targets: mutable view[f64], width: usize, outputs: usize, features: mutable view[f64], responses: mutable view[f64]) -> void error[RidgeError]:
+            samples = features.len / width
+            while first < samples |first: mutable usize = 0, upper, targets, features, responses|:
+                end = first + TileRows if samples - first > TileRows else samples
+                for row in 0..<width |offset: mutable usize = 0, upper, targets, features, responses|:
+                    stop = offset + (width - row)
+                    for sample in first..<end |upper, targets, features, responses|:
+                        position = sample * width + row
+                        if features[position] != 0.0:
+                            length, cosine, sine =
+                                diagonal = upper[offset]
+                                length = hypot(diagonal, features[position])
+                                (length, diagonal / length, features[position] / length)
+                            upper[offset] <- length
+                            try rotate(upper[offset + 1:stop], features[position + 1:(sample + 1) * width], cosine, sine)
+                            try rotate(targets[row * outputs:(row + 1) * outputs], responses[sample * outputs:(sample + 1) * outputs], cosine, sine)
+                    offset <- stop
+                first <- end
 
         def projected_variance(upper: view[f64], design: mutable view[f64]) -> f64 error[RidgeError]:
             result: f64 = for row in 0..<design.len |offset: mutable usize = 0, total: f64 = 0.0, design| -> total:
@@ -75,8 +85,7 @@ module SquareRootRidge:
             _ = |upper, targets, features, responses|
                 outputs = targets.len / width
                 raise RidgeError.Shape if responses.len % outputs != 0 or responses.len / outputs != features.len / width
-                for sample in 0..<features.len / width:
-                    try append_row(upper, targets, features[sample * width:(sample + 1) * width], responses[sample * outputs:(sample + 1) * outputs])
+                try append_rows(upper, targets, width, outputs, features, responses)
             raise RidgeError.Nonfinite if not finite(upper) or not finite(targets)
 
         # Copy this scaled state to each independent shard. Summing their
@@ -104,14 +113,21 @@ module SquareRootRidge:
             raise RidgeError.Nonfinite if not finite(targets) or not finite(responses)
             _ = |upper, targets, responses|
                 outputs = targets.len / width
-                features: mutable darray[f64] = [0.0 for _ in 0..<width]
-                for row in 0..<width |offset: mutable usize = 0, upper, targets, responses, features|:
-                    if row > 0:
-                        features[row - 1] <- 0.0
-                    for column in row..<width:
-                        features[column] <- right[offset + (column - row)]
-                    try append_row(upper, targets, features[:], responses[row * outputs:(row + 1) * outputs])
-                    offset <- offset + (width - row)
+                features: mutable darray[f64] =
+                    capacity = TileRows if width > TileRows else width
+                    [0.0 for _ in 0..<capacity * width]
+                while first < width |first: mutable usize = 0, offset: mutable usize = 0, upper, targets, responses, features|:
+                    count = TileRows if width - first > TileRows else width - first
+                    _ = |upper, targets, features, responses, offset|
+                        remaining = width - first
+                        # The prefix before this tile is zero in every incoming row.
+                        start = offset
+                        for row in 0..<count |offset, features|:
+                            for column in 0..<remaining:
+                                features[row * remaining + column] <- 0.0 if column < row else right[offset + (column - row)]
+                            offset <- offset + (remaining - row)
+                        try append_rows(upper[start:], targets[first * outputs:], remaining, outputs, features[0:count * remaining], responses[first * outputs:(first + count) * outputs])
+                    first <- first + count
             raise RidgeError.Nonfinite if not finite(upper) or not finite(targets)
 
         # Solve R W = Z for all output columns.
