@@ -1,0 +1,417 @@
+"""
+A correction that learns, from the transitions an agent has really made, what a
+successor predictor gets wrong, while the predictor stays as it is. It owns no
+memory. The caller lends its counts and values, as `correction_layout.elisa`
+lays them out.
+
+The errors of the predictor are regressed on the rates of its last hidden layer
+and an intercept, by the square root ridge of `square_root_ridge.elisa`. An
+action with descriptors multiplies those by its coefficients, so what one
+action teaches carries over to the others. The variances say how unsure the
+correction is, without the noise of the observations.
+"""
+include "./correction_layout.elisa"
+include "../estimation/square_root_ridge.elisa"
+
+error CorrectionError:
+    # The arrays do not have the sizes the counts or the call need.
+    Shape
+    # A setting is outside its range.
+    Setting
+    # A value is infinite or not a number, or became so.
+    Nonfinite
+    # There is no such action.
+    Action
+    # Another action has to learn, and there is no room for its head.
+    Full
+
+# How a correction learns: how strongly its coefficients are held at zero, and how noisy the observations are.
+struct CorrectionRule:
+    precision: f64
+    noise: f64
+
+module Corrections:
+    private:
+        # The predictor's last rates, in whatever numbers the caller has them.
+        effect Activity:
+            def hidden(index: usize) -> f64
+            def rate(index: usize) -> f64
+
+        handler static SingleActivity(hidden_rates: view[f32], rates: view[f32]) for Activity:
+            def hidden(index: usize) -> f64:
+                hidden_rates[index].f64()
+            def rate(index: usize) -> f64:
+                rates[index].f64()
+
+        handler static DoubleActivity(hidden_rates: view[f64], rates: view[f64]) for Activity:
+            def hidden(index: usize) -> f64:
+                hidden_rates[index]
+            def rate(index: usize) -> f64:
+                rates[index]
+
+        def translated(reason: RidgeError) -> CorrectionError:
+            match reason:
+                RidgeError.Shape: CorrectionError.Shape
+                RidgeError.Nonfinite: CorrectionError.Nonfinite
+                RidgeError.Diagonal: CorrectionError.Setting
+                RidgeError.Backend: CorrectionError.Shape
+
+        def finite(value: f64) -> bool:
+            value - value == 0.0
+
+        def positive(value: f64) -> bool:
+            value > 0.0 and finite(value)
+
+        def copied(source: view[f64], copy: mutable view[f64]) -> void can[Abort.Panic]:
+            for index, value in source.enumerate() |copy|:
+                copy[index] <- value
+
+        def composed(correction: Correction) -> bool can[Abort.Panic]:
+            correction.counts[CorrectionCount::Groups] != 0
+
+        # How many rates the predictor's last layer has: the features for each coefficient, or for each action.
+        def rates_length(correction: Correction) -> usize can[Abort.Panic]:
+            CorrectionLayout::outputs(correction.counts) * correction.counts[CorrectionCount::Groups if composed(correction) else CorrectionCount::Actions].usize()
+
+        # An action's coefficients.
+        def described(correction: Correction, action: usize) -> view[f64] can[Abort.Panic]:
+            groups = correction.counts[CorrectionCount::Groups].usize()
+            CorrectionLayout::catalog(correction)[action * groups:(action + 1) * groups]
+
+        # Which head an action learns, counted from one, or zero where nothing has taught it.
+        def slot(correction: Correction, action: usize) -> usize error[CorrectionError] can[Abort.Panic]:
+            found =
+                slots = CorrectionLayout::slots(correction.counts)
+                slots[0 if composed(correction) else action]
+            raise CorrectionError.Shape if found > correction.counts[CorrectionCount::Heads]
+            found.usize()
+
+        # A diagonal of the square root of the precision, and no evidence.
+        def prior(upper: mutable view[f64], width: usize, precision: f64) -> void can[Abort.Panic]:
+            for index in 0..<upper.len |upper|:
+                upper[index] <- 0.0
+            for row in 0..<width |upper, offset: usize = 0|:
+                upper[offset] <- sqrt(precision)
+                offset <- offset + (width - row)
+
+        def usable_factor(upper: view[f64], width: usize) -> bool can[Abort.Panic]:
+            return false if any value in upper where not finite(value)
+            for row in 0..<width |offset: usize = 0| -> true:
+                return false if not (upper[offset] > 0.0)
+                offset <- offset + (width - row)
+
+        def usable_head(correction: Correction, index: usize) -> bool can[Abort.Panic]:
+            head = CorrectionLayout::head(correction, index)
+            return false if not usable_factor(head.upper, CorrectionLayout::design_length(correction.counts)) or (any value in head.targets where not finite(value))
+            CorrectionLayout::solved(correction.counts)[index] == 0 or (all value in head.weights where finite(value))
+
+        # Gather what the correction reads of the hidden rates, after an intercept of one.
+        def pointed(correction: Correction, hidden: usize) -> view[f64] error[CorrectionError] can[Abort.Panic, Activity]:
+            raise CorrectionError.Shape if hidden != correction.counts[CorrectionCount::Hidden].usize()
+            point = CorrectionLayout::point(correction)
+            point[0] <- 1.0
+            for index, place in CorrectionLayout::selected(correction.counts).enumerate() |point|:
+                raise CorrectionError.Shape if place >= hidden.u64()
+                point[index + 1] <- Activity.hidden(place.usize())
+            point
+
+        # The predictor's own forecast of one feature.
+        def baseline(correction: Correction, action: usize, output: usize) -> f64 can[Abort.Panic, Activity]:
+            outputs = CorrectionLayout::outputs(correction.counts)
+            return Activity.rate(action * outputs + output) if not composed(correction)
+            for group, coefficient in described(correction, action).enumerate() |sum: (high: f64, low: f64) = (high: 0.0, low: 0.0)| -> Linear::settled(sum):
+                sum <- Linear::accumulate(sum, Activity.rate(group * outputs + output) * coefficient)
+
+        # How unsure a design is before any evidence.
+        def prior_variance(design: view[f64], precision: f64) -> f64:
+            for value in design |sum: (high: f64, low: f64) = (high: 0.0, low: 0.0)| -> Linear::settled(sum):
+                sum <- Linear::accumulate(sum, Linear::quotient(value * value, precision))
+
+        # The coefficients of a head, worked out where evidence has come in since the last time.
+        def coefficients(correction: Correction, index: usize) -> view[f64] error[CorrectionError] can[Abort.Panic]:
+            head = CorrectionLayout::head(correction, index)
+            _ =
+                solved = CorrectionLayout::solved(correction.counts)
+                if solved[index] == 0:
+                    catch SquareRootRidge::coefficients(head.upper, head.targets, CorrectionLayout::design_length(correction.counts), head.weights):
+                        _:
+                            pass
+                        error reason:
+                            raise translated(reason)
+                    solved[index] <- 1
+            head.weights
+
+        # The head all actions share, with current weights where they are WANTED, or empty views where nothing has taught it.
+        def shared_head(correction: Correction, wanted: bool) -> CorrectionHead error[CorrectionError] can[Abort.Panic]:
+            index = try slot(correction, 0)
+            return CorrectionHead{upper: correction.values[0:0], targets: correction.values[0:0], weights: correction.values[0:0]} if index == 0
+            if wanted:
+                _ = try coefficients(correction, index - 1)
+            CorrectionLayout::head(correction, index - 1)
+
+        # Forecast for actions that share one head.
+        def forecast_together(correction: Correction, point: view[f64], actions: view[u64], means: mutable view[f64], variances: mutable view[f64]) -> void error[CorrectionError] can[Abort.Panic, Activity]:
+            head = try shared_head(correction, means.len != 0)
+            basis = CorrectionLayout::basis(correction)
+            if means.len != 0:
+                for place in 0..<basis.len |basis|:
+                    basis[place] <- Activity.rate(place)
+            catch SquareRootRidge::forecast(head.upper, head.weights, correction.values[0], point, CorrectionLayout::catalog(correction), actions, basis, CorrectionLayout::design(correction), means, variances):
+                _:
+                    pass
+                error reason:
+                    raise translated(reason)
+
+        # Forecast for one action from its design, which the variance is worked out in, by a head that has learned.
+        def forecast_learned(correction: Correction, design: mutable view[f64], action: usize, index: usize, means: mutable view[f64], variance: mutable view[f64]) -> void error[CorrectionError] can[Abort.Panic, Activity]:
+            if means.len != 0:
+                catch SquareRootRidge::predict(try coefficients(correction, index), design.len, design, means):
+                    _:
+                        pass
+                    error reason:
+                        raise translated(reason)
+                for output in 0..<means.len |means|:
+                    means[output] <- baseline(correction, action, output) + means[output]
+            if variance.len != 0:
+                variance[0] <-
+                    catch SquareRootRidge::variance(CorrectionLayout::head(correction, index).upper, design):
+                        value:
+                            value
+                        error reason:
+                            raise translated(reason)
+
+        # Forecast for actions that answer for themselves.
+        def forecast_apart(correction: Correction, point: view[f64], actions: view[u64], means: mutable view[f64], variances: mutable view[f64]) -> void error[CorrectionError] can[Abort.Panic, Activity]:
+            _ = |means, variances|
+                outputs = CorrectionLayout::outputs(correction.counts) if means.len != 0 else 0
+                width = 1 if variances.len != 0 else 0
+                unlearned = prior_variance(point, correction.values[0]) if width != 0 else 0.0
+                slots = CorrectionLayout::slots(correction.counts)
+                heads = correction.counts[CorrectionCount::Heads]
+                design = CorrectionLayout::design(correction)
+                for row, action in actions.enumerate() |means, variances|:
+                    index = slots[action.usize()].usize()
+                    raise CorrectionError.Shape if index.u64() > heads
+                    if index == 0:
+                        variances[row] <- unlearned if width != 0
+                        for output in 0..<outputs |means|:
+                            means[row * outputs + output] <- baseline(correction, action.usize(), output)
+                    else:
+                        copied(point, design)
+                        try forecast_learned(correction, design, action.usize(), index - 1, means[row * outputs:(row + 1) * outputs], variances[row * width:(row + 1) * width])
+            raise CorrectionError.Nonfinite if (any mean in means where not finite(mean)) or (any variance in variances where not finite(variance))
+
+        def forecast_one(correction: Correction, hidden: usize, rates: usize, action: u64, means: mutable view[f64], variance: mutable view[f64]) -> void error[CorrectionError] can[Abort.Panic, Activity]:
+            try checked(correction)
+            raise CorrectionError.Action if action >= correction.counts[CorrectionCount::Actions]
+            raise CorrectionError.Shape if:
+                means.len != 0 and (means.len != CorrectionLayout::outputs(correction.counts) or rates != rates_length(correction))
+                variance.len > 1
+            _ = |means, variance|
+                design = CorrectionLayout::design(correction)
+                designed(correction, try pointed(correction, hidden), action.usize(), design)
+                index = try slot(correction, action.usize())
+                if index != 0:
+                    try forecast_learned(correction, design, action.usize(), index - 1, means, variance)
+                else:
+                    variance[0] <- prior_variance(design, correction.values[0]) if variance.len != 0
+                    for output in 0..<means.len |means|:
+                        means[output] <- baseline(correction, action.usize(), output)
+            raise CorrectionError.Nonfinite if (any mean in means where not finite(mean)) or (any value in variance where not finite(value))
+
+        def forecast(correction: Correction, hidden: usize, rates: usize, actions: view[u64], means: mutable view[f64], variances: mutable view[f64]) -> void error[CorrectionError] can[Abort.Panic, Activity]:
+            try checked(correction)
+            raise CorrectionError.Shape if:
+                means.len != 0 and (means.len != actions.len * CorrectionLayout::outputs(correction.counts) or rates != rates_length(correction))
+                variances.len != 0 and variances.len != actions.len
+            raise CorrectionError.Action if any action in actions where action >= correction.counts[CorrectionCount::Actions]
+            return if actions.len == 0
+            point = try pointed(correction, hidden)
+            if composed(correction):
+                try forecast_together(correction, point, actions, means, variances)
+            else:
+                try forecast_apart(correction, point, actions, means, variances)
+
+        # What the regression reads for an action: the point, or the point times each of the action's coefficients.
+        def designed(correction: Correction, point: view[f64], action: usize, design: mutable view[f64]) -> void can[Abort.Panic]:
+            if composed(correction):
+                for group, coefficient in described(correction, action).enumerate() |design|:
+                    for column, value in point.enumerate() |design|:
+                        design[group * point.len + column] <- coefficient * value
+            else:
+                copied(point, design)
+
+        # An action's design, divided by the deviation of the noise.
+        def weighed_design(correction: Correction, point: view[f64], action: usize) -> darray[f64] can[Abort.Panic, Memory.Allocate]:
+            design = CorrectionLayout::design(correction)
+            designed(correction, point, action, design)
+            scale = noise_scale(correction)
+            [value * scale for value in design]
+
+        # How far the predictor's own forecast missed what an action led to, divided by the deviation of the noise.
+        def weighed_errors(correction: Correction, action: usize, target: view[f64]) -> darray[f64] can[Abort.Panic, Memory.Allocate, Activity]:
+            scale = noise_scale(correction)
+            [(value - baseline(correction, action, output)) * scale for output, value in target.enumerate()]
+
+        def noise_scale(correction: Correction) -> f64 can[Abort.Panic]:
+            1.0 / sqrt(correction.values[1])
+
+        # Give an action the head it does not have yet.
+        def opened(correction: Correction, owner: usize) -> usize error[CorrectionError] can[Abort.Panic]:
+            index = correction.counts[CorrectionCount::Heads].usize()
+            raise CorrectionError.Full if index.u64() == correction.counts[CorrectionCount::Room]
+            correction.counts[CorrectionCount::Heads] <- index.u64() + 1
+            _ =
+                slots = CorrectionLayout::slots(correction.counts)
+                slots[owner] <- index.u64() + 1
+            index
+
+        def kept(correction: Correction, index: usize, upper: view[f64], targets: view[f64]) -> void can[Abort.Panic]:
+            _ =
+                head = CorrectionLayout::head(correction, index)
+                copied(upper, head.upper)
+                copied(targets, head.targets)
+            _ =
+                solved = CorrectionLayout::solved(correction.counts)
+                solved[index] <- 0
+            correction.counts[CorrectionCount::Revision] <- correction.counts[CorrectionCount::Revision] + 1
+
+        # Rotate evidence into copies of a head's factor and targets, or of the prior's where INDEX is zero, so that a refusal leaves the head as it was.
+        def rotated(correction: Correction, index: usize, design: mutable view[f64], residuals: mutable view[f64]) -> (factor: darray[f64], targets: darray[f64]) error[CorrectionError] can[Abort.Panic, Memory.Allocate]:
+            factor: mutable darray[f64] = [0.0 for _ in 0..<design.len * (design.len + 1) / 2]
+            targets: mutable darray[f64] = [0.0 for _ in 0..<design.len * residuals.len]
+            if index == 0:
+                prior(factor[:], design.len, correction.values[0])
+            else:
+                head = CorrectionLayout::head(correction, index - 1)
+                copied(head.upper, factor[:])
+                copied(head.targets, targets[:])
+            catch SquareRootRidge::update(factor[:], targets[:], design.len, design, residuals):
+                _:
+                    pass
+                error reason:
+                    raise translated(reason)
+            (factor, targets)
+
+        def learn(correction: Correction, hidden: usize, rates: usize, action: u64, target: view[f64]) -> void error[CorrectionError] can[Abort.Panic, Memory.Allocate, Activity]:
+            try checked(correction)
+            raise CorrectionError.Action if action >= correction.counts[CorrectionCount::Actions]
+            raise CorrectionError.Shape if target.len != CorrectionLayout::outputs(correction.counts) or rates != rates_length(correction)
+            raise CorrectionError.Nonfinite if any value in target where not finite(value)
+            index = try slot(correction, action.usize())
+            raise CorrectionError.Full if index == 0 and correction.counts[CorrectionCount::Heads] == correction.counts[CorrectionCount::Room]
+            learned =
+                design: mutable darray[f64] = weighed_design(correction, try pointed(correction, hidden), action.usize())
+                residuals: mutable darray[f64] = weighed_errors(correction, action.usize(), target)
+                raise CorrectionError.Nonfinite if (any value in design where not finite(value)) or (any value in residuals where not finite(value))
+                try rotated(correction, index, design[:], residuals[:])
+            kept(correction, index - 1 if index != 0 else try opened(correction, 0 if composed(correction) else action.usize()), learned.factor[:], learned.targets[:])
+
+    public:
+        # Fill in the counts of a correction with room for ROOM heads that reads these of the hidden rates.
+        def describe(counts: mutable view[u64], hidden: u64, selected: view[u64], groups: u64, actions: u64, outputs: u64, room: u64) -> void error[CorrectionError] can[Abort.Panic]:
+            raise CorrectionError.Shape if counts.len == 0 or counts.len != CorrectionLayout::counts_length(selected.len.u64(), actions if groups == 0 else 1, room)
+            for index in 0..<counts.len |counts|:
+                counts[index] <- 0
+            for index, value in fixed[:].enumerate() |counts, fixed: u64[6] = [hidden, selected.len.u64(), groups, actions, outputs, room]|:
+                counts[index] <- value
+            _ = try values(counts)
+            for index, place in selected.enumerate() |counts|:
+                raise CorrectionError.Setting if place >= hidden or (any earlier in selected[0:index] where earlier == place)
+                counts[CorrectionCount::Fixed + index] <- place
+
+        # How many values a correction needs, from its counts.
+        def values(counts: view[u64]) -> usize error[CorrectionError] can[Abort.Panic]:
+            length = CorrectionLayout::values_length(counts)
+            raise CorrectionError.Shape if length == 0
+            length
+
+        def checked(correction: Correction) -> void error[CorrectionError] can[Abort.Panic]:
+            raise CorrectionError.Shape if correction.values.len != (try values(correction.counts))
+
+        # Whether every number a checked correction holds is one it can go on with. What it works in does not matter.
+        def usable(correction: Correction) -> bool can[Abort.Panic]:
+            return false if:
+                not positive(correction.values[0]) or not positive(correction.values[1])
+                any coefficient in CorrectionLayout::catalog(correction) where not finite(coefficient)
+                any place in CorrectionLayout::selected(correction.counts) where place >= correction.counts[CorrectionCount::Hidden]
+                any found in CorrectionLayout::slots(correction.counts) where found > correction.counts[CorrectionCount::Heads]
+                any mark in CorrectionLayout::solved(correction.counts) where mark > 1
+            all index in 0..<correction.counts[CorrectionCount::Heads].usize() where usable_head(correction, index)
+
+        # Start with nothing learned. CATALOG has a row of coefficients for each action, its intercept first, or is empty.
+        def begin(correction: Correction, rule: CorrectionRule, catalog: view[f64]) -> void error[CorrectionError] can[Abort.Panic]:
+            try checked(correction)
+            raise CorrectionError.Setting if not positive(rule.precision) or not positive(rule.noise) or (any coefficient in catalog where not finite(coefficient))
+            raise CorrectionError.Shape if catalog.len != CorrectionLayout::catalog(correction).len
+            for index in 0..<correction.values.len |correction|:
+                correction.values[index] <- 0.0
+            correction.values[0] <- rule.precision
+            correction.values[1] <- rule.noise
+            copied(catalog, CorrectionLayout::catalog(correction))
+            correction.counts[CorrectionCount::Heads] <- 0
+            correction.counts[CorrectionCount::Revision] <- 0
+            for index in CorrectionCount::Fixed + correction.counts[CorrectionCount::Selected].usize()..<correction.counts.len |correction|:
+                correction.counts[index] <- 0
+
+        """
+        Forecast the features each of ACTIONS leads to, and how unsure the correction
+        is of each, from the predictor's last hidden rates and its last layer's. Either
+        answer may be empty to leave it out. A refused call may have written to both.
+        """
+        def predict(correction: Correction, hidden: view[f32], rates: view[f32], actions: view[u64], means: mutable view[f64], variances: mutable view[f64]) -> void error[CorrectionError] can[Abort.Panic]:
+            can Activity with SingleActivity(hidden, rates):
+                try forecast(correction, hidden.len, rates.len, actions, means, variances)
+
+        def predict_wide(correction: Correction, hidden: view[f64], rates: view[f64], actions: view[u64], means: mutable view[f64], variances: mutable view[f64]) -> void error[CorrectionError] can[Abort.Panic]:
+            can Activity with DoubleActivity(hidden, rates):
+                try forecast(correction, hidden.len, rates.len, actions, means, variances)
+
+        # Forecast for one action. Its last bits can differ from those `predict` gives where descriptors tell the actions apart, because every sum here is compensated.
+        def predict_one(correction: Correction, hidden: view[f64], rates: view[f64], action: u64, means: mutable view[f64], variance: mutable view[f64]) -> void error[CorrectionError] can[Abort.Panic]:
+            can Activity with DoubleActivity(hidden, rates):
+                try forecast_one(correction, hidden.len, rates.len, action, means, variance)
+
+        # Learn from the features that ACTION really led to. A refused call changes nothing.
+        def update(correction: Correction, hidden: view[f32], rates: view[f32], action: u64, target: view[f64]) -> void error[CorrectionError] can[Abort.Panic, Memory.Allocate]:
+            can Activity with SingleActivity(hidden, rates):
+                try learn(correction, hidden.len, rates.len, action, target)
+
+        def update_wide(correction: Correction, hidden: view[f64], rates: view[f64], action: u64, target: view[f64]) -> void error[CorrectionError] can[Abort.Panic, Memory.Allocate]:
+            can Activity with DoubleActivity(hidden, rates):
+                try learn(correction, hidden.len, rates.len, action, target)
+
+        # Which values hold the factor and the targets of what an action has learned: where each begins, and how many. None where nothing taught it.
+        def place(counts: view[u64], owner: u64) -> (upper: usize, factor: usize, targets: usize, block: usize) error[CorrectionError] can[Abort.Panic]:
+            _ = try values(counts)
+            raise CorrectionError.Action if owner >= CorrectionLayout::owners(counts).u64()
+            place =
+                found = counts[CorrectionCount::Fixed + counts[CorrectionCount::Selected].usize() + owner.usize()]
+                raise CorrectionError.Shape if found > counts[CorrectionCount::Heads]
+                return (0, 0, 0, 0) if found == 0
+                CorrectionLayout::bounds(counts, found.usize() - 1)
+            (place.first, place.targets - place.first, place.targets, place.weights - place.targets)
+
+        # Give an action that has learned nothing a factor and targets that `place` showed.
+        def restore(correction: Correction, owner: u64, upper: view[f64], targets: view[f64]) -> void error[CorrectionError] can[Abort.Panic]:
+            try checked(correction)
+            raise CorrectionError.Action if owner >= CorrectionLayout::owners(correction.counts).u64()
+            raise CorrectionError.Setting if (try slot(correction, owner.usize())) != 0
+            _ =
+                width = CorrectionLayout::design_length(correction.counts)
+                raise CorrectionError.Shape if upper.len != width * (width + 1) / 2 or targets.len != width * CorrectionLayout::outputs(correction.counts)
+                raise CorrectionError.Setting if not usable_factor(upper, width) or (any value in targets where not finite(value))
+            kept(correction, try opened(correction, owner.usize()), upper, targets)
+
+        # Copy everything SOURCE has into TARGET, whose counts `describe` filled in with other room and nothing else changed.
+        def move(source: Correction, target: Correction) -> void error[CorrectionError] can[Abort.Panic]:
+            try checked(source)
+            try checked(target)
+            raise CorrectionError.Full if source.counts[CorrectionCount::Heads] > target.counts[CorrectionCount::Room]
+            raise CorrectionError.Shape if any index in 0..<CorrectionCount::Room where source.counts[index] != target.counts[index]
+            learned =
+                heads = source.counts[CorrectionCount::Heads].usize()
+                copied(source.values[0:CorrectionLayout::bounds(source.counts, heads).first], target.values)
+                source.counts.len - source.counts[CorrectionCount::Room].usize() + heads
+            for index in CorrectionCount::Heads..<target.counts.len |target|:
+                target.counts[index] <- source.counts[index] if index < learned else 0

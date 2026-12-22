@@ -1,0 +1,134 @@
+"""
+The part of the C interface for models that predict what each action leads to.
+`elisa_learn_predictions.elisa` includes it and has the rules for all of it.
+
+A successor predictor is a network, held as `elisa_learn_networks.h` says, with
+one group of features in its last layer for each action. Where descriptors tell
+the actions apart, `catalog` has a row of coefficients for each action, each
+row with a 1 first, and the last layer has a group for each coefficient.
+
+`describe` fills in the network's counts, `elisa_learn_network_counts` of as
+many layers as there are `widths`: the observations' width, then each hidden
+layer's. `outputs` is the features times the groups. `begin` draws the weights.
+`observe` shows it steps of observations, and `elisa_learn_network_place` then
+says where part 4 of its last layer, its rates, lies.
+
+`learn` takes one action for each row of each step, counted from 1, and 0 where
+nothing is known. What followed is either `features`, a row for each action
+even where it is 0, or `events`: the one feature that came true, counted from 1
+and 0 where the action is. With events, `offsets` and `allowed` may list which
+of them each action can lead to, in ascending order, those of action A from
+offsets[A] up to offsets[A + 1]. `precision` weighs each feature's errors, or
+is empty. Only `dt` to `epsilon`, `momentum` and `adam` of the rule count.
+`loss` receives the mean squared error of the features.
+
+`effects` combines the last layer's rates into the features each of `actions`
+leads to, the actions counted from 0. `read` works them out from the last
+hidden layer's rates. `chances` turns a forecast over events, one score for
+each, into probabilities for the events one action can lead to, which `columns`
+lists from 0.
+"""
+include "../prediction/successor_forecast.elisa"
+include "../prediction/successor_learner.elisa"
+
+struct ElisaLearnSuccessorRule layout(c):
+    dt: f64
+    tau_m: f64
+    tau_r: f64
+    eta: f64
+    # Under Adam, what the first moments decay by.
+    momentum: f64
+    second_decay: f64
+    epsilon: f64
+    adam: u32
+    # The most threads `observe` uses, and 0 for one.
+    threads: u32
+
+struct ElisaLearnSuccessorPlan layout(c):
+    features: u64
+    actions: u64
+    # Steps in one update, and in one piece of the tape of rates, or 0 for a whole block.
+    block: u64
+    checkpoint: u64
+    passes: u64
+    # Other than 0 to start the first block, or every block, from rest.
+    start: u32
+    reset: u32
+    # Other than 0 to credit time forward, without a tape, which needs one hidden layer.
+    forward: u32
+    reserved: u32
+
+module SuccessorInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Nonfinite: i32 = 2
+        const Setting: i32 = 11
+        const Action: i32 = 24
+        const Empty: i32 = 25
+
+        def refused(reason: SuccessorLearningError) -> i32:
+            match reason:
+                SuccessorLearningError.Shape: Shape
+                SuccessorLearningError.Setting: Setting
+                SuccessorLearningError.Nonfinite: Nonfinite
+                SuccessorLearningError.Action: Action
+                SuccessorLearningError.Empty: Empty
+
+        def unread(reason: SuccessorError) -> i32:
+            match reason:
+                SuccessorError.Shape: Shape
+                SuccessorError.Action: Action
+                SuccessorError.Nonfinite: Nonfinite
+
+        def ruled(rule: ElisaLearnSuccessorRule&) -> NetworkRule:
+            NetworkRule{dt: rule.dt, tau_m: rule.tau_m, tau_r: rule.tau_r, eta: rule.eta, weight_decay: 0.0, momentum: rule.momentum, nesterov: false, adam: rule.adam != 0, second_decay: rule.second_decay, epsilon: rule.epsilon, feedback: FeedbackRule{eta: 0.0, noise: 0.0, noise_rate: 0.0, noise_decay: 0.0, noise_seed: 0}, time_rate: 0.0, threads: rule.threads if rule.threads > 0 else 1}
+
+    public:
+        def describe(counts: mutable view[u64], batch: u64, widths: view[u64], outputs: u64, moments: u64) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch SuccessorLearning::describe(counts, batch, widths, outputs, moments):
+                _: Success
+                error reason: refused(reason)
+
+        def begin(counts: mutable view[u64], cells: mutable view[f32], dt: f64, seed: u64) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch SuccessorLearning::begin(DenseNetwork{counts: counts, cells: cells}, dt, seed):
+                _: Success
+                error reason: refused(reason)
+
+        def observe(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnSuccessorRule&, observations: view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            catch SuccessorLearning::observe(DenseNetwork{counts: counts, cells: cells}, ruled(rule), observations):
+                _: Success
+                error reason: refused(reason)
+
+        def learn(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnSuccessorRule&, plan: ElisaLearnSuccessorPlan&, observations: view[f32], actions: view[u32], features: view[f32], events: view[u32], offsets: view[u64], allowed: view[u32], catalog: view[f32], precision: view[f32], loss: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if loss.len != 1
+            divided = SuccessorPlan{features: plan.features.usize(), actions: plan.actions.usize(), block: plan.block.usize(), checkpoint: plan.checkpoint.usize(), start: plan.start != 0, reset: plan.reset != 0, forward: plan.forward != 0, passes: plan.passes.usize()}
+            catch SuccessorLearning::learn(DenseNetwork{counts: counts, cells: cells}, ruled(rule), divided, observations, DenseLayer::IndexedTargets{actions: actions, events: events, features: features, catalog: catalog, precision: precision, event_offsets: offsets, allowed_events: allowed}):
+                result:
+                    loss[0] <- result
+                    Success
+                error reason:
+                    refused(reason)
+
+        def compose(rates: view[f64], catalog: view[f64], features: u64, actions: view[u64], effects: mutable view[f64]) -> i32 can[Abort.Panic]:
+            catch SuccessorForecasts::compose(rates, catalog, features.usize(), actions, effects):
+                _: Success
+                error reason: unread(reason)
+
+        def read(weights: view[f32], bias: view[f32], hidden: view[f32], catalog: view[f64], features: u64, actions: view[u64], effects: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch SuccessorForecasts::read(weights, bias, hidden, catalog, features.usize(), actions, effects):
+                _: Success
+                error reason: unread(reason)
+
+        def chances(forecast: view[f64], columns: view[u32], probabilities: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch SuccessorForecasts::probabilities(forecast, columns, probabilities):
+                _: Success
+                error reason: unread(reason)
+
+export fn elisa_learn_successor_describe(counts: mutable view[u64], batch: u64, widths: view[u64], outputs: u64, moments: u64) -> i32 = SuccessorInterface::describe
+export fn elisa_learn_successor_begin(counts: mutable view[u64], cells: mutable view[f32], dt: f64, seed: u64) -> i32 = SuccessorInterface::begin
+export fn elisa_learn_successor_observe(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnSuccessorRule&, observations: view[f32]) -> i32 = SuccessorInterface::observe
+export fn elisa_learn_successor_learn(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnSuccessorRule&, plan: ElisaLearnSuccessorPlan&, observations: view[f32], actions: view[u32], features: view[f32], events: view[u32], offsets: view[u64], allowed: view[u32], catalog: view[f32], precision: view[f32], loss: mutable view[f64]) -> i32 = SuccessorInterface::learn
+export fn elisa_learn_successor_effects(rates: view[f64], catalog: view[f64], features: u64, actions: view[u64], effects: mutable view[f64]) -> i32 = SuccessorInterface::compose
+export fn elisa_learn_successor_read(weights: view[f32], bias: view[f32], hidden: view[f32], catalog: view[f64], features: u64, actions: view[u64], effects: mutable view[f64]) -> i32 = SuccessorInterface::read
+export fn elisa_learn_successor_chances(forecast: view[f64], columns: view[u32], probabilities: mutable view[f64]) -> i32 = SuccessorInterface::chances

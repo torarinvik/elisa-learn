@@ -16,6 +16,15 @@ module Linear:
                     (term - combined) + sum.high
             (high: combined, low: sum.low + remainder)
 
+        # A quotient rounded as it is. In a loop of divisions by one number the compiler may multiply by its reciprocal instead.
+        @inline(never)
+        def quotient(value: f64, divisor: f64) -> f64:
+            value / divisor
+
+        # What a compensated sum comes to. An infinite one has no compensation.
+        def settled(sum: (high: f64, low: f64)) -> f64:
+            sum.high + sum.low if sum.low - sum.low == 0.0 else sum.high
+
         # The product of two matrices that share `inner`, or of the first with the second transposed.
         def multiply(left: view[f64], right: view[f64], inner: usize, product: mutable view[f64]) -> void:
             requires inner > 0

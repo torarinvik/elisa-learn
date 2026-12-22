@@ -1,0 +1,60 @@
+"""
+A correction's checkpoint: its counts and its values, in the format of
+`checkpoints/files.elisa`. It does not hold the predictor, which has to be the
+one the correction learned with.
+"""
+include "../checkpoints/files.elisa"
+include "./correction_learner.elisa"
+
+module CorrectionCheckpoints:
+    private:
+        def magic() -> sview:
+            "ELCORRE1"
+
+        # The lengths of the arrays, once the counts are known to account for every byte.
+        def lengths(bytes: view[u8]) -> (counts: usize, values: usize) error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            first = CheckpointFiles::MagicBytes
+            raise CheckpointError.Format if bytes.len < first + 8 * CorrectionCount::Fixed + CheckpointFiles::DigestBytes or not CheckpointFiles::intact(bytes, magic())
+            length =
+                selected = CheckpointFiles::word(bytes, first + 8 * CorrectionCount::Selected)
+                owners = CheckpointFiles::word(bytes, first + 8 * CorrectionCount::Actions) if CheckpointFiles::word(bytes, first + 8 * CorrectionCount::Groups) == 0 else 1
+                CorrectionLayout::counts_length(selected, owners, CheckpointFiles::word(bytes, first + 8 * CorrectionCount::Room))
+            raise CheckpointError.Format if length == 0 or length > (bytes.len - first - CheckpointFiles::DigestBytes) / 8
+            counts: darray[u64] = [CheckpointFiles::word(bytes, first + 8 * index) for index in 0..<length]
+            catch Corrections::values(counts[:]):
+                values:
+                    raise CheckpointError.Format if bytes.len != first + 8 * (length + values) + CheckpointFiles::DigestBytes
+                    (length, values)
+                error _:
+                    raise CheckpointError.Format
+
+        def sound(correction: Correction) -> void error[CheckpointError] can[Abort.Panic]:
+            catch Corrections::checked(correction):
+                _:
+                    pass
+                error _:
+                    raise CheckpointError.Format
+            raise CheckpointError.Format if not Corrections::usable(correction)
+
+    public:
+        # How long the arrays of the correction saved at PATH are.
+        def sizes(path: cstr) -> (counts: usize, values: usize) error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            bytes = try CheckpointFiles::read(path)
+            try lengths(bytes[:])
+
+        def save(correction: Correction, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try sound(correction)
+            _ =
+                bytes = CheckpointFiles::sealed(magic(), correction.counts, (&correction.values[0]).cast[void&], 8 * correction.values.len)
+                try CheckpointFiles::replace(bytes[:], path)
+
+        # Fill a correction whose arrays have the checkpoint's lengths. A file that does not fit
+        # them changes nothing; one that holds no usable correction leaves none.
+        def resume(correction: Correction, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            _ =
+                bytes = try CheckpointFiles::read(path)
+                needed = try lengths(bytes[:])
+                raise CheckpointError.Format if correction.counts.len != needed.counts or correction.values.len != needed.values
+                _ = memcpy((&correction.counts[0]).cast[mutable void&], (&bytes[CheckpointFiles::MagicBytes]).cast[void&], 8 * needed.counts)
+                _ = memcpy((&correction.values[0]).cast[mutable void&], (&bytes[CheckpointFiles::MagicBytes + 8 * needed.counts]).cast[void&], 8 * needed.values)
+            try sound(correction)

@@ -1,0 +1,49 @@
+"""
+Sums rounded only once. The terms are kept as numbers that do not overlap,
+after Shewchuk, and whatever order they come in, the answer is the 64-bit
+number nearest to the sum of all of them, as with Python's `math.fsum`.
+"""
+module ExactSum:
+    private:
+        # Finite 64-bit numbers never need more parts than this that do not overlap.
+        const MostParts: usize = 64
+
+        def magnitude(value: f64) -> f64:
+            -value if value < 0.0 else value
+
+        # The rounded sum of two numbers, and what the rounding lost.
+        def paired(first: f64, second: f64) -> (high: f64, low: f64):
+            large = second if magnitude(first) < magnitude(second) else first
+            small = first if magnitude(first) < magnitude(second) else second
+            high = large + small
+            (high, small - (high - large))
+
+        # The nearest number to parts that grow, half a unit in the last place rounded by the parts below it.
+        def rounded(parts: view[f64]) -> f64 can[Abort.Panic]:
+            for step in 0..<parts.len |high: f64 = 0.0| -> high:
+                remaining = parts.len - 1 - step
+                sum = paired(high, parts[remaining])
+                high <- sum.high
+                if sum.low != 0.0:
+                    return high if remaining == 0 or (sum.low < 0.0) != (parts[remaining - 1] < 0.0)
+                    twice = sum.low * 2.0
+                    further = high + twice
+                    return further if twice == further - high else high
+
+    public:
+        # Every term has to be finite, and so does the sum.
+        def total(terms: view[f64]) -> f64 can[Abort.Panic]:
+            parts: mutable f64[MostParts] = []
+            count = for term in terms |parts, count: usize = 0| -> count:
+                carried, used =
+                    for index in 0..<count |parts, carried: f64 = term, used: usize = 0| -> (carried, used):
+                        sum = paired(carried, parts[index])
+                        if sum.low != 0.0:
+                            parts[used] <- sum.low
+                            used <- used + 1
+                        carried <- sum.high
+                count <- used
+                if carried != 0.0:
+                    parts[used] <- carried
+                    count <- used + 1
+            rounded(parts[0:count])

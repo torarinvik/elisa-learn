@@ -1,12 +1,15 @@
 """Streaming posterior parity, portable context isolation, and imagined adaptation."""
 
 from array import array
+from collections.abc import Iterable
 import json
+from math import sqrt
+from pathlib import Path
 from random import Random
+from tempfile import TemporaryDirectory
 import unittest
 
 from elisa_learn import _cpu
-from elisa_learn._prediction._successor_adaptation import _SquareRootRidge
 from elisa_learn import SuccessorAdapter, SuccessorPlanner, SuccessorPredictor
 
 TIMING = dict(dt=0.125, tau_m=0.125, tau_r=0.125)
@@ -28,11 +31,27 @@ def solve(matrix, right):
     return tuple(row[-1] for row in rows)
 
 
+class Ridge:
+    """The square root ridge kernel on arrays of its own."""
+
+    def __init__(self, width: int, outputs: int, precision: float) -> None:
+        self.width, self.targets = width, array("d", bytes(8 * width * outputs))
+        self.upper = array("d", (sqrt(precision) * (row == column) for row in range(width) for column in range(row, width)))
+
+    def update(self, features: Iterable[float], responses: Iterable[float]) -> None:
+        _cpu.ridge_update(self.upper, self.targets, self.width, array("d", features), array("d", responses))
+
+    def weights(self) -> "array[float]":
+        weights = array("d", bytes(8 * len(self.targets)))
+        _cpu.ridge_coefficients(self.upper, self.targets, self.width, weights)
+        return weights
+
+
 class NativeRidge(unittest.TestCase):
     def test_paired_rotations_match_streaming_at_extreme_scales(self):
         for width in (1, 3, 16):
-            batched = _SquareRootRidge(width, 2, 1.0)
-            stepped = _SquareRootRidge(width, 2, 1.0)
+            batched = Ridge(width, 2, 1.0)
+            stepped = Ridge(width, 2, 1.0)
             scales = (1e200, -1e200, 0.0, 1e-150, 3.0)
             rows = [[scale / (column + 1) for column in range(width)] for scale in scales]
             batched.update([x for row in rows for x in row], [1.0, -2.0] * len(rows))
@@ -43,8 +62,8 @@ class NativeRidge(unittest.TestCase):
 
     def test_tiled_update_matches_streaming_across_partial_tiles(self):
         random = Random(43)
-        batched = _SquareRootRidge(7, 3, 0.25)
-        stepped = _SquareRootRidge(7, 3, 0.25)
+        batched = Ridge(7, 3, 0.25)
+        stepped = Ridge(7, 3, 0.25)
         for count in (1, 15, 16, 17, 35):
             features = [random.uniform(-1, 1) if i % 5 else 0 for i in range(count * 7)]
             responses = [random.uniform(-1, 1) for _ in range(count * 3)]
@@ -55,40 +74,16 @@ class NativeRidge(unittest.TestCase):
             self.assertEqual(batched.targets, stepped.targets)
 
     def test_batched_factor_and_predictions(self):
-        batched = _SquareRootRidge(2, 2, 1.0)
-        stepped = _SquareRootRidge(2, 2, 1.0)
+        batched = Ridge(2, 2, 1.0)
+        stepped = Ridge(2, 2, 1.0)
         features = array("d", [1, 0, 0, 1])
         batched.update(features, [4, 6, 8, 10])
         stepped.update([1, 0], [4, 6])
         stepped.update([0, 1], [8, 10])
         self.assertEqual(batched.upper, stepped.upper)
         self.assertEqual(batched.targets, stepped.targets)
-        self.assertAlmostEqual(batched.mean([1, 1])[0], 6)
-        self.assertAlmostEqual(batched.variance([1, 1]), 1)
-        means = array("d", [0] * 4)
-        _cpu.ridge_predict(batched.weights, 2, features, means)
-        for actual, expected in zip(means, (2, 3, 4, 5)):
+        for actual, expected in zip(batched.weights(), (2, 3, 4, 5)):
             self.assertAlmostEqual(actual, expected)
-
-    def test_overflow_preserves_factor_and_cached_prediction(self):
-        model = _SquareRootRidge(1, 1, 1.0)
-        model.restore([1], [1.7e308])
-        expected = model.mean([0.25])
-        with self.assertRaises(FloatingPointError):
-            model.update([1], [1.7e308])
-        self.assertEqual(model.upper.tolist(), [1])
-        self.assertEqual(model.targets.tolist(), [1.7e308])
-        self.assertEqual(model.mean([0.25]), expected)
-        model.update([1e200], [1])
-        self.assertEqual(model.upper[0], 1e200)
-
-    def test_invalid_factors_and_dimensions(self):
-        for factor in ([0], [-1], [1, 2], [float("inf")]):
-            with self.subTest(factor=factor), self.assertRaises(_cpu.RidgeError):
-                _cpu.ridge_variance(array("d", factor), array("d", [1]))
-        for width in (0, 2):
-            with self.assertRaises(_cpu.RidgeError):
-                _cpu.ridge_predict([1], width, [1], array("d", [0]))
 
 
 class SuccessorAdaptation(unittest.TestCase):
@@ -289,23 +284,53 @@ class SuccessorAdaptation(unittest.TestCase):
             self.assertEqual(adapter.predict(snapshot, actions=(1, 1)), expected)
             self.assertEqual(adapter.uncertainty(snapshot), (4., 1.))
 
-    def test_independent_kernel_rejects_invalid_slots_and_shapes(self):
-        for slot, status, factor, action in ((2, 0, [1.], 0), (1, 2, [1.], 0), (1, 0, [], 0),
-                                            (1, 0, [1.], 2**64 - 1)):
-            with self.subTest(slot=slot, status=status, factor=factor, action=action), self.assertRaises(_cpu.RidgeError):
-                _cpu.ridge_independent(factor, array("d", [1.]), bytearray([status]), array("Q", [slot]),
-                                       1., [1.], array("Q", [action]), [1.], array("d", [0.]),
-                                       array("d", [0.]), array("d", [0.]), array("d", [0.]))
+    def test_refused_evidence_and_factors_change_nothing(self):
+        predictor = SuccessorPredictor(1, 2, (3,), 2, 1, seed=38, **TIMING)
+        adapter = SuccessorAdapter(predictor, hidden_indices=(), observation_variance=1.0)
+        snapshot = adapter.capture()._replace(rates=(0.0, 0.0))
+        state = adapter.state_dict()
+        state["factors"] = ((0, (1.0,), (1.7e308,)),)
+        adapter.load_state_dict(state)
+        expected, revision = adapter.predict(snapshot), adapter.revision
+        with self.assertRaises(FloatingPointError):
+            adapter.update(snapshot, 0, (1.7e308,))
+        for action, target in ((2, (0.0,)), (-1, (0.0,)), (0, (float("inf"),)), (0, (0.0, 0.0))):
+            with self.assertRaises(ValueError):
+                adapter.update(snapshot, action, target)
+        self.assertEqual((adapter.state_dict(), adapter.predict(snapshot), adapter.revision), (state, expected, revision))
+        for factor in ((0.0,), (-1.0,), (1.0, 2.0), (float("inf"),)):
+            with self.subTest(factor=factor), self.assertRaises(ValueError):
+                adapter.load_state_dict({**state, "factors": ((0, factor, (0.0,)),)})
+
+    def test_checkpoint_carries_on_and_refuses_another_shape_or_prior(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "correction"
+            for descriptors in (None, ((1.,), (-1.,), (.5,))):
+                predictor = SuccessorPredictor(1, 2, (3,), 3, 2, seed=38, action_descriptors=descriptors, **TIMING)
+                predictor.observe([(.25, -.5)])
+                adapter, other = (SuccessorAdapter(predictor, hidden_indices=(2, 0)) for _ in range(2))
+                snapshot = adapter.capture()
+                adapter.update(snapshot, 1, (1., -1.))
+                adapter.update(snapshot, 2, (2., 1.))
+                adapter.save(path)
+                other.load(path)
+                for each in (adapter, other):
+                    each.update(snapshot, 0, (.5, .25))
+                self.assertEqual(other.state_dict(), adapter.state_dict())
+                self.assertEqual(other.predict(snapshot), adapter.predict(snapshot))
+                for settings in ({"hidden_indices": (0, 2)}, {"hidden_indices": (2,)},
+                                 {"hidden_indices": (2, 0), "prior_precision": 2.0}):
+                    with self.assertRaises(ValueError):
+                        SuccessorAdapter(predictor, **settings).load(path)
 
     def test_composed_readout_cancellation_and_bounds(self):
         predictor = SuccessorPredictor(1, 1, (1,), 2, 1, action_descriptors=((1, 1), (1, 1)), **TIMING)
         adapter = SuccessorAdapter(predictor)
         snapshot = adapter.capture()._replace(rates=(1e20, 1., -1e20))
         self.assertEqual(tuple(row.features for row in adapter.predict(snapshot)), ((1.,), (1.,)))
-        for codes in ([1], [2**64 - 1]):
-            with self.assertRaises(_cpu.RidgeError):
-                _cpu.ridge_forecast([], [], 1., [1.], [1.], array("Q", codes), [1.],
-                                    array("d", [0]), array("d", [0]), array("d", [0]))
+        for actions in ([2], [2**64 - 1], [-1]):
+            with self.assertRaises(ValueError):
+                adapter.predict(snapshot, actions=actions)
 
     def test_streaming_mean_and_variance_match_dense_ridge(self):
         predictor = SuccessorPredictor(1, 2, (2,), 3, 2, seed=38, action_descriptors=((0,), (1,), (-1,)), **TIMING)

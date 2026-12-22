@@ -3,6 +3,7 @@
 from array import array
 from math import isfinite
 from operator import index
+from struct import iter_unpack
 
 from .._arguments import _matrix, _step_parameters
 from .._gpu_training._prediction import train_prediction
@@ -10,6 +11,9 @@ from .._gpu_training._prediction_replay import keep_replay, release_targets, rep
 from .._layers import DenseGLE, _cpu_backend, _frozen_rates, _sequence_buffer
 from .._network import MultilayerGLE
 from ._indexed_training import _executed_actions, train_indexed
+
+# The library's status for an action there is none of.
+_NO_ACTION = 24
 
 
 class SuccessorPredictor:
@@ -45,6 +49,7 @@ class SuccessorPredictor:
         self._feature_width = feature_width
         self._coefficients = coefficients
         self._catalog = array("f", (value for row in coefficients or () for value in row))
+        self._wide_catalog = array("d", self._catalog)
         self._head = None
 
     @property
@@ -70,6 +75,7 @@ class SuccessorPredictor:
         result._feature_width = self._feature_width
         result._coefficients = self._coefficients
         result._catalog = self._catalog
+        result._wide_catalog = self._wide_catalog
         result._head = None
         return result
 
@@ -88,52 +94,38 @@ class SuccessorPredictor:
         Use the predictor's training method to update its cached readout.
         """
         chosen = range(self._actions) if actions is None else tuple(map(index, actions))
-        if any(not 0 <= action < self._actions for action in chosen):
-            raise ValueError("actions contains an index outside the predictor")
-        if self._coefficients is None:
-            return self._readout(hidden, chosen)
-        return self._compose(hidden, (self._coefficients[action] for action in chosen))
+        return self._readout(hidden, chosen, self._wide_catalog)
 
     def predict_descriptors(self, hidden, action_descriptors):
         """Compose effects for descriptors, including ones outside the training catalog."""
         if self._coefficients is None:
             raise ValueError("predict_descriptors requires a predictor with action_descriptors")
-        return self._compose(hidden, _action_coefficients(action_descriptors, len(self._coefficients[0]) - 1))
+        rows = _action_coefficients(action_descriptors, len(self._coefficients[0]) - 1)
+        return self._readout(hidden, range(len(rows)), array("d", (value for row in rows for value in row)))
 
-    def _compose(self, hidden, coefficients):
-        basis = self._readout(hidden, range(len(self._coefficients[0])))
-        return self._combine_basis(basis, coefficients)
-
-    def _effects_from_rates(self, rates, actions, coefficients=None):
+    def _effects_from_rates(self, rates, actions, catalog=None):
         """Read forecasts that the observation's forward pass already computed."""
         width = self._feature_width
-        catalog = self._coefficients if coefficients is None else coefficients
-        if catalog is None:
-            return tuple(rates[action * width:(action + 1) * width] for action in actions)
-        basis = (rates[start:start + width] for start in range(0, len(rates), width))
-        return self._combine_basis(basis, (catalog[action] for action in actions))
+        catalog = self._wide_catalog if catalog is None else catalog
+        if not catalog:
+            return tuple(tuple(rates[action * width:(action + 1) * width]) for action in actions)
+        effects = array("d", bytes(8 * width * len(actions)))
+        _read(_cpu_backend().successor_effects(rates, catalog, width, _menu(actions), effects))
+        return tuple(iter_unpack(f"={width}d", effects))
 
-    @staticmethod
-    def _combine_basis(basis, coefficients):
-        features = tuple(zip(*basis))
-        return tuple(tuple(sum(value * coefficient for value, coefficient in zip(feature, action))
-                           for feature in features) for action in coefficients)
-
-    def _readout(self, hidden, groups):
-        width = self._network._layers[-1].inputs
-        hidden = _matrix(hidden, 1, width, "hidden", borrow=True)
+    def _readout(self, hidden, actions, catalog):
+        hidden = _matrix(hidden, 1, self._network._layers[-1].inputs, "hidden", borrow=True)
         if self._head is None:
             if self._network.device == "cpu":
                 layer = self._network.layers[-1]
                 self._head = layer.weights, layer.bias
             else:
                 layer = self._network.state_dict()["layers"][-1]
-                self._head = layer["weights"], layer["bias"]
-        weights, bias = self._head
-        return tuple(tuple(bias[row] + sum(weight * value
-                                           for weight, value in zip(weights[row * width:(row + 1) * width], hidden))
-                           for row in range(group * self._feature_width, (group + 1) * self._feature_width))
-                     for group in groups)
+                self._head = array("f", layer["weights"]), array("f", layer["bias"])
+        width = self._feature_width
+        effects = array("d", bytes(8 * width * len(actions)))
+        _read(_cpu_backend().successor_read(*self._head, hidden, catalog, width, _menu(actions), effects))
+        return tuple(iter_unpack(f"={width}d", effects))
 
     def action_features(self, hidden, actions):
         """Adapter for scoring the predictor's successor features with ActorCritic."""
@@ -313,6 +305,19 @@ class SuccessorPredictor:
             }
             raise ValueError(messages[error.variant]) from error
         return targets, count
+
+
+def _menu(actions):
+    try:
+        return array("Q", actions)
+    except OverflowError as error:
+        raise ValueError("actions contains an index outside the predictor") from error
+
+
+def _read(status):
+    if status:
+        raise ValueError("actions contains an index outside the predictor" if status == _NO_ACTION
+                         else "activity and descriptors must match the predictor")
 
 
 def _action_coefficients(descriptors, width=None):

@@ -19,6 +19,8 @@ include "./estimation/progress.elisa"
 include "./estimation/linear.elisa"
 include "./estimation/least_squares.elisa"
 include "./estimation/square_root_ridge.elisa"
+include "./interface/corrections.elisa"
+include "./interface/successors.elisa"
 include "./estimation/kalman.elisa"
 include "./estimation/bandits.elisa"
 include "./estimation/beliefs.elisa"
@@ -408,11 +410,21 @@ export pymodule _cpu:
     fn least_squares = LeastSquares::solve
     fn ridge_update = SquareRootRidge::update
     fn ridge_coefficients = SquareRootRidge::coefficients
-    fn ridge_predict = SquareRootRidge::predict
-    fn ridge_variance = SquareRootRidge::variance
-    fn ridge_forecast = SquareRootRidge::forecast
-    fn ridge_independent = SquareRootRidge::independent
-    fn ridge_independent_f32 = SquareRootRidge::independent_f32
+    fn successor_effects = SuccessorInterface::compose
+    fn successor_read = SuccessorInterface::read
+    fn successor_chances = SuccessorInterface::chances
+    fn correction_counts = CorrectionInterface::counts
+    fn correction_describe = CorrectionInterface::describe
+    fn correction_values = CorrectionInterface::values
+    fn correction_begin = CorrectionInterface::begin
+    fn correction_predict = CorrectionInterface::predict
+    fn correction_predict_wide = CorrectionInterface::predict_wide
+    fn correction_predict_one = CorrectionInterface::predict_one
+    fn correction_update = CorrectionInterface::update
+    fn correction_update_wide = CorrectionInterface::update_wide
+    fn correction_place = CorrectionInterface::place
+    fn correction_restore = CorrectionInterface::restore
+    fn correction_move = CorrectionInterface::move
     fn advance_belief = Beliefs::advance
     fn advance_belief_steps = Beliefs::advance_steps
     fn smooth_belief = Beliefs::smooth

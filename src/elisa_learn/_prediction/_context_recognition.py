@@ -6,6 +6,7 @@ from array import array
 from collections.abc import Hashable, Iterable, Mapping
 from itertools import combinations
 from math import dist, exp, expm1, fsum, hypot, isfinite, log, log1p, sqrt
+from operator import index
 from threading import RLock
 from typing import NamedTuple, SupportsIndex
 
@@ -59,7 +60,7 @@ class SuccessorContextFilter:
         if not all(isfinite(value) and value > 0.0 for value in (noise, broad, noise + broad)):
             raise ValueError("observation and unknown variances must be finite and positive")
         self._adapter = adapter
-        self._contexts = {key: adapter._load_models(state) for key, state in contexts.items()}
+        self._contexts = {key: adapter._restored(state) for key, state in contexts.items()}
         self._switch, self._unknown = switch, unknown
         self._noise, self._broad = noise, sqrt(noise + broad)
         self._probe_cache = {}
@@ -94,28 +95,37 @@ class SuccessorContextFilter:
             self._probabilities = self._prior
             return self.belief
 
+    def _menu(self, actions):
+        selected = tuple(map(index, actions))
+        if any(not 0 <= action < self.adapter._actions for action in selected):
+            raise ValueError("action index is outside the adapter's catalog")
+        return selected
+
     def _before_evidence(self):
         return tuple((1.0 - self._switch) * posterior + self._switch * prior
                      for posterior, prior in zip(self._probabilities, self._prior))
 
     def _predictions(self, snapshot, actions, prior, *, residual_only=False):
         adapter = self.adapter
-        zeros = (0.0,) * adapter._outputs
-        baseline = ((zeros,) * len(actions) if residual_only
-                    else adapter.predictor._effects_from_rates(snapshot.rates, actions, adapter._catalog))
+        hidden, rates = (array("d", values) for values in adapter._packed(snapshot))
+        if residual_only:
+            rates = array("d", bytes(8 * len(rates)))
+        baseline = ((rates[:adapter._outputs],) * len(actions) if residual_only
+                    else adapter.predictor._effects_from_rates(rates, actions, adapter._packed_catalog))
         for action, features in zip(actions, baseline):
             if not all(map(isfinite, features)):
                 raise FloatingPointError("successor forecast requires finite readout")
-            group, design = adapter._design(snapshot.hidden, action)
+            variance = array("d", (0.0,))
             candidates = []
-            for weight, models in zip(prior, self._contexts.values()):
+            for weight, correction in zip(prior, self._contexts.values()):
                 if weight:
-                    forecast = adapter._correction(features, design, models.get(group), True)
-                    deviation = hypot(sqrt(forecast.variance), sqrt(self._noise))
-                    candidates.append((weight, _Prediction(forecast.features, deviation)))
+                    means = array("d", bytes(8 * adapter._outputs))
+                    correction.forecast_one(hidden, rates, action, means, variance)
+                    deviation = hypot(sqrt(variance[0]), sqrt(self._noise))
+                    candidates.append((weight, _Prediction(tuple(means), deviation)))
                 else:
                     candidates.append((0.0, None))
-            unknown = _Prediction(features, self._broad) if prior[-1] else None
+            unknown = _Prediction(tuple(features), self._broad) if prior[-1] else None
             candidates.append((prior[-1], unknown))
             yield candidates
 
@@ -124,8 +134,8 @@ class SuccessorContextFilter:
     ) -> ContextBelief:
         """Condition on the successor of one confirmed real action."""
         adapter = self.adapter
-        adapter._check_snapshot(snapshot)
-        actions = adapter._menu((executed_action,))
+        adapter._packed(snapshot)
+        actions = self._menu((executed_action,))
         actual = tuple(map(float, next_features))
         if len(actual) != adapter._outputs or not all(map(isfinite, actual)):
             raise ValueError("next_features must contain one finite value per predicted feature")
@@ -143,8 +153,8 @@ class SuccessorContextFilter:
 
     def probe_scores(self, snapshot: SuccessorSnapshot, *, actions: Iterable[SupportsIndex]) -> tuple[float, ...]:
         """Order legal probes by posterior-weighted separation of predicted outcomes."""
-        self.adapter._check_snapshot(snapshot)
-        selected = self.adapter._menu(actions)
+        self.adapter._packed(snapshot)
+        selected = self._menu(actions)
         with self._lock:
             prior = self._before_evidence()
             if self.adapter._indices or self._pairs > _PROBE_CACHE_VALUES:
@@ -177,7 +187,7 @@ class SuccessorContextFilter:
     def activate(self, context: Hashable) -> None:
         """Install a copy of the stored correction in the adapter used for acting."""
         with self._lock:
-            state = self.adapter._save_models(self._contexts[context])
+            state = self.adapter._saved(self._contexts[context])
             self.adapter.load_state_dict(state)
 
 

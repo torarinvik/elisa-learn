@@ -3,6 +3,7 @@ from argparse import ArgumentParser
 from array import array
 import cProfile
 from functools import partial
+from math import sqrt
 import os
 from pathlib import Path
 import platform
@@ -430,28 +431,30 @@ def measure_successor(budget, extension):
             raise RuntimeError(f"instrumented {label} diverged from list training")
 
 
-_RIDGE_ENTRIES = ("ridge_update", "ridge_coefficients", "ridge_predict", "ridge_variance", "ridge_forecast",
-                  "ridge_independent", "ridge_independent_f32")
+_RIDGE_ENTRIES = ("ridge_update", "ridge_coefficients", "correction_predict", "correction_predict_wide")
 
 
 def measure_adaptation(budget, extension):
     from elisa_learn import _cpu
-    from elisa_learn._prediction._successor_adaptation import _SquareRootRidge
 
     width, outputs, rows = 64, 8, 512
     random = Random(341)
     features = array("d", (random.uniform(-1, 1) for _ in range(width * rows)))
     responses = array("d", (random.uniform(-1, 1) for _ in range(outputs * rows)))
-    probe = features[:width]
-    reference = _SquareRootRidge(width, outputs, 1.25)
-    for row in range(rows):
-        reference.update(features[row * width:(row + 1) * width], responses[row * outputs:(row + 1) * outputs])
-    expected = reference.mean(probe), reference.variance(probe)
+    prior = array("d", (sqrt(1.25) * (row == column) for row in range(width) for column in range(row, width)))
+
+    def fitted(size):
+        upper, targets, weights = prior[:], array("d", bytes(8 * width * outputs)), array("d", bytes(8 * width * outputs))
+        for start in range(0, rows, size):
+            _cpu.ridge_update(upper, targets, width, features[start * width:(start + size) * width],
+                              responses[start * outputs:(start + size) * outputs])
+        _cpu.ridge_coefficients(upper, targets, width, weights)
+        return weights
+
+    expected = fitted(1)
 
     def run():
-        model = _SquareRootRidge(width, outputs, 1.25)
-        model.update(features, responses)
-        if (model.mean(probe), model.variance(probe)) != expected:
+        if fitted(rows) != expected:
             raise RuntimeError("batched ridge result diverged from streaming")
 
     label = "ridge 512x64x8"
@@ -469,8 +472,7 @@ def measure_adaptation(budget, extension):
     rate = 1e9 * rows / median(durations)
     print(f"  {label} installed wall ns {durations}, {rate:.1f} rows/s, peak traced bytes {peak}")
     with patch.multiple(_cpu, **{name: getattr(extension, name) for name in _RIDGE_ENTRIES}):
-        budget.check(label, "ridge_variance", run, 5, expected_calls={
-            "ridge_update": 1, "ridge_coefficients": 1, "ridge_predict": 1, "ridge_variance": 1})
+        budget.check(label, "ridge_coefficients", run, 5, expected_calls={"ridge_update": 1, "ridge_coefficients": 1})
 
 
 def controls(measure):

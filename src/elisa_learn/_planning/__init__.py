@@ -84,7 +84,7 @@ class SuccessorPlanner:
         if adapter is not None and (adapter.predictor is not predictor or action_descriptors is not None):
             raise ValueError("the adapter must use this predictor and supply its action catalog")
         self._adapter = adapter
-        self._coefficients = coefficients
+        self._catalog = None if coefficients is None else array("d", (value for row in coefficients for value in row))
         self._actions = predictor._actions if coefficients is None else len(coefficients)
         if adapter is not None:
             self._actions = adapter._actions
@@ -234,7 +234,7 @@ class SuccessorPlanner:
             actions = self._menu(available(parent.observation, parent.path)) if callable(available) else available
             actions = actions[:remaining]
             if self._adapter is None:
-                forecasts = self._predictor._effects_from_rates(parent.effects, actions, self._coefficients)
+                forecasts = self._predictor._effects_from_rates(parent.effects, actions, self._catalog)
             else:
                 snapshot = self._adapter._capture(*parent.effects)
                 forecasts = self._adapter._feature_rows(snapshot, actions)

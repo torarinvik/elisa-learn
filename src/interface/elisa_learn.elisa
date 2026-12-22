@@ -80,6 +80,9 @@ module LearnInterface:
                 20: "nothing has been acted on yet, so there are no rewards to learn from"
                 21: "the policy no longer gives finite probabilities: lower the learning rates"
                 22: "the record of the rollout is full: learn from it, or move it to a larger one"
+                23: "the correction has no room for what another action learns: move it to a larger one"
+                24: "there is no such action, or it cannot lead to such an event"
+                25: "no executed action says what it led to"
                 _: "unknown status"
 
         # Nought where no learner can have these dimensions.

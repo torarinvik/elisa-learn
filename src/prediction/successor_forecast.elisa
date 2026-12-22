@@ -1,0 +1,108 @@
+"""
+What a successor predictor's last layer forecasts for chosen actions, and how a
+forecast over events becomes probabilities.
+
+The last layer has one group of features for each action. With descriptors it
+has one for each coefficient instead, and an action's forecast is their sum,
+each times the action's coefficient.
+"""
+include "../estimation/linear.elisa"
+include "../estimation/exact_sum.elisa"
+include "std:collections_array_algorithms.elisa"
+
+error SuccessorError:
+    # The arrays do not have the sizes the call needs.
+    Shape
+    # There is no such action.
+    Action
+    # A score is infinite or not a number.
+    Nonfinite
+
+module SuccessorForecasts:
+    private:
+        def descending(first: f64, second: f64) -> bool:
+            first > second
+
+        def greatest(values: view[f64]) -> f64 can[Abort.Panic]:
+            for value in values |largest: f64 = values[0]| -> largest:
+                largest <- value if value > largest
+
+        # What to take from every score so that the positive rest adds up to one.
+        def threshold(scores: view[f64]) -> f64 can[Abort.Panic, Memory.Allocate]:
+            sorted: mutable darray[f64] = darray[f64](scores)
+            sort(sorted, descending)
+            for index, score in sorted.enumerate() |total: f64 = 0.0, found: f64 = -1.0| -> found:
+                total <- total + score
+                updated = Linear::quotient(total - 1.0, (index + 1).f64())
+                break if score <= updated
+                found <- updated
+
+        # Move scores to the nearest point whose coordinates are not negative and add up to one.
+        def projected(scores: mutable view[f64]) -> void can[Abort.Panic, Memory.Allocate]:
+            # Shift the scores and bound their gaps before summing.
+            for index in 0..<scores.len |scores, largest: f64 = greatest(scores)|:
+                scores[index] <- -1.0 if scores[index] - largest < -1.0 else scores[index] - largest
+            for index in 0..<scores.len |scores, least: f64 = threshold(scores)|:
+                scores[index] <- scores[index] - least if scores[index] > least else 0.0
+            for index in 0..<scores.len |scores, mass: f64 = ExactSum::total(scores)|:
+                scores[index] <- Linear::quotient(scores[index], mass)
+
+        def grouped(rates: view[f64], catalog: view[f64], features: usize, actions: view[u64], effects: mutable view[f64]) -> void error[SuccessorError] can[Abort.Panic]:
+            groups = rates.len / features
+            raise SuccessorError.Shape if groups == 0 or catalog.len % groups != 0
+            raise SuccessorError.Action if any action in actions where action >= (catalog.len / groups).u64()
+            for row, action in actions.enumerate() |effects|:
+                for feature in 0..<features |effects|:
+                    effects[row * features + feature] <-
+                        for group, coefficient in catalog[action.usize() * groups:(action.usize() + 1) * groups].enumerate() |sum: (high: f64, low: f64) = (high: 0.0, low: 0.0)| -> Linear::settled(sum):
+                            sum <- Linear::accumulate(sum, rates[group * features + feature] * coefficient)
+
+        # The rates one group of the last layer would have at once, which its time constants of one step give it.
+        def answered(weights: view[f32], bias: view[f32], hidden: view[f32], first: usize, effects: mutable view[f64]) -> void can[Abort.Panic]:
+            for feature in 0..<effects.len |effects|:
+                row = first + feature
+                effects[feature] <-
+                    products = for index, weight in weights[row * hidden.len:(row + 1) * hidden.len].enumerate() |sum: (high: f64, low: f64) = (high: 0.0, low: 0.0)| -> Linear::settled(sum):
+                        sum <- Linear::accumulate(sum, weight.f64() * hidden[index].f64())
+                    bias[row].f64() + products
+
+    public:
+        # Combine the last layer's rates into the features each of ACTIONS leads to, by the rows of coefficients in CATALOG.
+        def compose(rates: view[f64], catalog: view[f64], features: usize, actions: view[u64], effects: mutable view[f64]) -> void error[SuccessorError] can[Abort.Panic]:
+            raise SuccessorError.Shape if features == 0 or rates.len % features != 0 or effects.len != actions.len * features
+            try grouped(rates, catalog, features, actions, effects)
+
+        # Read what each of ACTIONS leads to from the last hidden layer's rates alone. CATALOG is empty where every action has a group of its own.
+        def read(weights: view[f32], bias: view[f32], hidden: view[f32], catalog: view[f64], features: usize, actions: view[u64], effects: mutable view[f64]) -> void error[SuccessorError] can[Abort.Panic, Memory.Allocate]:
+            raise SuccessorError.Shape if:
+                features == 0 or bias.len == 0 or bias.len % features != 0 or hidden.len == 0
+                weights.len % bias.len != 0 or weights.len / bias.len != hidden.len
+                effects.len != actions.len * features
+            if catalog.len == 0:
+                raise SuccessorError.Action if any action in actions where action >= (bias.len / features).u64()
+                for row, action in actions.enumerate() |effects|:
+                    answered(weights, bias, hidden, action.usize() * features, effects[row * features:(row + 1) * features])
+            else:
+                rates: mutable darray[f64] = [0.0 for _ in bias]
+                answered(weights, bias, hidden, 0, rates[:])
+                try grouped(rates[:], catalog, features, actions, effects)
+
+        """
+        Turn the scores of one action's events, which COLUMNS picks from FORECAST,
+        into the nearest probabilities: none negative, and one in all. That is the
+        feasible forecast closest to a readout taught by squared errors.
+        """
+        def probabilities(forecast: view[f64], columns: view[u32], chances: mutable view[f64]) -> void error[SuccessorError] can[Abort.Panic, Memory.Allocate]:
+            raise SuccessorError.Shape if columns.len == 0 or chances.len != columns.len or (any column in columns where column.usize() >= forecast.len)
+            raise SuccessorError.Nonfinite if any score in forecast where not (score - score == 0.0)
+            for index, column in columns.enumerate() |chances|:
+                chances[index] <- forecast[column.usize()]
+            if columns.len == 1:
+                chances[0] <- 1.0
+            elif columns.len == 2:
+                chances[0] <- |chances|
+                    even = 0.5 + 0.5 * (chances[0] - chances[1])
+                    0.0 if not (even > 0.0) else 1.0 if even > 1.0 else even
+                chances[1] <- 1.0 - chances[0]
+            else:
+                projected(chances)

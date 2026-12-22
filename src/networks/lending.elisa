@@ -20,6 +20,20 @@ extend DenseNetworks:
             return false if not (finite(dt) and finite(tau_m) and finite(tau_r))
             dt.f32() > 0.0 and tau_m.f32() >= dt.f32() and tau_r.f32() >= dt.f32() and settings_valid(network, dt.f32())
 
+        # Where Adam's bias corrections have got to.
+        def lent_adam(network: DenseNetwork, rule: NetworkRule) -> DenseLayer::AdamRule can[Abort.Panic]:
+            adam_of(network, rule)
+
+        # Carry a checked network's trajectory on through INPUTS without learning, and count the steps.
+        def shown(network: DenseNetwork, rule: NetworkRule, inputs: view[f32]) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            steps = try steps_of(network, 1, inputs)
+            _ =
+                layers = lent_layers(network)
+                silence: darray[f32] = [0.0 for _ in 0..<steps * output_frame(network)]
+                quiet = without_learning(rule)
+                raise NetworkError.Shape if not DenseLayer::advance_sequence(layers, models(network, quiet), inputs, silence[:], network.cells[0:0], layers.count, network.counts[0].usize(), steps, rule.dt.f32(), rule.tau_m.f32(), rule.tau_r.f32(), 0.0, 0.0, 1.0, 0.0, false, adam_of(network, quiet), alignment(network, quiet.feedback), rule.threads.usize())
+            network.counts[2] <- network.counts[2] + steps.u64()
+
         # Give COPY, whose counts differ at most in the batch, everything SOURCE has learned, at rest.
         def copy_parameters(source: DenseNetwork, copy: DenseNetwork) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate]:
             raise NetworkError.Shape if source.cells.len != (try cells(source.counts)) or copy.cells.len != (try cells(copy.counts)) or source.counts.len != copy.counts.len
