@@ -1,5 +1,7 @@
 """Batch expert updates with supplied signals and one native call."""
 
+from __future__ import annotations
+
 from array import array
 from bisect import bisect_right
 from contextlib import contextmanager
