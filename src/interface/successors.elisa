@@ -22,6 +22,13 @@ offsets[A] up to offsets[A + 1]. `precision` weighs each feature's errors, or
 is empty. Only `dt` to `epsilon`, `momentum` and `adam` of the rule count.
 `loss` receives the mean squared error of the features.
 
+To plan, imagine steps the network does not take. `state` copies the first
+row's membrane potentials, one float for each neuron of each layer. `imagine`
+moves any number of such states, one after another, on by an observation each,
+and writes where they get to: `next` the states, which may be `states` itself,
+`hidden` the last hidden layer's rates, unless it is empty, and `rates` the
+last layer's. The network stays as it is.
+
 `effects` combines the last layer's rates into the features each of `actions`
 leads to, the actions counted from 0. `read` works them out from the last
 hidden layer's rates. `chances` turns a forecast over events, one score for
@@ -110,6 +117,16 @@ module SuccessorInterface:
                 error reason:
                     refused(reason)
 
+        def state(counts: mutable view[u64], cells: mutable view[f32], membranes: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch SuccessorLearning::state(DenseNetwork{counts: counts, cells: cells}, membranes):
+                _: Success
+                error reason: refused(reason)
+
+        def imagine(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnSuccessorRule&, states: view[f32], observations: view[f32], next: mutable view[f32], hidden: mutable view[f32], rates: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            catch SuccessorLearning::imagine(DenseNetwork{counts: counts, cells: cells}, ruled(rule), states, observations, next, hidden, rates):
+                _: Success
+                error reason: refused(reason)
+
         def compose(rates: view[f64], catalog: view[f64], features: u64, actions: view[u64], effects: mutable view[f64]) -> i32 can[Abort.Panic]:
             catch SuccessorForecasts::compose(rates, catalog, features.usize(), actions, effects):
                 _: Success
@@ -129,6 +146,8 @@ export fn elisa_learn_successor_describe(counts: mutable view[u64], batch: u64, 
 export fn elisa_learn_successor_begin(counts: mutable view[u64], cells: mutable view[f32], dt: f64, seed: u64) -> i32 = SuccessorInterface::begin
 export fn elisa_learn_successor_observe(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnSuccessorRule&, observations: view[f32]) -> i32 = SuccessorInterface::observe
 export fn elisa_learn_successor_learn(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnSuccessorRule&, plan: ElisaLearnSuccessorPlan&, observations: view[f32], actions: view[u32], features: view[f32], events: view[u32], offsets: view[u64], allowed: view[u32], catalog: view[f32], precision: view[f32], loss: mutable view[f64]) -> i32 = SuccessorInterface::learn
+export fn elisa_learn_successor_state(counts: mutable view[u64], cells: mutable view[f32], membranes: mutable view[f32]) -> i32 = SuccessorInterface::state
+export fn elisa_learn_successor_imagine(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnSuccessorRule&, states: view[f32], observations: view[f32], next: mutable view[f32], hidden: mutable view[f32], rates: mutable view[f32]) -> i32 = SuccessorInterface::imagine
 export fn elisa_learn_successor_effects(rates: view[f64], catalog: view[f64], features: u64, actions: view[u64], effects: mutable view[f64]) -> i32 = SuccessorInterface::compose
 export fn elisa_learn_successor_read(weights: view[f32], bias: view[f32], hidden: view[f32], catalog: view[f64], features: u64, actions: view[u64], effects: mutable view[f64]) -> i32 = SuccessorInterface::read
 export fn elisa_learn_successor_chances(forecast: view[f64], columns: view[u32], probabilities: mutable view[f64]) -> i32 = SuccessorInterface::chances

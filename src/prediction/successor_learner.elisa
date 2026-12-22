@@ -8,6 +8,7 @@ caller's, and every operation on networks works on it too.
 include "../networks/lending.elisa"
 include "../dense_indexed_prediction.elisa"
 include "../credit/rows.elisa"
+include "./imagination.elisa"
 
 # How the observations divide into updates.
 struct SuccessorPlan:
@@ -42,18 +43,22 @@ module SuccessorLearning:
                 NetworkError.Shape: SuccessorLearningError.Shape
                 NetworkError.Setting: SuccessorLearningError.Setting
 
-        def checked(network: DenseNetwork, rule: NetworkRule) -> void error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate]:
-            catch DenseNetworks::checked(network, rule):
-                _:
-                    pass
-                error reason:
-                    raise refused(reason)
+        # Whether the cells hold one whole network.
+        def single(network: DenseNetwork) -> void error[SuccessorLearningError] can[Abort.Panic]:
             catch DenseNetworks::networks(network):
                 count:
                     raise SuccessorLearningError.Shape if count != 1
                     pass
                 error reason:
                     raise refused(reason)
+
+        def checked(network: DenseNetwork, rule: NetworkRule) -> void error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate]:
+            catch DenseNetworks::checked(network, rule):
+                _:
+                    pass
+                error reason:
+                    raise refused(reason)
+            try single(network)
 
         def counted(network: DenseNetwork, steps: usize, plan: SuccessorPlan, adam: bool) -> void can[Abort.Panic]:
             requires steps > 0 and plan.block > 0
@@ -104,6 +109,22 @@ module SuccessorLearning:
                     pass
                 error reason:
                     raise refused(reason)
+
+        # Copy the first row's state, one layer's membrane potentials after another.
+        def state(network: DenseNetwork, membranes: mutable view[f32]) -> void error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate]:
+            try single(network)
+            layers = DenseNetworks::lent_layers(network)
+            raise SuccessorLearningError.Shape if membranes.len != Imagination::neurons(layers)
+            for layer in layers |membranes, first: usize = 0|:
+                for index, value in layer.soma[0:layer.bias.len].enumerate() |membranes|:
+                    membranes[first + index] <- value
+                first <- first + layer.bias.len
+
+        # Move states on by one observation each, which the network does not notice.
+        def imagine(network: DenseNetwork, rule: NetworkRule, states: view[f32], observations: view[f32], next: mutable view[f32], hidden: mutable view[f32], rates: mutable view[f32]) -> void error[SuccessorLearningError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            try checked(network, rule)
+            rows = observations.len / NetworkLayout::width(network.counts, 0).usize()
+            raise SuccessorLearningError.Shape if not Imagination::advance(DenseNetworks::lent_layers(network), DenseNetworks::lent_models(network), states, observations, rows, rule.dt.f32(), rule.tau_m.f32(), rule.tau_r.f32(), next, hidden, rates)
 
         """
         Learn from executed actions and what followed: TARGETS has a row for each row

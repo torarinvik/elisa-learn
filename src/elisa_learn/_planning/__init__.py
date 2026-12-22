@@ -31,7 +31,7 @@ class _Trail(NamedTuple):
     path: tuple
     predictions: tuple
     observation: tuple
-    state: tuple
+    state: bytes
     effects: tuple
     seen: tuple
 
@@ -42,7 +42,7 @@ class _Branch(NamedTuple):
     features: tuple
     value: float
     terminal: bool
-    parent_state: tuple
+    parent_state: bytes
     seen: tuple
 
 
@@ -54,7 +54,7 @@ class SuccessorPlanner:
     """Search a CPU successor predictor from its current batch-one state.
 
     The predictor must already have seen the current observation. A plan reads
-    its parameters and membrane state, and writes only to planner-owned scratch.
+    its parameters and membrane state, and never changes either.
     Each depth advances the surviving, nonterminal branches in one batch.
     """
 
@@ -92,7 +92,7 @@ class SuccessorPlanner:
         self._predictor = predictor
         self._width = width
         self._observation = to_observation
-        self._rollout = _RolloutBatch(model, width, predictor._timing, capture_hidden=adapter is not None)
+        self._rollout = _RolloutBatch(model, predictor._timing, capture_hidden=adapter is not None)
         self._lock = Lock()
 
     def plan(self, observation, actions, score, *, horizon, terminal=None, max_evaluations=None, search="beam"):
@@ -123,8 +123,7 @@ class SuccessorPlanner:
                 root = _Trail((), (), observed, start, effects, seen)
                 if search == "beam":
                     return self._beam(root, available, score, steps, terminal, budget)
-                return self._graph(root._replace(state=self._detach(root.state)), available, score, steps, terminal,
-                                   budget)
+                return self._graph(root, available, score, steps, terminal, budget)
         finally:
             self._lock.release()
 
@@ -155,7 +154,7 @@ class SuccessorPlanner:
             best = beam[0]
             if best.terminal or evaluated == budget or depth + 1 == horizon:
                 break
-            frontier = self._continue(beam, detach=False)
+            frontier = self._continue(beam)
             imagined += len(frontier)
         return self._result(best, evaluated, imagined)
 
@@ -194,19 +193,14 @@ class SuccessorPlanner:
                     batch.append(candidate)
             if not batch:
                 break
-            frontier = self._continue(batch, detach=True)
+            frontier = self._continue(batch)
             imagined += len(frontier)
         return self._result(best, evaluated, imagined)
 
-    @staticmethod
-    def _detach(state):
-        return tuple(array("f", layer) for layer in state)
-
-    def _continue(self, branches, *, detach):
+    def _continue(self, branches):
         observations = [self._next_observation(candidate.features) for candidate in branches]
         states = self._rollout.advance(observations, [candidate.parent_state for candidate in branches])
-        return [_Trail(candidate.path, candidate.predictions, observation, self._detach(state) if detach else state,
-                       effects, candidate.seen)
+        return [_Trail(candidate.path, candidate.predictions, observation, state, effects, candidate.seen)
                 for candidate, observation, (state, effects) in zip(branches, observations, states)]
 
     @staticmethod

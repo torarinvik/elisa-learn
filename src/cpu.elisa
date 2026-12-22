@@ -410,6 +410,7 @@ export pymodule _cpu:
     fn least_squares = LeastSquares::solve
     fn ridge_update = SquareRootRidge::update
     fn ridge_coefficients = SquareRootRidge::coefficients
+    fn imagine = Imagination::advance
     fn successor_effects = SuccessorInterface::compose
     fn successor_read = SuccessorInterface::read
     fn successor_chances = SuccessorInterface::chances

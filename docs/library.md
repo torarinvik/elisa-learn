@@ -202,6 +202,10 @@ true. `elisa_learn_successor_chances` then turns a forecast into probabilities,
 as [`OutcomeSuccessor`](outcome_successors.md) does. Save the network with
 `elisa_learn_network_save`.
 
+To plan ahead, `elisa_learn_successor_imagine` moves copies of the network's
+state on by one observation each, all in one call, while the network stays
+where it is.
+
 A correction learns, while an agent acts, what a trained predictor gets wrong,
 and says how sure it is. It is two arrays that you own. In Python,
 [`SuccessorAdapter`](continual_adaptation.md) holds one, and its `save` writes

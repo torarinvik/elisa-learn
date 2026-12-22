@@ -86,6 +86,33 @@ static double learned_features(Network network, const float *catalog, size_t coe
     return loss;
 }
 
+/* Imagined steps leave the network as it is, and get to where real ones do. */
+static void imagined(Network network, const float *state, size_t outputs) {
+    enum { BRANCHES = 3, MOST = HIDDEN + FEATURES * ACTIONS };
+    const size_t neurons = HIDDEN + outputs;
+    float states[BRANCHES * MOST], next[BRANCHES * MOST], hidden[BRANCHES * HIDDEN], rates[BRANCHES * MOST];
+    float observations[BRANCHES * INPUTS], reached[MOST];
+    uint64_t count;
+    float *before = malloc(network.size * sizeof *before);
+    REQUIRE(before != NULL);
+    memcpy(before, network.cells, network.size * sizeof *before);
+    for (size_t branch = 0; branch < BRANCHES; ++branch) {
+        REQUIRE(elisa_learn_successor_state(NET(network), states + branch * neurons, neurons) == 0);
+        for (size_t input = 0; input < INPUTS; ++input)
+            observations[branch * INPUTS + input] = branch == 1 ? state[input] : (float)branch;
+    }
+#define IMAGINE(rows) elisa_learn_successor_imagine(NET(network), &rule, states, (rows) * neurons, observations, BRANCHES * INPUTS, \
+                                                    next, BRANCHES * neurons, hidden, BRANCHES * HIDDEN, rates, BRANCHES * outputs)
+    REQUIRE(IMAGINE(BRANCHES) == 0 && IMAGINE(BRANCHES - 1) == SHAPE);
+    REQUIRE(memcmp(before, network.cells, network.size * sizeof *before) == 0);
+    REQUIRE(elisa_learn_successor_observe(NET(network), &rule, state, INPUTS) == 0 && network.counts[2] == 1);
+    REQUIRE(elisa_learn_successor_state(NET(network), reached, neurons) == 0);
+    REQUIRE(memcmp(reached, next + neurons, neurons * sizeof *next) == 0);
+    REQUIRE(memcmp(part(network, LAYERS - 2, 4, &count), hidden + HIDDEN, HIDDEN * sizeof *hidden) == 0);
+    REQUIRE(memcmp(part(network, LAYERS - 1, 4, &count), rates + outputs, outputs * sizeof *rates) == 0);
+    free(before);
+}
+
 /* A single row forecasts with weights copied from the network that learned. */
 static void forecasts(Network teacher, const double *catalog, size_t coefficients) {
     Network single = begun(1, FEATURES * (coefficients ? coefficients : ACTIONS));
@@ -99,7 +126,7 @@ static void forecasts(Network teacher, const double *catalog, size_t coefficient
             memcpy((float *)part(single, layer, number, &bias_count), source, weight_count * sizeof *source);
             REQUIRE(weight_count == bias_count);
         }
-    REQUIRE(elisa_learn_successor_observe(NET(single), &rule, state, INPUTS) == 0 && single.counts[2] == 1);
+    imagined(single, state, FEATURES * (coefficients ? coefficients : ACTIONS));
     hidden = part(single, LAYERS - 2, 4, &hidden_count);
     rates = part(single, LAYERS - 1, 4, &rate_count);
     weights = part(single, LAYERS - 1, 0, &weight_count);
