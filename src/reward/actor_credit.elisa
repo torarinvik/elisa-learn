@@ -64,24 +64,7 @@ extend DenseLayer:
                         fill_effect_gradient(menu, probabilities, effects, gradient, chosen.usize())
                     return menu[chosen.usize()].i64()
 
-        def actor_compatible(heads: ActorHeads, transition: ActorTransition, rates: ActorRates) -> bool:
-            return false if:
-                not critics_compatible(heads, rates, transition.features.len)
-                transition.rewards.len != rates.gamma.len or transition.errors.len != rates.gamma.len
-            width: usize = transition.features.len
-            return false if:
-                not transition.terminated and transition.next_features.len != width
-                transition.action >= transition.probabilities.len or heads.actor.len != heads.actor_trace.len
-            if transition.shared:
-                transition.effect_gradient.len == 0 or transition.effect_gradient.len == heads.actor.len
-            else:
-                heads.actor.len % width == 0 and heads.actor.len / width == transition.probabilities.len
-
-        def actor_reward(heads: ActorHeads, transition: ActorTransition, rates: ActorRates) -> f64:
-            return 0.0 / 0.0 if not actor_compatible(heads, transition, rates)
-            update_actor(heads, transition, rates)
-
-        # Called after the next observation has been recorded and validated.
+        # Learns from one transition, whose parts have the sizes the heads ask for, and returns the error that taught the policy.
         def update_actor(heads: ActorHeads, transition: ActorTransition, rates: ActorRates) -> f64:
             for critic in 0..<rates.gamma.len:
                 transition.errors[critic] <- critic_error(heads, transition, rates, critic)
@@ -237,17 +220,9 @@ extend DenseLayer:
             record_actor_rows(layers[observation.layer].rates, features, 1)
             true
 
-        def observe_actor_reward(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], observation: ActorObservation, heads: ActorHeads, transition: ActorTransition, rates: ActorRates) -> f64 can[Unsafe.PointerCast]:
-            return 0.0 / 0.0 if not actor_compatible(heads, transition, rates)
-            if not transition.terminated:
-                return 0.0 / 0.0 if not observe_actor(layers, models, inputs, observation, transition.next_features)
-            delta: f64 = update_actor(heads, transition, rates)
-            if transition.clear:
-                reset_indexed_state(layers)
-                for layer in 0..<models.count:
-                    for neuron in 0..<models[layer].error_slope.len:
-                        models[layer].error_slope[neuron] <- 0.0
-            delta
+        # Takes the layers back to rest, as at the end of an episode.
+        def rested(layers: darray[LayerBuffers], models: darray[LayerModel]) -> void:
+            rest(layers, models)
 
     private:
         # A nonempty observation must consist of complete frames.

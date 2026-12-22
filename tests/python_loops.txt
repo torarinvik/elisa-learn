@@ -38,10 +38,9 @@
 11 63 src/elisa_learn/_prediction/_successor_adaptation.py
 5 29 src/elisa_learn/_quickstart/delayed_reward.py
 4 12 src/elisa_learn/_quickstart/playground.py
-22 89 src/elisa_learn/_reward/_actor_batch.py
-26 231 src/elisa_learn/_reward/_actor_critic.py
-13 35 src/elisa_learn/_reward/_critics.py
-9 31 src/elisa_learn/_reward/_native_actor.py
+19 82 src/elisa_learn/_reward/_actor_batch.py
+11 81 src/elisa_learn/_reward/_actor_critic.py
+7 37 src/elisa_learn/_reward/_critics.py
 6 46 src/elisa_learn/_reward/_policy.py
 2 13 src/elisa_learn/_reward/_quantile_critic.py
 5 20 src/elisa_learn/_reward/_record.py

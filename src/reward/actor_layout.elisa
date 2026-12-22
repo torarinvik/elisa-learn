@@ -1,0 +1,118 @@
+"""
+Where an actor keeps what: a learner that chooses for one environment at a time,
+whose networks belong to the caller. Its counts describe it, its cells hold what
+credits the hidden layers beneath the policy, and its values hold the settings,
+the heads and what each environment has seen and waits to learn from.
+"""
+include "./policy_layout.elisa"
+include "../exploration/random_numbers.elisa"
+
+# The numbers that come before two for each environment: how far it has got, as `ActorStage` says, and its pending action.
+const module ActorCount:
+    Environments: usize = 0
+    # How many rates the critics read, and the policy too where it has a row of weights for each action.
+    Width: usize = 1
+    Actions: usize = 2
+    # How many features each action shows the policy, which then scores all of them by one row of weights, or 0.
+    Shown: usize = 3
+    Critics: usize = 4
+    # The layer that the critics read, counted from the first, and one more than the one that shows the actions' features, or 0.
+    Read: usize = 5
+    Showing: usize = 6
+    # What rewards teach beneath the policy, or 0 of all: how many layers, and how many inputs and parameters those have, biases included.
+    Layers: usize = 7
+    Inputs: usize = 8
+    Parameters: usize = 9
+    Fixed: usize = 10
+
+const module ActorStage:
+    # Nothing has been observed that an action could be chosen by.
+    Idle: u64 = 0
+    # The latest observation waits for a choice.
+    Seen: u64 = 1
+    # The latest choice waits for its reward.
+    Pending: u64 = 2
+
+# The parts of the values, in order. Weights and traces that belong to rates end every row with the bias.
+const module ActorPart:
+    # As `PolicySetting` lists them.
+    Settings: usize = 0
+    # One number for each critic: its discount, trace decay, learning rate and say in what teaches the policy, and its latest error.
+    Discounts: usize = 1
+    TraceDecays: usize = 2
+    CriticRates: usize = 3
+    CriticWeights: usize = 4
+    Errors: usize = 5
+    # The random numbers' words, the place of the next one, and the normal number left over.
+    Random: usize = 6
+    # A row of weights for each action, or the one row that scores what every action shows, and a row for each critic.
+    Actor: usize = 7
+    Critic: usize = 8
+    # From here on a row for each environment, the same for the traces.
+    ActorTraces: usize = 9
+    CriticTraces: usize = 10
+    # The rates that the latest choice was made by, and those of the latest observation.
+    Features: usize = 11
+    NextFeatures: usize = 12
+    Probabilities: usize = 13
+    # How many discounted steps the latest transition took.
+    Elapsed: usize = 14
+    # What the actions show in the latest observation, and how the log probability of the latest choice rises with the shared weights.
+    Effects: usize = 15
+    Slopes: usize = 16
+    Count: usize = 17
+
+struct Actor:
+    # `ActorCount`, and then the stage and the pending action of each environment.
+    counts: mutable view[u64]
+    # For each environment in turn the membranes and prospective potentials of the hidden layers' inputs, and their weights' traces.
+    cells: mutable view[f32]
+    # The parts `ActorPart` lists.
+    values: mutable view[f64]
+
+# Where each part of the values begins, and last where they end.
+struct ActorPlaces:
+    starts: usize[ActorPart::Count + 1]
+
+module ActorLayout:
+    private:
+        # The dimensions as numbers whose products cannot overflow.
+        def lengths(counts: view[u64]) -> f64[ActorPart::Count] can[Abort.Panic]:
+            rows = counts[ActorCount::Environments].f64()
+            actions = counts[ActorCount::Actions].f64()
+            critics = counts[ActorCount::Critics].f64()
+            shown = counts[ActorCount::Shown].f64()
+            width = counts[ActorCount::Width].f64() + 1.0
+            actor = shown if shown > 0.0 else actions * width
+            [
+                PolicySetting::Count.f64(), critics, critics, critics, critics, critics, MT_N.f64() + 3.0,
+                actor, critics * width, rows * actor, rows * critics * width,
+                rows * width, rows * width, rows * actions, rows, rows * actions * shown if counts[ActorCount::Showing] > 0 else 0.0, rows * shown
+            ]
+
+    public:
+        def count(environments: usize) -> usize:
+            ActorCount::Fixed + 2 * environments
+
+        def environments(counts: view[u64]) -> usize can[Abort.Panic]:
+            counts[ActorCount::Environments].usize()
+
+        # Whether the counts ask for an actor there can be.
+        def possible(counts: view[u64]) -> bool can[Abort.Panic]:
+            return false if:
+                any count in counts[0:ActorCount::Fixed] where count > 0xffffffff
+                counts[ActorCount::Environments] == 0 or counts[ActorCount::Width] == 0 or counts[ActorCount::Actions] == 0 or counts[ActorCount::Critics] == 0
+                counts[ActorCount::Showing] > 0 and counts[ActorCount::Shown] == 0
+                (counts[ActorCount::Layers] == 0) != (counts[ActorCount::Inputs] == 0) or (counts[ActorCount::Layers] == 0) != (counts[ActorCount::Parameters] == 0)
+            not any environment in 0..<environments(counts) where counts[ActorCount::Fixed + 2 * environment] > ActorStage::Pending or counts[ActorCount::Fixed + 2 * environment + 1] >= counts[ActorCount::Actions]
+
+        # How many cells and values there are, as numbers that may be too large to use.
+        def sizes(counts: view[u64]) -> (cells: f64, values: f64) can[Abort.Panic]:
+            sizes = lengths(counts)
+            (counts[ActorCount::Environments].f64() * (2.0 * counts[ActorCount::Inputs].f64() + counts[ActorCount::Parameters].f64()), (sum + size for size in sizes[:] with sum: f64 = 0.0))
+
+        # Which values hold each part.
+        def places(counts: view[u64]) -> ActorPlaces can[Abort.Panic]:
+            starts = for part, size in sizes[:].enumerate() |starts: usize[ActorPart::Count + 1] = [], sizes: f64[ActorPart::Count] = lengths(counts)| -> starts:
+                starts[part + 1] <- starts[part] + size.usize()
+            ActorPlaces{starts: starts}

@@ -3,19 +3,21 @@
 from __future__ import annotations
 
 from array import array
-from collections.abc import Mapping
 from math import isfinite
-from typing import NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping
 
 
-def unit_interval(value, name):
+def unit_interval(value: float, name: str) -> float:
     value = float(value)
     if not 0.0 <= value <= 1.0:
         raise ValueError(f"{name} must be in [0, 1]")
     return value
 
 
-def learning_rate(value, name):
+def learning_rate(value: float, name: str) -> float:
     value = float(value)
     if not isfinite(value) or value < 0.0:
         raise ValueError(f"{name} must be finite and nonnegative")
@@ -40,84 +42,83 @@ class Critic(NamedTuple):
 
 
 class CriticSet:
-    """A learner's critics in the order the native buffers keep them: its own, named "reward", and then the others."""
+    """The names and streams of a learner's critics, in the order the library keeps them: its own, "reward", comes first."""
 
     OWN = "reward"
 
-    def __init__(self, own: Critic, others: Mapping[str, Critic] | None):
-        others = {} if others is None else {name: Critic(*critic) for name, critic in others.items()}
-        if self.OWN in others:
-            raise ValueError(f"the learner's own critic is named {self.OWN!r}")
-        critics = {self.OWN: own, **others}
+    def __init__(self, own: Critic, others: Mapping[str, Critic] | None) -> None:
+        critics = {self.OWN: own}
+        if others:
+            if self.OWN in others:
+                raise ValueError(f"the learner's own critic is named {self.OWN!r}")
+            critics.update((name, Critic(*critic)) for name, critic in others.items())
         self.names = tuple(critics)
         self.streams = tuple(critic.stream for critic in critics.values())
         self._known_streams = frozenset(self.streams)
-        self.settings = {
-            "gamma": array("d", (unit_interval(critic.gamma, "gamma") for critic in critics.values())),
-            "critic_lambda": array("d", (unit_interval(own.lambda_critic if critic.lambda_critic is None
-                                                       else critic.lambda_critic, "lambda_critic")
-                                         for critic in critics.values())),
-            "critic_rate": array("d", (learning_rate(own.learning_rate if critic.learning_rate is None
-                                                     else critic.learning_rate, "critic_learning_rate")
-                                       for critic in critics.values())),
-            "critic_weight": array("d", (self._weight(critic.weight) for critic in critics.values()))}
+        # Each critic's discount, trace decay, learning rate and weight, as the library starts from them.
+        self.settings = array("d")
+        for critic in critics.values():
+            decay = own.lambda_critic if critic.lambda_critic is None else critic.lambda_critic
+            rate = own.learning_rate if critic.learning_rate is None else critic.learning_rate
+            self.settings.extend((unit_interval(critic.gamma, "gamma"), unit_interval(decay, "lambda_critic"),
+                                  learning_rate(rate, "critic_learning_rate"), self._weight(critic.weight)))
 
-    def __len__(self):
+    def __len__(self) -> int:
         return len(self.names)
 
-    @property
-    def is_single(self):
-        return len(self.names) == 1
-
     @staticmethod
-    def _weight(value):
+    def _weight(value: float) -> float:
         value = float(value)
         if not isfinite(value):
             raise ValueError("a critic's weight must be finite")
         return value
 
-    def position(self, name):
+    def position(self, name: str) -> int:
         try:
             return self.names.index(name)
         except ValueError:
             raise ValueError(f"unknown critic {name!r}; choose one of {', '.join(self.names)}") from None
 
-    def weights(self):
-        return dict(zip(self.names, self.settings["critic_weight"]))
+    def set_weights(self, kept: memoryview, weights: Mapping[str, float]) -> None:
+        """Change the named critics' weights where the library keeps them all, unless one is refused."""
+        changed = kept.tolist()
+        for name, weight in weights.items():
+            changed[self.position(name)] = self._weight(weight)
+        kept[:] = array("d", changed)
 
-    def set_weights(self, weights):
-        changed = [(self.position(name), self._weight(weight)) for name, weight in weights.items()]
-        for position, weight in changed:
-            self.settings["critic_weight"][position] = weight
+    def _given(self, reward: Any, streams: Mapping[str, Any] | None) -> dict[str, Any]:
+        """What each stream paid, the task's among them."""
+        if streams and (self.OWN in streams or not self._known_streams >= streams.keys()):
+            raise ValueError("streams must name the reward streams of the learner's other critics")
+        return {**(streams or {}), self.OWN: reward}
 
-    def rewards(self, reward, streams):
+    def rewards(self, reward: float, streams: Mapping[str, float] | None) -> array[float]:
         """Each critic's reward, from the task's and the named streams'. A stream not given pays nothing."""
-        values = {name: float(value) for name, value in (streams or {}).items()}
-        if self.OWN in values or not self._known_streams >= values.keys():
-            raise ValueError("streams must name the reward streams of the learner's other critics")
-        values[self.OWN] = float(reward)
-        rewards = array("d", (values.get(stream, 0.0) for stream in self.streams))
-        if not all(map(isfinite, rewards)):
+        if len(self.names) == 1 and not streams:
+            paid = array("d", (reward,))
+        else:
+            given = self._given(reward, streams)
+            paid = array("d", [given.get(stream, 0.0) for stream in self.streams])
+        # Refused here, before a network that Python runs has seen what followed.
+        if not all(map(isfinite, paid)):
             raise ValueError("reward must be finite")
-        return rewards
+        return paid
 
-    def packed_rewards(self, rewards, streams, rows):
+    def packed_rewards(self, rewards: Iterable[float], streams: Mapping[str, Iterable[float]] | None,
+                       rows: int) -> array[float]:
         """The rewards of `rows` environments, each row's critics together."""
-        values = dict(streams or {})
-        if self.OWN in values or not self._known_streams >= values.keys():
-            raise ValueError("streams must name the reward streams of the learner's other critics")
-        values[self.OWN] = rewards
         packed = array("d", bytes(8 * rows * len(self)))
-        columns = {name: array("d", column) for name, column in values.items()}
-        if any(len(column) != rows for column in columns.values()):
-            raise ValueError("each stream must hold one reward per environment")
-        for position, stream in enumerate(self.streams):
-            if stream in columns:
-                packed[position::len(self)] = columns[stream]
+        for stream, column in self._given(rewards, streams).items():
+            column = array("d", column)
+            if len(column) != rows:
+                raise ValueError("each stream must hold one reward per environment")
+            for position, name in enumerate(self.streams):
+                if name == stream:
+                    packed[position::len(self)] = column
         return packed
 
 
-def elapsed_time(value):
+def elapsed_time(value: float) -> float:
     value = float(value)
     if not isfinite(value) or value < 0.0:
         raise ValueError("elapsed must be finite and nonnegative")

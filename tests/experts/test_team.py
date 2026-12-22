@@ -1,9 +1,11 @@
 """Learners that take turns, sleep, wake, and still learn from rewards that come late."""
+from array import array
 from random import Random
 import unittest
 
 from elisa_learn import ActorCritic, MultilayerGLE
 from elisa_learn.experts import ExpertTeam
+from reinforcement.reference_actor import critic, critic_traces, policy
 
 TIMING = dict(dt=0.1, tau_m=0.1, tau_r=0.1)
 SLOW = dict(dt=0.1, tau_m=1.0, tau_r=1.0)
@@ -44,7 +46,7 @@ class SleepTests(unittest.TestCase):
         """Expert zero's activity when it falls asleep, and when it wakes three steps later."""
         experts = [learner(2, 2, seed=place, timing=SLOW) for place in range(2)]
         team = ExpertTeam(experts, Forced([0, 0, 1, 1, 1, 0]), sleep=way, **options)
-        soma, inputs = experts[0]._environments[0].model._layers[0].soma, frame(1, -1)
+        soma, inputs = experts[0]._models[0]._layers[0].soma, frame(1, -1)
         seen = []
         expected = experts[0].select_action
 
@@ -93,20 +95,20 @@ class SleepTests(unittest.TestCase):
         for turns in ([0, 1, 1], [0, 0, 0]):
             experts = [learner(2, 2, seed=1, lambda_actor=0.8, lambda_critic=0.8, gamma=0.9,
                                hidden_learning_rate=0.1, lambda_hidden=0.8) for _ in range(2)]
-            experts[0]._native._readout[:] = experts[1]._native._readout[:] = type(experts[0]._native._readout)(
-                "d", [0.1, -0.2] * 9)
+            for expert in experts:
+                policy(expert)[:] = array("d", [0.1, -0.2] * 9)
             team = ExpertTeam(experts, Forced(turns))
-            before = list(experts[0]._native._readout)
-            hidden = list(experts[0]._environments[0].model._layers[0].weights)
+            before = list(policy(experts[0]))
+            hidden = list(experts[0]._models[0]._layers[0].weights)
             team.select_action(frame(1, 0))
             team.report_reward(0.0, frame(0, 0))
             for step in range(2):
                 team.select_action()
                 team.report_reward(float(step), frame(0, 0), terminated=step == 1)
-            after = experts[0]._native._readout
+            after = policy(experts[0])
             changes.append((max(abs(new - old) for new, old in zip(after, before)),
                             max(abs(new - old) for new, old in
-                                zip(experts[0]._environments[0].model._layers[0].weights, hidden))))
+                                zip(experts[0]._models[0]._layers[0].weights, hidden))))
         for asleep, awake in zip(*changes):
             self.assertGreater(asleep, 0.2 * awake)
         self.assertGreater(changes[0][1], 0.0)
@@ -115,14 +117,13 @@ class SleepTests(unittest.TestCase):
         one = learner(2, 2, lambda_actor=0.5, lambda_critic=0.5, gamma=0.9)
         one.select_action(frame(1, 0))
         one.report_reward(0.0, frame(0, 1))
-        heads = one._environments[0].heads
-        trace, weights = list(heads["critic_trace"]), list(heads["critic"])
+        trace, weights = list(critic_traces(one)), list(critic(one))
         one.learn_from(2.0, elapsed=3.0)
-        for old, kept, weight, new in zip(trace, heads["critic_trace"], weights, heads["critic"]):
+        for old, kept, weight, new in zip(trace, critic_traces(one), weights, critic(one)):
             self.assertAlmostEqual(kept, 0.9 ** 3 * 0.5 * old)
             self.assertAlmostEqual(new, weight + 0.2 * 2.0 * kept)
         one.learn_from({"reward": 0.0}, ended=True)
-        self.assertEqual(set(heads["critic_trace"]), {0.0})
+        self.assertEqual(set(critic_traces(one)), {0.0})
         self.assertEqual(one.errors.keys(), {"reward"})
         with self.assertRaisesRegex(ValueError, "critic"):
             one.learn_from({"boredom": 1.0})

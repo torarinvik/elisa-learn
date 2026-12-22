@@ -4,7 +4,8 @@ from math import exp, log, tanh
 from random import Random
 import unittest
 
-from elisa_learn import ActorCritic, DenseGLE, MultilayerGLE
+from elisa_learn import ActorCritic, DenseGLE, MultilayerGLE, _cpu_backend
+from reinforcement.reference_actor import eligibility, policy
 
 TIMING = dict(dt=0.125, tau_m=0.75, tau_r=0.375)
 IMMEDIATE = dict(dt=0.125, tau_m=0.125, tau_r=0.125)
@@ -20,12 +21,8 @@ def learner(*, timing=IMMEDIATE, heads=None, hidden=None, **options):
                     lambda_hidden=0.8)
     agent = ActorCritic(model, 2, **timing, **{**settings, **options})
     if heads is not None:
-        agent._native._readout[:] = array("d", heads)
+        policy(agent)[:] = array("d", heads)
     return model.layers[0], agent
-
-
-def eligibility(agent, environment=0):
-    return agent._environments[environment].hidden["eligibility"]
 
 
 class HiddenSensitivity(unittest.TestCase):
@@ -62,7 +59,7 @@ class HiddenSensitivity(unittest.TestCase):
         model = MultilayerGLE([hidden, DenseGLE(1, self.NEURONS, 1, [1.0] * self.NEURONS)])
         agent = ActorCritic(model, self.ACTIONS, **TIMING, gamma=0.8, actor_learning_rate=0.0,
                             critic_learning_rate=0.0, hidden_learning_rate=0.1, lambda_hidden=0.5, seed=5)
-        agent._native._readout[:] = array("d", heads)
+        policy(agent)[:] = array("d", heads)
         choices = []
         for position, menu in enumerate(menus):
             first = observations[0] if position == 0 else None
@@ -86,19 +83,17 @@ class HiddenSensitivity(unittest.TestCase):
 class HiddenReward(unittest.TestCase):
     def test_native_credit_rejects_ragged_weights_before_decay_or_update(self):
         model = MultilayerGLE.from_widths(1, (2, 2, 1), seed=3)
-        agent = ActorCritic(model, 2, **TIMING, actor_learning_rate=0.1, critic_learning_rate=0.1,
-                            hidden_learning_rate=0.1)
-        agent.select_action(CHOICE)
-        state = agent._environments[0]
-        layers, models = agent._native._bindings(state)
+        layers, models = model._cpu_bindings(TIMING["dt"])
         # Seven traces match the parameter count but five weights cannot
         # form two complete neuron rows.
         weights = array("f", [1.0] * 5)
         traces = array("f", [1.0] * 7)
         ragged = [dict(layers[0], weights=weights), *layers[1:]]
-        hidden = dict(state.hidden, eligibility=traces)
+        potentials = [array("f", bytes(4 * 3)) for _ in range(2)]
+        hidden = {"membrane": potentials[0], "prospective": potentials[1], "eligibility": traces, "top": 0, "rate": 0.1,
+                  "limit": 0.0, "gamma": 0.99, "trace_decay": 0.0}
         before = (weights[:], traces[:], list(layers[0]["bias"]))
-        self.assertFalse(agent._native._backend.learn_hidden_from_error(ragged, models, hidden, 1.0, 1.0, False))
+        self.assertFalse(_cpu_backend().learn_hidden_from_error(ragged, models, hidden, 1.0, 1.0, False))
         self.assertEqual((weights, traces, list(layers[0]["bias"])), before)
 
     def test_a_late_reward_reaches_the_earlier_choice_through_forced_waits(self):
@@ -168,7 +163,7 @@ class HiddenReward(unittest.TestCase):
         agent.report_reward(1.0, terminated=True, environment=1)
         self.assertEqual(tuple(eligibility(agent)), kept)
         agent.report_reward(1.0, terminated=True, environment=0)
-        other = agent._environments[1].model.layers[0]
+        other = agent._models[1].layers[0]
         self.assertEqual(other.weights, hidden.weights)
         self.assertEqual(other.bias, hidden.bias)
 

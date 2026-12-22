@@ -6,6 +6,7 @@ include "./matrices/curvature.elisa"
 include "./credit/rows.elisa"
 include "./reward/actor_credit.elisa"
 include "./reward/actor_batch.elisa"
+include "./reward/actor_calls.elisa"
 include "./reward/hidden_credit.elisa"
 include "./credit/traces.elisa"
 include "./credit/loop.elisa"
@@ -325,13 +326,25 @@ export pymodule _cpu:
     fn expand_prediction_targets = Grouping::expand_prediction_targets
     fn train_indexed_prediction = DenseLayer::train_indexed_prediction
     fn actor_policy = DenseLayer::actor_policy
-    fn actor_reward = DenseLayer::actor_reward
-    fn observe_actor = DenseLayer::observe_actor
-    fn observe_actor_reward = DenseLayer::observe_actor_reward
-    fn observe_hidden_actor = DenseLayer::observe_hidden_actor
-    fn credit_hidden_choice = DenseLayer::credit_hidden_choice
-    fn observe_hidden_actor_reward = DenseLayer::observe_hidden_actor_reward
     fn actor_draw = DenseLayer::actor_draw
+    fn actor_counts = ActorCalls::counts
+    fn actor_describe = ActorCalls::describe
+    fn actor_sizes = ActorCalls::sizes
+    fn actor_place = ActorCalls::place
+    fn actor_begin = ActorCalls::begin
+    fn actor_fits = ActorCalls::fits
+    fn actor_watch = ActorCalls::watch
+    fn actor_observe = ActorCalls::observe
+    fn actor_choose = ActorCalls::choose
+    fn actor_reward = ActorCalls::reward
+    fn actor_learn_from = ActorCalls::learn_from
+    fn actor_keep_activity = ActorCalls::keep_activity
+    fn actor_show = ActorCalls::show
+    fn actor_choose_shown = ActorCalls::choose_shown
+    fn actor_reward_shown = ActorCalls::reward_shown
+    fn actor_rest = ActorCalls::rest
+    fn actor_weigh = ActorCalls::weigh
+    fn actor_predict = ActorCalls::predict
     fn run_block = DenseLayer::run_block
     fn reverse_block = DenseLayer::reverse_block
     fn gather_contexts = DenseLayer::gather_contexts
@@ -523,7 +536,6 @@ export pymodule _cpu:
     fn credit_expert = Routing::credit_expert
     fn credit_shares = Routing::credit_shares
     fn credit_rewards = Routing::credit_rewards
-    fn learn_from_errors = DenseLayer::learn_from_errors
     fn learn_hidden_from_error = DenseLayer::learn_hidden_from_error
     fn read_parameters = DenseLayer::read_parameters
     fn pull_parameters = DenseLayer::pull_parameters

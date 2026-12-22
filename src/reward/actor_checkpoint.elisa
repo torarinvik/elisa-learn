@@ -1,0 +1,73 @@
+"""
+An actor's checkpoint, in the format of `checkpoints/files.elisa`: its counts,
+its values and its cells, with the actions that wait for their rewards. The
+networks are saved on their own, and all together carry on as if nothing had
+stopped.
+"""
+include "../checkpoints/files.elisa"
+include "./actor_learner.elisa"
+
+module ActorCheckpoints:
+    private:
+        def magic() -> sview:
+            "ELACTOR1"
+
+        # The values and then the cells, byte for byte. There are no cells where rewards teach the heads alone.
+        def body(actor: Actor) -> darray[u8] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            requires actor.values.len > 0
+            bytes: mutable darray[u8] = [0.u8() for _ in 0..<(8 * actor.values.len + 4 * actor.cells.len)]
+            _ = memcpy((&bytes[0]).cast[mutable void&], (&actor.values[0]).cast[void&], 8 * actor.values.len)
+            if actor.cells.len > 0:
+                _ = memcpy((&bytes[8 * actor.values.len]).cast[mutable void&], (&actor.cells[0]).cast[void&], 4 * actor.cells.len)
+            bytes
+
+        # The arrays' lengths, once the counts are known to account for every byte.
+        def lengths(bytes: view[u8]) -> (counts: usize, cells: usize, values: usize) error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            raise CheckpointError.Format if bytes.len < CheckpointFiles::MagicBytes + 8 * ActorCount::Fixed + CheckpointFiles::DigestBytes or not CheckpointFiles::intact(bytes, magic())
+            length =
+                environments = CheckpointFiles::word(bytes, CheckpointFiles::MagicBytes + 8 * ActorCount::Environments)
+                raise CheckpointError.Format if environments > bytes.len.u64() or CheckpointFiles::MagicBytes + 8 * ActorLayout::count(environments.usize()) + CheckpointFiles::DigestBytes > bytes.len
+                ActorLayout::count(environments.usize())
+            counts: darray[u64] = [CheckpointFiles::word(bytes, CheckpointFiles::MagicBytes + 8 * index) for index in 0..<length]
+            catch Actors::sizes(counts[:]):
+                sizes:
+                    raise CheckpointError.Format if bytes.len != CheckpointFiles::MagicBytes + 8 * (length + sizes.values) + 4 * sizes.cells + CheckpointFiles::DigestBytes
+                    (length, sizes.cells, sizes.values)
+                error _:
+                    raise CheckpointError.Format
+
+        def sound(actor: Actor) -> void error[CheckpointError] can[Abort.Panic]:
+            catch Actors::checked(actor, 0):
+                _:
+                    pass
+                error _:
+                    raise CheckpointError.Format
+            raise CheckpointError.Format if not Actors::usable(actor)
+
+    public:
+        # How long the arrays of the actor saved at PATH are.
+        def sizes(path: cstr) -> (counts: usize, cells: usize, values: usize) error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            bytes = try CheckpointFiles::read(path)
+            try lengths(bytes[:])
+
+        def save(actor: Actor, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try sound(actor)
+            _ =
+                bytes =
+                    kept = body(actor)
+                    CheckpointFiles::sealed(magic(), actor.counts, (&kept[0]).cast[void&], kept.count)
+                try CheckpointFiles::replace(bytes[:], path)
+
+        # Fill an actor whose arrays have the checkpoint's sizes. A file that does not fit
+        # them changes nothing; one that holds no usable actor leaves none.
+        def resume(actor: Actor, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            _ =
+                bytes = try CheckpointFiles::read(path)
+                needed = try lengths(bytes[:])
+                raise CheckpointError.Format if actor.counts.len != needed.counts or actor.cells.len != needed.cells or actor.values.len != needed.values
+                first = CheckpointFiles::MagicBytes + 8 * needed.counts
+                _ = memcpy((&actor.counts[0]).cast[mutable void&], (&bytes[CheckpointFiles::MagicBytes]).cast[void&], 8 * needed.counts)
+                _ = memcpy((&actor.values[0]).cast[mutable void&], (&bytes[first]).cast[void&], 8 * needed.values)
+                if needed.cells > 0:
+                    _ = memcpy((&actor.cells[0]).cast[mutable void&], (&bytes[first + 8 * needed.values]).cast[void&], 4 * needed.cells)
+            try sound(actor)

@@ -28,7 +28,6 @@ from .._network import MultilayerGLE
 from ..networks._dense_network import PARTS, DenseNetwork
 from ..networks._native_fit import _extras
 from ._critics import Critic, CriticSet, learning_rate, unit_interval
-from ._native_actor import creditable
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -169,7 +168,8 @@ class BatchActorCritic:
                     learning_rate(hidden_update_limit, "hidden_update_limit"))
         layer = record_layer % layer_count
         taught = rule.hidden_rate > 0.0
-        if taught and not creditable(model._layers[:layer + 1]):
+        if taught and any(own.tau_m is not None or own.tau_r is not None or own.activation == "softmax"
+                          for own in model._layers[:layer + 1]):
             raise ValueError("hidden_learning_rate requires hidden layers without time constants of their own")
         copied = model.with_batch(rows)
         copied._models(dt)
@@ -178,10 +178,8 @@ class BatchActorCritic:
         _call("describe", *_borrowed(counts), *_borrowed(native._counts), rows, actions, len(self._critics), layer, taught)
         _call("sizes", *_borrowed(counts), byref(cells), 1, byref(values), 1)
         self._hold(copied, counts, array("f", bytes(4 * cells.value)), array("d", bytes(8 * values.value)))
-        settings = self._critics.settings
-        each = zip(*(settings[name] for name in ("gamma", "critic_lambda", "critic_rate", "critic_weight")))
         _call("begin", *self._policy, *_borrowed(native._counts), *_borrowed(native._cells), byref(rule),
-              *_borrowed(array("d", (value for critic in each for value in critic))), seed)
+              *_borrowed(self._critics.settings), seed)
 
     def _hold(self, model: MultilayerGLE, counts: array[int], cells: array[float], values: array[float]) -> None:
         """Own these arrays, and show `model`'s layers and the live views from them."""
@@ -279,10 +277,7 @@ class BatchActorCritic:
 
     def set_critic_mix(self, weights: Mapping[str, float]) -> None:
         """Change how much the named critics' errors count in what teaches the policy."""
-        self._critics.set_weights(weights)
-        kept = self._part(_CRITIC_WEIGHTS)
-        for name, weight in weights.items():
-            kept[self._critics.position(name)] = float(weight)
+        self._critics.set_weights(self._part(_CRITIC_WEIGHTS), weights)
 
     @property
     def actions(self) -> memoryview:
@@ -321,7 +316,7 @@ class BatchActorCritic:
         """
         if not self._counts[6]:
             raise RuntimeError("start() the environments before stepping them")
-        if self._critics.is_single and not streams:
+        if len(self._critics) == 1 and not streams:
             gained = _lent(rewards, "d") or array("d", rewards)
         else:
             gained = self._critics.packed_rewards(rewards, streams, self._rows)

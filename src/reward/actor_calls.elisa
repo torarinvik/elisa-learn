@@ -1,0 +1,162 @@
+"""
+An actor's calls with the layers of its networks at hand: for the module Python
+loads, whose networks keep every buffer apart, and beneath the C interface. They
+answer the statuses that `elisa_learn_status_text` describes.
+"""
+include "./actor_learner.elisa"
+
+module ActorCalls:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Setting: i32 = 11
+
+        def network(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], threads: usize) -> ActorNetwork:
+            ActorNetwork{layers: layers, models: models, threads: threads if threads > 0 else 1}
+
+        def actor(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64]) -> Actor:
+            Actor{counts: counts, cells: cells, values: values}
+
+        # Whether an episode goes on, 0, has ended, 1, or was broken off, 2.
+        def ending_of(number: u32) -> ActorEnding?:
+            match number:
+                0: ActorEnding.Open
+                1: ActorEnding.Ended
+                2: ActorEnding.BrokenOff
+                _: null
+
+    public:
+        def refused(reason: PolicyError) -> i32:
+            match reason:
+                PolicyError.Shape: Shape
+                PolicyError.Setting: Setting
+                PolicyError.Nonfinite: 2
+                PolicyError.Unstarted: 30
+                PolicyError.Diverged: 31
+                PolicyError.Early: 33
+
+        # How many counts an actor of so many environments has, or nought where there can be none.
+        def counts(environments: u64) -> u64:
+            0 if environments == 0 or environments > 0xffffffff else ActorLayout::count(environments.usize()).u64()
+
+        # Fill in the counts from the numbers that `ActorCount` lists.
+        def describe(counts: mutable view[u64], shape: view[u64]) -> i32 can[Abort.Panic]:
+            catch Actors::describe(counts, shape):
+                _: Success
+                error reason: refused(reason)
+
+        def sizes(counts: view[u64], cells: mutable view[u64], values: mutable view[u64]) -> i32 can[Abort.Panic]:
+            return Shape if cells.len != 1 or values.len != 1
+            catch Actors::sizes(counts):
+                sizes:
+                    cells[0] <- sizes.cells.u64()
+                    values[0] <- sizes.values.u64()
+                    Success
+                error reason:
+                    refused(reason)
+
+        # FOUND_AT receives the first double of the part and how many it has.
+        def place(counts: view[u64], number: u64, found_at: mutable view[u64]) -> i32 can[Abort.Panic]:
+            return Shape if found_at.len != 2 or number >= ActorPart::Count.u64()
+            catch Actors::sizes(counts):
+                _:
+                    _ = |found_at|
+                        places = ActorLayout::places(counts)
+                        found_at[0] <- places.starts[number.usize()].u64()
+                        found_at[1] <- (places.starts[number.usize() + 1] - places.starts[number.usize()]).u64()
+                    Success
+                error reason:
+                    refused(reason)
+
+        # SETTINGS holds the numbers that `PolicySetting` lists, and CRITICS four for each critic.
+        def begin(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], settings: view[f64], critics: view[f64], seed: u64) -> i32 can[Abort.Panic]:
+            return Shape if settings.len != PolicySetting::Count
+            rule = PolicyRule{dt: settings[0], tau_m: settings[1], tau_r: settings[2], actor_rate: settings[3], actor_decay: settings[4], hidden_rate: settings[5], hidden_decay: settings[6], hidden_limit: settings[7]}
+            catch Actors::begin(actor(counts, cells, values), rule, critics, seed):
+                _: Success
+                error reason: refused(reason)
+
+        # Whether rewards can teach these layers, where the actor says that they should.
+        def fits(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64]) -> bool can[Abort.Panic]:
+            Actors::fits(actor(counts, cells, values), network(layers, models, 1))
+
+        def watch(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], threads: usize, counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], environment: usize, observations: view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            catch Actors::watch(actor(counts, cells, values), network(layers, models, threads), environment, observations):
+                _: Success
+                error reason: refused(reason)
+
+        def observe(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], threads: usize, counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], environment: usize, observations: view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            catch Actors::observe(actor(counts, cells, values), network(layers, models, threads), environment, observations):
+                _: Success
+                error reason: refused(reason)
+
+        # Show the first observation of an episode, unless OBSERVATIONS is empty, and choose. CHOSEN receives the action.
+        def choose(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], threads: usize, counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], environment: usize, observations: view[f32], menu: view[u32], effects: view[f64], chosen: mutable view[u32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if chosen.len != 1
+            catch Actors::choose(actor(counts, cells, values), network(layers, models, threads), environment, observations, menu, effects):
+                action:
+                    chosen[0] <- action
+                    Success
+                error reason:
+                    refused(reason)
+
+        # TAUGHT receives the error that taught the policy.
+        def reward(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], threads: usize, counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], environment: usize, rewards: view[f64], elapsed: f64, ending: u32, observations: view[f32], taught: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if taught.len != 1
+            outcome = ActorOutcome{rewards: rewards, elapsed: elapsed, ending: get ending_of(ending) else return Setting}
+            catch Actors::reward(actor(counts, cells, values), network(layers, models, threads), environment, outcome, observations):
+                delta:
+                    taught[0] <- delta
+                    Success
+                error reason:
+                    refused(reason)
+
+        def learn_from(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], environment: usize, errors: view[f64], elapsed: f64, ended: bool) -> i32 can[Abort.Panic]:
+            catch Actors::learn_from(actor(counts, cells, values), network(layers, models, 1), environment, errors, elapsed, ended):
+                _: Success
+                error reason: refused(reason)
+
+        def keep_activity(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], environment: usize, share: f64) -> i32 can[Abort.Panic]:
+            catch Actors::keep_activity(actor(counts, cells, values), network(layers, models, 1), environment, share):
+                _: Success
+                error reason: refused(reason)
+
+        # The next three are for networks that run elsewhere.
+        def show(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], environment: usize, rates: view[f64], effects: view[f64]) -> i32 can[Abort.Panic]:
+            catch Actors::show(actor(counts, cells, values), environment, ActorActivity{rates: rates, effects: effects}):
+                _: Success
+                error reason: refused(reason)
+
+        def choose_shown(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], environment: usize, menu: view[u32], effects: view[f64], chosen: mutable view[u32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if chosen.len != 1
+            catch Actors::choose(actor(counts, cells, values), network([], [], 1), environment, cells[0:0], menu, effects):
+                action:
+                    chosen[0] <- action
+                    Success
+                error reason:
+                    refused(reason)
+
+        def reward_shown(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], environment: usize, rewards: view[f64], elapsed: f64, ending: u32, rates: view[f64], effects: view[f64], taught: mutable view[f64]) -> i32 can[Abort.Panic]:
+            return Shape if taught.len != 1
+            outcome = ActorOutcome{rewards: rewards, elapsed: elapsed, ending: get ending_of(ending) else return Setting}
+            catch Actors::reward_shown(actor(counts, cells, values), environment, outcome, ActorActivity{rates: rates, effects: effects}):
+                delta:
+                    taught[0] <- delta
+                    Success
+                error reason:
+                    refused(reason)
+
+        def rest(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], environment: usize) -> i32 can[Abort.Panic]:
+            catch Actors::rest(actor(counts, cells, values), environment):
+                _: Success
+                error reason: refused(reason)
+
+        def weigh(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], rates: view[f64], menu: view[u32], effects: view[f64], probabilities: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch Actors::weigh(actor(counts, cells, values), rates, menu, effects, probabilities):
+                _: Success
+                error reason: refused(reason)
+
+        def predict(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], environment: usize, predictions: mutable view[f64]) -> i32 can[Abort.Panic]:
+            catch Actors::predict(actor(counts, cells, values), environment, predictions):
+                _: Success
+                error reason: refused(reason)

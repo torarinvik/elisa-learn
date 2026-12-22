@@ -2,10 +2,10 @@
 from array import array
 from math import dist, exp, log, tanh
 from random import Random
-from types import SimpleNamespace
 import unittest
 
 from elisa_learn import ActorCritic, BatchActorCritic, DenseGLE, MultilayerGLE
+from reinforcement.reference_actor import eligibility, policy
 
 STEP = dict(dt=0.125, tau_m=0.5, tau_r=0.5)
 GAMMA, TRACE = 0.8, 0.5
@@ -57,7 +57,7 @@ class DeepCredit(unittest.TestCase):
                             hidden_learning_rate=0.1, lambda_hidden=TRACE, seed=2)
         generator = Random(1)
         heads = [generator.uniform(-2, 2) for _ in range(ACTIONS * (TOP + 1))]
-        agent._native._readout[:] = array("d", heads)
+        policy(agent)[:] = array("d", heads)
         seen, chosen = observations(3), []
         for position, frames in enumerate(seen):
             chosen.append(agent.select_action(frames if not position else None).action)
@@ -72,14 +72,14 @@ class DeepCredit(unittest.TestCase):
                 total += (GAMMA ** 2 * TRACE) ** age * (scores[action] - log(sum(map(exp, scores))))
             return total
 
-        self.check_slopes(agent, agent._environments[0].hidden["eligibility"], flat(model), log_probability)
+        self.check_slopes(agent, eligibility(agent), flat(model), log_probability)
 
     def test_a_layer_that_scores_each_action_is_taught_through_its_scores(self):
         model = network()
         agent = ActorCritic(model, ACTIONS, **STEP, gamma=GAMMA, actor_learning_rate=0.0, critic_learning_rate=0.0,
                             hidden_learning_rate=0.1, lambda_hidden=TRACE, record_layer=0, action_features=1, seed=2)
         shared = [0.7, -1.3]
-        agent._native._readout[:] = array("d", shared)
+        policy(agent)[:] = array("d", shared)
         frames, = observations(1)
         action = agent.select_action(frames).action
 
@@ -88,7 +88,7 @@ class DeepCredit(unittest.TestCase):
             scores = [sum(w * v for w, v in zip(shared, values[a * 2:])) for a in range(ACTIONS)]
             return scores[action] - log(sum(map(exp, scores)))
 
-        self.check_slopes(agent, agent._environments[0].hidden["eligibility"], flat(model), log_probability)
+        self.check_slopes(agent, eligibility(agent), flat(model), log_probability)
 
     def test_no_reward_moves_the_hidden_layers_further_than_the_limit(self):
         def move(**options):
@@ -96,7 +96,7 @@ class DeepCredit(unittest.TestCase):
             before = flat(model)
             agent = ActorCritic(model, ACTIONS, **STEP, actor_learning_rate=0.0, critic_learning_rate=0.0,
                                 hidden_learning_rate=10.0, **options)
-            agent._native._readout[:] = array("d", range(ACTIONS * (TOP + 1)))
+            policy(agent)[:] = array("d", range(ACTIONS * (TOP + 1)))
             agent.select_action(observations(1)[0])
             agent.report_reward(3.0, terminated=True)
             return [new - old for new, old in zip(flat(model), before)]
@@ -123,22 +123,25 @@ class ManyEnvironments(unittest.TestCase):
             batch.step([reward], seen[step + 1], elapsed=[1.5])
             actions.append(batch.actions[0])
 
-        model = network()
-        single = ActorCritic(model, ACTIONS, **self.SETTINGS)
-        self.follow(single, seen, rewards, actions)
+        model, single = self.follow(seen, rewards, actions)
         for own, other in zip(flat(model), flat(batch.network)):
             self.assertAlmostEqual(own, other, places=5)
         for own, other in zip(sum(single.actor_weights, ()), sum(batch.actor_weights, ())):
             self.assertAlmostEqual(own, other, places=5)
         self.assertNotEqual(flat(model), flat(network()))
 
-    def follow(self, single, seen, rewards, actions):
-        """Play the same episode in the single learner, whose draws are replaced by ones that pick the same actions."""
-        draws = iter([0.0 if action == 0 else 0.999999 for action in actions])
-        single._random = SimpleNamespace(random=lambda: next(draws))
-        for step, (reward, action) in enumerate(zip(rewards, actions)):
-            self.assertEqual(single.select_action(seen[0] if step == 0 else None).action, action)
-            single.report_reward(reward, seen[step + 1], elapsed=1.5)
+    def follow(self, seen, rewards, actions):
+        """The network and the single learner that played the same episode, with the first seed that picks the same actions."""
+        for seed in range(1000):
+            model = network()
+            single = ActorCritic(model, ACTIONS, **self.SETTINGS, seed=seed)
+            for step, (reward, action) in enumerate(zip(rewards, actions)):
+                if single.select_action(seen[0] if step == 0 else None).action != action:
+                    break
+                single.report_reward(reward, seen[step + 1], elapsed=1.5)
+            else:
+                return model, single
+        self.fail("no seed picks these actions")
 
     def test_rows_keep_their_own_credit_and_share_their_layers(self):
         batch = BatchActorCritic(network(), ACTIONS, 3, **self.SETTINGS, seed=3)

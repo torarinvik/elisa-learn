@@ -62,21 +62,11 @@ extend DenseLayer:
             credit_rows(layers, models, heads, choice, hidden)
             true
 
-        """
-        Applies the TD update to the heads, as `observe_actor_reward` does, and then
-        to the hidden layers, which learn at their own scale of the rate. The next
-        observation is therefore read with the weights from before the update.
-        """
-        def observe_hidden_actor_reward(layers: darray[LayerBuffers], models: darray[LayerModel], inputs: view[f32], observation: ActorObservation, heads: ActorHeads, transition: ActorTransition, rates: ActorRates, hidden: HiddenCredit) -> f64 can[Unsafe.PointerCast]:
-            return 0.0 / 0.0 if not actor_compatible(heads, transition, rates) or not hidden_credit_fits(layers, models, hidden, 1)
-            if not transition.terminated:
-                return 0.0 / 0.0 if not observe_hidden_actor(layers, models, inputs, observation, hidden, transition.next_features)
-            delta: f64 = update_actor(heads, transition, rates)
+        # Moves the hidden layers of one environment by a TD error, which learn at their own scale of the rate. With `clear` its episode is over, and its credit forgotten.
+        def teach_beneath(layers: darray[LayerBuffers], hidden: HiddenCredit, delta: f64, clear: bool) -> void:
             teach_hidden_row(layers, hidden, 0, 1, delta)
-            if transition.clear:
-                reset_indexed_state(layers)
+            if clear:
                 forget_hidden_row(hidden, 0, 1, true)
-            delta
 
         # Does for the hidden layers what `learn_from_errors` does for the heads, with the sum of the errors that teach the policy.
         def learn_hidden_from_error(layers: darray[LayerBuffers], models: darray[LayerModel], hidden: HiddenCredit, delta: f64, elapsed: f64, clear: bool) -> bool:
@@ -88,24 +78,7 @@ extend DenseLayer:
                 forget_hidden_row(hidden, 0, 1, true)
             true
 
-    private:
-        # Whether every neuron of a layer follows its inputs alike, and only its own drive moves its rate.
-        def neurons_share_inputs(model: LayerModel) -> bool:
-            model.tau_m.len == 0 and model.tau_r.len == 0 and model.activation != Activation::Kind.Softmax
-
-        # How many values the layers up to `top` keep for their inputs, and for their weights, in one row.
-        def hidden_inputs(layers: darray[LayerBuffers], top: usize) -> usize:
-            for position in 0..<top + 1 |count: usize = 0| -> count:
-                count <- count + layers[position].weights.len / layers[position].bias.len + 1
-
-        def hidden_parameters(layers: darray[LayerBuffers], top: usize) -> usize:
-            for position in 0..<top + 1 |count: usize = 0| -> count:
-                count <- count + layers[position].weights.len + layers[position].bias.len
-
-        def widest_hidden(layers: darray[LayerBuffers], top: usize) -> usize:
-            for position in 0..<top + 1 |widest: usize = 0| -> widest:
-                widest <- layers[position].bias.len if layers[position].bias.len > widest else widest
-
+        # Whether the layers can learn from rewards, and what is kept for them has the size that `rows` environments need.
         def hidden_credit_fits(layers: darray[LayerBuffers], models: darray[LayerModel], hidden: HiddenCredit, rows: usize) -> bool:
             return false if:
                 layers.count == 0 or hidden.top >= layers.count or rows == 0 or not models_valid(layers, models)
@@ -128,6 +101,24 @@ extend DenseLayer:
                         slots - width - 1
                     traces <- traces - layer.weights.len - neurons
             inputs == 0 and parameters == 0
+
+    private:
+        # Whether every neuron of a layer follows its inputs alike, and only its own drive moves its rate.
+        def neurons_share_inputs(model: LayerModel) -> bool:
+            model.tau_m.len == 0 and model.tau_r.len == 0 and model.activation != Activation::Kind.Softmax
+
+        # How many values the layers up to `top` keep for their inputs, and for their weights, in one row.
+        def hidden_inputs(layers: darray[LayerBuffers], top: usize) -> usize:
+            for position in 0..<top + 1 |count: usize = 0| -> count:
+                count <- count + layers[position].weights.len / layers[position].bias.len + 1
+
+        def hidden_parameters(layers: darray[LayerBuffers], top: usize) -> usize:
+            for position in 0..<top + 1 |count: usize = 0| -> count:
+                count <- count + layers[position].weights.len + layers[position].bias.len
+
+        def widest_hidden(layers: darray[LayerBuffers], top: usize) -> usize:
+            for position in 0..<top + 1 |widest: usize = 0| -> widest:
+                widest <- layers[position].bias.len if layers[position].bias.len > widest else widest
 
         def hidden_choice_fits(read: LayerBuffers, heads: view[f64], choice: HiddenChoice) -> bool:
             return false if:

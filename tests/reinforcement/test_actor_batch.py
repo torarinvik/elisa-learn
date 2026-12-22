@@ -16,22 +16,17 @@ from elisa_learn import (
     MultilayerGLE,
     _cpu_backend,
 )
+from reinforcement.reference_actor import draw_next
 
 ROWS, ACTIONS, WIDTH, SEED = 5, 3, 2, 11
 OPTIONS = dict(dt=0.125, tau_m=0.25, tau_r=0.125, gamma=0.9, actor_learning_rate=0.3,
                critic_learning_rate=0.2, lambda_actor=0.7, lambda_critic=0.5)
 
 
-class _BatchDraws:
-    """Replays the batch's draws to a sequential agent, which selects in row order once per step."""
-
-    def __init__(self):
-        self.taken = 0
-
-    def random(self):
-        step, row = divmod(self.taken, ROWS)
-        self.taken += 1
-        return _cpu_backend().actor_draw(SEED, step, row)
+def chosen_alone(single, turn, row, inputs=None):
+    """What the sequential agent chooses in one environment with the number that the batch drew for that row."""
+    draw_next(single, _cpu_backend().actor_draw(SEED, turn, row))
+    return single.select_action(inputs, environment=row)
 
 
 def packed(frames):
@@ -85,7 +80,6 @@ class BatchActorCriticChecks(unittest.TestCase):
 
     def test_matches_sequential_environments_through_episode_ends(self):
         single = ActorCritic(self.model, ACTIONS, environments=ROWS, **OPTIONS)
-        single._random = _BatchDraws()
         source = Random(5)
 
         def frames(steps):
@@ -93,7 +87,7 @@ class BatchActorCriticChecks(unittest.TestCase):
 
         first = frames(2)
         chosen = list(self.batch.start(packed(first)))
-        self.assertEqual(chosen, [single.select_action([[step[row]] for step in first], environment=row).action
+        self.assertEqual(chosen, [chosen_alone(single, 0, row, [[step[row]] for step in first]).action
                                   for row in range(ROWS)])
         for turn in range(12):
             rewards = array("d", (source.uniform(-1, 1) for _ in range(ROWS)))
@@ -103,8 +97,7 @@ class BatchActorCriticChecks(unittest.TestCase):
             own = [[[step[row]] for step in following] for row in range(ROWS)]
             expected = [single.report_reward(rewards[row], None if ended[row] else own[row],
                                              terminated=ended[row], environment=row) for row in range(ROWS)]
-            decisions = [single.select_action(own[row] if ended[row] else None, environment=row)
-                         for row in range(ROWS)]
+            decisions = [chosen_alone(single, turn + 1, row, own[row] if ended[row] else None) for row in range(ROWS)]
             self.assertEqual(errors, expected)
             self.assertEqual(list(self.batch.actions), [decision.action for decision in decisions])
             self.assertEqual(self.batch.probabilities.tolist(),

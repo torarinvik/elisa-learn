@@ -86,6 +86,7 @@ module LearnInterface:
                 30: "nothing has been acted on or answered yet, so there is nothing to learn from"
                 31: "the policy no longer gives finite probabilities: lower the learning rates"
                 32: "the record of the rollout is full: learn from it, or move it to a larger one"
+                33: "the call is out of turn: an action still waits for its reward, or an observation for its action"
                 40: "a bandit cannot have these settings, or was not made to choose"
                 41: "an estimator cannot have these settings"
                 42: "no solution was found: a value is infinite or not a number"

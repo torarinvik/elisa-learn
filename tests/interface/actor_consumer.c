@@ -1,0 +1,226 @@
+/* Learns to act in one environment at a time, stops between an action and its reward and carries on, through the headers alone. */
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "elisa_learn.h"
+#include "elisa_learn_networks.h"
+#include "elisa_learn_policies.h"
+
+enum { ROOMS = 3, INPUTS = 3, HIDDEN = 8, ACTIONS = 3, CRITICS = 2, LAYERS = 2, WAIT = 3, EPISODES = 900 };
+enum { SHAPE = 1, NONFINITE = 2, FORMAT = 7, SETTING = 11, UNSTARTED = 30, EARLY = 33 };
+enum { ON = 0, ENDED = 1, BROKEN_OFF = 2 };
+
+#define REQUIRE(condition)                                            \
+    do {                                                              \
+        if (!(condition)) {                                           \
+            fprintf(stderr, "line %d: %s\n", __LINE__, #condition);   \
+            exit(1);                                                  \
+        }                                                             \
+    } while (0)
+
+typedef struct {
+    uint64_t *network, *counts;
+    float *weights, *cells;
+    double *values;
+    size_t network_length, size, length, cell_count, value_count;
+} Agent;
+
+/* What the library's functions take for the networks and for the actor. */
+#define NETWORKS(agent) (agent).network, (agent).network_length, (agent).weights, (agent).size
+#define ACTOR(agent) (agent).counts, (agent).length, (agent).cells, (agent).cell_count, (agent).values, (agent).value_count
+
+static const ElisaLearnPolicyRule rule = {.dt = 0.125, .tau_m = 0.125, .tau_r = 0.125, .actor_rate = 0.1, .actor_decay = 0.9,
+                                          .hidden_rate = 0.02, .hidden_decay = 0.9, .hidden_limit = 0.5};
+static const double critics[4 * CRITICS] = {0.95, 0.9, 0.05, 1.0, 0.5, 0.0, 0.05, 0.0};
+static const uint32_t menu[ACTIONS] = {0, 1, 2};
+
+static void *zeros(size_t count, size_t size) {
+    void *room = calloc(count ? count : 1, size);
+    REQUIRE(room != NULL);
+    return room;
+}
+
+/* Three environments, each with a network of its own, which share the hidden layer that rewards teach. */
+static Agent begun(void) {
+    const uint64_t widths[LAYERS + 1] = {INPUTS, HIDDEN, 1}, activations[LAYERS] = {1, 0}, extras[LAYERS] = {0, 0};
+    ElisaLearnActorPlan plan = {.environments = ROOMS, .actions = ACTIONS, .critics = CRITICS, .layer = 1, .taught = 1};
+    uint64_t cells, values;
+    Agent agent = {0};
+    agent.network_length = (size_t)elisa_learn_network_counts(LAYERS);
+    agent.network = zeros(agent.network_length, sizeof *agent.network);
+    REQUIRE(elisa_learn_network_describe(agent.network, agent.network_length, 1, widths, LAYERS + 1, activations, LAYERS, extras,
+                                         LAYERS, 0) == 0);
+    agent.size = ROOMS * (size_t)elisa_learn_network_cells(agent.network, agent.network_length);
+    agent.weights = zeros(agent.size, sizeof *agent.weights);
+    REQUIRE(elisa_learn_network_begin(NETWORKS(agent), 7) == 0);
+
+    agent.length = (size_t)elisa_learn_actor_counts(ROOMS);
+    agent.counts = zeros(agent.length, sizeof *agent.counts);
+    /* The last layer cannot be the one the critics read. */
+    REQUIRE(elisa_learn_actor_describe(agent.counts, agent.length, agent.network, agent.network_length, &plan) == SETTING);
+    plan.layer = 0;
+    REQUIRE(elisa_learn_actor_describe(agent.counts, agent.length, agent.network, agent.network_length, &plan) == 0);
+    REQUIRE(elisa_learn_actor_sizes(agent.counts, agent.length, &cells, 1, &values, 1) == 0);
+    agent.cell_count = (size_t)cells;
+    agent.value_count = (size_t)values;
+    agent.cells = zeros(agent.cell_count, sizeof *agent.cells);
+    agent.values = zeros(agent.value_count, sizeof *agent.values);
+    ElisaLearnPolicyRule wrong = rule;
+    wrong.actor_decay = 1.5;
+    REQUIRE(elisa_learn_actor_begin(NETWORKS(agent), ACTOR(agent), &wrong, critics, 4 * CRITICS, 1) == SETTING);
+    REQUIRE(elisa_learn_actor_begin(NETWORKS(agent), ACTOR(agent), (ElisaLearnPolicyRule *)&rule, critics, 4 * CRITICS, 1) == 0);
+    /* Every environment starts with the first one's network. */
+    REQUIRE(memcmp(agent.weights, agent.weights + agent.size / ROOMS, INPUTS * HIDDEN * sizeof(float)) == 0);
+    return agent;
+}
+
+static void released(Agent *agent) {
+    free(agent->network);
+    free(agent->weights);
+    free(agent->counts);
+    free(agent->cells);
+    free(agent->values);
+}
+
+static int choose(Agent *agent, uint64_t room, const float *seen, const uint32_t *offered, size_t count, uint32_t *action) {
+    return elisa_learn_actor_choose(NETWORKS(*agent), ACTOR(*agent), room, seen, seen ? INPUTS : 0, offered, count, NULL, 0, 0,
+                                    action, 1);
+}
+
+static int paid(Agent *agent, uint64_t room, double reward, uint32_t ending, const float *seen) {
+    const double rewards[CRITICS] = {reward, reward};
+    double delta;
+    return elisa_learn_actor_reward(NETWORKS(*agent), ACTOR(*agent), room, rewards, CRITICS, 1.0, ending, seen, seen ? INPUTS : 0,
+                                    0, &delta, 1);
+}
+
+/* A light says which action pays, some steps after it was chosen. Answers whether that action was taken. */
+static int episode(Agent *agent, uint64_t room, uint32_t light) {
+    const float dark[INPUTS] = {0};
+    float seen[INPUTS] = {0};
+    uint32_t action, waits;
+    seen[light] = 1;
+    REQUIRE(choose(agent, room, seen, menu, ACTIONS, &action) == 0 && action < ACTIONS);
+    for (int step = 0; step < WAIT; step++) {
+        REQUIRE(paid(agent, room, 0, ON, dark) == 0);
+        /* While it waits there is but one thing to do. */
+        REQUIRE(choose(agent, room, NULL, menu, 1, &waits) == 0 && waits == 0);
+    }
+    REQUIRE(paid(agent, room, action == light ? 1 : -1, ENDED, NULL) == 0);
+    return action == light;
+}
+
+static uint32_t light_of(int turn) { return (uint32_t)(turn * 7 + turn / 5) % ACTIONS; }
+
+static Agent resumed(const Agent *agent, const char *path) {
+    uint64_t lengths[3];
+    Agent again = *agent;
+    REQUIRE(elisa_learn_actor_saved(path, lengths, 3) == 0);
+    REQUIRE(lengths[0] == agent->length && lengths[1] == agent->cell_count && lengths[2] == agent->value_count);
+    again.network = zeros(agent->network_length, sizeof *again.network);
+    again.weights = zeros(agent->size, sizeof *again.weights);
+    memcpy(again.network, agent->network, agent->network_length * sizeof *again.network);
+    memcpy(again.weights, agent->weights, agent->size * sizeof *again.weights);
+    again.counts = zeros(agent->length, sizeof *again.counts);
+    again.cells = zeros(agent->cell_count, sizeof *again.cells);
+    again.values = zeros(agent->value_count, sizeof *again.values);
+    REQUIRE(elisa_learn_actor_load(ACTOR(again), path) == 0);
+    return again;
+}
+
+static int same(const Agent *first, const Agent *second) {
+    return memcmp(first->weights, second->weights, first->size * sizeof *first->weights) == 0 &&
+           memcmp(first->counts, second->counts, first->length * sizeof *first->counts) == 0 &&
+           memcmp(first->cells, second->cells, first->cell_count * sizeof *first->cells) == 0 &&
+           memcmp(first->values, second->values, first->value_count * sizeof *first->values) == 0;
+}
+
+/* A caller that runs its network itself, with two features for each of two actions that it works out too. */
+static void shown(void) {
+    const uint64_t widths[LAYERS + 1] = {1, 2, 1}, kinds[LAYERS] = {0, 0};
+    const ElisaLearnActorPlan plan = {.environments = 1, .actions = 2, .critics = 1, .layer = 0, .features = 2};
+    const double rates[2] = {0.5, -0.5}, features[4] = {1, 0, 0, 1}, critic[4] = {0.9, 0, 0.1, 1}, reward = 1;
+    uint64_t network[5 + 3 * LAYERS + 1], counts[12], cells, sizes, place[2];
+    uint32_t action = 9;
+    double delta = 0, chances[2];
+    REQUIRE(elisa_learn_network_describe(network, 12, 1, widths, LAYERS + 1, kinds, LAYERS, kinds, LAYERS, 0) == 0);
+    REQUIRE(elisa_learn_actor_counts(1) == 12);
+    REQUIRE(elisa_learn_actor_describe(counts, 12, network, 12, (ElisaLearnActorPlan *)&plan) == 0);
+    REQUIRE(elisa_learn_actor_sizes(counts, 12, &cells, 1, &sizes, 1) == 0 && cells == 0);
+    double *values = zeros((size_t)sizes, sizeof *values);
+    float *weights = zeros((size_t)elisa_learn_network_cells(network, 12), sizeof *weights);
+    REQUIRE(elisa_learn_actor_begin(network, 12, weights, (size_t)elisa_learn_network_cells(network, 12), counts, 12, NULL, 0, values,
+                                    (size_t)sizes, &(ElisaLearnPolicyRule){.dt = 1, .tau_m = 1, .tau_r = 1, .actor_rate = 1}, critic,
+                                    4, 0) == 0);
+#define OWN counts, 12, NULL, 0, values, (size_t)sizes
+    for (int turn = 0; turn < 30; turn++) {
+        REQUIRE(elisa_learn_actor_show(OWN, 0, rates, 2, NULL, 0) == 0);
+        REQUIRE(elisa_learn_actor_choose(NULL, 0, NULL, 0, OWN, 0, NULL, 0, menu, 2, features, 4, 0, &action, 1) == 0);
+        const double gained = action == 1 ? reward : -reward;
+        REQUIRE(elisa_learn_actor_reward_shown(OWN, 0, &gained, 1, 1, ENDED, NULL, 0, NULL, 0, &delta, 1) == 0);
+    }
+    REQUIRE(elisa_learn_actor_weigh(OWN, rates, 2, menu, 2, features, 4, chances, 2) == 0);
+    REQUIRE(chances[1] > 0.9 && fabs(chances[0] + chances[1] - 1) < 1e-12);
+    REQUIRE(elisa_learn_actor_place(counts, 12, 7, place, 2) == 0 && place[1] == 2 && values[place[0] + 1] > values[place[0]]);
+    REQUIRE(elisa_learn_actor_place(counts, 12, 17, place, 2) == SHAPE);
+#undef OWN
+    free(values);
+    free(weights);
+}
+
+int main(int count, char **arguments) {
+    REQUIRE(count == 2 && elisa_learn_abi_version() == 1);
+    Agent agent = begun();
+    const float seen[INPUTS] = {1, 0, 0};
+    uint32_t action;
+    int first = 0, last = 0;
+    REQUIRE(choose(&agent, 0, NULL, menu, ACTIONS, &action) == UNSTARTED);
+    REQUIRE(paid(&agent, 0, 1, ENDED, NULL) == UNSTARTED);
+    for (int turn = 0; turn < EPISODES; turn++) {
+        int right = episode(&agent, (uint64_t)turn % ROOMS, light_of(turn));
+        first += turn < 60 ? right : 0;
+        last += turn >= EPISODES - 60 ? right : 0;
+    }
+    REQUIRE(first < 45 && last > 54);
+
+    /* An actor resumed between an action and its reward learns the same as one that never stopped. */
+    REQUIRE(choose(&agent, 1, seen, menu, ACTIONS, &action) == 0);
+    REQUIRE(elisa_learn_actor_save(ACTOR(agent), arguments[1]) == 0);
+    Agent again = resumed(&agent, arguments[1]);
+    REQUIRE(paid(&agent, 1, 1, BROKEN_OFF, seen) == 0 && paid(&again, 1, 1, BROKEN_OFF, seen) == 0);
+    for (int turn = 0; turn < 30; turn++) REQUIRE(episode(&agent, 1, light_of(turn)) == episode(&again, 1, light_of(turn)));
+    REQUIRE(same(&agent, &again));
+
+    /* Watching, resting, fading, and errors that another learner found. */
+    const double errors[CRITICS] = {0.5, -0.5};
+    double expected[CRITICS];
+    REQUIRE(elisa_learn_actor_watch(NETWORKS(agent), ACTOR(agent), 2, seen, INPUTS, 0) == 0);
+    REQUIRE(elisa_learn_actor_fade(NETWORKS(agent), ACTOR(agent), 2, 0.5) == 0);
+    REQUIRE(elisa_learn_actor_fade(NETWORKS(agent), ACTOR(agent), 2, 1.5) == SETTING);
+    REQUIRE(elisa_learn_actor_predict(ACTOR(agent), 2, expected, CRITICS) == UNSTARTED);
+    REQUIRE(choose(&agent, 2, seen, menu, ACTIONS, &action) == 0);
+    REQUIRE(elisa_learn_actor_predict(ACTOR(agent), 2, expected, CRITICS) == 0 && expected[0] > 0);
+    REQUIRE(elisa_learn_actor_teach(NETWORKS(agent), ACTOR(agent), 2, errors, CRITICS, 1, 0) == 0);
+    REQUIRE(!same(&agent, &again));
+
+    /* What is refused changes nothing. */
+    released(&again);
+    REQUIRE(elisa_learn_actor_save(ACTOR(agent), arguments[1]) == 0);
+    again = resumed(&agent, arguments[1]);
+    REQUIRE(elisa_learn_actor_rest(ACTOR(agent), 2) == EARLY);
+    REQUIRE(choose(&agent, 2, seen, menu, ACTIONS, &action) == EARLY);
+    REQUIRE(choose(&agent, 0, seen, (const uint32_t[]){0, 0}, 2, &action) == SHAPE);
+    REQUIRE(choose(&agent, ROOMS, seen, menu, ACTIONS, &action) == SHAPE);
+    REQUIRE(paid(&agent, 2, INFINITY, ON, seen) == NONFINITE);
+    REQUIRE(paid(&agent, 2, 1, 3, seen) == SETTING);
+    again.cell_count -= 1;
+    REQUIRE(elisa_learn_actor_load(ACTOR(again), arguments[1]) == FORMAT);
+    again.cell_count += 1;
+    REQUIRE(same(&agent, &again));
+    released(&agent);
+    released(&again);
+    shown();
+    return 0;
+}

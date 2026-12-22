@@ -27,6 +27,8 @@ error PolicyError:
     Unstarted
     # The policy no longer gives finite probabilities.
     Diverged
+    # The call is out of turn: an action still waits for its reward, or an observation for its action.
+    Early
 
 # How a policy learns. Every rate may be zero, and no decay is more than one.
 struct PolicyRule:

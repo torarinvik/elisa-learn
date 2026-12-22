@@ -1,0 +1,390 @@
+"""
+An actor and its critics that choose for one environment at a time, and own no
+memory. The caller lends the counts, cells and values, as `actor_layout.elisa`
+lays them out, and for every call the layers of the network that this
+environment has. `actor_credit.elisa` does the arithmetic of the heads and
+`hidden_credit.elisa` that of the layers beneath them.
+
+A caller that runs its networks elsewhere, on a GPU for one, shows their
+activity instead of lending the layers.
+"""
+include "./actor_layout.elisa"
+include "../networks/lending.elisa"
+include "../credit/rows.elisa"
+include "../credit/scaling.elisa"
+include "../estimation/linear.elisa"
+include "./actor_credit.elisa"
+include "./actor_batch.elisa"
+include "./hidden_credit.elisa"
+include "./policy_learner.elisa"
+
+# The network of one environment. An actor whose caller runs the networks gets none.
+struct ActorNetwork:
+    layers: darray[DenseLayer::LayerBuffers]
+    models: darray[DenseLayer::LayerModel]
+    threads: usize
+
+# What came of an environment's pending action.
+struct ActorOutcome:
+    # One reward for each critic.
+    rewards: view[f64]
+    # How many discounted steps the action took.
+    elapsed: f64
+    ending: ActorEnding
+
+# Whether the episode goes on, came to its end, or was broken off where more reward could have followed.
+const enum ActorEnding of u32:
+    Open = 0
+    Ended = 1
+    BrokenOff = 2
+
+# What an environment shows: the rates that the critics read, and what each action shows where the policy scores that.
+struct ActorActivity:
+    rates: view[f64]
+    effects: view[f64]
+
+module Actors:
+    private:
+        # The values of one part, for a caller that has found the places of them all.
+        def placed(actor: Actor, places: ActorPlaces, number: usize) -> mutable view[f64] can[Abort.Panic]:
+            actor.values[places.starts[number]:places.starts[number + 1]]
+
+        # One environment's row of a part.
+        def row(actor: Actor, places: ActorPlaces, number: usize, environment: usize) -> mutable view[f64] can[Abort.Panic]:
+            size = (places.starts[number + 1] - places.starts[number]) / ActorLayout::environments(actor.counts)
+            first = places.starts[number] + environment * size
+            actor.values[first:first + size]
+
+        def setting(actor: Actor, number: usize) -> f64 can[Abort.Panic]:
+            actor.values[number]
+
+        def stage(actor: Actor, environment: usize) -> u64 can[Abort.Panic]:
+            actor.counts[ActorCount::Fixed + 2 * environment]
+
+        def reach(actor: Actor, environment: usize, stage: u64) -> void can[Abort.Panic]:
+            actor.counts[ActorCount::Fixed + 2 * environment] <- stage
+
+        def heads(actor: Actor, places: ActorPlaces, environment: usize) -> DenseLayer::ActorHeads can[Abort.Panic]:
+            DenseLayer::ActorHeads{actor: placed(actor, places, ActorPart::Actor), critic: placed(actor, places, ActorPart::Critic), actor_trace: row(actor, places, ActorPart::ActorTraces, environment), critic_trace: row(actor, places, ActorPart::CriticTraces, environment)}
+
+        def rates(actor: Actor, places: ActorPlaces) -> DenseLayer::ActorRates can[Abort.Panic]:
+            DenseLayer::ActorRates{actor_rate: setting(actor, PolicySetting::ActorRate), actor_lambda: setting(actor, PolicySetting::ActorDecay), gamma: placed(actor, places, ActorPart::Discounts), critic_lambda: placed(actor, places, ActorPart::TraceDecays), critic_rate: placed(actor, places, ActorPart::CriticRates), critic_weight: placed(actor, places, ActorPart::CriticWeights)}
+
+        def observation(actor: Actor, threads: usize) -> DenseLayer::ActorObservation can[Abort.Panic]:
+            DenseLayer::ActorObservation{layer: actor.counts[ActorCount::Read].usize(), dt: setting(actor, PolicySetting::Step).f32(), tau_m: setting(actor, PolicySetting::MembraneTime).f32(), tau_r: setting(actor, PolicySetting::ProspectiveTime).f32(), threads: threads}
+
+        def random(actor: Actor, places: ActorPlaces) -> KeptRandom::KeptState can[Abort.Panic]:
+            kept = placed(actor, places, ActorPart::Random)
+            KeptRandom::KeptState{words: kept[0:MT_N], next: kept[MT_N:MT_N + 1], normal: kept[MT_N + 1:]}
+
+        def taught(actor: Actor) -> bool can[Abort.Panic]:
+            actor.counts[ActorCount::Layers] > 0
+
+        # What one environment keeps of the hidden weights.
+        def hidden(actor: Actor, environment: usize) -> DenseLayer::HiddenCredit can[Abort.Panic]:
+            inputs = actor.counts[ActorCount::Inputs].usize()
+            kept =
+                size = 2 * inputs + actor.counts[ActorCount::Parameters].usize()
+                actor.cells[environment * size:(environment + 1) * size]
+            DenseLayer::HiddenCredit{membrane: kept[0:inputs], prospective: kept[inputs:2 * inputs], eligibility: kept[2 * inputs:], top: actor.counts[ActorCount::Layers].usize() - 1, rate: setting(actor, PolicySetting::HiddenRate), limit: setting(actor, PolicySetting::HiddenLimit), gamma: part(actor, ActorPart::Discounts)[0], trace_decay: setting(actor, PolicySetting::HiddenDecay)}
+
+        def finite(value: f64) -> bool:
+            value - value == 0.0
+
+        def nonnegative(value: f64) -> bool:
+            value >= 0.0 and value < 1.0 / 0.0
+
+        def proper(share: f64) -> bool:
+            share >= 0.0 and share <= 1.0
+
+        def copied(source: view[f64], target: mutable view[f64]) -> void can[Abort.Panic]:
+            for index, value in source.enumerate() |target|:
+                target[index] <- value
+
+        def settings_valid(actor: Actor) -> bool can[Abort.Panic]:
+            return false if:
+                any number in [PolicySetting::ActorRate, PolicySetting::HiddenRate, PolicySetting::HiddenLimit] where not nonnegative(setting(actor, number))
+                not proper(setting(actor, PolicySetting::ActorDecay)) or not proper(setting(actor, PolicySetting::HiddenDecay))
+                any discount in part(actor, ActorPart::Discounts) where not proper(discount)
+                any decay in part(actor, ActorPart::TraceDecays) where not proper(decay)
+                any rate in part(actor, ActorPart::CriticRates) where not nonnegative(rate)
+                any weight in part(actor, ActorPart::CriticWeights) where not finite(weight)
+                any span in part(actor, ActorPart::Elapsed) where not nonnegative(span)
+            KeptRandom::valid(random(actor, ActorLayout::places(actor.counts)))
+
+        # Keep what the layer that shows the actions' features says of them now.
+        def note_effects(actor: Actor, places: ActorPlaces, network: ActorNetwork, environment: usize) -> void error[PolicyError] can[Abort.Panic]:
+            return if actor.counts[ActorCount::Showing] == 0
+            position = actor.counts[ActorCount::Showing].usize() - 1
+            raise PolicyError.Shape if position >= network.layers.count
+            _ =
+                effects = row(actor, places, ActorPart::Effects, environment)
+                shown = network.layers[position].rates
+                raise PolicyError.Shape if shown.len != effects.len
+                for index, rate in shown.enumerate():
+                    effects[index] <- rate.f64()
+
+        # Whether the network could take an observation in, and left the rates it led to in FEATURES.
+        def ran(actor: Actor, network: ActorNetwork, environment: usize, observations: view[f32], features: mutable view[f64]) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return false if network.layers.count == 0 or observations.len == 0
+            return DenseLayer::observe_actor(network.layers, network.models, observations, observation(actor, network.threads), features) if not taught(actor)
+            DenseLayer::observe_hidden_actor(network.layers, network.models, observations, observation(actor, network.threads), hidden(actor, environment), features)
+
+        # Take an observation in, and keep what it led to beside what the pending choice was made by.
+        def advanced(actor: Actor, places: ActorPlaces, network: ActorNetwork, environment: usize, observations: view[f32]) -> void error[PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            raise PolicyError.Shape if not ran(actor, network, environment, observations, row(actor, places, ActorPart::NextFeatures, environment))
+            try note_effects(actor, places, network, environment)
+
+        def shown(actor: Actor, places: ActorPlaces, environment: usize, activity: ActorActivity) -> void error[PolicyError] can[Abort.Panic]:
+            effects = row(actor, places, ActorPart::Effects, environment)
+            _ =
+                features = row(actor, places, ActorPart::NextFeatures, environment)
+                raise PolicyError.Shape if taught(actor) or activity.rates.len + 1 != features.len or activity.effects.len != effects.len
+                copied(activity.rates, features[0:activity.rates.len])
+                features[activity.rates.len] <- 1.0
+            copied(activity.effects, effects)
+
+        # The features of the actions on offer, one row after another: the caller's, or those kept from the latest observation.
+        def offered(actor: Actor, places: ActorPlaces, environment: usize, menu: view[u32], effects: view[f64]) -> darray[f64] can[Abort.Panic, Memory.Allocate]:
+            shown = actor.counts[ActorCount::Shown].usize()
+            return [] if shown == 0 or menu.len == 1
+            return effects.clone() if effects.len != 0
+            kept = row(actor, places, ActorPart::Effects, environment)
+            [kept[action.usize() * shown + feature] for action in menu for feature in 0..<shown]
+
+        # The action drawn from the policy, with the rates it was chosen by, its probabilities and its slopes on record.
+        def decided(actor: Actor, places: ActorPlaces, environment: usize, menu: view[u32], effects: view[f64]) -> u32 error[PolicyError] can[Abort.Panic, Memory.Allocate]:
+            chosen =
+                rows: darray[f64] = offered(actor, places, environment, menu, effects)
+                draw = KeptRandom::fraction(random(actor, places)) if menu.len > 1 else 0.0
+                DenseLayer::actor_policy(placed(actor, places, ActorPart::Actor), row(actor, places, ActorPart::NextFeatures, environment), rows[:], menu, row(actor, places, ActorPart::Probabilities, environment), row(actor, places, ActorPart::Slopes, environment), draw)
+            raise PolicyError.Diverged if chosen < 0
+            copied(row(actor, places, ActorPart::NextFeatures, environment), row(actor, places, ActorPart::Features, environment))
+            chosen.u32()
+
+        # Whether the hidden layers could be credited with the choice just made.
+        def credited(actor: Actor, network: ActorNetwork, environment: usize, chosen: u32) -> bool can[Abort.Panic, Memory.Allocate]:
+            places = ActorLayout::places(actor.counts)
+            actions: u32[1] = [chosen]
+            choice = DenseLayer::HiddenChoice{probabilities: row(actor, places, ActorPart::Probabilities, environment), actions: actions[:], elapsed: row(actor, places, ActorPart::Elapsed, environment), shared: actor.counts[ActorCount::Shown] > 0}
+            DenseLayer::credit_hidden_choice(network.layers, network.models, placed(actor, places, ActorPart::Actor), choice, hidden(actor, environment))
+
+        # Whether the policy can score this menu, with a row of features for each action where no layer shows them.
+        def scorable(actor: Actor, menu: view[u32], effects: view[f64]) -> bool can[Abort.Panic, Memory.Allocate]:
+            return false if not menu_valid(actor, menu)
+            return true if actor.counts[ActorCount::Shown] == 0 or menu.len == 1 or (effects.len == 0 and actor.counts[ActorCount::Showing] > 0)
+            effects.len.u64() == menu.len.u64() * actor.counts[ActorCount::Shown]
+
+        # Whether the menu names each of its actions once.
+        def menu_valid(actor: Actor, menu: view[u32]) -> bool can[Abort.Panic, Memory.Allocate]:
+            return false if menu.len == 0 or any action in menu where action.u64() >= actor.counts[ActorCount::Actions]
+            return true if all place in 1..<menu.len where menu[place] > menu[place - 1]
+            for action in menu |named: mutable darray[bool] = [false for _ in 0..<actor.counts[ActorCount::Actions].usize()]| -> true:
+                return false if named[action.usize()]
+                named[action.usize()] <- true
+
+        # The sum of the products of two rows, compensated as Python's `sum` is.
+        def weighed(weights: view[f64], values: view[f64]) -> f64 can[Abort.Panic]:
+            requires weights.len == values.len
+            sum = for index, weight in weights.enumerate() |sum: (high: f64, low: f64) = (high: 0.0, low: 0.0)| -> sum:
+                sum <-
+                    product: f64 = weight * values[index]
+                    Linear::accumulate(sum, product)
+            Linear::settled(sum)
+
+        def transition(actor: Actor, places: ActorPlaces, environment: usize, outcome: ActorOutcome) -> DenseLayer::ActorTransition can[Abort.Panic]:
+            shared = actor.counts[ActorCount::Shown] > 0
+            DenseLayer::ActorTransition{features: row(actor, places, ActorPart::Features, environment), next_features: row(actor, places, ActorPart::NextFeatures, environment), probabilities: row(actor, places, ActorPart::Probabilities, environment), effect_gradient: row(actor, places, ActorPart::Slopes, environment), action: actor.counts[ActorCount::Fixed + 2 * environment + 1].usize(), rewards: outcome.rewards, errors: placed(actor, places, ActorPart::Errors), elapsed: outcome.elapsed, shared: shared, terminated: outcome.ending == ActorEnding.Ended, clear: outcome.ending != ActorEnding.Open}
+
+        # Check a reward before anything moves.
+        def promised(actor: Actor, places: ActorPlaces, environment: usize, outcome: ActorOutcome) -> void error[PolicyError] can[Abort.Panic]:
+            raise PolicyError.Unstarted if stage(actor, environment) != ActorStage::Pending
+            raise PolicyError.Shape if outcome.rewards.len != actor.counts[ActorCount::Critics].usize()
+            raise PolicyError.Nonfinite if (any reward in outcome.rewards where not finite(reward)) or not nonnegative(outcome.elapsed)
+
+        # The error that taught the policy, which an infinite one still is. An episode that goes on has its next observation already.
+        def settled(actor: Actor, environment: usize, outcome: ActorOutcome, error_value: f64) -> f64 error[PolicyError] can[Abort.Panic]:
+            row(actor, ActorLayout::places(actor.counts), ActorPart::Elapsed, environment)[0] <- outcome.elapsed
+            raise PolicyError.Diverged if error_value != error_value
+            reach(actor, environment, ActorStage::Seen if outcome.ending == ActorEnding.Open else ActorStage::Idle)
+            error_value
+
+    public:
+        # How many cells and values an actor with these counts needs.
+        def sizes(counts: view[u64]) -> (cells: usize, values: usize) error[PolicyError] can[Abort.Panic]:
+            raise PolicyError.Shape if counts.len < ActorCount::Fixed or counts[ActorCount::Environments] > 0xffffffff or counts.len != ActorLayout::count(ActorLayout::environments(counts))
+            raise PolicyError.Setting if not ActorLayout::possible(counts)
+            sizes = ActorLayout::sizes(counts)
+            raise PolicyError.Shape if sizes.cells > PolicyLayout::Largest or sizes.values > PolicyLayout::Largest
+            (sizes.cells.usize(), sizes.values.usize())
+
+        # Fill in the counts from their first `ActorCount::Fixed`.
+        def describe(counts: mutable view[u64], shape: view[u64]) -> void error[PolicyError] can[Abort.Panic]:
+            raise PolicyError.Shape if shape.len != ActorCount::Fixed or counts.len < ActorCount::Fixed
+            for index in 0..<counts.len |counts|:
+                counts[index] <- shape[index] if index < shape.len else 0
+            _ = try sizes(counts)
+
+        def checked(actor: Actor, environment: usize) -> void error[PolicyError] can[Abort.Panic]:
+            needed = try sizes(actor.counts)
+            raise PolicyError.Shape if actor.cells.len != needed.cells or actor.values.len != needed.values or environment >= ActorLayout::environments(actor.counts)
+
+        # Whether every number an actor holds is one it can go on with.
+        def usable(actor: Actor) -> bool can[Abort.Panic]:
+            return false if (any cell in actor.cells where not (cell - cell == 0.0)) or (any value in actor.values where not finite(value))
+            settings_valid(actor)
+
+        # The values of one of the parts `ActorPart` lists.
+        def part(actor: Actor, number: usize) -> mutable view[f64] can[Abort.Panic]:
+            placed(actor, ActorLayout::places(actor.counts), number)
+
+        """
+        Start with heads of zero. CRITICS holds each critic's discount, trace decay,
+        learning rate and say in what teaches the policy. The random numbers are
+        those Python's `random.Random(seed)` draws. On failure the contents are not
+        an actor.
+        """
+        def begin(actor: Actor, rule: PolicyRule, critics: view[f64], seed: u64) -> void error[PolicyError] can[Abort.Panic]:
+            try checked(actor, 0)
+            raise PolicyError.Shape if critics.len != 4 * actor.counts[ActorCount::Critics].usize()
+            Matrices::fill(actor.cells, 0.0)
+            for index in 0..<actor.values.len:
+                actor.values[index] <- 0.0
+            for environment in 0..<ActorLayout::environments(actor.counts):
+                actor.counts[ActorCount::Fixed + 2 * environment] <- ActorStage::Idle
+                actor.counts[ActorCount::Fixed + 2 * environment + 1] <- 0
+            for index, value in settings[:].enumerate() |settings: f64[PolicySetting::Count] = [rule.dt, rule.tau_m, rule.tau_r, rule.actor_rate, rule.actor_decay, rule.hidden_rate, rule.hidden_decay, rule.hidden_limit]|:
+                actor.values[index] <- value
+            for index, value in critics.enumerate():
+                actor.values[PolicySetting::Count + index % 4 * (critics.len / 4) + index / 4] <- value
+            for index in 0..<ActorLayout::environments(actor.counts) |spans: mutable view[f64] = part(actor, ActorPart::Elapsed)|:
+                spans[index] <- 1.0
+            KeptRandom::begin(random(actor, ActorLayout::places(actor.counts)), seed)
+            raise PolicyError.Setting if not usable(actor) or not (rule.dt.f32() > 0.0 and rule.tau_m.f32() >= rule.dt.f32() and rule.tau_r.f32() >= rule.dt.f32())
+
+        # Whether the layers beneath the policy can learn from rewards, and have the sizes the counts say.
+        def fits(actor: Actor, network: ActorNetwork) -> bool can[Abort.Panic]:
+            not taught(actor) or DenseLayer::hidden_credit_fits(network.layers, network.models, hidden(actor, 0), 1)
+
+        # Show the network an observation that no action is chosen by here.
+        def watch(actor: Actor, network: ActorNetwork, environment: usize, observations: view[f32]) -> void error[PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            try checked(actor, environment)
+            raise PolicyError.Early if stage(actor, environment) != ActorStage::Idle
+            try advanced(actor, ActorLayout::places(actor.counts), network, environment, observations)
+
+        # Begin an episode with its first observation.
+        def observe(actor: Actor, network: ActorNetwork, environment: usize, observations: view[f32]) -> void error[PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            try watch(actor, network, environment, observations)
+            reach(actor, environment, ActorStage::Seen)
+
+        # The same with the activity of a network that ran elsewhere.
+        def show(actor: Actor, environment: usize, activity: ActorActivity) -> void error[PolicyError] can[Abort.Panic]:
+            try checked(actor, environment)
+            raise PolicyError.Early if stage(actor, environment) != ActorStage::Idle
+            try shown(actor, ActorLayout::places(actor.counts), environment, activity)
+            reach(actor, environment, ActorStage::Seen)
+
+        # Leave the episode for now: what was seen last calls for no action here.
+        def rest(actor: Actor, environment: usize) -> void error[PolicyError] can[Abort.Panic]:
+            try checked(actor, environment)
+            raise PolicyError.Early if stage(actor, environment) == ActorStage::Pending
+            reach(actor, environment, ActorStage::Idle)
+
+        """
+        Choose one of the actions on MENU, after the first observation of an episode or
+        with none by what was observed last. EFFECTS has what each of those actions
+        shows, where the caller works that out, and is empty elsewhere.
+        """
+        def choose(actor: Actor, network: ActorNetwork, environment: usize, observations: view[f32], menu: view[u32], effects: view[f64]) -> u32 error[PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            try checked(actor, environment)
+            raise PolicyError.Shape if not scorable(actor, menu, effects)
+            if observations.len > 0:
+                try observe(actor, network, environment, observations)
+            raise PolicyError.Unstarted if stage(actor, environment) == ActorStage::Idle
+            raise PolicyError.Early if stage(actor, environment) == ActorStage::Pending
+            chosen = try decided(actor, ActorLayout::places(actor.counts), environment, menu, effects)
+            actor.counts[ActorCount::Fixed + 2 * environment + 1] <- chosen.u64()
+            reach(actor, environment, ActorStage::Pending)
+            raise PolicyError.Shape if taught(actor) and not credited(actor, network, environment, chosen)
+            chosen
+
+        # The policy for some rates and a menu, without acting.
+        def weigh(actor: Actor, rates: view[f64], menu: view[u32], effects: view[f64], probabilities: mutable view[f64]) -> void error[PolicyError] can[Abort.Panic, Memory.Allocate]:
+            try checked(actor, 0)
+            raise PolicyError.Shape if rates.len != actor.counts[ActorCount::Width].usize() or probabilities.len != actor.counts[ActorCount::Actions].usize() or not menu_valid(actor, menu)
+            raise PolicyError.Shape if menu.len > 1 and effects.len != menu.len * actor.counts[ActorCount::Shown].usize()
+            features: mutable darray[f64] = rates.clone()
+            features <- features.push(1.0)
+            _ = |probabilities|
+                slopes: mutable darray[f64] = []
+                raise PolicyError.Diverged if DenseLayer::actor_policy(part(actor, ActorPart::Actor), features[:], effects if menu.len > 1 else effects[0:0], menu, probabilities, slopes[:], 0.0) < 0
+
+        # What every critic predicts from the rates that the pending action was chosen by.
+        def predict(actor: Actor, environment: usize, predictions: mutable view[f64]) -> void error[PolicyError] can[Abort.Panic]:
+            try checked(actor, environment)
+            raise PolicyError.Unstarted if stage(actor, environment) != ActorStage::Pending
+            raise PolicyError.Shape if predictions.len != actor.counts[ActorCount::Critics].usize()
+            for critic in 0..<predictions.len |predictions, places: ActorPlaces = ActorLayout::places(actor.counts)|:
+                predictions[critic] <-
+                    features = row(actor, places, ActorPart::Features, environment)
+                    weighed(placed(actor, places, ActorPart::Critic)[critic * features.len:(critic + 1) * features.len], features)
+
+        """
+        Learn from what came of the pending action, and take in the observation that
+        followed it, which an episode that has ended has none of. Answers the error
+        that taught the policy.
+        """
+        def reward(actor: Actor, network: ActorNetwork, environment: usize, outcome: ActorOutcome, observations: view[f32]) -> f64 error[PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            try checked(actor, environment)
+            error_value =
+                places = ActorLayout::places(actor.counts)
+                try promised(actor, places, environment, outcome)
+                raise PolicyError.Shape if network.layers.count == 0 or not fits(actor, network)
+                if outcome.ending != ActorEnding.Ended:
+                    try advanced(actor, places, network, environment, observations)
+                DenseLayer::update_actor(heads(actor, places, environment), transition(actor, places, environment, outcome), rates(actor, places))
+            if taught(actor):
+                DenseLayer::teach_beneath(network.layers, hidden(actor, environment), error_value, outcome.ending != ActorEnding.Open)
+            if outcome.ending != ActorEnding.Open:
+                DenseLayer::rested(network.layers, network.models)
+            try settled(actor, environment, outcome, error_value)
+
+        # The same where the network ran elsewhere. ACTIVITY is what followed, and is not read where the episode has ended.
+        def reward_shown(actor: Actor, environment: usize, outcome: ActorOutcome, activity: ActorActivity) -> f64 error[PolicyError] can[Abort.Panic]:
+            try checked(actor, environment)
+            error_value =
+                places = ActorLayout::places(actor.counts)
+                try promised(actor, places, environment, outcome)
+                if outcome.ending != ActorEnding.Ended:
+                    try shown(actor, places, environment, activity)
+                DenseLayer::update_actor(heads(actor, places, environment), transition(actor, places, environment, outcome), rates(actor, places))
+            try settled(actor, environment, outcome, error_value)
+
+        """
+        Let ERRORS that another learner found, one for each critic, teach the choices
+        made here before, whose traces first fade by ELAPSED discounted steps. Where
+        the episode has ENDED they are forgotten afterwards, and the network rests.
+        """
+        def learn_from(actor: Actor, network: ActorNetwork, environment: usize, errors: view[f64], elapsed: f64, ended: bool) -> void error[PolicyError] can[Abort.Panic]:
+            try checked(actor, environment)
+            raise PolicyError.Shape if errors.len != actor.counts[ActorCount::Critics].usize() or not fits(actor, network)
+            raise PolicyError.Nonfinite if (any value in errors where not finite(value)) or not nonnegative(elapsed)
+            _ =
+                places = ActorLayout::places(actor.counts)
+                raise PolicyError.Shape if not DenseLayer::learn_from_errors(heads(actor, places, environment), rates(actor, places), errors, elapsed, ended)
+            if taught(actor):
+                raise PolicyError.Shape if not DenseLayer::learn_hidden_from_error(network.layers, network.models, hidden(actor, environment), weighed(part(actor, ActorPart::CriticWeights), errors), elapsed, ended)
+            if ended:
+                DenseLayer::rested(network.layers, network.models)
+                reach(actor, environment, ActorStage::Idle) if stage(actor, environment) == ActorStage::Seen
+
+        # Let only SHARE of the network's activity last, as when time has passed unseen.
+        def keep_activity(actor: Actor, network: ActorNetwork, environment: usize, share: f64) -> void error[PolicyError] can[Abort.Panic]:
+            try checked(actor, environment)
+            raise PolicyError.Setting if not proper(share)
+            for layer in network.layers:
+                Amounts::scale(layer.soma, share.f32())
+            if taught(actor):
+                kept = hidden(actor, environment)
+                Amounts::scale(kept.membrane, share.f32())
+                Amounts::scale(kept.prospective, share.f32())

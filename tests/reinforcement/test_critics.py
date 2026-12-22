@@ -3,6 +3,7 @@ from array import array
 import unittest
 
 from elisa_learn import ActorCritic, BatchActorCritic, Critic, DenseGLE, MultilayerGLE
+from reinforcement.reference_actor import critic, critic_traces
 
 STEP = dict(dt=0.125, tau_m=0.125, tau_r=0.125)
 HORIZONS = {"near": Critic(0.5), "far": Critic(0.99), "curious": Critic(0.9, 0.5, "surprise")}
@@ -56,13 +57,13 @@ class SeveralCritics(unittest.TestCase):
 
     def test_time_discounts_the_future_and_fades_the_traces(self):
         agent = learner(gamma=0.25, lambda_critic=1.0, actor_learning_rate=0.0, critic_learning_rate=0.0)
-        agent._native._critic[:] = array("d", [0.0, 8.0])
+        critic(agent)[:] = array("d", [0.0, 8.0])
         agent.select_action([(1.0,)])
         self.assertEqual(agent.report_reward(1.0, [(1.0,)], elapsed=0.5), 1.0 + 0.5 * 8.0 - 8.0)
-        self.assertEqual(list(agent._environments[0].heads["critic_trace"]), [1.0, 1.0])
+        self.assertEqual(list(critic_traces(agent)), [1.0, 1.0])
         agent.select_action()
         agent.report_reward(1.0, [(1.0,)], elapsed=0.5)
-        self.assertEqual(list(agent._environments[0].heads["critic_trace"]), [1.5, 1.5])
+        self.assertEqual(list(critic_traces(agent)), [1.5, 1.5])
 
     def test_a_batch_keeps_the_same_critics(self):
         batch = BatchActorCritic(model(), 2, 2, **STEP, actor_learning_rate=0.1, critic_learning_rate=0.2,

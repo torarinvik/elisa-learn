@@ -150,6 +150,9 @@ should teach.
 Where decisions take different lengths of time, pass `elapsed=` to
 `report_reward()`, counted in the steps that `gamma` discounts.
 
+A copied or pickled agent carries on with its network, traces and random
+numbers, also between an action and its reward.
+
 ## Step many environments in one call
 
 `ActorCritic` crosses from Python into Elisa for every decision, which

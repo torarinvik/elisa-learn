@@ -1,19 +1,36 @@
-"""TD(lambda) action and value heads for a latent-equilibrium network, and credit for the hidden layers they read."""
+"""An actor and critics that read a network's rates and choose for one environment at a time."""
 
 from __future__ import annotations
 
 from array import array
-from collections.abc import Mapping
-from dataclasses import dataclass
-from math import exp, isfinite
+from collections.abc import Callable, Iterable, Mapping
+from math import isfinite
 from operator import index
 from random import Random
-from typing import NamedTuple
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
-from .._arguments import _step_parameters
-from .._layers import _frozen_rates
+from .._arguments import _step_parameters, _thread_count
+from .._layers import _cpu_backend, _frozen_rates, _sequence_buffer
+from .._network import MultilayerGLE
 from ._critics import Critic, CriticSet, elapsed_time, learning_rate, unit_interval
-from ._native_actor import NativeActor, creditable, hidden_credit
+
+if TYPE_CHECKING:
+    from typing import SupportsIndex
+
+    from .. import Buffer, _Matrix
+
+    Observation = Iterable[_Matrix] | Buffer
+    Scored = Callable[[tuple[float, ...], tuple[int, ...]], Iterable[Iterable[float]]]
+
+_NOTHING: Final = array("d")
+_NO_FRAMES: Final = array("f")
+# How many layers rewards teach, and how far each environment has got, two counts apart, as `actor_layout.elisa` says.
+_TAUGHT, _STAGES = 7, 10
+_IDLE, _PENDING = 0, 2
+_OPEN, _ENDED, _BROKEN_OFF = 0, 1, 2
+# Those of the actor's parts that are read or written here.
+_WEIGHTS, _ERRORS, _RANDOM, _ACTOR, _CRITIC, _FEATURES, _PROBABILITIES = 4, 5, 6, 7, 8, 11, 13
+_DIVERGED = 31
 
 
 class ActionDecision(NamedTuple):
@@ -23,29 +40,10 @@ class ActionDecision(NamedTuple):
     probabilities: tuple[float, ...]
 
 
-@dataclass
-class _Environment:
-    model: object
-    actor_trace: tuple
-    critic_trace: tuple
-    pending: tuple | None = None
-    next_activity: tuple | None = None
-    heads: dict | None = None
-    hidden: dict | None = None
-    # How many discounted steps of time the last transition took.
-    elapsed: float = 1.0
-
-
-def _dot(weights, features):
-    return sum(weight * feature for weight, feature in zip(weights, features))
-
-
-def _trace(previous, gradient, decay):
-    return tuple(decay * old + new for old, new in zip(previous, gradient))
-
-
-def _step(weights, trace, gain):
-    return tuple(weight + gain * eligibility for weight, eligibility in zip(weights, trace))
+def _lends_layers(model: Any) -> bool:
+    """Whether the library may run the network itself, instead of a method that it has of its own or on a GPU."""
+    return (type(model) is MultilayerGLE and model.device == "cpu"
+            and "run" not in vars(model) and "reset_state" not in vars(model))
 
 
 class ActorCritic:
@@ -64,12 +62,20 @@ class ActorCritic:
 
     critics adds critics by name, each a Critic with a discount, a weight in what
     teaches the policy, and a stream of rewards of its own.
+
+    What the actor has learned, seen and drawn is three arrays this object owns,
+    and Elisa does everything with them. A copy or a pickled agent carries on.
+    Python runs the network itself where it is on a GPU or has a run() of its own,
+    and calls action_features where that is a function.
     """
 
-    def __init__(self, model, actions, *, dt, tau_m, tau_r, actor_learning_rate, critic_learning_rate,
-                 gamma=0.99, lambda_actor=0.0, lambda_critic=0.0, record_layer=-2, block=None,
-                 environments=1, seed=0, action_features=None, action_feature_width=None,
-                 hidden_learning_rate=0.0, lambda_hidden=0.0, hidden_update_limit=0.0, critics=None):
+    def __init__(self, model: MultilayerGLE, actions: SupportsIndex, *, dt: float, tau_m: float, tau_r: float,
+                 actor_learning_rate: float, critic_learning_rate: float, gamma: float = 0.99, lambda_actor: float = 0.0,
+                 lambda_critic: float = 0.0, record_layer: SupportsIndex = -2, block: SupportsIndex | None = None,
+                 environments: SupportsIndex = 1, seed: int = 0, action_features: Scored | SupportsIndex | None = None,
+                 action_feature_width: SupportsIndex | None = None, hidden_learning_rate: float = 0.0,
+                 lambda_hidden: float = 0.0, hidden_update_limit: float = 0.0,
+                 critics: Mapping[str, Critic] | None = None) -> None:
         actions, environments, record_layer = map(index, (actions, environments, record_layer))
         if min(actions, environments) < 1:
             raise ValueError("actions and environments must be positive")
@@ -83,370 +89,370 @@ class ActorCritic:
             if block < 1 or model.device == "cpu":
                 raise ValueError("block must be positive and requires a GPU backend")
         _step_parameters(1, dt, tau_m, tau_r, 0.0)
-        self._timing = dict(dt=dt, tau_m=tau_m, tau_r=tau_r)
-        self._record_layer = record_layer
-        self._block = block
-        self._width = model._layers[record_layer].outputs
-        self._actions = actions
-        self._all_actions = tuple(range(actions))
-        self._random = Random(seed)
-        self._gamma = unit_interval(gamma, "gamma")
-        self._actor_lambda = unit_interval(lambda_actor, "lambda_actor")
-        self._critic_lambda = unit_interval(lambda_critic, "lambda_critic")
-        self._actor_rate = learning_rate(actor_learning_rate, "actor_learning_rate")
-        self._critic_rate = learning_rate(critic_learning_rate, "critic_learning_rate")
-        self._critics = CriticSet(Critic(self._gamma, 1.0, "reward", self._critic_rate, self._critic_lambda), critics)
-        self._zero_critic = (0.0,) * (self._width + 1)
-        self._action_feature_layer = None
-        self._action_features = None
-        if action_features is None:
-            if action_feature_width is not None:
-                raise ValueError("action_feature_width requires action_features")
-            self._zero_actor = (self._zero_critic,) * actions
-        elif callable(action_features):
-            if action_feature_width is None or index(action_feature_width) < 1:
-                raise ValueError("a callable action_features requires positive action_feature_width")
-            self._action_features = action_features
-            self._zero_actor = ((0.0,) * index(action_feature_width),)
-        else:
-            layer = index(action_features)
-            if model.device != "cpu" or not -layer_count <= layer < layer_count:
-                raise ValueError("an action feature layer must select a layer of a CPU network")
-            width, remainder = divmod(model._layers[layer].outputs, actions)
-            if width < 1 or remainder or (action_feature_width is not None and index(action_feature_width) != width):
-                raise ValueError("the action feature layer must emit one equal-width vector per action")
-            self._action_feature_layer = layer
-            self._zero_actor = ((0.0,) * width,)
-        self._uses_effects = action_features is not None
-        self._actor_width = len(self._zero_actor[0])
-        self._actor_weights = self._zero_actor
-        self._critic_weights = self._zero_critic
-        models = (model, *(model.with_batch(1) for _ in range(environments - 1)))
-        self._environments = tuple(_Environment(network, self._zero_actor, self._zero_critic)
-                                   for network in models)
-        hidden = dict(rate=learning_rate(hidden_learning_rate, "hidden_learning_rate"), gamma=self._gamma,
-                      limit=learning_rate(hidden_update_limit, "hidden_update_limit"),
-                      trace_decay=unit_interval(lambda_hidden, "lambda_hidden"))
-        self._native = NativeActor.built(actions, self._width, self._actor_width, self._uses_effects,
-                                         record_layer % layer_count, self._timing,
-                                         dict(actor_rate=self._actor_rate, actor_lambda=self._actor_lambda),
-                                         self._critics)
-        if self._native is not None:
-            for state in self._environments:
-                state.heads = self._native.environment()
-        elif not self._critics.is_single:
-            raise RuntimeError("several critics need the CPU backend; build it with make")
-        self._hidden_lambda = hidden["trace_decay"] if hidden["rate"] else 0.0
-        if hidden["rate"]:
-            self._teach_hidden_layers(model, hidden)
-
-    def _teach_hidden_layers(self, model, settings):
-        """Give every environment the same hidden weights and its own traces for them."""
-        read = self._record_layer if self._action_feature_layer is None else self._action_feature_layer
-        taught = model._layers[:read % len(model._layers) + 1]
-        if (self._native is None or not self._native.can_advance(model) or self._action_features is not None
-                or not creditable(taught)):
+        self._timing = {"dt": dt, "tau_m": tau_m, "tau_r": tau_r}
+        self._block, self._threads = block, _thread_count(None)
+        self._record_layer = record_layer % layer_count
+        self._width, self._actions = model._layers[record_layer].outputs, actions
+        self._menu = array("I", range(actions))
+        gamma = unit_interval(gamma, "gamma")
+        actor_decay = unit_interval(lambda_actor, "lambda_actor")
+        critic_decay = unit_interval(lambda_critic, "lambda_critic")
+        actor_rate = learning_rate(actor_learning_rate, "actor_learning_rate")
+        critic_rate = learning_rate(critic_learning_rate, "critic_learning_rate")
+        self._critics = CriticSet(Critic(gamma, 1.0, "reward", critic_rate, critic_decay), critics)
+        self._effect_layer, self._action_features, self._shown = self._scoring(model, action_features, action_feature_width)
+        hidden_rate = learning_rate(hidden_learning_rate, "hidden_learning_rate")
+        limit = learning_rate(hidden_update_limit, "hidden_update_limit")
+        hidden_decay = unit_interval(lambda_hidden, "lambda_hidden")
+        taught: tuple[Any, ...] = ()
+        if hidden_rate:
+            read = self._record_layer if self._effect_layer is None else self._effect_layer
+            taught = model._layers[:read + 1]
+        settings = self._critics.settings
+        self._fading = max(gamma * max(actor_decay, hidden_decay if taught else 0.0),
+                           *(settings[place] * settings[place + 1] for place in range(0, len(settings), 4)))
+        self._begin(environments, taught, array("d", (dt, tau_m, tau_r, actor_rate, actor_decay, hidden_rate, hidden_decay,
+                                                      limit)), Random(seed))
+        if taught and (not _lends_layers(model) or self._action_features is not None
+                       or not _cpu_backend().actor_fits(*model._cpu_bindings(dt), *self._actor)):
             raise ValueError("hidden_learning_rate requires the native CPU backend and a policy that reads the network "
                              "through layers without softmax or time constants of their own")
-        for state in self._environments:
-            for own, layer in zip(state.model._layers, taught):
+        self._models = (model, *(model.with_batch(1) for _ in range(environments - 1)))
+        for other in self._models[1:]:
+            for own, layer in zip(other._layers, taught):
                 own.weights, own.bias = layer.weights, layer.bias
-            state.hidden = hidden_credit(taught, 1, **settings)
+
+    def _scoring(self, model: MultilayerGLE, features: Scored | SupportsIndex | None,
+                 width: SupportsIndex | None) -> tuple[int | None, Scored | None, int]:
+        """The layer or the function that shows features of each action, if any does, and how many."""
+        if features is None:
+            if width is not None:
+                raise ValueError("action_feature_width requires action_features")
+            return None, None, 0
+        if callable(features):
+            if width is None or index(width) < 1:
+                raise ValueError("a callable action_features requires positive action_feature_width")
+            return None, features, index(width)
+        layer, count = index(features), len(model._layers)
+        if model.device != "cpu" or not -count <= layer < count:
+            raise ValueError("an action feature layer must select a layer of a CPU network")
+        shown, remainder = divmod(model._layers[layer].outputs, self._actions)
+        if shown < 1 or remainder or (width is not None and index(width) != shown):
+            raise ValueError("the action feature layer must emit one equal-width vector per action")
+        return layer % count, None, shown
+
+    def _begin(self, environments: int, taught: tuple[Any, ...], settings: array[float], source: Random) -> None:
+        backend = _cpu_backend()
+        counts, cells, values = array("Q", bytes(8 * backend.actor_counts(environments))), array("Q", (0,)), array("Q", (0,))
+        shape = array("Q", (environments, self._width, self._actions, self._shown, len(self._critics), self._record_layer,
+                            0 if self._effect_layer is None else self._effect_layer + 1, len(taught),
+                            sum(layer.inputs + 1 for layer in taught),
+                            sum((layer.inputs + 1) * layer.outputs for layer in taught)))
+        if backend.actor_describe(counts, shape) or backend.actor_sizes(counts, cells, values):
+            raise ValueError("an actor cannot have these dimensions")
+        self._hold(counts, array("f", bytes(4 * cells[0])), array("d", bytes(8 * values[0])))
+        if backend.actor_begin(*self._actor, settings, self._critics.settings, 0):
+            raise ValueError("an actor cannot have these settings")
+        words = array("d", source.getstate()[1])
+        self._part(_RANDOM)[:len(words)] = words
+
+    def _hold(self, counts: array[int], cells: array[float], values: array[float]) -> None:
+        """Own these arrays, and keep live views of what every step reads."""
+        self._counts = counts
+        self._actor = counts, cells, values
+        self._features, self._probabilities = self._part(_FEATURES), self._part(_PROBABILITIES)
+        self._chosen, self._delta = array("I", (0,)), array("d", (0.0,))
+
+    def _part(self, number: int) -> memoryview:
+        """The live values of one of the actor's parts, as the library numbers them."""
+        found = array("Q", (0, 0))
+        if _cpu_backend().actor_place(self._counts, number, found):
+            raise ValueError("there is no such part")
+        return memoryview(self._actor[2])[found[0]:found[0] + found[1]]
+
+    def __getstate__(self) -> dict[str, Any]:
+        state = dict(self.__dict__)
+        for view in ("_features", "_probabilities", "_counts", "_chosen", "_delta"):
+            del state[view]
+        return state
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.__dict__.update(state)
+        self._hold(*self._actor)
 
     @property
-    def actor_weights(self):
+    def actor_weights(self) -> tuple[tuple[float, ...], ...]:
         """Actor weights. Direct policies have one row per action, ending in a bias.
 
         Policies using action_features have one shared row and no bias.
         """
-        return self._actor_weights if self._native is None else self._native.actor_weights
+        weights = self._part(_ACTOR)
+        width = self._shown or self._width + 1
+        return tuple(tuple(weights[start:start + width]) for start in range(0, len(weights), width))
 
     @property
-    def critic_weights(self):
+    def critic_weights(self) -> tuple[float, ...]:
         """The critic's weights, with the bias in the final position."""
-        return self._critic_weights if self._native is None else self._native.critic_weights
+        return tuple(self._part(_CRITIC)[:self._width + 1])
 
     @property
-    def critic_errors(self):
+    def critic_errors(self) -> dict[str, float]:
         """Each critic's TD error at the last reward, by name."""
-        if self._native is None:
-            raise RuntimeError("critic_errors needs the CPU backend; build it with make")
-        return dict(zip(self._critics.names, self._native.errors))
+        return dict(zip(self._critics.names, self._part(_ERRORS)))
 
     @property
-    def critic_mix(self):
+    def errors(self) -> dict[str, float]:
+        """The latest TD error of each critic, by name."""
+        return self.critic_errors
+
+    @property
+    def critic_mix(self) -> dict[str, float]:
         """How much each critic's error counts in what teaches the policy, by name."""
-        return self._critics.weights()
+        return dict(zip(self._critics.names, self._part(_WEIGHTS)))
 
-    def set_critic_mix(self, weights):
+    def set_critic_mix(self, weights: Mapping[str, float]) -> None:
         """Change how much the named critics' errors count in what teaches the policy."""
-        if self._native is None:
-            raise RuntimeError("set_critic_mix needs the CPU backend; build it with make")
-        self._critics.set_weights(weights)
+        self._critics.set_weights(self._part(_WEIGHTS), weights)
 
-    def critic_values(self, *, environment=0):
+    def critic_values(self, *, environment: SupportsIndex = 0) -> dict[str, float]:
         """What each critic, by name, predicts from the pending decision's hidden activity."""
-        features = (*self.decision_features(environment=environment), 1.0)
-        return {name: _dot(self._native.critic(position), features)
-                for position, name in enumerate(self._critics.names)}
-
-    def _environment(self, environment):
-        environment = index(environment)
-        if not 0 <= environment < len(self._environments):
-            raise IndexError("environment is out of range")
-        return self._environments[environment]
-
-    def _advance(self, state, inputs):
-        model = state.model
-        if self._native is not None and self._native.can_advance(model):
-            return self._native.advance(state, inputs, self._action_feature_layer)
-        if model.device == "cpu":
-            _frozen_rates(model, inputs, None, **self._timing)
-            hidden = tuple(model._layers[self._record_layer].rates)
-            effects = (None if self._action_feature_layer is None
-                       else tuple(model._layers[self._action_feature_layer].rates))
-        else:
-            if self._block is None:
-                rates = _frozen_rates(model, inputs, self._record_layer, **self._timing)
-            else:
-                rates = model.run_blocks(inputs, block=self._block, record_layer=self._record_layer, **self._timing)
-            hidden = tuple(rates[-1, 0, feature] for feature in range(self._width))
-            effects = None
-        return (*hidden, 1.0), effects
-
-    def _available(self, actions):
-        if actions is None:
-            return self._all_actions
-        available = tuple(map(index, actions))
-        if (not available or len(set(available)) != len(available)
-                or min(available) < 0 or max(available) >= self._actions):
-            raise ValueError("available_actions must contain distinct valid action indices")
-        return available
-
-    def _effects(self, features, available, effects):
-        if len(available) == 1 or not self._uses_effects:
-            return None
-        if self._action_features is not None and effects is None:
-            effects = tuple(tuple(row) for row in self._action_features(tuple(features[:-1]), available))
-            if len(effects) != len(available) or any(
-                len(row) != self._actor_width or not all(map(isfinite, row)) for row in effects
-            ):
-                raise ValueError("action_features must return one finite feature vector per available action")
-        return effects
-
-    def _evaluate_policy(self, features, available, effects=None):
-        if len(available) == 1:
-            return (1.0,), (1.0,), None
-        if not self._uses_effects:
-            logits = [_dot(self._actor_weights[action], features) for action in available]
-        else:
-            weights = self._actor_weights[0]
-            effects = self._effects(features, available, effects)
-            logits = [_dot(weights, row) for row in effects]
-        highest = max(logits)
-        masses = tuple(exp(logit - highest) for logit in logits)
-        total = sum(masses)
-        return tuple(mass / total for mass in masses), masses, effects
-
-    def policy_probabilities(self, hidden, *, available_actions=None, effects=None):
-        """Read action probabilities without stepping.
-
-        Supply effects in available-action order when action_features names a layer.
-        """
-        features = tuple(hidden)
-        if len(features) != self._width:
-            raise ValueError(f"hidden expects {self._width} features")
-        available = self._available(available_actions)
-        if effects is not None:
-            effects = tuple(tuple(row) for row in effects)
-            if not self._uses_effects or len(effects) != len(available) or any(
-                len(row) != self._actor_width or not all(map(isfinite, row)) for row in effects
-            ):
-                raise ValueError("effects must supply one finite feature vector per available action")
-        elif self._action_feature_layer is not None and len(available) > 1:
-            raise ValueError("effects is required to score action features from a layer without stepping")
-        if self._native is not None:
-            observation = (*features, 1.0)
-            effects = self._effects(observation, available, effects)
-            _, probabilities, _ = self._native.evaluate(observation, available, effects)
-            return tuple(probabilities)
-        probabilities, _, _ = self._evaluate_policy((*features, 1.0), available, effects)
-        return self._full_policy(probabilities, available)
-
-    def _full_policy(self, probabilities, available):
-        full = [0.0] * self._actions
-        for action, probability in zip(available, probabilities):
-            full[action] = probability
-        return tuple(full)
-
-    def select_action(self, inputs=None, *, available_actions=None, environment=0):
-        """Sample an action after advancing over the first observation or from cached next activity."""
-        state = self._environment(environment)
-        if state.pending is not None:
-            raise RuntimeError("report the previous action's reward before selecting another action")
-        available = self._available(available_actions)
-
-        activity = state.next_activity
-        if activity is None:
-            if inputs is None:
-                raise ValueError("inputs are required for the first action of an episode")
-            activity = self._advance(state, inputs)
-            state.next_activity = activity
-        elif inputs is not None:
-            raise ValueError("the next observation was already advanced; select_action() reuses its activity")
-
-        features, flat_effects = activity
-        effects = None
-        if flat_effects is not None and len(available) > 1:
-            width = self._actor_width
-            effects = tuple(flat_effects[action * width:(action + 1) * width] for action in available)
-        if self._native is not None:
-            effects = self._effects(features, available, effects)
-            draw = self._random.random() if len(available) > 1 else 0.0
-            action, probabilities, gradient = self._native.evaluate(features, available, effects, draw, credit=True)
-            decision = ActionDecision(action, tuple(probabilities))
-            state.pending = (features, decision, gradient, probabilities)
-            state.next_activity = None
-            if state.hidden is not None:
-                self._native.credit_choice(state)
-            return decision
-        probabilities, masses, effects = self._evaluate_policy(features, available, effects)
-        chosen = 0 if len(available) == 1 else self._random.choices(range(len(available)), weights=masses)[0]
-        decision = ActionDecision(available[chosen], self._full_policy(probabilities, available))
-        if effects is None:
-            effect_gradient = None
-        else:
-            # Store the policy derivative with the observation, even if the predictor changes before reward arrives.
-            effect_gradient = tuple(value - _dot(probabilities, column)
-                                    for value, column in zip(effects[chosen], zip(*effects)))
-        state.pending = (features, decision, effect_gradient, None)
-        state.next_activity = None
-        return decision
+        environment = self._pending(environment)
+        values = array("d", bytes(8 * len(self._critics)))
+        self._checked(_cpu_backend().actor_predict(*self._actor, environment, values))
+        return dict(zip(self._critics.names, values))
 
     @property
-    def choices(self):
+    def choices(self) -> int:
         """How many actions there are to choose from."""
         return self._actions
 
     @property
-    def fading(self):
+    def fading(self) -> float:
         """What a step leaves of the traces that fade the slowest."""
-        return max(self._gamma * max(self._actor_lambda, self._hidden_lambda),
-                   *(gamma * kept for gamma, kept in zip(self._critics.settings["gamma"],
-                                                         self._critics.settings["critic_lambda"])))
+        return self._fading
 
-    def watch(self, inputs, *, environment=0):
+    def _place(self, environment: SupportsIndex) -> int:
+        environment = index(environment)
+        if not 0 <= environment < len(self._models):
+            raise IndexError("environment is out of range")
+        return environment
+
+    def _stage(self, environment: int) -> int:
+        return self._counts[_STAGES + 2 * environment]
+
+    def _pending(self, environment: SupportsIndex) -> int:
+        environment = self._place(environment)
+        if self._stage(environment) != _PENDING:
+            raise RuntimeError("select an action before reading its hidden activity")
+        return environment
+
+    @staticmethod
+    def _checked(status: int) -> None:
+        if status == _DIVERGED:
+            raise FloatingPointError("the actor could not form finite action probabilities")
+        if status:
+            raise ValueError("state and observation buffers must match layer dimensions")
+
+    def _available(self, actions: Iterable[SupportsIndex] | None) -> array[int]:
+        if actions is None:
+            return self._menu
+        available = tuple(map(index, actions))
+        if (not available or len(set(available)) != len(available)
+                or min(available) < 0 or max(available) >= self._actions):
+            raise ValueError("available_actions must contain distinct valid action indices")
+        return array("I", available)
+
+    def _scored(self, features: tuple[float, ...], available: array[int]) -> array[float]:
+        """What the function given as action_features says of the actions, one row after another."""
+        if self._action_features is None or len(available) == 1:
+            return _NOTHING
+        return self._rows(self._action_features(features, tuple(available)), len(available),
+                          "action_features must return one finite feature vector per available action")
+
+    def _rows(self, rows: Iterable[Iterable[float]], count: int, refusal: str) -> array[float]:
+        """Rows of features for `count` actions as one buffer."""
+        packed = [array("d", row) for row in rows]
+        if len(packed) != count or any(len(row) != self._shown or not all(map(isfinite, row)) for row in packed):
+            raise ValueError(refusal)
+        return array("d", b"".join(packed))
+
+    def policy_probabilities(self, hidden: Iterable[float], *, available_actions: Iterable[SupportsIndex] | None = None,
+                             effects: Iterable[Iterable[float]] | None = None) -> tuple[float, ...]:
+        """Read action probabilities without stepping.
+
+        Supply effects in available-action order when action_features names a layer.
+        """
+        features = array("d", hidden)
+        if len(features) != self._width:
+            raise ValueError(f"hidden expects {self._width} features")
+        available = self._available(available_actions)
+        if effects is not None:
+            refusal = "effects must supply one finite feature vector per available action"
+            if not self._shown:
+                raise ValueError(refusal)
+            shown = self._rows(effects, len(available), refusal)
+        elif self._effect_layer is not None and len(available) > 1:
+            raise ValueError("effects is required to score action features from a layer without stepping")
+        else:
+            shown = self._scored(tuple(features), available)
+        probabilities = array("d", bytes(8 * self._actions))
+        self._checked(_cpu_backend().actor_weigh(*self._actor, features, available, shown, probabilities))
+        return tuple(probabilities)
+
+    def _frames(self, model: MultilayerGLE, inputs: Observation) -> array[float] | memoryview:
+        frames = _sequence_buffer(inputs, 1, model._layers[0].inputs, "inputs")
+        if not len(frames):
+            raise ValueError("inputs must contain at least one frame")
+        return frames
+
+    @staticmethod
+    def _ran(model: MultilayerGLE, frames: array[float] | memoryview) -> None:
+        """Note that the library has run the network."""
+        model._steps += len(frames) // model._layers[0].inputs
+        model._block_learner.continues = False
+
+    def _run(self, model: MultilayerGLE, inputs: Observation) -> tuple[array[float], array[float]]:
+        """Run a network that the library cannot, and return the rates it reads and what a layer shows of the actions."""
+        if model.device == "cpu":
+            _frozen_rates(model, inputs, None, **self._timing)
+            effects = _NOTHING if self._effect_layer is None else array("d", model._layers[self._effect_layer].rates)
+            return array("d", model._layers[self._record_layer].rates), effects
+        if self._block is None:
+            rates = _frozen_rates(model, inputs, self._record_layer, **self._timing)
+        else:
+            rates = model.run_blocks(inputs, block=self._block, record_layer=self._record_layer, **self._timing)
+        return array("d", memoryview(rates).cast("B").cast("f")[-self._width:]), _NOTHING
+
+    def _observe(self, environment: int, inputs: Observation) -> None:
+        """Show an environment the first observation of an episode."""
+        backend, model = _cpu_backend(), self._models[environment]
+        if _lends_layers(model):
+            frames = self._frames(model, inputs)
+            status = backend.actor_observe(*model._cpu_bindings(self._timing["dt"]), self._threads, *self._actor, environment,
+                                           frames)
+            self._checked(status)
+            self._ran(model, frames)
+        else:
+            self._checked(backend.actor_show(*self._actor, environment, *self._run(model, inputs)))
+
+    def select_action(self, inputs: Observation | None = None, *,
+                      available_actions: Iterable[SupportsIndex] | None = None,
+                      environment: SupportsIndex = 0) -> ActionDecision:
+        """Sample an action after advancing over the first observation or from cached next activity."""
+        environment = self._place(environment)
+        stage = self._stage(environment)
+        if stage == _PENDING:
+            raise RuntimeError("report the previous action's reward before selecting another action")
+        available = self._available(available_actions)
+        if stage == _IDLE:
+            if inputs is None:
+                raise ValueError("inputs are required for the first action of an episode")
+        elif inputs is not None:
+            raise ValueError("the next observation was already advanced; select_action() reuses its activity")
+        model = self._models[environment]
+        # A policy over frozen layers chooses by what was seen before, and needs no network for that.
+        runs = inputs is not None or self._counts[_TAUGHT]
+        if runs and self._action_features is None and _lends_layers(model):
+            frames = _NO_FRAMES if inputs is None else self._frames(model, inputs)
+            status = _cpu_backend().actor_choose(*model._cpu_bindings(self._timing["dt"]), self._threads, *self._actor,
+                                                 environment, frames, available, _NOTHING, self._chosen)
+            # A policy that diverged did so after the network ran.
+            if inputs is not None and status in (0, _DIVERGED):
+                self._ran(model, frames)
+            self._checked(status)
+        else:
+            if inputs is not None:
+                self._observe(environment, inputs)
+            shown = _NOTHING
+            if self._action_features is not None:
+                shown = self._scored(self._seen(environment), available)
+            self._checked(_cpu_backend().actor_choose_shown(*self._actor, environment, available, shown, self._chosen))
+        first = environment * self._actions
+        return ActionDecision(self._chosen[0], tuple(self._probabilities[first:first + self._actions]))
+
+    def watch(self, inputs: Observation, *, environment: SupportsIndex = 0) -> None:
         """Let the network see an observation that calls for no action here."""
-        state = self._environment(environment)
-        if state.pending is not None or state.next_activity is not None:
+        environment = self._place(environment)
+        if self._stage(environment) != _IDLE:
             raise RuntimeError("only a resting learner watches")
-        self._advance(state, inputs)
+        self._observe(environment, inputs)
+        self._checked(_cpu_backend().actor_rest(*self._actor, environment))
 
-    def rest(self, *, environment=0):
+    def rest(self, *, environment: SupportsIndex = 0) -> None:
         """Leave an episode to another learner for now. The next select_action() then takes the observation."""
-        state = self._environment(environment)
-        if state.pending is not None:
+        environment = self._place(environment)
+        if self._stage(environment) == _PENDING:
             raise RuntimeError("report the previous action's reward before resting")
-        state.next_activity = None
+        self._checked(_cpu_backend().actor_rest(*self._actor, environment))
 
-    def keep_activity(self, share, *, environment=0):
+    def keep_activity(self, share: float, *, environment: SupportsIndex = 0) -> None:
         """Let only a share of the network's activity last, as when time has passed unseen; none at zero."""
-        self._native_only("keep_activity").keep_activity(self._environment(environment),
-                                                         unit_interval(share, "share"))
+        environment = self._place(environment)
+        model, share = self._models[environment], unit_interval(share, "share")
+        if model.device != "cpu":
+            raise ValueError("keep_activity() takes a CPU network")
+        self._checked(_cpu_backend().actor_keep_activity(*model._cpu_bindings(self._timing["dt"]), *self._actor, environment,
+                                                         share))
 
-    def learn_from(self, errors, *, elapsed=1.0, ended=False, environment=0):
+    def learn_from(self, errors: float | Mapping[str, float], *, elapsed: float = 1.0, ended: bool = False,
+                   environment: SupportsIndex = 0) -> None:
         """Let TD errors that another learner found teach the choices made here before.
 
         errors is the task's error, or errors by critic name. The traces of
         those choices first fade by elapsed steps; ended=True clears them
         and the network's activity afterwards, for the next episode.
         """
-        native, state = self._native_only("learn_from"), self._environment(environment)
+        environment = self._place(environment)
         values = array("d", bytes(8 * len(self._critics)))
         for name, error in (errors.items() if isinstance(errors, Mapping) else ((CriticSet.OWN, errors),)):
             values[self._critics.position(name)] = error
         if not all(map(isfinite, values)):
             raise ValueError("errors must be finite")
-        native.learn_from(state, values, elapsed_time(elapsed), bool(ended))
+        model = self._models[environment]
+        lent = _lends_layers(model)
+        bound = model._cpu_bindings(self._timing["dt"]) if lent else ([], [])
+        if _cpu_backend().actor_learn_from(*bound, *self._actor, environment, values, elapsed_time(elapsed), bool(ended)):
+            raise ValueError("the learner must keep the shape it had when learning began")
         if ended:
-            state.model.reset_state()
-            state.next_activity = None
+            model.reset_state()
 
-    @property
-    def errors(self):
-        """The latest TD error of each critic, by name."""
-        return dict(zip(self._critics.names, self._native_only("errors").errors))
+    def _seen(self, environment: int) -> tuple[float, ...]:
+        """The rates that the latest observation led to."""
+        first = environment * (self._width + 1)
+        return tuple(self._part(_FEATURES + 1)[first:first + self._width])
 
-    def _native_only(self, name):
-        if self._native is None:
-            raise RuntimeError(f"{name} needs the CPU backend; build it with make")
-        return self._native
-
-    def decision_features(self, *, environment=0):
+    def decision_features(self, *, environment: SupportsIndex = 0) -> tuple[float, ...]:
         """Return the pending decision's hidden activity for an additional readout."""
-        pending = self._environment(environment).pending
-        if pending is None:
-            raise RuntimeError("select an action before reading its hidden activity")
-        return tuple(pending[0][:-1])
+        first = self._pending(environment) * (self._width + 1)
+        return tuple(self._features[first:first + self._width])
 
-    def report_reward(self, reward, next_inputs=None, *, terminated=False, truncated=False, environment=0,
-                      streams=None, elapsed=1.0):
+    def report_reward(self, reward: float, next_inputs: Observation | None = None, *, terminated: bool = False,
+                      truncated: bool = False, environment: SupportsIndex = 0,
+                      streams: Mapping[str, float] | None = None, elapsed: float = 1.0) -> float:
         """Apply one TD update and return the error that taught the policy. Advance only when bootstrapping.
 
         streams gives the other critics' rewards by stream name. elapsed is how
         much time the transition took, counted in the steps gamma discounts.
         """
-        state = self._environment(environment)
-        if state.pending is None:
+        environment = self._place(environment)
+        if self._stage(environment) != _PENDING:
             raise RuntimeError("select an action before reporting its reward")
-        rewards = self._critics.rewards(reward, streams)
-        elapsed = elapsed_time(elapsed)
+        rewards, elapsed = self._critics.rewards(reward, streams), elapsed_time(elapsed)
         if not terminated and next_inputs is None:
             raise ValueError("next_inputs are required to bootstrap the transition")
-
-        if self._native is not None:
-            state.elapsed = elapsed
-            if self._native.can_advance(state.model):
-                delta, next_activity = self._native.advance_reward(state, next_inputs, rewards, terminated,
-                                                                   truncated, self._action_feature_layer)
-            else:
-                next_activity = None if terminated else self._advance(state, next_inputs)
-                delta = self._native.reward(state, rewards, terminated, truncated, next_activity)
-                if terminated or truncated:
-                    state.model.reset_state()
-                    next_activity = None
-            state.pending = None
-            state.next_activity = next_activity
-            return delta
-
-        features, decision, effect_gradient, _ = state.pending
-        next_activity = None if terminated else self._advance(state, next_inputs)
-        value = _dot(self._critic_weights, features)
-        next_value = 0.0 if terminated else _dot(self._critic_weights, next_activity[0])
-        gamma = self._gamma if elapsed == 1.0 else self._gamma ** elapsed
-        actor_decay, critic_decay = gamma * self._actor_lambda, gamma * self._critic_lambda
-        delta = rewards[0] + gamma * next_value - value
-
-        if not self._uses_effects:
-            actor_trace = tuple(
-                _trace(previous, (((action == decision.action) - probability) * feature for feature in features),
-                       actor_decay)
-                for action, (previous, probability) in enumerate(zip(state.actor_trace, decision.probabilities))
-            )
+        ending = _ENDED if terminated else _BROKEN_OFF if truncated else _OPEN
+        backend, model = _cpu_backend(), self._models[environment]
+        if _lends_layers(model):
+            frames = _NO_FRAMES if terminated else self._frames(model, next_inputs)
+            status = backend.actor_reward(*model._cpu_bindings(self._timing["dt"]), self._threads, *self._actor, environment,
+                                          rewards, elapsed, ending, frames, self._delta)
+            if not status:
+                self._ran(model, frames)
         else:
-            gradient = self._zero_actor[0] if effect_gradient is None else effect_gradient
-            actor_trace = (_trace(state.actor_trace[0], gradient, actor_decay),)
-        critic_trace = _trace(state.critic_trace, features, critic_decay)
-        self._actor_weights = tuple(_step(weights, eligibility, self._actor_rate * delta)
-                                    for weights, eligibility in zip(self._actor_weights, actor_trace))
-        self._critic_weights = _step(self._critic_weights, critic_trace, self._critic_rate * delta)
-        state.pending = None
-        if terminated or truncated:
-            state.actor_trace = self._zero_actor
-            state.critic_trace = self._zero_critic
-            state.model.reset_state()
-        else:
-            state.actor_trace = actor_trace
-            state.critic_trace = critic_trace
-            state.next_activity = next_activity
-        return delta
+            activity = (_NOTHING, _NOTHING) if terminated else self._run(model, next_inputs)
+            status = backend.actor_reward_shown(*self._actor, environment, rewards, elapsed, ending, *activity, self._delta)
+            if not status and ending != _OPEN:
+                model.reset_state()
+        if status:
+            raise ValueError("state and observation buffers must match layer dimensions and give a defined TD error")
+        return self._delta[0]

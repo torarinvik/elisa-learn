@@ -195,6 +195,42 @@ a complete program. Elisa programs include
 In Python, [`BatchActorCritic`](delayed_rewards.md#step-many-environments-in-one-call)
 is the binding, so a checkout needs `make library`.
 
+### One environment at a time
+
+Where the environments take turns, or their networks differ in what they have
+seen, `elisa_learn_actor_choose` and `_reward`, in the same header, choose and
+learn for one of them. Each environment has a network of its own, which stays
+yours: a population of networks with one row, as
+[`elisa_learn_networks.elisa`](../src/interface/elisa_learn_networks.elisa)
+describes, to all of which `_begin` gives what the first has learned.
+
+```c
+/* 3 environments, 2 actions and 1 critic, reading layer 0, which rewards teach too. */
+ElisaLearnActorPlan plan = {.environments = 3, .actions = 2, .critics = 1, .layer = 0, .taught = 1};
+size_t length = elisa_learn_actor_counts(3);
+uint64_t *counts = calloc(length, sizeof *counts), cells, values;
+elisa_learn_actor_describe(counts, length, network_counts, 12, &plan);
+elisa_learn_actor_sizes(counts, length, &cells, 1, &values, 1);
+float *traces = malloc(cells * sizeof *traces);
+double *heads = malloc(values * sizeof *heads);
+elisa_learn_actor_begin(network_counts, 12, network_cells, 3 * network_size, counts, length, traces, cells,
+                        heads, values, &rule, critic, 4, 1);
+
+uint32_t menu[] = {0, 1}, action;                        /* what can be done now */
+elisa_learn_actor_choose(network_counts, 12, network_cells, 3 * network_size, counts, length, traces, cells,
+                         heads, values, 0, seen, 2, menu, 2, NULL, 0, 1, &action, 1);
+elisa_learn_actor_reward(network_counts, 12, network_cells, 3 * network_size, counts, length, traces, cells,
+                         heads, values, 0, &reward, 1, 1.0, 0, following, 2, 1, &error, 1);
+```
+
+After a reward the next `choose` takes no observation, since the actor has seen
+the one that followed. The menu can change from one choice to the next, a
+reward can take any share of a step, and the actor can watch, rest or learn
+from errors that another learner found.
+[`actors.elisa`](../src/interface/actors.elisa) is the contract, and
+[`actor_consumer.c`](../tests/interface/actor_consumer.c) a complete program.
+In Python, [`ActorCritic`](delayed_rewards.md) keeps the same arrays.
+
 ## Exploration from C
 
 A bandit is one array of doubles, which holds its random numbers too:
