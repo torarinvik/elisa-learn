@@ -4,17 +4,16 @@ from __future__ import annotations
 
 import ctypes
 import os
-import sys
 from array import array
 from ctypes import POINTER, c_char_p, c_double, c_int32, c_size_t, c_uint32, c_uint64
 from functools import lru_cache
-from pathlib import Path
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
+
+from .. import _library_binding
 
 if TYPE_CHECKING:
     from collections.abc import Buffer
 
-ABI_VERSION: Final = 1
 _COUNTS: Final = 5
 _CANCELLED: Final = 5
 _COUNT = (POINTER(c_uint64), c_size_t)
@@ -59,32 +58,19 @@ class Cancellation:
 
 
 @lru_cache(maxsize=1)
-def _library() -> ctypes.CDLL:
-    suffix = {"darwin": ".dylib", "win32": ".dll"}.get(sys.platform, ".so")
-    path = Path(__file__).resolve().parents[1] / f"_library{suffix}"
-    if not path.is_file():
-        raise ImportError("the ridge learner needs Elisa Learn's library: build it with `make library`")
-    library = ctypes.CDLL(str(path))
-    library.elisa_learn_abi_version.restype = c_uint32
-    if library.elisa_learn_abi_version() != ABI_VERSION:
-        raise ImportError(f"{path} does not have version {ABI_VERSION} of the interface: rebuild it")
-    library.elisa_learn_status_text.argtypes = [c_int32]
-    library.elisa_learn_status_text.restype = c_char_p
-    library.elisa_learn_ridge_cells.argtypes = [c_uint64, c_uint64]
-    library.elisa_learn_ridge_cells.restype = c_uint64
-    for name, parameters in SIGNATURES.items():
-        function = getattr(library, f"elisa_learn_ridge_{name}")
-        function.argtypes = parameters
-        function.restype = c_int32
-    return library
+def _functions() -> dict[str, Any]:
+    return _library_binding.functions("ridge_", SIGNATURES, c_int32)
+
+
+@lru_cache(maxsize=1)
+def _cells() -> Any:
+    return _library_binding.functions("ridge_", {"cells": (c_uint64, c_uint64)}, c_uint64)["cells"]
 
 
 def _call(name: str, *arguments: object) -> None:
-    library = _library()
-    status = getattr(library, f"elisa_learn_ridge_{name}")(*arguments)
+    status = _functions()[name](*arguments)
     if status:
-        message = library.elisa_learn_status_text(status).decode()
-        raise (RidgeCancelled if status == _CANCELLED else RidgeError)(status, message)
+        raise (RidgeCancelled if status == _CANCELLED else RidgeError)(status, _library_binding.explained(status))
 
 
 def _reals(values: Buffer) -> tuple[object, int]:
@@ -110,7 +96,7 @@ class RidgeLearner:
     def __init__(self, width: int, outputs: int, penalty: float) -> None:
         if width < 0 or outputs < 0:
             raise ValueError("a learner's dimensions are positive")
-        self._lend(_library().elisa_learn_ridge_cells(width, outputs))
+        self._lend(_cells()(width, outputs))
         _call("begin", *self._learner, width, outputs, penalty)
 
     def _lend(self, cells: int) -> None:

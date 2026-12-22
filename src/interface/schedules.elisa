@@ -1,0 +1,77 @@
+"""
+The C interface of the learning-rate schedules, part of `elisa_learn.elisa`.
+
+`elisa_learn_rate_*` answer the rate of one pass and keep nothing. A period of
+no passes has no rate, for which they answer not-a-number.
+
+A plateau schedule is ELISA_LEARN_PLATEAU = 8 doubles the caller owns: the
+rate, the factor, the floor, the margin, the patience, the passes waited, the
+best loss, and one once a loss has been seen. `elisa_learn_plateau_begin`
+fills them, and `elisa_learn_plateau_observe` takes each pass's loss. The first
+double is always the rate of the next pass. Copying them copies the schedule.
+"""
+include "../training/schedules.elisa"
+
+module ScheduleInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Setting: i32 = 10
+        const Places: usize = 8
+        # Up to here a double holds every whole number.
+        const MostPasses: u64 = 9007199254740992
+
+        def undefined() -> f64:
+            0.0 / 0.0
+
+        def kept(schedule: Plateau, state: mutable view[f64]) -> void:
+            requires state.len == Places
+            for place, value in values[:].enumerate() |state, values: f64[Places] = [schedule.rate, schedule.factor, schedule.floor, schedule.margin, schedule.patience.f64(), schedule.waited.f64(), schedule.best, 1.0 if schedule.observed else 0.0]|:
+                state[place] <- value
+
+        def held(state: view[f64]) -> Plateau:
+            requires state.len == Places
+            Plateau{rate: state[0], factor: state[1], floor: state[2], margin: state[3], patience: state[4].u64(), waited: state[5].u64(), best: state[6], observed: state[7] != 0.0}
+
+    public:
+        def step(rate: f64, factor: f64, every: u64, pass_number: u64) -> f64:
+            undefined() if every == 0 else Schedules::step(rate, factor, every, pass_number)
+
+        def exponential(rate: f64, factor: f64, pass_number: u64) -> f64:
+            Schedules::exponential(rate, factor, pass_number)
+
+        def cosine(rate: f64, passes: u64, floor: f64, pass_number: u64) -> f64:
+            undefined() if passes == 0 else Schedules::cosine(rate, passes, floor, pass_number)
+
+        def linear(rate: f64, passes: u64, floor: f64, pass_number: u64) -> f64:
+            undefined() if passes == 0 else Schedules::linear(rate, passes, floor, pass_number)
+
+        def restarts(rate: f64, period: u64, floor: f64, growth: u64, pass_number: u64) -> f64:
+            undefined() if period == 0 or growth == 0 else Schedules::restarts(rate, period, floor, growth, pass_number)
+
+        def warmup(passes: u64, pass_number: u64) -> f64:
+            undefined() if passes == 0 else Schedules::warmup(passes, pass_number)
+
+        def plateau_begin(state: mutable view[f64], rate: f64, factor: f64, patience: u64, floor: f64, margin: f64) -> i32:
+            return Shape if state.len != Places
+            return Setting if patience > MostPasses
+            catch Schedules::plateau(rate, factor, patience, floor, margin):
+                schedule:
+                    kept(schedule, state)
+                    Success
+                error _:
+                    Setting
+
+        def plateau_observe(state: mutable view[f64], loss: f64) -> i32:
+            return Shape if state.len != Places
+            kept(Schedules::after(held(state), loss), state)
+            Success
+
+export fn elisa_learn_rate_step(rate: f64, factor: f64, every: u64, pass_number: u64) -> f64 = ScheduleInterface::step
+export fn elisa_learn_rate_exponential(rate: f64, factor: f64, pass_number: u64) -> f64 = ScheduleInterface::exponential
+export fn elisa_learn_rate_cosine(rate: f64, passes: u64, floor: f64, pass_number: u64) -> f64 = ScheduleInterface::cosine
+export fn elisa_learn_rate_linear(rate: f64, passes: u64, floor: f64, pass_number: u64) -> f64 = ScheduleInterface::linear
+export fn elisa_learn_rate_restarts(rate: f64, period: u64, floor: f64, growth: u64, pass_number: u64) -> f64 = ScheduleInterface::restarts
+export fn elisa_learn_rate_warmup(passes: u64, pass_number: u64) -> f64 = ScheduleInterface::warmup
+export fn elisa_learn_plateau_begin(state: mutable view[f64], rate: f64, factor: f64, patience: u64, floor: f64, margin: f64) -> i32 = ScheduleInterface::plateau_begin
+export fn elisa_learn_plateau_observe(state: mutable view[f64], loss: f64) -> i32 = ScheduleInterface::plateau_observe

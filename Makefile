@@ -77,7 +77,7 @@ test-native-objectives:
 	./build/test_grouping
 
 .PHONY: test
-test: $(CPU_MODULE)
+test: $(CPU_MODULE) library
 	PYTHONPATH="src$${PYTHONPATH:+:$$PYTHONPATH}" "$(PYTHON)" -m unittest discover -s tests -v
 
 # The GPU tests under NVIDIA's compute-sanitizer: a run fails where any kernel or copy reaches device memory outside
@@ -214,7 +214,8 @@ build/cross/%/_rocm.so: build/cross/%/rocm_host.o
 QR_LIBRARIES ?= $(if $(filter Darwin,$(shell uname -s)),-link "-framework Accelerate",-l lapack)
 QR_MODULE := src/elisa_learn/ridge_qr$(if $(filter Windows_NT,$(OS)),.pyd,.so)
 # The library any language with a C interface can call, and the header the compiler writes for it. Neither needs Python.
-LIBRARY_SOURCES := src/interface/elisa_learn.elisa src/estimation/ridge_checkpoint.elisa src/estimation/ridge_learner.elisa src/estimation/square_root_ridge.elisa src/estimation/linear.elisa
+LIBRARY_SOURCES := src/interface/elisa_learn.elisa src/estimation/ridge_checkpoint.elisa src/estimation/ridge_learner.elisa src/estimation/square_root_ridge.elisa src/estimation/linear.elisa \
+	src/interface/schedules.elisa src/training/schedules.elisa
 LIBRARY := src/elisa_learn/_library$(if $(filter Windows_NT,$(OS)),.dll,$(if $(filter Darwin,$(shell uname -s 2>/dev/null)),.dylib,.so))
 
 # Lists the libraries a program needs.
@@ -240,18 +241,22 @@ $(LIBRARY): build/elisa_learn.o
 build/ridge_consumer: tests/interface/ridge_consumer.c build/libelisa_learn.a build/elisa_learn.h
 	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a -lm -lpthread
 
+build/schedule_consumer: tests/interface/schedule_consumer.c build/libelisa_learn.a build/elisa_learn.h
+	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a -lm
+
 build/ridge_direct: tests/interface/ridge_direct.elisa $(LIBRARY_SOURCES)
 	"$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit exe -o "$@" "$<"
 
 # The Elisa and C callers need no Python: `make test-library PYTHON=` tests them alone. The last line compares
 # the Python binding with both.
-test-library: library build/ridge_direct build/ridge_consumer
+test-library: library build/ridge_direct build/ridge_consumer build/schedule_consumer
 	rm -rf build/library_test && mkdir -p build/library_test
 	./build/ridge_direct build/library_test/direct_half build/library_test/direct
 	./build/ridge_consumer build/library_test/consumer_half build/library_test/consumer
+	./build/schedule_consumer
 	cmp build/library_test/direct_half build/library_test/consumer_half
 	cmp build/library_test/direct build/library_test/consumer
-	for file in "$(LIBRARY)" build/ridge_direct build/ridge_consumer; do \
+	for file in "$(LIBRARY)" build/ridge_direct build/ridge_consumer build/schedule_consumer; do \
 		$(LINKED) "$$file" > build/library_test/linked || exit 1; \
 		if grep -i 'libpython\|Python\.framework' build/library_test/linked; then echo "$$file needs Python" >&2; exit 1; fi; \
 	done

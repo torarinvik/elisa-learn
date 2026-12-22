@@ -1,13 +1,14 @@
 # The native library
 
-Elisa Learn's ridge learner can be used without Python: from an Elisa
-program, or from any language that can call C. It fits a linear map to rows
+Parts of Elisa Learn can be used without Python: from an Elisa program, or
+from any language that can call C. The library holds the ridge learner and
+the learning-rate schedules.
+
+The ridge learner fits a linear map to rows
 of features and responses, a few rows at a time. It can stop, save what it
 has learned, and carry on later in another process or another language.
 
-This library holds the ridge learner only. The networks, policies and
-estimators described elsewhere in this documentation are still called from
-Python.
+The networks, policies and described elsewhere in this documentation are still called from Python.
 
 ## Build and test
 
@@ -74,6 +75,27 @@ copied unless it is read-only. The library releases the interpreter while it
 works. Each call costs a few microseconds of Python, so pass many rows at a
 time: on an Apple laptop, updates of 16 rows took 0.4% of their CPU time in
 Python with 384 features, but 13% with 64 features.
+
+## Learning-rate schedules
+
+A schedule gives each pass over the training data its rate. Passes are
+counted from zero. `elisa_learn_rate_cosine(0.05, 100, 0, pass)`, for
+example, falls from 0.05 to 0 over 100 passes. The others are `step`,
+`exponential`, `linear`, `restarts` and `warmup`.
+
+A plateau schedule lowers its rate when the loss stops improving. It is an
+array of 8 doubles that you own, and its first is always the next rate:
+
+```c
+double schedule[8];
+elisa_learn_plateau_begin(schedule, 8, 0.05, 0.5, 3, 0, 0);  /* halve after 3 passes */
+elisa_learn_plateau_observe(schedule, 8, loss);              /* after each pass */
+```
+
+[`schedules.elisa`](../src/interface/schedules.elisa) describes every
+argument. Elisa programs include `src/training/schedules.elisa`. In Python,
+`cosine_decay`, `reduce_on_plateau` and the other schedules for `fit` call
+these functions, so they need `make library`.
 
 ## Checkpoints
 

@@ -8,6 +8,7 @@ import unittest
 from array import array
 from pathlib import Path
 
+from elisa_learn import _schedules as schedules
 from elisa_learn.estimation import _ridge_learner as binding
 from elisa_learn.estimation import Cancellation, RidgeCancelled, RidgeError, RidgeLearner
 
@@ -38,11 +39,14 @@ class LibraryTest(unittest.TestCase):
 
     def test_binding_declares_what_the_header_does(self) -> None:
         header = (BUILD / "elisa_learn.h").read_text()
-        found = {}
-        for name, parameters in re.findall(r"^int32_t elisa_learn_ridge_(\w+)\((.*)\);$", header, re.MULTILINE):
-            found[name] = [KINDS[re.sub(r"arg\d+(_len)?$", "", part).strip()] for part in parameters.split(", ")]
-        declared = {name: [kind.__name__ for kind in kinds] for name, kinds in binding.SIGNATURES.items()}
-        self.assertEqual(found, declared)
+        for answer, prefix, signatures in (("int32_t", "ridge", binding.SIGNATURES),
+                                           ("double", "rate", schedules.RATES),
+                                           ("int32_t", "plateau", schedules.PLATEAUS)):
+            found = {}
+            for name, parameters in re.findall(rf"^{answer} elisa_learn_{prefix}_(\w+)\((.*)\);$", header, re.MULTILINE):
+                found[name] = [KINDS[re.sub(r"arg\d+(_len)?$", "", part).strip()] for part in parameters.split(", ")]
+            declared = {name: [kind.__name__ for kind in kinds] for name, kinds in signatures.items()}
+            self.assertEqual(found, declared)
 
     def test_python_elisa_and_c_write_the_same_checkpoints(self) -> None:
         learner = RidgeLearner(WIDTH, OUTPUTS, 0.5)

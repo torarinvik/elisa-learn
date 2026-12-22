@@ -31,6 +31,7 @@ new status numbers do not. Compare it before the first call.
 include "std:elisacore_runtime_prelude.elisa"
 include "std:elisacore_runtime_atomics.elisa"
 include "../estimation/ridge_checkpoint.elisa"
+include "./schedules.elisa"
 
 module LearnInterface:
     private:
@@ -75,6 +76,7 @@ module LearnInterface:
                 5: "cancelled"
                 6: "the file could not be read or written"
                 7: "the file is damaged or is not a learner's checkpoint"
+                10: "a plateau schedule cannot have these settings"
                 _: "unknown status"
 
         # Nought where no learner can have these dimensions.
