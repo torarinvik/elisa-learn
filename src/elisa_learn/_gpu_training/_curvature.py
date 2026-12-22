@@ -408,7 +408,7 @@ def preconditioner_for(curvatures, gpu, on_device=True):
     keeps the matrices there and the damping never falls under the least the device's precision covers; else on
     the host."""
     curvature = curvatures[0]
-    if not (on_device and gpu.keeps_curvature and curvature.damping_floor >= DEVICE_DAMPING_FLOOR):
+    if not (on_device and gpu.keeps_curvature and curvature.damping_floor >= gpu.least_damping_floor):
         _ = curvature._numpy  # Check the host dependency before training changes any state.
         return Preconditioner(curvatures)
     return DevicePreconditioner(curvatures)

@@ -17,6 +17,7 @@
 3 97 src/elisa_learn/_gpu_training/_examples.py
 14 122 src/elisa_learn/_gpu_training/_gpu.py
 3 20 src/elisa_learn/_gpu_training/_pause.py
+10 32 src/elisa_learn/_gpu_training/_processor.py
 3 93 src/elisa_learn/_gpu_training/_prediction_replay.py
 12 145 src/elisa_learn/_gpu_training/_sequences.py
 3 25 src/elisa_learn/_gpu_training/_signatures.py
