@@ -37,21 +37,24 @@ def parameters(experts):
 
 
 class NativeRejectionTests(unittest.TestCase):
+    def nested(self):
+        return ExpertNetwork([team(), network(INPUTS, OUTPUTS)], network(INPUTS, 2), keep=2)
+
     def test_rejected_route_cannot_reuse_an_earlier_forward(self):
-        experts = team()
-        inputs = noise(ROWS * INPUTS)
-        for operation in ("gather_rows", "put_back_rows"):
+        inputs, nothing = noise(ROWS * INPUTS), {"active": 0, "nested": 0, "rates": 0}
+        for experts, operation, answer in ((team(), "route_experts", nothing), (team(), "answer_experts", False),
+                                           (self.nested(), "mix_answers", False)):
             with self.subTest(operation=operation):
                 experts.rows(inputs)
-                with patch.object(_cpu, operation, return_value=False), self.assertRaisesRegex(ValueError, "selected rows"):
+                with patch.object(_cpu, operation, return_value=answer), self.assertRaises(ValueError):
                     experts.rows(inputs)
                 with self.assertRaisesRegex(RuntimeError, "forward"):
                     experts.backward()
 
     def test_backward_reports_rejected_native_credit(self):
-        for operation in ("credit_expert", "credit_shares", "put_back_rows", "add_scaled"):
+        for experts, operation in ((team(), "teach_experts"), (team(), "add_scaled"), (self.nested(), "credit_answers"),
+                                   (self.nested(), "reverse_experts"), (self.nested(), "settle_experts")):
             with self.subTest(operation=operation):
-                experts = team()
                 experts.rows(noise(ROWS * INPUTS))
                 with patch.object(_cpu, operation, return_value=False), self.assertRaises(ValueError):
                     experts.backward(noise(ROWS * OUTPUTS), input_signals=True)

@@ -192,8 +192,15 @@ as exploration scratch, so keep it separate from scores. The call replaces
 answers and router credit, and accumulates expert parameter gradients.
 The caller still runs the router and applies optimizer updates.
 
-When supplying choices directly to `Routing::credit_shares` or
-`Routing::credit_rewards`, keep at least one expert per row and use
+[`ExpertPasses`](../src/experts/passes.elisa) has the same steps one by one, for
+teams in which some experts answer elsewhere: `route`, `answer` and `mix`, and
+then `credit`, `reverse` and `settle`. `teach` does the last three where the
+whole team is here. A mixture of the [library](library.md#experts-from-c) and the
+Python class run through them.
+
+`Routing::credit_shares` and `Routing::credit_rewards` read a choice as a
+`Routing::Chosen`, which `Routing::made` turns a `Routing::Choice` into. When
+supplying choices directly, keep at least one expert per row and use
 zero-based expert indices within each row. Both calls check all indices
 before adding to the signals. Share credit requires one share and one
 worth per choice. Reward credit requires one cost per expert and one
@@ -512,10 +519,13 @@ that misses most in two, and takes the copy out again if that did not
 help.
 
 Elisa computes the misses, assigns credit and scales each expert's signals
-in one call. After a successful update it tracks the running shares, errors
-and progress in reusable buffers. Reading `team.shares` or `team.errors`
-exposes a live list, which then synchronizes with its buffer each lesson.
-A change in team size starts a fresh history.
+in one call. After a successful update it follows the shares, errors and
+progress in one array of doubles, and decides whether to split an expert or
+take one out. Python then makes the change to the networks. Reading
+`team.shares` or `team.errors` exposes a live list, which then synchronizes
+with that array each lesson. A change in team size starts a fresh history.
+Programs without Python do the same with
+[`elisa_learn_mixture_compete`](library.md#experts-from-c).
 
 ```python
 random = Random(0)

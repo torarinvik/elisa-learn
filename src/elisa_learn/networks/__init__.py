@@ -2,6 +2,7 @@
 
 from .._library_binding import Cancellation
 from ._block_learner import BlockLearner, BlockTimes
+from ._competing_mixture import CompetingMixture
 from ._dense_network import (
     DenseNetwork,
     DensePopulation,
@@ -12,5 +13,5 @@ from ._dense_network import (
 from ._mixture_learner import MixtureLearner
 from ._rollout_learner import RolloutLearner, RolloutReport
 
-__all__ = ["BlockLearner", "BlockTimes", "Cancellation", "DenseNetwork", "DensePopulation", "FitStopped", "Fitted",
-           "MixtureLearner", "NetworkError", "RolloutLearner", "RolloutReport"]
+__all__ = ["BlockLearner", "BlockTimes", "Cancellation", "CompetingMixture", "DenseNetwork", "DensePopulation",
+           "FitStopped", "Fitted", "MixtureLearner", "NetworkError", "RolloutLearner", "RolloutReport"]

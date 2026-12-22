@@ -6,8 +6,7 @@ Everything the mixture remembers from one lesson to the next is in its state.
 include "./mixture_layout.elisa"
 include "../networks/lending.elisa"
 include "../credit/rows.elisa"
-include "./routing.elisa"
-include "./team.elisa"
+include "./passes.elisa"
 
 error MixtureError:
     # The arrays or the networks do not fit each other.
@@ -131,14 +130,11 @@ module ExpertMixtures:
 
         # Let the chosen experts answer their rows, and mix what they said.
         def run_experts(mixture: ExpertMixture, shape: MixtureShape, threads: u32, inputs: view[f32], answers: mutable view[f32]) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate]:
-            route = routed(mixture, shape)
-            own = space(mixture, shape, MixtureSpace::OwnAnswers)
+            route = Routing::made(routed(mixture, shape))
             lent = try lent_experts(mixture)
             raise MixtureError.Shape if:
                 not Routing::gather(inputs, route.places, shape.kept, space(mixture, shape, MixtureSpace::OwnInputs))
-                not DenseLayer::run_team(lent.layers, lent.models, team(mixture, shape, threads), space(mixture, shape, MixtureSpace::OwnInputs), space(mixture, shape, MixtureSpace::OwnRates), own)
-            filled(answers, 0.0)
-            raise MixtureError.Shape if not Routing::put_back(own, route.places, shape.kept, route.shares, answers)
+                not ExpertPasses::answer(lent.layers, lent.models, team(mixture, shape, threads), route, space(mixture, shape, MixtureSpace::OwnInputs), space(mixture, shape, MixtureSpace::OwnRates), space(mixture, shape, MixtureSpace::OwnAnswers), answers)
 
         # Add what the router's scores are asked for to its gradient, and ask nothing more of them.
         def teach_router(mixture: ExpertMixture, shape: MixtureShape, threads: u32) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate]:
@@ -149,33 +145,23 @@ module ExpertMixtures:
             raise MixtureError.Shape if not DenseLayer::reverse_block(lent.layers, lent.models, space(mixture, shape, MixtureSpace::Seen), space(mixture, shape, MixtureSpace::RouterRates), asked, space(mixture, shape, MixtureSpace::RouterGradient), below[:], gates[:], timing(shape.rows, threads, asked[0:0]))
             filled(asked, 0.0)
 
+        def grouped(mixture: ExpertMixture, shape: MixtureShape) -> Routing::GroupedRows can[Abort.Panic]:
+            Routing::GroupedRows{inputs: space(mixture, shape, MixtureSpace::OwnInputs), answers: space(mixture, shape, MixtureSpace::OwnAnswers), signals: space(mixture, shape, MixtureSpace::OwnSignals), below: mixture.cells[0:0], worth: space(mixture, shape, MixtureSpace::Worth)}
+
         # Credit the experts for their own answers, and the router for how it mixed them.
         def teach_answers(mixture: ExpertMixture, shape: MixtureShape, threads: u32, signals: view[f32]) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate]:
-            route = routed(mixture, shape)
-            own = space(mixture, shape, MixtureSpace::OwnSignals)
-            worth = space(mixture, shape, MixtureSpace::Worth)
-            raise MixtureError.Shape if not Routing::credit_expert(signals, space(mixture, shape, MixtureSpace::OwnAnswers), route.places, route.shares, shape.kept, own, worth)
             _ =
                 lent = try lent_experts(mixture)
                 share = (1.0 / shape.rows.f64()).f32()
-                below: mutable darray[f32] = []
-                raise MixtureError.Shape if not DenseLayer::reverse_team(lent.layers, lent.models, team(mixture, shape, threads), space(mixture, shape, MixtureSpace::OwnInputs), space(mixture, shape, MixtureSpace::OwnRates), own, share, space(mixture, shape, MixtureSpace::Gradients), below[:])
+                asked = space(mixture, shape, MixtureSpace::Asked)
+                offsets: darray[u64] = []
+                raise MixtureError.Shape if not ExpertPasses::teach(lent.layers, lent.models, team(mixture, shape, threads), Routing::made(routed(mixture, shape)), signals, space(mixture, shape, MixtureSpace::OwnRates), grouped(mixture, shape), share, space(mixture, shape, MixtureSpace::Gradients), offsets[:], mixture.cells[0:0], asked[0:asked.len if shape.kept > 1 else 0])
             if shape.kept > 1:
-                raise MixtureError.Shape if not Routing::credit_shares(route, worth, space(mixture, shape, MixtureSpace::Asked), shape.experts)
                 try teach_router(mixture, shape, threads)
-
-        # The average after its latest value, the `count`th. It forgets the oldest once there are twenty.
-        def followed(average: f64, value: f64, count: f64) -> f64:
-            change = (1.0 / count if 1.0 / count > 0.05 else 0.05) * (value - average)
-            average + change
 
         # Ask of the router's scores what the rewards say, and follow what rows earn. False where that is no number.
         def credited(mixture: ExpertMixture, shape: MixtureShape, rewards: view[f32]) -> bool can[Abort.Panic, Memory.Allocate]:
-            earned =
-                lesson = Routing::Lesson{awake: choice(mixture, shape, MixtureChoice::Awake), costs: space(mixture, shape, MixtureSpace::Costs), baseline: mixture.state[MixtureCell::Baseline].f32(), entropy: mixture.state[MixtureCell::Entropy].f32()}
-                Routing::credit_rewards(scores(mixture, shape), routed(mixture, shape), rewards, lesson, space(mixture, shape, MixtureSpace::Asked))
-            mixture.state[MixtureCell::Lessons] <- mixture.state[MixtureCell::Lessons] + 1.0
-            mixture.state[MixtureCell::Baseline] <- followed(mixture.state[MixtureCell::Baseline], earned, mixture.state[MixtureCell::Lessons])
+            earned = ExpertPasses::reward(scores(mixture, shape), choice(mixture, shape, MixtureChoice::Awake), space(mixture, shape, MixtureSpace::Costs), mixture.state[MixtureCell::Entropy], Routing::made(routed(mixture, shape)), rewards, space(mixture, shape, MixtureSpace::Asked), mixture.state[MixtureCell::Lessons:MixtureCell::Baseline + 1])
             earned == earned
 
         # Credit the router for the choices it drew, by what each row earned.

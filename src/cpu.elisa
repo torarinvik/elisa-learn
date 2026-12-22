@@ -36,9 +36,9 @@ include "./objectives/quantiles.elisa"
 include "./objectives/streaming.elisa"
 include "./objectives/collection.elisa"
 include "./objectives/sampled.elisa"
-include "./experts/routing.elisa"
+include "./experts/passes.elisa"
 include "./experts/rivalry.elisa"
-include "./experts/team.elisa"
+include "./experts/expert_calls.elisa"
 include "./experts/blocks.elisa"
 include "./experts/fused.elisa"
 include "./experts/routed.elisa"
@@ -515,6 +515,14 @@ export pymodule _cpu:
     fn schedule_routers = DenseLayer::schedule_routers
     fn remember_team = DenseLayer::remember_team
     fn step_scheduled_team = DenseLayer::step_scheduled_team
+    fn route_experts = ExpertPasses::route
+    fn answer_experts = ExpertPasses::answer
+    fn mix_answers = ExpertPasses::mix
+    fn credit_answers = ExpertPasses::credit
+    fn reverse_experts = ExpertPasses::reverse
+    fn settle_experts = ExpertPasses::settle
+    fn teach_experts = ExpertPasses::teach
+    fn reward_router = ExpertPasses::reward
     fn choose_experts = Routing::choose
     fn choose_team = Routing::choose_team
     fn explore_team = Routing::explore_team
@@ -548,7 +556,17 @@ export pymodule _cpu:
     fn miss_targets = Rivalry::miss
     fn settle_rivals = Rivalry::settle
     fn compete = Rivalry::compete
-    fn follow_rivals = Rivalry::follow
+    fn begin_specialists = ExpertCalls::begin_specialists
+    fn restart_specialists = Specialists::restart
+    fn follow_specialists = Specialists::follow
+    fn begin_turns = Turns::begin
+    fn acting_learner = Turns::acting
+    fn take_turn = ExpertCalls::take_turn
+    fn pass_turn_by = Turns::pass_by
+    fn pass_turn_over = Turns::pass_over
+    fn leave_turn = Turns::leave
+    fn seed_random = ExpertCalls::seed
+    fn nudge_weights = ExpertCalls::nudge
     fn share_out = Rivalry::share_out
     fn pick_values = DenseLayer::pick_values
     fn follow_neurons = DenseLayer::follow_neurons

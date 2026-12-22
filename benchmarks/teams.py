@@ -30,10 +30,9 @@ def noise(length, seed):
 
 
 ENTRIES = (
-    "fill_values", "put_back_rows", "run_block", "choose_team", "gather_rows", "run_team",
-    "credit_expert", "reverse_sparse_team", "reverse_team", "credit_shares", "copy_scaled",
+    "fill_values", "run_block", "route_experts", "answer_experts", "teach_experts", "copy_scaled",
     "reverse_block", "scale_values", "add_scaled", "step_block", "step_sparse_team", "step_team",
-    "explore_team", "schedule_team",
+    "schedule_team",
 )
 
 
@@ -117,7 +116,7 @@ def measure(count, accumulate=False, budget=None, form=None):
                 digest.update(layer.weights)
                 digest.update(layer.bias)
     if budget:
-        check_samples(count, samples, budget, 35 if accumulate else 19, form)
+        check_samples(count, samples, budget, 24 if accumulate else 13, form)
         return digest.hexdigest()
     rows = 64 if accumulate else 32
     print(f"{count:4} {median(cpu) / 1000:10.1f} {median(wall) / 1000:10.1f} "

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from array import array
-from random import Random
+from operator import add
 
 from .._arguments import _finite_fp32, _weight_keep
 from .._credit import RowTrainer
@@ -11,11 +11,14 @@ from .._credit._buffers import Workspace, flat, zeros
 from .._descent import _ADAM_STEP_LIMIT, _descent, _wanted_moments
 from .._layers import DenseGLE, _cpu_backend, _latest_change
 from .._network import MultilayerGLE
+from .._random_state import random_state
 from ..plasticity import resized
 from ._route_schedule import _ExpertBindingRevision, _NestedRoute, _PendingUpdates
 from ._routes import (
     prepare_flat_routes, refresh_route_binding, restore_cleared_moments, retain_route_parameters, train_routes,
 )
+
+_NONE, _NO_OFFSETS = array("f"), array("Q")
 
 
 class ExpertNetwork:
@@ -51,10 +54,14 @@ class ExpertNetwork:
         self._entropy, self._seed, self._step = entropy, seed, 0
         self._awake = array("I", [1]) * count
         self._choice = dict(chosen=array("I"), shares=array("f"), kept=keep)
-        self._baseline, self._earned, self.signals = 0.0, 0, array("f")
-        self._route_usage = array("Q", [0]) * count
-        self._usage_bound = 0
+        # How many lessons from rewards there were, and what rows earn on average.
+        self._memory, self.signals = array("d", [0.0, 0.0]), array("f")
+        self._route_usage, self._usage_bound = array("Q", [0]) * count, 0
         self._set_up()
+
+    @property
+    def _earned(self):
+        return int(self._memory[0])
 
     @property
     def usage(self):
@@ -145,10 +152,9 @@ class ExpertNetwork:
         self._check_layout_change()
         if not isinstance(self.experts[expert], RowTrainer):
             raise ValueError("an ExpertNetwork among the experts cannot be split")
-        generator, network = Random(seed), self.experts[expert].network.copy()
+        random, network = random_state(seed), self.experts[expert].network.copy()
         for layer in network.layers:
-            size = nudge * (sum(weight * weight for weight in layer.weights) / len(layer.weights)) ** 0.5
-            layer.weights[:] = array("f", (weight + generator.gauss(0.0, size) for weight in layer.weights))
+            _cpu_backend().nudge_weights(layer.weights, nudge, random)
         self._score([*range(len(self.experts)), expert])
         self.experts.append(self.experts[expert].on(network))
         if self._given_costs is not None:
@@ -202,31 +208,31 @@ class ExpertNetwork:
         if self._taught or self._rewarded:
             self._remember_updates()
         scores = self.router.rows(inputs)
-        rows, kept = len(inputs) // self._inputs, self._choice["kept"]
-        self._fit_choice(rows * kept)
+        rows, take = len(inputs) // self._inputs, self._kept.take
+        places = rows * self._choice["kept"]
+        self._fit_choice(places)
         self._bound()
-        if explore:
-            tried = self._kept.take("routing", len(scores))
-            selection = backend.explore_team(scores, self._awake, self._choice, tried, self._seed, self._step,
-                                             self._widths, self._active, self._nested)
-        else:
-            selection = backend.choose_team(scores, self._awake, self._choice, False, self._seed, self._step,
-                                            self._widths, self._active, self._nested)
+        # Past what 64 bits hold, the counts are Python's own numbers.
+        usage = self._route_usage if self._usage_bound + places < (1 << 64) else None
+        counts = array("Q", bytes(8 * len(self.experts))) if usage is None else usage
+        self._own_inputs = take("inputs", places * self._inputs)
+        selection = backend.route_experts(scores, self._awake, self._choice,
+                                          take("routing", len(scores)) if explore else _NONE, self._seed, self._step,
+                                          self._widths, self._active, self._nested, inputs, self._own_inputs, counts)
         if not selection["active"]:
             raise ValueError("as many experts as answer a row must be awake")
         self._step, self._scores = self._step + 1, scores
         self._ran = self._active[:selection["active"]]
         self._inner_ran = self._nested[:selection["nested"]]
-        self._usage_bound += rows * kept
-        counts = self._usage_counts() if self._usage_bound < (1 << 64) else self.usage
-        for position in self._ran:
-            counts[position] += self._starts[position + 1] - self._starts[position]
+        self._usage_bound += places
+        if usage is None:
+            self.usage[:] = map(add, self.usage, counts)
         self._selected = None
-        self._run_experts(inputs, rows * kept, explore, selection["rates"])
-        answers = self._kept.take("joined", rows * self._outputs)
-        backend.fill_values(answers, 0.0)
-        if not backend.put_back_rows(self._own_answers, self._places, kept, self._choice["shares"], answers):
-            raise ValueError("expert answers do not match the selected rows")
+        self._own_answers = take("answers", places * self._outputs)
+        self._own_signals = take("signals", places * self._outputs)
+        self._rates = take("rates", selection["rates"])
+        answers = take("joined", rows * self._outputs)
+        self._run_experts(answers, explore)
         if len(self.signals) == len(answers):
             backend.fill_values(self.signals, 0.0)
         else:
@@ -234,19 +240,13 @@ class ExpertNetwork:
         self._forward_valid = True
         return answers
 
-    def _run_experts(self, inputs, places, explore, rates):
-        """Let every expert answer what it was sent, its rows after those of the expert before it."""
-        backend, take = _cpu_backend(), self._kept.take
-        self._own_inputs = take("inputs", places * self._inputs)
-        self._own_answers = take("answers", places * self._outputs)
-        self._own_signals = take("signals", places * self._outputs)
-        if not backend.gather_rows(inputs, self._places, self._choice["kept"], self._own_inputs):
-            raise ValueError("expert inputs do not match the selected rows")
-        self._rates = take("rates", rates)
-        if rates and not backend.run_team(*self._selected_bindings(), self._own_inputs, self._rates,
-                                          self._own_answers):
+    def _run_experts(self, answers, explore):
+        """Let every expert answer what it was sent, its rows after those of the expert before it, and mix that."""
+        backend, nested = _cpu_backend(), self._inner_ran
+        if self._rates and not backend.answer_experts(*self._selected_bindings(), self._choice, self._own_inputs,
+                                                      self._rates, self._own_answers, _NONE if nested else answers):
             raise ValueError("inputs must match the experts' dimensions")
-        for position in self._inner_ran:
+        for position in nested:
             route = self._children[position]
             child = self.experts[position]
             if child is not route.owner:
@@ -258,6 +258,8 @@ class ExpertNetwork:
             self._part(self._own_answers, position)[:] = child.rows(
                 self._part(self._own_inputs, position), explore=explore)
             route.generation = child._step
+        if nested and not backend.mix_answers(self._choice, self._own_answers, answers):
+            raise ValueError("expert answers do not match the selected rows")
 
     def _check_forward(self):
         """Check the entire active route before any branch accumulates gradients."""
@@ -444,50 +446,48 @@ class ExpertNetwork:
         return self._backward(signals, input_signals=input_signals, over=over)
 
     def _backward(self, signals, *, input_signals, over):
-        backend, kept = _cpu_backend(), self._choice["kept"]
         signals = self.signals if signals is None else flat(signals, "signals")
         if len(signals) != len(self.signals):
             raise ValueError("signals must match the rows' answers")
-        rows = len(signals) // self._outputs
+        rows, several = len(signals) // self._outputs, self._choice["kept"] > 1
         self._over = rows if over is None else over
-        worth = self._kept.take("worth", rows * kept)
-        if not backend.credit_expert(signals, self._own_answers, self._places, self._choice["shares"], kept,
-                                     self._own_signals, worth):
-            raise ValueError("expert credit does not match the selected rows")
-        below = self._teach_experts(rows if input_signals else 0)
-        if kept > 1:
-            if not backend.credit_shares(self._choice, worth, self.router.signals, len(self.experts)):
-                raise ValueError("router credit does not match the selected experts")
+        below = zeros(rows * self._inputs if input_signals else 0)
+        self._teach_experts(signals, below, self.router.signals if several else _NONE)
+        if several:
             asked = self._teach_router(input_signals)
-            if input_signals and not backend.add_scaled(below, asked, 1.0):
+            if input_signals and not _cpu_backend().add_scaled(below, asked, 1.0):
                 raise ValueError("router and expert input signals must have the same length")
         return below if input_signals else None
 
-    def _teach_experts(self, rows=0):
-        """Take in what the experts' own answers are asked for, and return what so many rows of inputs are."""
-        backend, kept = _cpu_backend(), self._choice["kept"]
-        own_below = zeros(rows * kept * self._inputs)
-        for position in self._inner_ran:
-            child = self._children[position].owner
-            asked = child._backward(self._part(self._own_signals, position),
-                                    input_signals=bool(rows), over=self._over)
-            if rows:
-                self._part(memoryview(own_below), position)[:] = asked
-        if self._rates:
-            bindings = self._selected_bindings()
-            if self._selected is None:
-                accepted = backend.reverse_team(*bindings, self._own_inputs, self._rates, self._own_signals,
-                                                1.0 / self._over, self._gradients, own_below)
-            else:
-                accepted = backend.reverse_sparse_team(*bindings, self._own_inputs, self._rates, self._own_signals,
-                                                       1.0 / self._over, self._gradients, own_below, self._offsets)
-            if not accepted:
-                raise ValueError("the experts must keep the shape they had when they answered")
+    def _teach_experts(self, signals=None, below=_NONE, asked=_NONE):
+        """Take in what the answers are asked for, or without signals what each expert's own already are.
+
+        below receives what that asks of the rows' inputs, and asked what it asks of the router's scores.
+        """
+        backend, choice, nested = _cpu_backend(), self._choice, self._inner_ran
+        places = len(choice["places"])
+        grouped = {"inputs": self._own_inputs, "answers": self._own_answers, "signals": self._own_signals,
+                   "below": self._kept.take("below", len(below) * choice["kept"]),
+                   "worth": self._kept.take("worth", places)}
+        dense = self._selected_bindings() if self._rates else None
+        share, offsets = 1.0 / self._over, _NO_OFFSETS if self._selected is None else self._offsets
+        if signals is not None and not nested:
+            taught = backend.teach_experts(*dense, choice, signals, self._rates, grouped, share, self._gradients,
+                                           offsets, below, asked)
+        else:
+            if signals is not None and not backend.credit_answers(choice, signals, grouped):
+                raise ValueError("expert credit does not match the selected rows")
+            for position in nested:
+                own = self._children[position].owner._backward(
+                    self._part(self._own_signals, position), input_signals=bool(below), over=self._over)
+                if below:
+                    self._part(grouped["below"], position)[:] = own
+            taught = dense is None or backend.reverse_experts(*dense, self._rates, grouped, share, self._gradients, offsets)
+        if not taught:
+            raise ValueError("the experts must keep the shape they had when they answered")
         self._taught = True
-        below = zeros(rows * self._inputs)
-        if rows and not backend.put_back_rows(own_below, self._places, kept, array("f"), below):
+        if nested and signals is not None and not backend.settle_experts(choice, grouped, below, asked, len(self.experts)):
             raise ValueError("expert input signals do not match the selected rows")
-        return below
 
     def _teach_router(self, input_signals=False):
         """Take in what the router's scores are asked for by now."""
@@ -505,12 +505,10 @@ class ExpertNetwork:
         return self._reward(flat(rewards, "rewards"))
 
     def _reward(self, rewards):
-        lesson = dict(awake=self._awake, costs=self._costs, baseline=self._baseline, entropy=self._entropy)
-        earned = _cpu_backend().credit_rewards(self._scores, self._choice, rewards, lesson, self.router.signals)
+        earned = _cpu_backend().reward_router(self._scores, self._awake, self._costs, self._entropy, self._choice,
+                                              rewards, self.router.signals, self._memory)
         if earned != earned:
             raise ValueError("rewards must be numbers, one for each row")
-        self._earned += 1
-        self._baseline += max(0.05, 1.0 / self._earned) * (earned - self._baseline)
         self._teach_router()
         for position in self._inner_ran:
             places = self._part(self._places, position)
@@ -582,13 +580,11 @@ class ExpertNetwork:
                 self._pack_layers(active, records, team)
         else:
             records, _, team = self._selected_bindings()
-        keep = _weight_keep(eta, self.router._weight_decay)
+        rule = self._gradients, self._taken, eta, _weight_keep(eta, self.router._weight_decay), momentum, nesterov, adam
         if records is self._records:
-            moved = _cpu_backend().step_team(records, team, self._gradients, self._taken, eta,
-                                             keep, momentum, nesterov, adam)
+            moved = _cpu_backend().step_team(records, team, *rule)
         else:
-            moved = _cpu_backend().step_sparse_team(records, team, self._gradients, self._taken, eta,
-                                                    keep, momentum, nesterov, adam, self._offsets)
+            moved = _cpu_backend().step_sparse_team(records, team, *rule, self._offsets)
         if not moved:
             raise ValueError("the experts must keep the shape they had when they answered")
         if adam["stepping"]:

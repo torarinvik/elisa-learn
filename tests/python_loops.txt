@@ -53,10 +53,10 @@
 1 5 src/elisa_learn/estimation/_noise.py
 6 15 src/elisa_learn/estimation/_uncertainty.py
 9 35 src/elisa_learn/experts/_flat_storage.py
-5 73 src/elisa_learn/experts/_growth.py
-43 369 src/elisa_learn/experts/_network.py
+3 51 src/elisa_learn/experts/_growth.py
+40 327 src/elisa_learn/experts/_network.py
 16 261 src/elisa_learn/experts/_routes.py
-15 82 src/elisa_learn/experts/_team.py
+12 67 src/elisa_learn/experts/_team.py
 2 8 src/elisa_learn/exploration/_bandits.py
 6 66 src/elisa_learn/exploration/_curiosity.py
 3 9 src/elisa_learn/exploration/_horizons.py

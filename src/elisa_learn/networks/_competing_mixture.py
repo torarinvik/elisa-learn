@@ -1,0 +1,88 @@
+"""Mixtures whose experts compete, and which get more of them where they need them, in Elisa Learn's C library."""
+
+from __future__ import annotations
+
+from array import array
+from ctypes import Structure, byref, c_double, c_uint64
+from typing import TYPE_CHECKING, Any, Final
+
+from .._library_calls import lend, quick
+from ._dense_network import DenseNetwork, DensePopulation
+from ._mixture_learner import MixtureLearner, _checked
+from ._rollout_learner import _seen
+
+if TYPE_CHECKING:
+    from collections.abc import Buffer, Sequence
+
+# What the library advises after a lesson, besides nothing and keeping the experts there are.
+_REMOVE, _SPLIT = 2, 3
+
+
+class SpecialistRule(Structure):
+    """`ElisaLearnSpecialistRule`."""
+
+    _fields_: Final = [*((name, c_double) for name in ("good", "gain", "idle")),
+                       *((name, c_uint64) for name in ("most", "settle", "least"))]
+
+
+class CompetingMixture:
+    """Teach a mixture by letting its experts compete for each row, and give it more where it needs them.
+
+    The settings mean what they do in `SpecialisingExperts`, which does the
+    same for an `ExpertNetwork`, and the results are the same. `candidates`
+    experts answer each row, all of them unless given, and `least` have to stay.
+    `mixture` is replaced by another when the experts change. To answer with
+    fewer experts than compete, make another `MixtureLearner` over its networks.
+    """
+
+    def __init__(self, mixture: MixtureLearner, *, candidates: int | None = None, least: int = 1, good: float = 0.0,
+                 most: int = 8, gain: float = 0.05, idle: float = 0.005, settle: int = 400, nudge: float = 0.3, seed: int = 0) -> None:
+        if min(least, most, settle, seed) < 0:
+            raise ValueError("least, most, settle and seed are not negative")
+        experts = len(mixture.experts)
+        if mixture.keep != (experts if candidates is None else min(candidates, experts)):
+            raise ValueError("the mixture's keep must be how many experts compete for a row")
+        self.mixture, self._candidates, self._nudge, self._seed = mixture, candidates, nudge, seed
+        cells = quick("specialists_cells")
+        cells.restype = c_uint64
+        self._specialists = array("d", bytes(8 * cells(c_uint64(max(experts, most)))))
+        _checked(quick("specialists_begin")(*lend(self._specialists), c_uint64(experts),
+                                            byref(SpecialistRule(good, gain, idle, most, settle, least))))
+
+    def learn(self, eta: float, inputs: Buffer, targets: Buffer, **settings: Any) -> float:
+        """Learn from rows of inputs and of targets, and return the mean of half the squared errors before the lesson.
+
+        The settings are those of `MixtureLearner.learn`.
+        """
+        loss, advice, mixture = array("d", [0.0]), array("I", [0, 0]), self.mixture
+        _checked(quick("mixture_compete")(*mixture._mixture, byref(mixture._step(eta, **settings)),
+                                          *lend(self._specialists), *_seen(inputs), *_seen(targets), *lend(loss),
+                                          *lend(advice)))
+        self._follow(*advice)
+        return loss[0]
+
+    def _follow(self, advice: int, expert: int) -> None:
+        members = list(range(len(self.mixture.experts)))
+        if advice == _REMOVE:
+            del members[expert]
+        elif advice == _SPLIT:
+            members.append(expert)
+            self._seed += 1
+        if advice in (_REMOVE, _SPLIT):
+            self.mixture = self._regrouped(members)
+        if advice:
+            _checked(quick("specialists_restart")(*lend(self._specialists), c_uint64(len(members))))
+
+    def _regrouped(self, members: Sequence[int]) -> MixtureLearner:
+        """A mixture of the experts with these numbers, where one that is there again is a new copy."""
+        old = self.mixture
+        router, experts, moments = old.router, old.experts, old.router._counts[4]
+        plain = [()] * len(router.activations)
+        new = MixtureLearner(
+            DenseNetwork._described(1, router.batch, (*router.widths[:-1], len(members)), router.activations, plain, moments),
+            DensePopulation._described(len(members), 1, experts.widths, experts.activations,
+                                       [()] * len(experts.activations), moments),
+            keep=min(self._candidates or len(members), len(members)), threads=old._threads)
+        _checked(quick("mixture_regroup")(*old._mixture, *new._mixture, c_uint64(new.keep), *lend(array("I", members)),
+                                          c_double(self._nudge), c_uint64(self._seed)))
+        return new

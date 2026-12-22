@@ -243,8 +243,10 @@ EXPLORATION_SOURCES := src/interface/elisa_learn_exploration.elisa src/interface
 	$(patsubst %,src/estimation/%.elisa,bandits beliefs kalman linear progress)
 ESTIMATION_SOURCES := src/interface/elisa_learn_estimation.elisa src/interface/watching.elisa src/interface/following.elisa \
 	$(patsubst %,src/estimation/%.elisa,averages beliefs calibration kalman least_squares linear pooling)
-MIXTURE_SOURCES := src/interface/elisa_learn_mixtures.elisa $(wildcard src/experts/*.elisa) $(wildcard src/checkpoints/*.elisa) \
-	$(wildcard src/credit/*.elisa) src/objectives/outcomes.elisa $(NETWORK_SOURCES)
+MIXTURE_SOURCES := src/interface/elisa_learn_mixtures.elisa src/interface/specialists.elisa src/interface/turns.elisa \
+	$(wildcard src/experts/*.elisa) $(wildcard src/checkpoints/*.elisa) $(wildcard src/credit/*.elisa) \
+	src/estimation/linear.elisa src/estimation/progress.elisa src/exploration/random_numbers.elisa src/objectives/outcomes.elisa \
+	$(NETWORK_SOURCES)
 # The predictions step networks too, and their corrections fuse as in the module Python loads.
 PREDICTION_SOURCES := src/interface/elisa_learn_predictions.elisa src/interface/successors.elisa src/interface/corrections.elisa \
 	src/interface/searches.elisa src/interface/contexts.elisa $(wildcard src/prediction/*.elisa) $(wildcard src/credit/*.elisa) \
@@ -357,6 +359,9 @@ build/estimation_consumer: tests/interface/estimation_consumer.c build/libelisa_
 build/mixture_consumer: tests/interface/mixture_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
 	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
 
+build/turn_consumer: tests/interface/turn_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
+	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
+
 build/rollout_consumer: tests/interface/rollout_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
 	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
 
@@ -388,6 +393,7 @@ LIBRARY_TESTS := build/ridge_direct \
 	build/exploration_consumer \
 	build/estimation_consumer \
 	build/mixture_consumer \
+	build/turn_consumer \
 	build/prediction_consumer \
 	build/correction_consumer \
 	build/search_consumer \
@@ -409,6 +415,7 @@ test-library: library $(LIBRARY_TESTS)
 	./build/exploration_consumer build/library_test/exploration
 	./build/estimation_consumer
 	./build/mixture_consumer build/library_test/mixture
+	./build/turn_consumer
 	./build/prediction_consumer build/library_test/prediction
 	./build/correction_consumer build/library_test/correction
 	./build/search_consumer

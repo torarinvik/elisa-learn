@@ -1,0 +1,150 @@
+"""
+Mixtures whose experts compete for every row, so that each comes to do what it
+is best at, and which get more experts where they need them. A mixture's arrays
+have the size of its experts, so another number of them takes other arrays.
+"""
+include "./mixture_learner.elisa"
+include "./specialists.elisa"
+include "./nudging.elisa"
+
+extend DenseNetworks:
+    public:
+        # Whether two networks differ at most in the width of their last layer, and in how far they have learned.
+        def differ_at_the_end(first: view[u64], second: view[u64]) -> bool can[Abort.Panic]:
+            return false if first.len != second.len
+            last = NetworkLayout::Fixed + first[1].usize()
+            all index in 0..<first.len where index == 2 or index == 3 or index == last or first[index] == second[index]
+
+        # Give COPY what SOURCE has learned, with only the listed OUTPUTS of its last layer, in that order. It is at rest.
+        def with_outputs(source: DenseNetwork, copy: DenseNetwork, outputs: view[u32]) -> void can[Abort.Panic, Memory.Allocate]:
+            filled(copy.cells, 0.0)
+            copy.counts[2] <- source.counts[2]
+            copy.counts[3] <- source.counts[3]
+            places = NetworkLayout::places(source.counts)
+            for layer, place in NetworkLayout::places(copy.counts).enumerate():
+                if layer + 1 < places.count:
+                    copied(span(source, places[layer], NetworkPart::Weights, NetworkPart::Soma), span(copy, place, NetworkPart::Weights, NetworkPart::Soma))
+                    copied(span(source, places[layer], NetworkPart::LearningScale, NetworkPart::Count), span(copy, place, NetworkPart::LearningScale, NetworkPart::Count))
+                else:
+                    inputs = NetworkLayout::width(source.counts, layer).usize()
+                    copied(part(source, places[layer], NetworkPart::LearningScale), part(copy, place, NetworkPart::LearningScale))
+                    pick(part(source, places[layer], NetworkPart::Weights), part(copy, place, NetworkPart::Weights), outputs, inputs)
+                    pick(part(source, places[layer], NetworkPart::Bias), part(copy, place, NetworkPart::Bias), outputs, 1)
+                    pick_moments(part(source, places[layer], NetworkPart::Velocity), part(copy, place, NetworkPart::Velocity), outputs, inputs)
+                    pick_moments(part(source, places[layer], NetworkPart::SecondMoment), part(copy, place, NetworkPart::SecondMoment), outputs, inputs)
+
+        # Give COPY the listed networks of a population, in that order.
+        def with_members(source: DenseNetwork, copy: DenseNetwork, members: view[u32], size: usize) -> void can[Abort.Panic]:
+            copy.counts[2] <- source.counts[2]
+            copy.counts[3] <- source.counts[3]
+            for place, number in members.enumerate():
+                copied(member(source, size, number.usize()).cells, member(copy, size, place).cells)
+
+        # Make a network differ a little from what it is, SHARE of the size of each layer's weights.
+        def nudged(network: DenseNetwork, share: f64, state: KeptRandom::KeptState) -> void can[Abort.Panic, Memory.Allocate]:
+            for place in NetworkLayout::places(network.counts):
+                Nudges::nudge(part(network, place, NetworkPart::Weights), share, state)
+
+    private:
+        def pick(source: view[f32], copy: mutable view[f32], rows: view[u32], width: usize) -> void can[Abort.Panic]:
+            for place, row in rows.enumerate() |copy|:
+                copied(source[row.usize() * width:(row.usize() + 1) * width], copy[place * width:(place + 1) * width])
+
+        # The moments of a layer's weights, and then those of its biases, if it keeps any.
+        def pick_moments(source: view[f32], copy: mutable view[f32], rows: view[u32], inputs: usize) -> void can[Abort.Panic]:
+            return if source.len == 0
+            weights = source.len / (inputs + 1) * inputs
+            pick(source[0:weights], copy[0:rows.len * inputs], rows, inputs)
+            pick(source[weights:source.len], copy[rows.len * inputs:copy.len], rows, 1)
+
+extend ExpertMixtures:
+    public:
+        # What a mixture's experts missed by before a lesson, and what is to be done about them after it.
+        struct Competition:
+            loss: f64
+            change: SpecialistChange
+
+        # Learn from rows and what they should have been answered with. The experts that answer a row learn from it by how little
+        # they miss, and the router learns who got what. TARGETS that are not numbers teach nothing.
+        def compete(mixture: ExpertMixture, rule: NetworkRule, specialists: mutable view[f64], inputs: view[f32], targets: view[f32]) -> Competition error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            shape = try checked(mixture)
+            raise MixtureError.Shape if targets.len != shape.rows * shape.outputs or not Specialists::follows(specialists, shape.experts)
+            raise MixtureError.Setting if not DenseNetworks::rule_fits(mixture.router, rule) or not DenseNetworks::rule_fits(mixture.experts, rule)
+            won: mutable darray[f32] = [0.0 for _ in 0..<2 * shape.experts]
+            takings = Rivalry::Takings{rows: won[0:shape.experts], misses: won[shape.experts:2 * shape.experts]}
+            loss = try shared_out(mixture, shape, rule.threads, specialists[SpecialistCell::Spread], inputs, targets, takings)
+            try teach_experts(mixture, shape, rule.threads)
+            try teach_router(mixture, shape, rule.threads)
+            try step_router(mixture, shape, rule)
+            try step_experts(mixture, shape, rule)
+            Competition{loss: loss, change: try advised(specialists, takings, shape, loss)}
+
+        # Give the arrays of TARGET, described for as many experts as MEMBERS lists, the experts of SOURCE with those numbers,
+        # KEPT of which then answer a row. One that is listed again is a new copy, NUDGE of its weights' size away from the
+        # first and scored as it is.
+        def regroup(source: ExpertMixture, target: ExpertMixture, kept: u64, members: view[u32], nudge: f64, seed: u64) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            try regroupable(source, target, kept, members)
+            raise MixtureError.Setting if not finite(nudge)
+            DenseNetworks::with_outputs(source.router, target.router, members)
+            DenseNetworks::with_members(source.experts, target.experts, members, cells_of(source.experts.counts))
+            remember(source, target, kept, members)
+            _ =
+                cells: mutable darray[f64] = [0.0 for _ in 0..<Nudges::RandomCells]
+                KeptRandom::begin(Nudges::random(cells[:]), seed)
+                size = cells_of(target.experts.counts)
+                for place in 0..<members.len:
+                    if copied_before(members, place):
+                        DenseNetworks::nudged(DenseNetwork{counts: target.experts.counts, cells: target.experts.cells[place * size:(place + 1) * size]}, nudge, Nudges::random(cells[:]))
+
+    private:
+        # Let the experts answer, and say what each one missed by and gets of every row.
+        def shared_out(mixture: ExpertMixture, shape: MixtureShape, threads: u32, spread: f64, inputs: view[f32], targets: view[f32], takings: Rivalry::Takings) -> f64 error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            _ =
+                answers: mutable darray[f32] = [0.0 for _ in 0..<targets.len]
+                try answer(mixture, threads, inputs, shape.kept < shape.experts, answers[:])
+            mixture.state[MixtureCell::Answered] <- 0.0
+            loss = Rivalry::compete(routed(mixture, shape), space(mixture, shape, MixtureSpace::OwnAnswers), targets, space(mixture, shape, MixtureSpace::OwnSignals), space(mixture, shape, MixtureSpace::Asked), space(mixture, shape, MixtureSpace::Worth), takings, spread)
+            raise MixtureError.Shape if loss < 0.0
+            loss
+
+        def advised(specialists: mutable view[f64], takings: Rivalry::Takings, shape: MixtureShape, loss: f64) -> SpecialistChange error[MixtureError] can[Abort.Panic]:
+            get Specialists::follow(specialists, takings, shape.rows, shape.outputs, loss) else raise MixtureError.Shape
+
+        # Whether TARGET has room for the listed experts of SOURCE, and enough of them would be awake.
+        def regroupable(source: ExpertMixture, target: ExpertMixture, kept: u64, members: view[u32]) -> void error[MixtureError] can[Abort.Panic]:
+            shape = try checked(source)
+            raise MixtureError.Shape if any number in members where number.usize() >= shape.experts
+            _ =
+                larger = try shaped(target.router.counts, target.experts.counts, kept)
+                raise MixtureError.Shape if:
+                    larger.experts != members.len or not holds(target, larger) or not DenseNetworks::differ_at_the_end(source.router.counts, target.router.counts)
+                    not DenseNetworks::differ_at_the_end(source.experts.counts, target.experts.counts) or larger.outputs != shape.outputs
+            awake = MixtureLayout::part(source.state, MixturePart::Awake)
+            raise MixtureError.Asleep if (total + (1 if copied_before(members, place) or awake[number.usize()] != 0.0 else 0) for place, number in members.enumerate() with total: usize = 0) < kept.usize()
+
+        # Every place's signals are already shared out, so each expert's gradient is the mean over the rows.
+        def teach_experts(mixture: ExpertMixture, shape: MixtureShape, threads: u32) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            lent = try lent_experts(mixture)
+            offsets: darray[u64] = []
+            raise MixtureError.Shape if not ExpertPasses::reverse(lent.layers, lent.models, team(mixture, shape, threads), space(mixture, shape, MixtureSpace::OwnRates), grouped(mixture, shape), (1.0 / shape.rows.f64()).f32(), space(mixture, shape, MixtureSpace::Gradients), offsets[:])
+
+        def copied_before(members: view[u32], place: usize) -> bool can[Abort.Panic]:
+            any other in members[0:place] where other == members[place]
+
+        # What the state says of the mixture and of each expert. A copy has answered nothing yet, and is awake.
+        def remember(source: ExpertMixture, target: ExpertMixture, kept: u64, members: view[u32]) -> void can[Abort.Panic]:
+            for place in 0..<MixtureCell::Fixed:
+                target.state[place] <- source.state[place]
+            target.state[MixtureCell::Experts] <- members.len.f64()
+            target.state[MixtureCell::Kept] <- kept.f64()
+            target.state[MixtureCell::Answered] <- 0.0
+            filled(target.choices, 0)
+            filled(target.cells, 0.0)
+            for number in 0..<MixturePart::Count:
+                held = MixtureLayout::part(source.state, number)
+                for place, expert in members.enumerate() |taken: mutable view[f64] = MixtureLayout::part(target.state, number)|:
+                    taken[place] <- held[expert.usize()]
+            for place in 0..<members.len:
+                if copied_before(members, place):
+                    MixtureLayout::part(target.state, MixturePart::Usage)[place] <- 0.0
+                    MixtureLayout::part(target.state, MixturePart::Awake)[place] <- 1.0

@@ -1,0 +1,89 @@
+"""
+One batch of rows on its way through the experts a router chose for them, and
+the lessons on its way back, for whoever owns the networks: the cells of a
+mixture, or layers lent one by one. An expert whose depth is zero answers
+elsewhere, and its owner fills in its share of the grouped rows.
+"""
+include "./routing.elisa"
+include "./team.elisa"
+
+module ExpertPasses:
+    public:
+        # Choose the experts of every row and put each one's rows after those of the expert before it. With room in
+        # TRIED for every score they are drawn, and without any the best are taken. Nothing is active where sizes do
+        # not fit or fewer experts are awake than answer a row.
+        def route(scores: view[f32], awake: view[u32], choice: Routing::Choice, tried: mutable view[f32], seed: usize, step: usize, widths: view[u32], active: mutable view[u32], nested: mutable view[u32], inputs: view[f32], grouped: mutable view[f32], usage: mutable view[u64]) -> Routing::TeamSelection can[Abort.Panic, Memory.Allocate]:
+            selection = drawn(scores, awake, choice, tried, seed, step, widths, active, nested)
+            return Routing::TeamSelection{active: 0, nested: 0, rates: 0} if:
+                selection.active == 0 or usage.len != awake.len
+                not Routing::gather(inputs, choice.places, choice.kept, grouped)
+            for expert in active[0:selection.active] |usage|:
+                usage[expert.usize()] <- usage[expert.usize()] + (choice.starts[expert.usize() + 1] - choice.starts[expert.usize()]).u64()
+            selection
+
+        # Let the experts answer the rows that `route` gave them, and mix what they said in ANSWERS. Where that is empty
+        # some experts have yet to answer, and `mix` follows.
+        def answer(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], team: DenseLayer::Team, choice: Routing::Chosen, inputs: view[f32], rates: mutable view[f32], own: mutable view[f32], answers: mutable view[f32]) -> bool can[Abort.Panic, Memory.Allocate]:
+            return false if not DenseLayer::run_team(layers, models, team, inputs, rates, own)
+            answers.len == 0 or mix(choice, own, answers)
+
+        # Every row's answers, each times its share, added up.
+        def mix(choice: Routing::Chosen, own: view[f32], answers: mutable view[f32]) -> bool can[Abort.Panic]:
+            Matrices::fill(answers, 0.0)
+            Routing::put_back(own, choice.places, choice.kept, choice.shares, answers)
+
+        # Turn SIGNALS at the mixed answers into those at each expert's own.
+        def credit(choice: Routing::Chosen, signals: view[f32], grouped: Routing::GroupedRows) -> bool can[Abort.Panic]:
+            Routing::credit_expert(signals, grouped.answers, choice.places, choice.shares, choice.kept, grouped.signals, grouped.worth)
+
+        # Add to GRADIENTS what each expert's own signals ask of it, times SHARE. OFFSETS says where every expert's
+        # gradient starts if LAYERS leaves out the idle ones.
+        def reverse(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], team: DenseLayer::Team, rates: view[f32], grouped: Routing::GroupedRows, share: f32, gradients: mutable view[f32], offsets: view[u64]) -> bool can[Abort.Panic, Memory.Allocate]:
+            if offsets.len == 0:
+                DenseLayer::reverse_team(layers, models, team, grouped.inputs, rates, grouped.signals, share, gradients, grouped.below)
+            else:
+                DenseLayer::reverse_sparse_team(layers, models, team, grouped.inputs, rates, grouped.signals, share, gradients, grouped.below, offsets)
+
+        # Once every expert has its credit: add up in BELOW what a row's experts ask of its inputs, and in ASKED what the
+        # mixed answers ask of the router's scores. Either may be empty.
+        def settle(choice: Routing::Chosen, grouped: Routing::GroupedRows, below: mutable view[f32], asked: mutable view[f32], experts: usize) -> bool can[Abort.Panic]:
+            return false if below.len != 0 and not returned(choice, grouped.below, below)
+            asked.len == 0 or Routing::credit_shares(choice, grouped.worth, asked, experts)
+
+        # `credit`, `reverse` and `settle` for a team that is all here.
+        def teach(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], team: DenseLayer::Team, choice: Routing::Chosen, signals: view[f32], rates: view[f32], grouped: Routing::GroupedRows, share: f32, gradients: mutable view[f32], offsets: view[u64], below: mutable view[f32], asked: mutable view[f32]) -> bool can[Abort.Panic, Memory.Allocate]:
+            return false if:
+                not credit(choice, signals, grouped)
+                not reverse(layers, models, team, rates, grouped, share, gradients, offsets)
+            settle(choice, grouped, below, asked, team.depths.len)
+
+        # Ask of the router's scores what the rewards of the rows say of the experts drawn for them, and follow in MEMORY
+        # how many lessons there were and what rows earn on average. Answers what they earned now, or what is not a
+        # number where sizes do not fit or a reward is none, and then nothing is remembered.
+        def reward(scores: view[f32], awake: view[u32], costs: view[f32], entropy: f64, choice: Routing::Chosen, rewards: view[f32], signals: mutable view[f32], memory: mutable view[f64]) -> f64 can[Abort.Panic, Memory.Allocate]:
+            return 0.0 / 0.0 if memory.len != 2
+            earned = Routing::credit_rewards(scores, choice, rewards, Routing::Lesson{awake: awake, costs: costs, baseline: memory[1].f32(), entropy: entropy.f32()}, signals)
+            return earned if earned != earned
+            memory[0] <- memory[0] + 1.0
+            memory[1] <- followed(memory[1], earned, memory[0])
+            earned
+
+    private:
+        def drawn(scores: view[f32], awake: view[u32], choice: Routing::Choice, tried: mutable view[f32], seed: usize, step: usize, widths: view[u32], active: mutable view[u32], nested: mutable view[u32]) -> Routing::TeamSelection can[Abort.Panic, Memory.Allocate]:
+            if tried.len != 0:
+                Routing::explore_team(scores, awake, choice, tried, seed, step, widths, active, nested)
+            else:
+                Routing::choose_team(scores, awake, choice, false, seed, step, widths, active, nested)
+
+        # An average after its latest value, the COUNTth. It forgets the oldest once there are twenty.
+        def followed(average: f64, value: f64, count: f64) -> f64:
+            average + moved(1.0 / count if 1.0 / count > 0.05 else 0.05, value - average)
+
+        # A product that is rounded before it is added, whatever the compiler may fuse.
+        @inline(never)
+        def moved(share: f64, distance: f64) -> f64:
+            share * distance
+
+        def returned(choice: Routing::Chosen, grouped: view[f32], below: mutable view[f32]) -> bool can[Abort.Panic]:
+            Matrices::fill(below, 0.0)
+            Routing::put_back(grouped, choice.places, choice.kept, grouped[0:0], below)

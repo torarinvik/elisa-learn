@@ -1,0 +1,76 @@
+"""
+Learners that take turns in one or more environments, as part of
+`elisa_learn_mixtures.elisa`. The learners are the caller's, and so is whoever
+chooses among them, such as a policy of `elisa_learn_policies.h`.
+
+What is remembered is one array of doubles, which `elisa_learn_turns_cells`
+sizes and `begin` fills in. `ways` says for each learner what becomes of its
+activity while it does not act: 0, it wakes as it fell asleep; 1, at rest; 2, with
+half of it left after every `half_life` steps; 3, it looks at every `slowdown`th
+observation. Copying the array copies all of it.
+
+`take` lets a learner act. `keep` receives the share of its activity it wakes
+with, and `resting` who acted before and goes to sleep now, or how many learners
+there are where nobody does. After each step call `pass`: `calls` receives for each
+learner that sleeps 1 where the latest errors still teach what it did before, plus
+2 where it is to look at the new observation. `fading` is what a step leaves of
+each learner's traces. A step that ends the episode wakes everybody for the next.
+`pass_over` is for a step in which another team acted, and `leave` for giving the
+episode to another team. `elisa_learn_turns_acting` answers who acts, or how many
+learners there are where nobody does. From ELISA_LEARN_TURNS_USAGE = 4 + the
+number of learners on, the array counts how often each has acted.
+"""
+include "../experts/turns.elisa"
+
+module TurnInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Setting: i32 = 11
+
+        def index(number: u64) -> usize:
+            (number if number < 0xffffffff else 0xffffffff).usize()
+
+    public:
+        def cells(learners: u64, environments: u64) -> u64:
+            return 0 if learners > 0xffffff or environments > 0xffffff
+            Turns::cells(learners.usize(), environments.usize()).u64()
+
+        def begin(cells: mutable view[f64], ways: view[u32], environments: u64, half_life: f64, slowdown: u64) -> i32 can[Abort.Panic]:
+            return Shape if ways.len == 0 or environments == 0 or environments > 0xffffff or cells.len != Turns::cells(ways.len, environments.usize())
+            Success if Turns::begin(cells, ways, environments.usize(), half_life, slowdown.f64()) else Setting
+
+        def acting(cells: mutable view[f64], environment: u64) -> i64 can[Abort.Panic]:
+            Turns::acting(cells, index(environment)).i64() if Turns::valid(cells, index(environment)) else -1
+
+        def take(cells: mutable view[f64], environment: u64, learner: u32, keep: mutable view[f64], resting: mutable view[u32]) -> i32 can[Abort.Panic]:
+            return Shape if keep.len != 1 or resting.len != 1 or not Turns::valid(cells, index(environment)) or learner.f64() >= cells[TurnCell::Learners]
+            turn = Turns::take(cells, index(environment), learner.usize())
+            keep[0] <- turn.keep
+            resting[0] <- turn.resting
+            Success
+
+        def pass_by(cells: mutable view[f64], environment: u64, elapsed: f64, ended: u32, fading: view[f64], calls: mutable view[u32]) -> i32 can[Abort.Panic]:
+            return Shape if not Turns::valid(cells, index(environment)) or fading.len != cells[TurnCell::Learners].usize() or calls.len != fading.len
+            return Setting if not (elapsed >= 0.0)
+            Turns::pass_by(cells, index(environment), elapsed, ended != 0, fading, calls)
+            Success
+
+        def pass_over(cells: mutable view[f64], environment: u64, elapsed: f64, ended: u32) -> i32 can[Abort.Panic]:
+            return Shape if not Turns::valid(cells, index(environment))
+            return Setting if not (elapsed >= 0.0)
+            Turns::pass_over(cells, index(environment), elapsed, ended != 0)
+            Success
+
+        def leave(cells: mutable view[f64], environment: u64) -> i32 can[Abort.Panic]:
+            return Shape if not Turns::valid(cells, index(environment))
+            Turns::leave(cells, index(environment))
+            Success
+
+export fn elisa_learn_turns_cells(learners: u64, environments: u64) -> u64 = TurnInterface::cells
+export fn elisa_learn_turns_begin(cells: mutable view[f64], ways: view[u32], environments: u64, half_life: f64, slowdown: u64) -> i32 = TurnInterface::begin
+export fn elisa_learn_turns_acting(cells: mutable view[f64], environment: u64) -> i64 = TurnInterface::acting
+export fn elisa_learn_turns_take(cells: mutable view[f64], environment: u64, learner: u32, keep: mutable view[f64], resting: mutable view[u32]) -> i32 = TurnInterface::take
+export fn elisa_learn_turns_pass(cells: mutable view[f64], environment: u64, elapsed: f64, ended: u32, fading: view[f64], calls: mutable view[u32]) -> i32 = TurnInterface::pass_by
+export fn elisa_learn_turns_pass_over(cells: mutable view[f64], environment: u64, elapsed: f64, ended: u32) -> i32 = TurnInterface::pass_over
+export fn elisa_learn_turns_leave(cells: mutable view[f64], environment: u64) -> i32 = TurnInterface::leave

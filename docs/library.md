@@ -279,6 +279,20 @@ answers = mixture.rows(inputs)
 mixture.learn(0.05, signals)
 ```
 
+Instead of `answer` and `learn`, `elisa_learn_mixture_compete` lets the experts
+compete for each row, and says after a lesson whether to take one out or to add
+one. What it goes by is one array, from `elisa_learn_specialists_begin`.
+`elisa_learn_mixture_regroup` makes the change, in the arrays of a mixture
+described for that many experts. `CompetingMixture` does both from Python, with
+the same results as [`SpecialisingExperts`](experts.md#let-them-find-their-own-specialities).
+
+`elisa_learn_turns_begin` and the functions beside it follow
+[learners that take turns](experts.md#learners-that-take-turns): who acts, how
+long the others have slept, what is left of their activity when they wake, and
+which of them still learn from what comes. The learners and whoever chooses
+among them are yours.
+[`turn_consumer.c`](../tests/interface/turn_consumer.c) shows every call.
+
 ## Learning from whole rollouts
 
 `elisa_learn_rollout_start`, `_step` and `_learn`, in `elisa_learn_policies.h`,
