@@ -1,0 +1,57 @@
+"""
+A network's checkpoint: its counts and its cells, in the format of
+`checkpoints/files.elisa`. It holds the state and moments too, so training
+carries on as if it had never stopped.
+"""
+include "../checkpoints/files.elisa"
+include "./network.elisa"
+
+module NetworkCheckpoints:
+    private:
+        def magic() -> sview:
+            "ELDENSE1"
+
+        def finite(cells: view[f32]) -> bool:
+            all value in cells where value - value == 0.0
+
+        # How many counts the checkpoint holds. The second of them is the number of layers.
+        def count_of(bytes: view[u8]) -> usize error[CheckpointError] can[Abort.Panic]:
+            raise CheckpointError.Format if bytes.len < CheckpointFiles::MagicBytes + 16 + CheckpointFiles::DigestBytes or not CheckpointFiles::intact(bytes, magic())
+            count =
+                layers = CheckpointFiles::word(bytes, CheckpointFiles::MagicBytes + 8)
+                raise CheckpointError.Format if layers == 0 or layers > (bytes.len / 16).u64()
+                DenseNetworks::counts(layers.usize())
+            raise CheckpointError.Format if (bytes.len - CheckpointFiles::MagicBytes - CheckpointFiles::DigestBytes) / 8 < count
+            count
+
+    public:
+        # The counts a checkpoint holds, which say how many cells its network needs.
+        def counts(path: cstr) -> darray[u64] error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            bytes = try CheckpointFiles::read(path)
+            [CheckpointFiles::word(bytes[:], CheckpointFiles::MagicBytes + 8 * index) for index in 0..<(try count_of(bytes[:]))]
+
+        # Fill a network whose arrays have the checkpoint's sizes. On failure its contents are not a network.
+        def resume(network: DenseNetwork, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            _ =
+                bytes = try CheckpointFiles::read(path)
+                header = CheckpointFiles::MagicBytes + 8 * (try count_of(bytes[:]))
+                raise CheckpointError.Format if network.counts.len != (header - CheckpointFiles::MagicBytes) / 8 or bytes.count != header + 4 * network.cells.len + CheckpointFiles::DigestBytes
+                _ = memcpy((&network.counts[0]).cast[mutable void&], (&bytes[CheckpointFiles::MagicBytes]).cast[void&], 8 * network.counts.len)
+                _ = memcpy((&network.cells[0]).cast[mutable void&], (&bytes[header]).cast[void&], 4 * network.cells.len)
+            catch DenseNetworks::shaped(network):
+                _:
+                    pass
+                error _:
+                    raise CheckpointError.Format
+            raise CheckpointError.Format if not finite(network.cells)
+
+        def save(network: DenseNetwork, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch DenseNetworks::shaped(network):
+                _:
+                    pass
+                error _:
+                    raise CheckpointError.Format
+            raise CheckpointError.Format if not finite(network.cells)
+            _ =
+                bytes = CheckpointFiles::sealed(magic(), network.counts, (&network.cells[0]).cast[void&], 4 * network.cells.len)
+                try CheckpointFiles::replace(bytes[:], path)

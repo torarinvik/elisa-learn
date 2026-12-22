@@ -1,36 +1,16 @@
 """
-A ridge learner's checkpoint. Every number is little-endian: a magic, the
-learner's counts, its cells, and the SHA-256 digest of all that comes before.
-The digest detects damage. It does not show who wrote the file.
+A ridge learner's checkpoint: its counts and its cells, in the format of
+`checkpoints/files.elisa`.
 """
-include "std:elisacore_runtime_prelude.elisa"
-include "std:sha256.elisa"
-include "std:posix_file.elisa"
+include "../checkpoints/files.elisa"
 include "./ridge_learner.elisa"
-
-static if ELISA_TARGET_BIG_ENDIAN:
-    static error("a checkpoint keeps its numbers as they lie in memory, least significant byte first")
-
-error CheckpointError:
-    # The file could not be read or written.
-    Storage
-    # The bytes are not a whole, undamaged checkpoint of a usable learner.
-    Format
-
-@link_name("rename")
-extern posix_replace(source: cstr, destination: cstr) -> i32 can[Blocking.IO]
 
 module RidgeCheckpoints:
     private:
-        const MagicBytes: usize = 8
-        const DigestBytes: usize = 32
-        const HeaderBytes: usize = MagicBytes + 8 * RidgeLearners::Counts
+        const HeaderBytes: usize = CheckpointFiles::MagicBytes + 8 * RidgeLearners::Counts
 
         def magic() -> sview:
             "ELRIDGE1"
-
-        def word(bytes: view[u8], start: usize) -> u64 can[Abort.Panic]:
-            (value | (byte.u64() << (8 * offset).u64()) for offset, byte in bytes[start:start + 8].enumerate() with value: u64 = 0)
 
         def usable(learner: RidgeLearner) -> bool can[Abort.Panic]:
             return false if learner.counts[4] > 1 or (any value in learner.cells where not (value - value == 0.0))
@@ -46,82 +26,40 @@ module RidgeCheckpoints:
                 count: count == learner.cells.len and usable(learner)
                 error _: false
 
-        # Write a new file, whose final name NAME receives, through to stable storage.
-        def written(learner: RidgeLearner, name: mutable view[u8]) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
-            stream: mutable heap void& = get PosixFile::create_temporary(name) else return false
-            stored =
-                bytes = encoded(learner)
-                fwrite((&bytes[0]).cast[void&], 1, bytes.count, stream) == bytes.count and PosixFile::synchronize(stream)
-            fclose(stream) == 0 and stored
-
     public:
         def encoded(learner: RidgeLearner) -> darray[u8] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            bytes: mutable darray[u8] = [0.u8() for _ in 0..<(HeaderBytes + 8 * learner.cells.len + DigestBytes)]
-            for index, byte in magic().enumerate() |bytes|:
-                bytes[index] <- byte
-            _ = memcpy((&bytes[MagicBytes]).cast[mutable void&], (&learner.counts[0]).cast[void&], 8 * learner.counts.len)
-            _ = memcpy((&bytes[HeaderBytes]).cast[mutable void&], (&learner.cells[0]).cast[void&], 8 * learner.cells.len)
-            _ = |bytes|
-                body = bytes.count - DigestBytes
-                digest = Sha256::digest(bytes[0:body])
-                for index, byte in digest[:].enumerate() |bytes|:
-                    bytes[body + index] <- byte
-            bytes
+            CheckpointFiles::sealed(magic(), learner.counts, (&learner.cells[0]).cast[void&], 8 * learner.cells.len)
 
         # The cells a learner needs to hold this checkpoint. Checks the whole of it but the values.
         def cells(bytes: view[u8]) -> usize error[CheckpointError] can[Abort.Panic]:
-            raise CheckpointError.Format if bytes.len < HeaderBytes + DigestBytes
-            _ =
-                name = magic()
-                digest = Sha256::digest(bytes[0:bytes.len - DigestBytes])
-                raise CheckpointError.Format if:
-                    any index, byte in bytes[0:MagicBytes].enumerate() where byte != name[index]
-                    any index, byte in digest[:].enumerate() where byte != bytes[bytes.len - DigestBytes + index]
+            raise CheckpointError.Format if bytes.len < HeaderBytes + CheckpointFiles::DigestBytes or not CheckpointFiles::intact(bytes, magic())
             count: usize =
-                catch RidgeLearners::cells(word(bytes, MagicBytes), word(bytes, MagicBytes + 8)):
+                catch RidgeLearners::cells(CheckpointFiles::word(bytes, CheckpointFiles::MagicBytes), CheckpointFiles::word(bytes, CheckpointFiles::MagicBytes + 8)):
                     cells:
                         cells
                     error _:
                         raise CheckpointError.Format
-            raise CheckpointError.Format if (bytes.len - HeaderBytes - DigestBytes) / 8 != count or (bytes.len - HeaderBytes - DigestBytes) % 8 != 0
+            raise CheckpointError.Format if bytes.len - HeaderBytes - CheckpointFiles::DigestBytes != 8 * count
             count
 
         # Fill a learner lent `cells` cells. On failure its contents are not a learner.
         def restore(learner: RidgeLearner, bytes: view[u8]) -> void error[CheckpointError] can[Abort.Panic, Unsafe.PointerCast]:
             raise CheckpointError.Format if learner.counts.len != RidgeLearners::Counts or learner.cells.len != try cells(bytes)
-            _ = memcpy((&learner.counts[0]).cast[mutable void&], (&bytes[MagicBytes]).cast[void&], 8 * learner.counts.len)
+            _ = memcpy((&learner.counts[0]).cast[mutable void&], (&bytes[CheckpointFiles::MagicBytes]).cast[void&], 8 * learner.counts.len)
             _ = memcpy((&learner.cells[0]).cast[mutable void&], (&bytes[HeaderBytes]).cast[void&], 8 * learner.cells.len)
             raise CheckpointError.Format if not usable(learner)
 
-        def read(path: cstr) -> darray[u8] error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
-            stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise CheckpointError.Storage
-            defer block:
-                _ = fclose(stream)
-            raise CheckpointError.Storage if fseek(stream, 0, FILEIO_SEEK_END) != 0
-            bytes: mutable darray[u8] =
-                size = ftell(stream)
-                raise CheckpointError.Storage if size < 0 or fseek(stream, 0, FILEIO_SEEK_SET) != 0
-                raise CheckpointError.Format if size == 0
-                [0.u8() for _ in 0..<size.usize()]
-            raise CheckpointError.Storage if fread((&bytes[0]).cast[mutable void&], 1, bytes.count, stream) != bytes.count
-            bytes
-
         # The cells a learner needs to load the checkpoint at PATH.
         def needed(path: cstr) -> usize error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
-            bytes = try read(path)
+            bytes = try CheckpointFiles::read(path)
             try cells(bytes[:])
 
         def resume(learner: RidgeLearner, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
-            bytes = try read(path)
+            bytes = try CheckpointFiles::read(path)
             try restore(learner, bytes[:])
 
-        # Replace the file at PATH in one step, so a reader or a restart after a
-        # failure finds either the earlier checkpoint or this one, whole.
         def save(learner: RidgeLearner, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             raise CheckpointError.Format if not whole(learner)
             _ =
-                name: mutable darray[u8] = PosixFile::temporary_name(path)
-                if not written(learner, name[:]) or posix_replace((&name[0]).cast[cstr], path) != 0:
-                    _ = unlink(&name[0])
-                    raise CheckpointError.Storage
-            raise CheckpointError.Storage if not PosixFile::synchronize_parent(path)
+                bytes = encoded(learner)
+                try CheckpointFiles::replace(bytes[:], path)

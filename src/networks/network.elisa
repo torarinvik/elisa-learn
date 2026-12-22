@@ -1,0 +1,283 @@
+"""
+A network of dense layers that owns no memory. The caller lends one array of
+counts and one of cells, so the same operations serve arrays of a native
+program and the block behind a foreign handle. `dense.elisa` does the
+arithmetic and explains it.
+
+Frames are dense and row major: one step after another, each a batch of rows.
+"""
+include "../dense.elisa"
+include "std:elisacore_rng.elisa"
+
+error NetworkError:
+    # The arrays or the widths do not fit each other.
+    Shape
+    # A setting is outside its range, or belongs to another kind of descent.
+    Setting
+
+struct DenseNetwork:
+    """
+    Rows in a batch, layers, steps taken, Adam steps taken, and the moments
+    kept for descent: 0 for none, 1 for momentum, 2 for Adam. Then the width of
+    the inputs and of each layer, and each layer's activation.
+    """
+    counts: mutable view[u64]
+    # Each layer's weights, bias, state and moments, one layer after another.
+    cells: mutable view[f32]
+
+# How a network integrates and learns. `eta` zero leaves its weights as they are.
+struct NetworkRule:
+    dt: f64
+    tau_m: f64
+    tau_r: f64
+    eta: f64
+    weight_decay: f64
+    # Under Adam, what the first moments decay by.
+    momentum: f64
+    nesterov: bool
+    adam: bool
+    second_decay: f64
+    epsilon: f64
+    # The most threads wide layers spread over. The result does not depend on it.
+    threads: u32
+
+# Where a layer's cells begin and what they hold.
+struct LayerPlace:
+    first: usize
+    width: usize
+    outputs: usize
+    batch: usize
+    moments: usize
+
+module DenseNetworks:
+    private:
+        const Fixed: usize = 5
+        const LargestWidth: u64 = 0xffffffff
+        const LargestCells: u64 = 0x1fffffffffffff
+        const MostLayers: u64 = 65535
+        const Activations: u64 = 8
+        # Past this many Adam steps the bias corrections are one in 32-bit numbers.
+        const AdamStepLimit: u64 = 2147483648
+
+        def weights(place: LayerPlace) -> usize:
+            place.width * place.outputs
+
+        def rows(place: LayerPlace) -> usize:
+            place.batch * place.outputs
+
+        def parameters(place: LayerPlace) -> usize:
+            weights(place) + place.outputs
+
+        # How far the layer's transient state lies from its first cell, and how much of it there is.
+        def state_cells(place: LayerPlace) -> usize:
+            4 * rows(place) + place.batch * place.width
+
+        def layer_cells(place: LayerPlace) -> usize:
+            parameters(place) * (1 + place.moments) + state_cells(place)
+
+        def place_of(counts: view[u64], layer: usize, first: usize) -> LayerPlace can[Abort.Panic]:
+            LayerPlace{first: first, width: counts[Fixed + layer].usize(), outputs: counts[Fixed + layer + 1].usize(), batch: counts[0].usize(), moments: counts[4].usize()}
+
+        def places(counts: view[u64]) -> darray[LayerPlace] can[Abort.Panic, Memory.Allocate]:
+            for layer in 0..<counts[1].usize() |first: mutable usize = 0, found: mutable darray[LayerPlace] = []| -> found:
+                place = place_of(counts, layer, first)
+                first <- first + layer_cells(place)
+                found <- found.push(place)
+
+        # Finite as a 32-bit number, which the arithmetic uses.
+        def finite(value: f64) -> bool:
+            narrowed = value.f32()
+            narrowed - narrowed == 0.0
+
+        def part(network: DenseNetwork, start: usize, length: usize) -> mutable view[f32] can[Abort.Panic]:
+            network.cells[start:start + length]
+
+        def buffers(network: DenseNetwork, place: LayerPlace) -> DenseLayer::LayerBuffers can[Abort.Panic]:
+            bias = place.first + weights(place)
+            state = bias + place.outputs
+            moments = state + state_cells(place)
+            many = rows(place)
+            kept = parameters(place)
+            DenseLayer::LayerBuffers{
+                weights: part(network, place.first, weights(place)),
+                bias: part(network, bias, place.outputs),
+                soma: part(network, state, many),
+                error_state: part(network, state + many, many),
+                rates: part(network, state + 2 * many, many),
+                errors: part(network, state + 3 * many, many),
+                feedback: part(network, state + 4 * many, place.batch * place.width),
+                eta_scale: 1.0,
+                velocity: part(network, moments, kept if place.moments > 0 else 0),
+                second_moment: part(network, moments + (kept if place.moments > 1 else 0), kept if place.moments > 1 else 0),
+                plasticity: network.cells[0:0]
+            }
+
+        def kind_of(number: u64) -> Activation::Kind:
+            match number:
+                1: Activation::Kind.HyperbolicTangent
+                2: Activation::Kind.Logistic
+                3: Activation::Kind.Rectifier
+                4: Activation::Kind.Softmax
+                5: Activation::Kind.LeakyRectifier
+                6: Activation::Kind.ExponentialLinear
+                7: Activation::Kind.Softplus
+                _: Activation::Kind.Linear
+
+        def activation(counts: view[u64], layer: usize) -> u64 can[Abort.Panic]:
+            counts[Fixed + counts[1].usize() + 1 + layer]
+
+        # None where every layer is linear, which the kernels take a shorter way through.
+        def models(network: DenseNetwork) -> darray[DenseLayer::LayerModel] can[Abort.Panic, Memory.Allocate]:
+            layers = network.counts[1].usize()
+            none = network.cells[0:0]
+            return [] if all layer in 0..<layers where activation(network.counts, layer) == 0
+            [DenseLayer::LayerModel{activation: kind_of(activation(network.counts, layer)), tau_m: none, tau_r: none, backward: none, error_slope: none, aligned: none, time_rate: 0.0, time_state: none, time_moments: none} for layer in 0..<layers]
+
+        # What each step multiplies the weights by, worked out in the 32-bit numbers every backend uses.
+        def weight_keep(rule: NetworkRule) -> f32:
+            (1.0 - (rule.eta.f32().f64() * rule.weight_decay.f32().f64()).f32().f64()).f32()
+
+        def timing_valid(rule: NetworkRule) -> bool:
+            return false if not (finite(rule.dt) and finite(rule.tau_m) and finite(rule.tau_r) and finite(rule.eta))
+            rule.dt.f32() > 0.0 and rule.tau_m.f32() >= rule.dt.f32() and rule.tau_r.f32() >= rule.dt.f32()
+
+        def descent_valid(rule: NetworkRule, moments: u64) -> bool:
+            return false if not (rule.momentum >= 0.0 and rule.momentum.f32() < 1.0) or not (rule.weight_decay >= 0.0 and finite(rule.weight_decay))
+            return false if not (weight_keep(rule) > 0.0)
+            return moments == 2 and not rule.nesterov and rule.second_decay >= 0.0 and rule.second_decay.f32() < 1.0 and finite(rule.epsilon) and rule.epsilon.f32() > 0.0 if rule.adam
+            return not rule.nesterov if rule.momentum.f32() == 0.0
+            moments > 0
+
+        def checked(network: DenseNetwork, rule: NetworkRule) -> void error[NetworkError] can[Abort.Panic]:
+            try shaped(network)
+            raise NetworkError.Setting if not timing_valid(rule) or not descent_valid(rule, network.counts[4])
+
+        # How many steps the frames in INPUTS last.
+        def steps_of(network: DenseNetwork, inputs: view[f32]) -> usize error[NetworkError] can[Abort.Panic]:
+            frame = network.counts[0].usize() * network.counts[Fixed].usize()
+            raise NetworkError.Shape if inputs.len == 0 or inputs.len % frame != 0
+            inputs.len / frame
+
+        def output_frame(network: DenseNetwork) -> usize can[Abort.Panic]:
+            network.counts[0].usize() * network.counts[Fixed + network.counts[1].usize()].usize()
+
+        def adam_of(network: DenseNetwork, rule: NetworkRule) -> DenseLayer::AdamRule can[Abort.Panic]:
+            return DenseLayer::AdamRule{stepping: false, second_decay: 0.0, epsilon: 0.0, first_step: 0} if not rule.adam
+            taken = network.counts[3] if network.counts[3] < AdamStepLimit else AdamStepLimit
+            DenseLayer::AdamRule{stepping: true, second_decay: rule.second_decay.f32(), epsilon: rule.epsilon.f32(), first_step: taken.u32()}
+
+        def quiet() -> DenseLayer::Alignment:
+            DenseLayer::Alignment{deviation: 0.0, rate: 0.0, decay: 0.0, seed: 0, first_step: 0}
+
+        # Learn from one chunk of STEPS frames, and count them.
+        def stepped(network: DenseNetwork, rule: NetworkRule, inputs: view[f32], targets: view[f32], steps: usize) -> f64 error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            raise NetworkError.Shape if targets.len / steps != output_frame(network) or targets.len % steps != 0
+            layers: darray[DenseLayer::LayerBuffers] = [buffers(network, place) for place in places(network.counts)]
+            loss = DenseLayer::train_sequence(layers, models(network), inputs, targets, network.cells[0:0], layers.count, network.counts[0].usize(), steps, rule.dt.f32(), rule.tau_m.f32(), rule.tau_r.f32(), rule.eta.f32(), 0.0, weight_keep(rule), rule.momentum.f32(), rule.nesterov, adam_of(network, rule), quiet(), false, rule.threads.usize())
+            raise NetworkError.Shape if loss == -1.0
+            network.counts[2] <- network.counts[2] + steps.u64()
+            network.counts[3] <- network.counts[3] + steps.u64() if rule.adam
+            loss
+
+        # A copy that starts from rest and keeps no moments, for running without learning.
+        def rested_counts(network: DenseNetwork) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
+            counts: mutable darray[u64] = [count for count in network.counts]
+            counts[4] <- 0
+            counts
+
+        def rested_cells(network: DenseNetwork, counts: view[u64], total: usize) -> darray[f32] can[Abort.Panic, Memory.Allocate]:
+            sources = places(network.counts)
+            for layer, place in places(counts).enumerate() |cells: mutable darray[f32] = [0.0 for _ in 0..<total]| -> cells:
+                for index in 0..<parameters(place) |cells|:
+                    cells[place.first + index] <- network.cells[sources[layer].first + index]
+
+        def without_learning(rule: NetworkRule) -> NetworkRule:
+            NetworkRule{..rule, eta: 0.0, weight_decay: 0.0, momentum: 0.0, nesterov: false, adam: false}
+
+        # Weights drawn evenly within sqrt(6 / (inputs + outputs)), from the generator Python's `random` uses.
+        def drawn(cells: mutable view[f32], place: LayerPlace, seed: u64) -> void can[Abort.Panic]:
+            limit = sqrt(6.0 / (place.outputs + place.width).f64())
+            generator: mutable MT19937 =
+                first: mutable MT19937 = mt19937_seeded(seed)
+                low = mt_genrand_uint32(&first).u64()
+                mt19937_seeded(low | (mt_genrand_uint32(&first).u64() << 32))
+            for index in 0..<weights(place) |cells, generator|:
+                cells[place.first + index] <- (-limit + (limit + limit) * mt_random_res53(&generator)).f32()
+
+        def moments_valid(moments: u64) -> bool:
+            moments <= 2
+
+    public:
+        # How many counts a network of LAYERS layers has.
+        def counts(layers: usize) -> usize:
+            Fixed + 2 * layers + 1
+
+        # How many cells a network needs, from its counts.
+        def cells(counts: view[u64]) -> usize error[NetworkError] can[Abort.Panic]:
+            raise NetworkError.Shape if counts.len < Fixed or counts[1] == 0 or counts[1] > MostLayers or counts.len != DenseNetworks::counts(counts[1].usize())
+            raise NetworkError.Shape if counts[0] == 0 or counts[0] > LargestWidth or not moments_valid(counts[4])
+            raise NetworkError.Shape if any width in counts[Fixed:Fixed + counts[1].usize() + 1] where width == 0 or width > LargestWidth
+            total = for layer in 0..<counts[1].usize() |total: mutable f64 = 0.0| -> total:
+                raise NetworkError.Setting if activation(counts, layer) >= Activations or (activation(counts, layer) == 4 and layer + 1 != counts[1].usize())
+                inputs = counts[Fixed + layer].f64()
+                outputs = counts[Fixed + layer + 1].f64()
+                total <- total + (inputs + 1.0) * outputs * (1 + counts[4]).f64() + counts[0].f64() * (4.0 * outputs + inputs)
+            raise NetworkError.Shape if total > LargestCells.f64()
+            total.usize()
+
+        # Whether the network's arrays have the sizes its own counts ask for.
+        def shaped(network: DenseNetwork) -> void error[NetworkError] can[Abort.Panic]:
+            raise NetworkError.Shape if network.cells.len != try cells(network.counts)
+
+        # Fill in the counts, before `cells` and `begin`.
+        def describe(counts: mutable view[u64], batch: u64, widths: view[u64], activations: view[u64], moments: u64) -> void error[NetworkError] can[Abort.Panic]:
+            raise NetworkError.Shape if activations.len == 0 or widths.len != activations.len + 1 or counts.len != DenseNetworks::counts(activations.len)
+            for index, value in fixed[:].enumerate() |counts, fixed: u64[Fixed] = [batch, activations.len.u64(), 0, 0, moments]|:
+                counts[index] <- value
+            for index, width in widths.enumerate() |counts|:
+                counts[Fixed + index] <- width
+            for index, number in activations.enumerate() |counts|:
+                counts[Fixed + widths.len + index] <- number
+            _ = try cells(counts)
+
+        # Start at rest with weights drawn from SEED, those `MultilayerGLE.from_widths` draws, and no bias.
+        def begin(network: DenseNetwork, seed: u64) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            try shaped(network)
+            network.counts[2] <- 0
+            network.counts[3] <- 0
+            for index in 0..<network.cells.len |network|:
+                network.cells[index] <- 0.0
+            for layer, place in places(network.counts).enumerate() |network|:
+                drawn(network.cells, place, seed + layer.u64())
+
+        # Start a new trajectory with the weights and moments as they are.
+        def rest(network: DenseNetwork) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            try shaped(network)
+            for place in places(network.counts) |network|:
+                for index in 0..<state_cells(place) |network|:
+                    network.cells[place.first + parameters(place) + index] <- 0.0
+
+        # Learn from frames and their targets, and answer the mean squared error before each step's update.
+        def train(network: DenseNetwork, rule: NetworkRule, inputs: view[f32], targets: view[f32]) -> f64 error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            try checked(network, rule)
+            try stepped(network, rule, inputs, targets, try steps_of(network, inputs))
+
+        # The mean squared error from rest. The network stays as it is.
+        def evaluate(network: DenseNetwork, rule: NetworkRule, inputs: view[f32], targets: view[f32]) -> f64 error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            try checked(network, without_learning(rule))
+            counts: mutable darray[u64] = rested_counts(network)
+            copied: mutable darray[f32] = rested_cells(network, counts[:], try cells(counts[:]))
+            try train(DenseNetwork{counts: counts[:], cells: copied[:]}, without_learning(rule), inputs, targets)
+
+        # The last layer's rates at every step, from rest. The network stays as it is.
+        def predict(network: DenseNetwork, rule: NetworkRule, inputs: view[f32], rates: mutable view[f32]) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            try checked(network, without_learning(rule))
+            steps = try steps_of(network, inputs)
+            raise NetworkError.Shape if rates.len / steps != output_frame(network) or rates.len % steps != 0
+            counts: mutable darray[u64] = rested_counts(network)
+            copied: mutable darray[f32] = rested_cells(network, counts[:], try cells(counts[:]))
+            layers: darray[DenseLayer::LayerBuffers] =
+                rested = DenseNetwork{counts: counts[:], cells: copied[:]}
+                [buffers(rested, place) for place in places(rested.counts)]
+            silence: darray[f32] = [0.0 for _ in 0..<rates.len]
+            raise NetworkError.Shape if not DenseLayer::advance_sequence(layers, models(network), inputs, silence[:], rates, layers.count - 1, network.counts[0].usize(), steps, rule.dt.f32(), rule.tau_m.f32(), rule.tau_r.f32(), 0.0, 0.0, 1.0, 0.0, false, adam_of(network, without_learning(rule)), quiet(), rule.threads.usize())

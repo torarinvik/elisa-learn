@@ -69,14 +69,15 @@ module LearnInterface:
         def text(status: i32) -> cstr:
             match status:
                 0: "success"
-                1: "the arrays do not have the shape the learner needs"
+                1: "the arrays do not have the shape the call needs"
                 2: "a value is infinite or not a number"
                 3: "the penalty or the factor's diagonal is not positive"
                 4: "the coefficients are out of date: solve first"
                 5: "cancelled"
                 6: "the file could not be read or written"
-                7: "the file is damaged or is not a learner's checkpoint"
+                7: "the file is damaged or is not such a checkpoint"
                 10: "a plateau schedule cannot have these settings"
+                11: "a network cannot have or use these settings"
                 _: "unknown status"
 
         # Nought where no learner can have these dimensions.

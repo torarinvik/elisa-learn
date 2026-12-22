@@ -1,0 +1,82 @@
+"""
+Checkpoint files. Every number is little-endian: a magic of eight letters, the
+counts and the cells of whatever is saved, and the SHA-256 digest of all that
+comes before. The digest detects damage. It does not show who wrote the file.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "std:sha256.elisa"
+include "std:posix_file.elisa"
+
+static if ELISA_TARGET_BIG_ENDIAN:
+    static error("a checkpoint keeps its numbers as they lie in memory, least significant byte first")
+
+error CheckpointError:
+    # The file could not be read or written.
+    Storage
+    # The bytes are not a whole, undamaged checkpoint of something usable.
+    Format
+
+@link_name("rename")
+extern posix_replace(source: cstr, destination: cstr) -> i32 can[Blocking.IO]
+
+module CheckpointFiles:
+    private:
+        # Write a new file, whose final name NAME receives, through to stable storage.
+        def written(bytes: view[u8], name: mutable view[u8]) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            stream: mutable heap void& = get PosixFile::create_temporary(name) else return false
+            stored = fwrite((&bytes[0]).cast[void&], 1, bytes.len, stream) == bytes.len and PosixFile::synchronize(stream)
+            fclose(stream) == 0 and stored
+
+    public:
+        const MagicBytes: usize = 8
+        const DigestBytes: usize = 32
+
+        # The number that eight bytes from START on hold.
+        def word(bytes: view[u8], start: usize) -> u64 can[Abort.Panic]:
+            (value | (byte.u64() << (8 * offset).u64()) for offset, byte in bytes[start:start + 8].enumerate() with value: u64 = 0)
+
+        # The bytes of a checkpoint whose cells are the CELL_BYTES bytes at CELLS.
+        def sealed(magic: sview, counts: view[u64], cells: void&, cell_bytes: usize) -> darray[u8] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            requires magic.len == MagicBytes and counts.len > 0 and cell_bytes > 0
+            bytes: mutable darray[u8] = [0.u8() for _ in 0..<(MagicBytes + 8 * counts.len + cell_bytes + DigestBytes)]
+            for index, byte in magic.enumerate() |bytes|:
+                bytes[index] <- byte
+            _ = memcpy((&bytes[MagicBytes]).cast[mutable void&], (&counts[0]).cast[void&], 8 * counts.len)
+            _ = memcpy((&bytes[MagicBytes + 8 * counts.len]).cast[mutable void&], cells, cell_bytes)
+            _ = |bytes|
+                body = bytes.count - DigestBytes
+                digest = Sha256::digest(bytes[0:body])
+                for index, byte in digest[:].enumerate() |bytes|:
+                    bytes[body + index] <- byte
+            bytes
+
+        # Whether BYTES begin with MAGIC and end with the digest of the rest.
+        def intact(bytes: view[u8], magic: sview) -> bool can[Abort.Panic]:
+            return false if bytes.len < MagicBytes + DigestBytes or magic.len != MagicBytes
+            _ =
+                digest = Sha256::digest(bytes[0:bytes.len - DigestBytes])
+                return false if any index, byte in digest[:].enumerate() where byte != bytes[bytes.len - DigestBytes + index]
+            all index, byte in bytes[0:MagicBytes].enumerate() where byte == magic[index]
+
+        def read(path: cstr) -> darray[u8] error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise CheckpointError.Storage
+            defer block:
+                _ = fclose(stream)
+            raise CheckpointError.Storage if fseek(stream, 0, FILEIO_SEEK_END) != 0
+            bytes: mutable darray[u8] =
+                size = ftell(stream)
+                raise CheckpointError.Storage if size < 0 or fseek(stream, 0, FILEIO_SEEK_SET) != 0
+                raise CheckpointError.Format if size == 0
+                [0.u8() for _ in 0..<size.usize()]
+            raise CheckpointError.Storage if fread((&bytes[0]).cast[mutable void&], 1, bytes.count, stream) != bytes.count
+            bytes
+
+        # Replace the file at PATH in one step, so a reader or a restart after a
+        # failure finds either the earlier checkpoint or this one, whole.
+        def replace(bytes: view[u8], path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            _ =
+                name: mutable darray[u8] = PosixFile::temporary_name(path)
+                if not written(bytes, name[:]) or posix_replace((&name[0]).cast[cstr], path) != 0:
+                    _ = unlink(&name[0])
+                    raise CheckpointError.Storage
+            raise CheckpointError.Storage if not PosixFile::synchronize_parent(path)

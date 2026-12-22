@@ -1,14 +1,15 @@
 # The native library
 
 Parts of Elisa Learn can be used without Python: from an Elisa program, or
-from any language that can call C. The library holds the ridge learner and
-the learning-rate schedules.
+from any language that can call C. The library holds the ridge learner,
+dense networks on the CPU and the learning-rate schedules.
 
-The ridge learner fits a linear map to rows
-of features and responses, a few rows at a time. It can stop, save what it
-has learned, and carry on later in another process or another language.
+The ridge learner fits a linear map to rows of features and responses, a few
+rows at a time. Learners and networks can stop, save what they have learned,
+and carry on later in another process or another language.
 
-The networks, policies and described elsewhere in this documentation are still called from Python.
+Everything else this documentation describes is still called from Python:
+networks on a GPU, other ways to train a network, policies and estimators.
 
 ## Build and test
 
@@ -20,10 +21,13 @@ make test-library PYTHON=   # Elisa and C callers, with no Python at all
 make test-library           # the same, and the Python binding against both
 ```
 
-`make library` writes `build/elisa_learn.h`, `build/libelisa_learn.a` and the
+`make library` writes `build/elisa_learn.h`, `build/elisa_learn_networks.h`,
+`build/libelisa_learn.a` and the
 shared library that the Python binding loads. The compiler generates the
 header from [`elisa_learn.elisa`](../src/interface/elisa_learn.elisa), so the
-two cannot disagree. The library needs only the system's C library.
+two cannot disagree. The library needs only the system's C library, and on a
+Mac also Accelerate, which the networks use for large matrix products: link
+with `-framework Accelerate` there.
 
 ## From C
 
@@ -51,11 +55,48 @@ same time, how to cancel an update, and what a new version may change.
 [`ridge_consumer.c`](../tests/interface/ridge_consumer.c) is a complete
 program.
 
+## Networks from C
+
+A network is also two arrays that you own. This one has 2 inputs, 16 tanh
+neurons and 1 linear output, takes batches of 4 rows and learns with Adam:
+
+```c
+#include "elisa_learn_networks.h"
+
+uint64_t widths[] = {2, 16, 1}, activations[] = {1, 0}, counts[10];  /* 10 for two layers */
+elisa_learn_network_describe(counts, 10, 4, widths, 3, activations, 2, 2);
+size_t size = elisa_learn_network_cells(counts, 10);
+float *cells = malloc(size * sizeof *cells);
+elisa_learn_network_begin(counts, 10, cells, size, 1);  /* weights drawn from seed 1 */
+
+ElisaLearnNetworkRule rule = {.dt = 0.1, .tau_m = 0.4, .tau_r = 0.4, .eta = 0.01, .adam = 1,
+                              .momentum = 0.9, .second_decay = 0.999, .epsilon = 1e-8};
+double loss;
+elisa_learn_network_train(counts, 10, cells, size, &rule, inputs, 8, targets, 4, &loss, 1);
+elisa_learn_network_predict(counts, 10, cells, size, &rule, inputs, 8, rates, 4);
+elisa_learn_network_save(counts, 10, cells, size, "network.dense");
+```
+
+`inputs` and `targets` hold one step after another, each a batch of rows.
+A call may hold any number of steps, and the network carries on where the last
+one ended; `elisa_learn_network_rest` starts it from rest again.
+[`elisa_learn_networks.elisa`](../src/interface/elisa_learn_networks.elisa)
+is the contract, and
+[`network_consumer.c`](../tests/interface/network_consumer.c) a complete
+program.
+
+With the same seed, settings and frames, these networks have the same
+weights, state and losses as Python's `MultilayerGLE` on the CPU, bit for bit.
+They do not yet have learned feedback, learned time constants, plasticity or
+training over blocks. Their checkpoints are files of their own: Python's
+`MultilayerGLE.load` does not read them.
+
 ## From Elisa
 
 Include `src/estimation/ridge_checkpoint.elisa` and lend `RidgeLearner` two
 arrays. [`ridge_direct.elisa`](../tests/interface/ridge_direct.elisa) trains,
-saves, resumes and evaluates one.
+saves, resumes and evaluates one. For networks, include
+`src/networks/network_checkpoint.elisa` and lend `DenseNetwork` its arrays.
 
 ## From Python
 
