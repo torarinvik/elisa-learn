@@ -1,0 +1,74 @@
+"""
+The random numbers of Python's `random.Random`, from a state that lies among a
+learner's doubles, each word of 32 bits in one of them.
+"""
+include "std:elisacore_math.elisa"
+include "std:elisacore_rng.elisa"
+
+module KeptRandom:
+    private:
+        const TwicePi: f64 = 6.283185307179586
+
+        # The next 624 words.
+        def renewed(words: mutable view[f64]) -> void can[Abort.Panic]:
+            state: mutable u32[MT_N] = []
+            for index, word in words.enumerate() |state|:
+                state[index] <- word.u32()
+            _ = mt_twist(state[:])
+            for index, word in state[:].enumerate() |words|:
+                words[index] <- word.f64()
+
+        def word(state: KeptState) -> u32 can[Abort.Panic]:
+            if state.next[0] >= MT_N.f64():
+                renewed(state.words)
+                state.next[0] <- 0.0
+            place = state.next[0].usize()
+            state.next[0] <- state.next[0] + 1.0
+            mt_temper(state.words[place].u32())
+
+    public:
+        struct KeptState:
+            words: mutable view[f64]
+            # Which word comes next.
+            next: mutable view[f64]
+            # The normal number left over from a pair, and 1 where there is one.
+            normal: mutable view[f64]
+
+        # Start as `random.Random(seed)` does.
+        def begin(state: KeptState, seed: u64) -> void can[Abort.Panic]:
+            requires state.words.len == MT_N and state.next.len == 1 and state.normal.len == 2
+            generator: MT19937 = mt19937_seeded(seed)
+            for index, word in generator.mt[:].enumerate():
+                state.words[index] <- word.f64()
+            state.next[0] <- MT_N.f64()
+            state.normal[0] <- 0.0
+            state.normal[1] <- 0.0
+
+        def valid(state: KeptState) -> bool can[Abort.Panic]:
+            return false if any word in state.words where not (word >= 0.0 and word <= 4294967295.0)
+            state.next[0] >= 0.0 and state.next[0] <= MT_N.f64()
+
+        # Evenly from zero up to one, as `random()`.
+        def fraction(state: KeptState) -> f64 can[Abort.Panic]:
+            high = (word(state) >> 5).f64()
+            low = (word(state) >> 6).f64()
+            (high * 67108864.0 + low) * (1.0 / 9007199254740992.0)
+
+        # A whole number below COUNT, as `choice` draws it.
+        def below(state: KeptState, count: u32) -> u32 can[Abort.Panic]:
+            requires count > 0
+            unused = (left - (1.u32() if (count >> shift) != 0 else 0.u32()) for shift in 0.u32()..<32.u32() with left: u32 = 32)
+            while true:
+                drawn = word(state) >> unused
+                return drawn if drawn < count
+
+        # From the standard normal distribution, as `gauss(0, 1)`.
+        def normal(state: KeptState) -> f64 can[Abort.Panic]:
+            if state.normal[1] != 0.0:
+                state.normal[1] <- 0.0
+                return state.normal[0]
+            angle = fraction(state) * TwicePi
+            reach = sqrt(-2.0 * log(1.0 - fraction(state)))
+            state.normal[0] <- sin(angle) * reach
+            state.normal[1] <- 1.0
+            cos(angle) * reach

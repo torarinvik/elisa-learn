@@ -1,0 +1,152 @@
+"""
+Bandits, which choose one of a few options again and again and learn which are
+good, as part of `elisa_learn_exploration.elisa`.
+
+A bandit is one array of doubles that the caller owns, as many as
+`elisa_learn_bandit_cells` answers for its options and, for a linear bandit, the
+numbers in a context. Copying the array copies the bandit.
+
+`begin` takes the kind: 0 for a bandit that only remembers, 1 for one that takes
+each option for as good as it may well be (UCB), 2 for one that draws how good
+each is from what it knows (Thompson sampling), and 3 for one that expects the
+results of each option to follow a context in a straight line. `seed` picks the
+random numbers, which are those of Python's `random.Random`.
+
+`choose` answers an option to take now, one of `allowed`, or of all where that is
+empty. `learn` takes in what an option brought and cost. Only a linear bandit has
+a context, which is empty elsewhere. Several options may wait for their results,
+which can come in any order.
+
+`play` does both for every step of a table of outcomes known beforehand. `rewards`
+and `costs` hold a number for each option at each step, one step after another,
+and `available` is other than 0 where an option may be chosen; the last two may
+be empty. `draws` holds a number from 0 up to 1 for each step, which settles
+ties. `extra` holds standard normal numbers in the order of the rewards for kind
+2, a context for each step for kind 3, and nothing for kind 1. The bandit's own
+random numbers stay as they are.
+
+`statistics` copies what each option brought: `parts` receives how often each was
+tried, then the sums of the results, of their squares and of the costs, with old
+results discounted. `best` answers the option with the highest average.
+
+Status 40 says that the settings are outside their ranges, or that a bandit of
+kind 0 was to choose.
+"""
+include "../exploration/bandit_checkpoint.elisa"
+
+# What a bandit is like. Fields its kind does not use are ignored.
+struct ElisaLearnBanditRule layout(c):
+    # What is left of old results after each new one, more than 0 and at most 1.
+    discount: f64
+    # Only options that may well cost no more are chosen, or the cheapest. Infinity for any cost.
+    cost_limit: f64
+    # How much doubt about an option counts for it, for kinds 1 and 3.
+    confidence: f64
+    # For kind 3: how much results vary, how unsure the slopes are at first, and how much doubt grows at each result.
+    variance: f64
+    prior: f64
+    drift: f64
+    kind: u32
+    reserved: u32
+
+module BanditInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Nonfinite: i32 = 2
+        const Storage: i32 = 6
+        const Format: i32 = 7
+        const Setting: i32 = 40
+
+        def refused(reason: BanditError) -> i32:
+            match reason:
+                BanditError.Shape: Shape
+                BanditError.Setting: Setting
+                BanditError.Nonfinite: Nonfinite
+
+        def keeping(reason: CheckpointError) -> i32:
+            match reason:
+                CheckpointError.Storage: Storage
+                CheckpointError.Format: Format
+
+    public:
+        # Nought where no bandit can have so many options or features.
+        def cells(arms: u64, features: u64) -> u64:
+            BanditLearners::cells(arms, features).u64()
+
+        def begin(cells: mutable view[f64], arms: u64, features: u64, rule: ElisaLearnBanditRule&, seed: u64) -> i32 can[Abort.Panic]:
+            return Setting if arms > 0xffffffff or features > 0xffffffff
+            settings = BanditRule{kind: rule.kind.usize(), arms: arms.usize(), features: features.usize(), discount: rule.discount, cost_limit: rule.cost_limit, confidence: rule.confidence, variance: rule.variance, prior: rule.prior, drift: rule.drift}
+            catch BanditLearners::begin(BanditLearner{cells: cells}, settings, seed):
+                _: Success
+                error reason: refused(reason)
+
+        def choose(cells: mutable view[f64], context: view[f64], allowed: view[u32], chosen: mutable view[u32]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Shape if chosen.len != 1
+            catch BanditLearners::choose(BanditLearner{cells: cells}, context, allowed):
+                arm:
+                    chosen[0] <- arm
+                    Success
+                error reason:
+                    refused(reason)
+
+        def learn(cells: mutable view[f64], arm: u64, reward: f64, cost: f64, context: view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch BanditLearners::learn(BanditLearner{cells: cells}, arm, reward, cost, context):
+                _: Success
+                error reason: refused(reason)
+
+        def play(cells: mutable view[f64], rewards: view[f64], costs: view[f64], available: view[u8], draws: view[f64], extra: view[f64], chosen: mutable view[u32]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            can Bandits::Selection:
+                catch BanditLearners::play(BanditLearner{cells: cells}, BanditLearners::BanditTable{rewards: rewards, costs: costs, available: available, draws: draws, extra: extra}, chosen):
+                    _: Success
+                    error reason: refused(reason)
+
+        def statistics(cells: mutable view[f64], parts: mutable view[f64]) -> i32 can[Abort.Panic]:
+            catch BanditLearners::checked(BanditLearner{cells: cells}):
+                _:
+                    return Shape if parts.len != BanditPart::Count * BanditLayout::arms(BanditLearner{cells: cells})
+                    for index, value in cells[BanditCell::Fixed:BanditCell::Fixed + parts.len].enumerate():
+                        parts[index] <- value
+                    Success
+                error reason:
+                    refused(reason)
+
+        def best(cells: mutable view[f64], arm: mutable view[u32]) -> i32 can[Abort.Panic]:
+            return Shape if arm.len != 1
+            catch BanditLearners::best(BanditLearner{cells: cells}):
+                found:
+                    arm[0] <- found
+                    Success
+                error reason:
+                    refused(reason)
+
+        def save(cells: mutable view[f64], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch BanditCheckpoints::save(BanditLearner{cells: cells}, path):
+                _: Success
+                error reason: keeping(reason)
+
+        # The number of cells the bandit saved at PATH has.
+        def saved(path: cstr, count: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if count.len != 1
+            catch BanditCheckpoints::cells(path):
+                cells:
+                    count[0] <- cells.u64()
+                    Success
+                error reason:
+                    keeping(reason)
+
+        def resume(cells: mutable view[f64], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch BanditCheckpoints::resume(BanditLearner{cells: cells}, path):
+                _: Success
+                error reason: keeping(reason)
+
+export fn elisa_learn_bandit_cells(arms: u64, features: u64) -> u64 = BanditInterface::cells
+export fn elisa_learn_bandit_begin(cells: mutable view[f64], arms: u64, features: u64, rule: ElisaLearnBanditRule&, seed: u64) -> i32 = BanditInterface::begin
+export fn elisa_learn_bandit_choose(cells: mutable view[f64], context: view[f64], allowed: view[u32], chosen: mutable view[u32]) -> i32 = BanditInterface::choose
+export fn elisa_learn_bandit_learn(cells: mutable view[f64], arm: u64, reward: f64, cost: f64, context: view[f64]) -> i32 = BanditInterface::learn
+export fn elisa_learn_bandit_play(cells: mutable view[f64], rewards: view[f64], costs: view[f64], available: view[u8], draws: view[f64], extra: view[f64], chosen: mutable view[u32]) -> i32 = BanditInterface::play
+export fn elisa_learn_bandit_statistics(cells: mutable view[f64], parts: mutable view[f64]) -> i32 = BanditInterface::statistics
+export fn elisa_learn_bandit_best(cells: mutable view[f64], arm: mutable view[u32]) -> i32 = BanditInterface::best
+export fn elisa_learn_bandit_save(cells: mutable view[f64], path: cstr) -> i32 = BanditInterface::save
+export fn elisa_learn_bandit_saved(path: cstr, count: mutable view[u64]) -> i32 = BanditInterface::saved
+export fn elisa_learn_bandit_load(cells: mutable view[f64], path: cstr) -> i32 = BanditInterface::resume

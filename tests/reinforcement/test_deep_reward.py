@@ -143,8 +143,9 @@ class ManyEnvironments(unittest.TestCase):
     def test_rows_keep_their_own_credit_and_share_their_layers(self):
         batch = BatchActorCritic(network(), ACTIONS, 3, **self.SETTINGS, seed=3)
         batch.start(observations(1, rows=3)[0])
-        size = len(batch._hidden["eligibility"]) // 3
-        rows = [list(batch._hidden["eligibility"][row * size:(row + 1) * size]) for row in range(3)]
+        # The traces of the hidden weights and biases end the agent's cells, one environment after another.
+        size = sum(len(layer.weights) + len(layer.bias) for layer in batch.network.layers[:-1])
+        rows = [list(batch._cells[len(batch._cells) - (3 - row) * size:][:size]) for row in range(3)]
         batch.step([1.0, 0.0, -1.0], observations(2, rows=3)[1], [False, True, False])
         self.assertEqual(len({tuple(row) for row in rows}), 3 if any(map(any, rows)) else 1)
         before = flat(batch.network)

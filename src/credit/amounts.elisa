@@ -36,10 +36,6 @@ extend Amounts:
                     targets[position] <- rates[position] + precision[position % precision.len] * miss
                     squares <- squares + (miss * miss).f64()
 
-        def scale(values: mutable view[f32], factor: f32) -> void:
-            for position in 0..<values.len:
-                values[position] <- values[position] * factor
-
         # Copies `factor` times a buffer to the front of one at least as long, and clears the rest of that.
         def copy_scaled(source: view[f32], target: mutable view[f32], factor: f32) -> bool:
             return false if source.len > target.len

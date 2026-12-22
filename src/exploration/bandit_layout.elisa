@@ -1,0 +1,89 @@
+"""
+Where a bandit keeps what: one array of doubles holds its settings, the state of
+its random numbers and what each option has brought, so copying the array copies
+the bandit.
+"""
+include "../estimation/kalman.elisa"
+
+# The numbers that come first.
+const module BanditCell:
+    # `BanditKind`.
+    Kind: usize = 0
+    Arms: usize = 1
+    # How many numbers a context has, or 0 for a bandit that takes none.
+    Features: usize = 2
+    # What is left of old results after each new one.
+    Discount: usize = 3
+    # What an option may cost, or infinity.
+    CostLimit: usize = 4
+    # How much doubt about an option counts for it.
+    Confidence: usize = 5
+    # How much results vary around the line of a linear bandit, and how much doubt about every line grows at each result.
+    Variance: usize = 6
+    Drift: usize = 7
+    # Which of the random words comes next, and the normal number left over from the last pair, where the flag is 1.
+    NextWord: usize = 8
+    Normal: usize = 9
+    HasNormal: usize = 10
+    Words: usize = 11
+    # Where what each option brought begins, on a cache line where the array does.
+    Fixed: usize = 640
+
+# How a bandit scores its options.
+const module BanditKind:
+    # It does not: the caller chooses, and the bandit remembers.
+    None: usize = 0
+    # Each option's average, and more the less it was tried.
+    Optimistic: usize = 1
+    # A draw from what is known of each option.
+    Sampled: usize = 2
+    # A straight line for each option through the numbers of a context, and more the less certain it is.
+    Linear: usize = 3
+    Count: usize = 4
+
+# What is kept for each option. A linear bandit keeps a mean for each feature and their covariance too, after all of these.
+const module BanditPart:
+    Counts: usize = 0
+    Sums: usize = 1
+    Squares: usize = 2
+    Costs: usize = 3
+    Count: usize = 4
+
+struct BanditLearner:
+    cells: mutable view[f64]
+
+module BanditLayout:
+    public:
+        # Larger arrays than this would not fit any machine, and their sizes are still exact.
+        const Largest: f64 = 9007199254740991.0
+
+        # How many cells a bandit needs, as a number that may be too large to use.
+        def size(arms: f64, features: f64) -> f64:
+            BanditCell::Fixed.f64() + arms * (BanditPart::Count.f64() + features + features * features) + 3.0 * features + 3.0
+
+        def arms(learner: BanditLearner) -> usize can[Abort.Panic]:
+            learner.cells[BanditCell::Arms].usize()
+
+        def features(learner: BanditLearner) -> usize can[Abort.Panic]:
+            learner.cells[BanditCell::Features].usize()
+
+        # One number for each option.
+        def part(learner: BanditLearner, number: usize) -> mutable view[f64] can[Abort.Panic]:
+            requires number < BanditPart::Count
+            arms = arms(learner)
+            learner.cells[BanditCell::Fixed + number * arms:BanditCell::Fixed + (number + 1) * arms]
+
+        # An option's own number of a part.
+        def held(learner: BanditLearner, number: usize, arm: usize) -> f64 can[Abort.Panic]:
+            learner.cells[BanditCell::Fixed + number * arms(learner) + arm]
+
+        # What is believed of an option's line.
+        def line(learner: BanditLearner, arm: usize) -> Kalman::Gaussian can[Abort.Panic]:
+            features = features(learner)
+            size = features * (features + 1)
+            first = BanditCell::Fixed + BanditPart::Count * arms(learner) + arm * size
+            Kalman::Gaussian{mean: learner.cells[first:first + features], covariance: learner.cells[first + features:first + size]}
+
+        # Scratch for one correction.
+        def workspace(learner: BanditLearner) -> mutable view[f64] can[Abort.Panic]:
+            learner.cells[learner.cells.len - 3 * features(learner) - 3:]

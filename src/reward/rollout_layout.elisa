@@ -1,0 +1,85 @@
+"""
+Where a rollout learner keeps what: the counts say how large everything is, the
+choices hold the actions and the ends, and the cells the aims and the rest.
+"""
+include "../networks/network.elisa"
+
+const module RolloutCount:
+    # The network's dimensions: rows, inputs, neurons in all layers, outputs, and weights and biases together.
+    Rows: usize = 0
+    Inputs: usize = 1
+    Neurons: usize = 2
+    Outputs: usize = 3
+    Parameters: usize = 4
+    # How many frames there is room for, and how many there are.
+    Room: usize = 5
+    Frames: usize = 6
+    # How many steps the network had taken after the latest frame.
+    Ran: usize = 7
+    # 1 while nobody else has run the network since the rollout began.
+    Alone: usize = 8
+    Seed: usize = 9
+    Drawn: usize = 10
+    # 1 where advantages are put on one scale, and where a row goes on with another episode after one ends.
+    Even: usize = 11
+    Continuing: usize = 12
+    Fixed: usize = 13
+
+# The aims, first among the cells.
+const module RolloutAim:
+    Discount: usize = 0
+    Reach: usize = 1
+    Entropy: usize = 2
+    Guess: usize = 3
+    Limit: usize = 4
+    Count: usize = 5
+    # How many cells the aims take. The rest are zero, so that the record behind them starts on a cache line where the cells do.
+    Room: usize = 16
+
+struct RolloutLearner:
+    # `RolloutCount`.
+    counts: mutable view[u64]
+    # The action of each row in each frame, then whether that frame's reward ended the row's episode.
+    choices: mutable view[u32]
+    # `RolloutAim`, then for each frame its rows' observations, every layer's rates (one layer after another), the choices' log probabilities, rewards and spans of time, and last the weights as they were at the start.
+    cells: mutable view[f32]
+
+module RolloutLayout:
+    public:
+        # Larger arrays than this would not fit any machine, and their sizes are still exact.
+        const Largest: f64 = 9007199254740991.0
+
+        def number(learner: RolloutLearner, place: usize) -> usize can[Abort.Panic]:
+            learner.counts[place].usize()
+
+        # How many rows there is room for in all frames together.
+        def rows(learner: RolloutLearner) -> usize can[Abort.Panic]:
+            number(learner, RolloutCount::Room) * number(learner, RolloutCount::Rows)
+
+        # The lengths of the choices and the cells, as numbers that may be too large to use.
+        def lengths(counts: view[u64]) -> (choices: f64, cells: f64) can[Abort.Panic]:
+            requires counts.len >= RolloutCount::Fixed
+            rows = counts[RolloutCount::Room].f64() * counts[RolloutCount::Rows].f64()
+            (2.0 * rows, RolloutAim::Room.f64() + rows * (counts[RolloutCount::Inputs].f64() + counts[RolloutCount::Neurons].f64() + 3.0) + counts[RolloutCount::Parameters].f64())
+
+        def actions(learner: RolloutLearner) -> mutable view[u32] can[Abort.Panic]:
+            learner.choices[0:rows(learner)]
+
+        def ended(learner: RolloutLearner) -> mutable view[u32] can[Abort.Panic]:
+            learner.choices[rows(learner):]
+
+        def observations(learner: RolloutLearner) -> mutable view[f32] can[Abort.Panic]:
+            learner.cells[RolloutAim::Room:RolloutAim::Room + rows(learner) * number(learner, RolloutCount::Inputs)]
+
+        def rates(learner: RolloutLearner) -> mutable view[f32] can[Abort.Panic]:
+            first = RolloutAim::Room + rows(learner) * number(learner, RolloutCount::Inputs)
+            learner.cells[first:first + rows(learner) * number(learner, RolloutCount::Neurons)]
+
+        # The record's columns of one number for each row: 0 log probabilities, 1 rewards, 2 spans of time.
+        def column(learner: RolloutLearner, place: usize) -> mutable view[f32] can[Abort.Panic]:
+            requires place < 3
+            first = RolloutAim::Room + rows(learner) * (number(learner, RolloutCount::Inputs) + number(learner, RolloutCount::Neurons) + place)
+            learner.cells[first:first + rows(learner)]
+
+        def weights(learner: RolloutLearner) -> mutable view[f32] can[Abort.Panic]:
+            learner.cells[learner.cells.len - number(learner, RolloutCount::Parameters):]

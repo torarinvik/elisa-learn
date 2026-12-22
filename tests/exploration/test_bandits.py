@@ -1,14 +1,23 @@
 """Choosing among options by how they turn out."""
+import sys
+import unittest
 from array import array
 from concurrent.futures import ThreadPoolExecutor
 from copy import copy, deepcopy
 from pickle import dumps, loads
-from threading import Barrier
 from random import Random
-import unittest
+from threading import Barrier
 
 from elisa_learn import ActorCritic, Critic, MultilayerGLE
-from elisa_learn.exploration import UCB, HorizonChooser, LinearBandit, ThompsonSampling, Tuner
+from elisa_learn.exploration import (
+    UCB,
+    HorizonChooser,
+    LinearBandit,
+    ThompsonSampling,
+    Tuner,
+)
+
+from .reference_bandits import Reference
 
 
 def play(bandit, means, rounds, seed=1, noise=0.3):
@@ -19,6 +28,40 @@ def play(bandit, means, rounds, seed=1, noise=0.3):
         now = means(step) if callable(means) else means
         bandit.learn(arm, now[arm] + generator.gauss(0, noise))
     return chosen
+
+
+@unittest.skipIf(sys.version_info < (3, 12), "older versions of sum() round differently")
+class ReferenceTests(unittest.TestCase):
+    """Interactive bandits make the choices the rules in Python make, bit for bit."""
+
+    def test_choices_and_averages_are_those_of_the_rules(self):
+        for seed in range(60):
+            rng = Random(seed)
+            arms, features = rng.choice((1, 2, 5, 17)), rng.randint(1, 4)
+            kind = ("ucb", "thompson", "linear")[seed % 3]
+            settings = {"discount": rng.choice((1.0, 0.9)), "cost_limit": rng.choice((None, 0.4, -0.1)),
+                        "seed": rng.choice((seed, 2**64 - 1, 2**80))}
+            if kind == "thompson":
+                policy = ThompsonSampling(arms, **settings)
+            else:
+                settings["confidence"] = rng.random()
+                policy = UCB(arms, **settings) if kind == "ucb" else LinearBandit(
+                    arms, features, noise=0.3, prior=2.0, drift=0.01, **settings)
+                if kind == "linear":
+                    settings.update(features=features, noise=0.3, prior=2.0, drift=0.01)
+            reference = Reference(kind, arms, **settings)
+            for _ in range(80):
+                context = [rng.uniform(-1, 1) for _ in range(features)] if kind == "linear" else []
+                allowed = rng.sample(range(arms), rng.randint(1, arms)) if rng.random() < 0.3 else None
+                arm = policy.choose(context, available=allowed)
+                self.assertEqual(arm, reference.choose(context, allowed), (seed, kind))
+                reward, cost = rng.gauss(arm, 1), rng.random()
+                policy.learn(arm, reward, cost=cost, context=context)
+                reference.learn(arm, reward, cost=cost, context=context)
+            self.assertEqual(policy.counts, reference.counts)
+            self.assertEqual(policy._part(1).tolist(), reference.sums)
+            self.assertEqual(policy._part(2).tolist(), reference.squares)
+            self.assertEqual(policy._part(3).tolist(), reference.costs)
 
 
 class BanditTests(unittest.TestCase):
@@ -36,16 +79,14 @@ class BanditTests(unittest.TestCase):
             for limit in (None, 0.4, -0.1):
                 with self.subTest(kind=kind, limit=limit):
                     policy = kind(arms, discount=0.98, cost_limit=limit)
-                    reference = kind(arms, discount=0.98, cost_limit=limit)
+                    reference = Reference("ucb" if kind is UCB else "thompson", arms, discount=0.98, cost_limit=limit)
                     expected = []
                     for step, draw in enumerate(draws):
                         start = step * arms
                         allowed = [arm for arm in range(arms) if available[start + arm]]
-                        ranked = reference._affordable(allowed)
-                        normals = iter(samples[start + arm] for arm in ranked)
-                        reference._random.choice = lambda options: options[int(draw * len(options))]
-                        reference._random.gauss = lambda mean, scale: mean + next(normals) * scale
-                        arm = reference.choose(available=allowed)
+                        reference.normal = iter([samples[start + arm] for arm in reference.affordable(allowed)]).__next__
+                        reference.pick = lambda options: options[int(draw * len(options))]
+                        arm = reference.choose(allowed=allowed)
                         expected.append(arm)
                         reference.learn(arm, rewards[start + arm], cost=costs[start + arm])
                     actual = array("I", [0]) * steps
@@ -55,8 +96,9 @@ class BanditTests(unittest.TestCase):
                         policy.run_into(rewards[rows], draws[first:stop], memoryview(actual)[first:stop],
                                         costs=costs[rows], available=available[rows], **extra)
                     self.assertEqual(list(actual), expected)
-                    for field in ("counts", "_sums", "_squares", "_costs"):
-                        for left, right in zip(getattr(policy, field), getattr(reference, field), strict=True):
+                    known = reference.counts, reference.sums, reference.squares, reference.costs
+                    for part, expected in enumerate(known):
+                        for left, right in zip(policy._part(part), expected, strict=True):
                             self.assertAlmostEqual(left, right, places=12)
 
     def test_batch_tracks_contextual_means_covariances_and_drift(self):
@@ -71,13 +113,13 @@ class BanditTests(unittest.TestCase):
             with self.subTest(drift=drift, limit=limit):
                 settings = dict(noise=0.3, confidence=1.2, discount=0.97, cost_limit=limit, drift=drift)
                 native = LinearBandit(arms, width, **settings)
-                reference = LinearBandit(arms, width, **settings)
+                reference = Reference("linear", arms, features=width, **settings)
                 expected = []
                 for step, draw in enumerate(draws):
                     row = rows[step * width:(step + 1) * width]
-                    reference._random.choice = lambda options: options[int(draw * len(options))]
+                    reference.pick = lambda options: options[int(draw * len(options))]
                     allowed = [arm for arm in range(arms) if mask[step * arms + arm]]
-                    arm = reference.choose(row, available=allowed)
+                    arm = reference.choose(row, allowed)
                     expected.append(arm)
                     index = step * arms + arm
                     reference.learn(arm, rewards[index], cost=costs[index], context=row)
@@ -89,9 +131,9 @@ class BanditTests(unittest.TestCase):
                                     available=mask[batch])
                 self.assertEqual(list(actual), expected)
                 self.assertEqual(native.counts, reference.counts)
-                for left, right in zip(native._lines, reference._lines, strict=True):
-                    for key in ("mean", "covariance"):
-                        for value, target in zip(left[key], right[key], strict=True):
+                for arm, right in enumerate(reference.lines):
+                    for left, key in zip(native._line(arm), ("mean", "covariance"), strict=True):
+                        for value, target in zip(left, right[key], strict=True):
                             self.assertAlmostEqual(value, target, places=12)
 
     def test_prepared_contextual_batches_share_interactive_beliefs(self):
@@ -104,11 +146,11 @@ class BanditTests(unittest.TestCase):
             contexts.append(0.0)
         play_batch()
         self.assertEqual(choices[0], 0)
-        self.assertAlmostEqual(policy._lines[0]["mean"][0], 1.0)
+        self.assertAlmostEqual(policy._line(0)[0][0], 1.0)
         contexts[0] = -1.0
         play_batch()
         self.assertEqual(choices[0], 1)
-        self.assertAlmostEqual(policy._lines[1]["mean"][0], -2.0)
+        self.assertAlmostEqual(policy._line(1)[0][0], -2.0)
         self.assertEqual(policy.choose([1.0]), 0)
         policy.learn(1, 10.0, context=[1.0])
         contexts[0] = 1.0
@@ -134,7 +176,7 @@ class BanditTests(unittest.TestCase):
                                    choices, contexts=rows)
 
         def state():
-            return policy.counts, policy._sums, policy._squares, policy._costs, policy._lines
+            return policy.counts, policy._cells
 
         original = deepcopy(state())
         rows[1] = float("nan")
@@ -386,8 +428,8 @@ class TunerTests(unittest.TestCase):
         tuner.bandit = UCB(1)
         tuner.report(6)
         self.assertEqual(original.mean(0), 6)
-        self.assertAlmostEqual(original._lines[0]["mean"][0], 3)
-        self.assertEqual(original._lines[0]["mean"][1], 0)
+        self.assertAlmostEqual(original._line(0)[0][0], 3)
+        self.assertEqual(original._line(0)[0][1], 0)
         self.assertEqual(tuner.bandit.counts, [0])
         with self.assertRaisesRegex(RuntimeError, "choose"):
             tuner.report(6)

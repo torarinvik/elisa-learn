@@ -5,13 +5,21 @@ from __future__ import annotations
 from array import array
 from functools import partial
 from itertools import islice
-from math import isnan
+from math import isnan, nan
 from operator import index
 from random import Random
 from struct import iter_unpack
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 from .._layers import _cpu_backend
+from ._pooling import pooled
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    Matrix = Sequence[Sequence[float]]
+
+_NOTHING = array("d")
 
 
 class Belief(NamedTuple):
@@ -321,19 +329,37 @@ class KalmanFilter(ExtendedKalmanFilter):
         self._packed_observation = None
         self._batch = None
 
-        def move(state, action, dt):
-            matrix = transition(dt) if callable(transition) else transition
-            moved = _apply(matrix, state)
-            if action is not None and control is not None:
-                moved = [own + pushed for own, pushed in zip(moved, _apply(control, action))]
-            return moved, matrix
-
-        super().__init__(move, lambda state: (_apply(seen, state), seen), mean=mean, covariance=covariance,
-                         noise=noise, observation_noise=observation_noise)
+        # The library multiplies the matrices, so no functions move or see the state.
+        super().__init__(None, None, mean=mean, covariance=covariance, noise=noise, observation_noise=observation_noise)
 
     def predict(self, action=None, dt: float = 1.0) -> None:
         self._batch = None
-        super().predict(action, dt)
+        size = len(self._start)
+        transition = _matrix(self._transition(dt) if callable(self._transition) else self._transition,
+                             "transition", size, size)
+        push = _NOTHING if action is None or self._control is None else array("d", action)
+        control = _matrix(self._control, "control", size, len(push)) if push else _NOTHING
+        noise = self._noise if dt == 1.0 else array("d", (value * dt for value in self._noise))
+        for name, values in self._state.items():
+            self._filtered[name].extend(values)
+        _cpu_backend().kalman_predict(self._state, transition, control, push, noise)
+        self._moves.extend(transition)
+        for name, values in self._state.items():
+            self._expected[name].extend(values)
+
+    def correct(self, observation) -> float:
+        if observation is None:
+            return 0.0
+        width = len(self._observation)
+        readings = array("d", (nan if value is None else value for value in observation))
+        if len(readings) != width:
+            raise ValueError("an observation has the size that see returns")
+        if self._packed_observation is None:
+            self._packed_observation = _matrix(self._observation, "seen", width, len(self._start))
+        found = _cpu_backend().kalman_observe(self._state, self._packed_observation, readings, self._observation_noise)
+        if isnan(found):
+            raise ValueError("observation_noise must be a covariance of the observation's size")
+        return found
 
     def filter_into(self, observations, likelihoods, *, actions=None, dt=1.0) -> None:
         """Predict and correct once per row using a fixed linear model.
@@ -392,10 +418,6 @@ class KalmanFilter(ExtendedKalmanFilter):
                 self._expected[name].extend(expected[name])
             self._moves.extend(transition * steps)
         self._state = state
-
-
-def _apply(matrix, values):
-    return [sum(map(float.__mul__, map(float, row), map(float, values))) for row in matrix]
 
 
 class ParticleWalk:
@@ -473,10 +495,7 @@ class ParticleFilter(Estimator):
         return found
 
     def belief(self) -> Belief:
-        columns = list(zip(*self._guesses))
-        mean = tuple(sum(map(float.__mul__, column, self._weights)) for column in columns)
-        return Belief(mean, tuple(sum(weight * (value - middle) ** 2 for value, weight in zip(column, self._weights))
-                                  for column, middle in zip(columns, mean)))
+        return Belief(*pooled(self._guesses, [], self._weights))
 
     @property
     def guesses(self):
@@ -575,10 +594,6 @@ class MixtureEstimator(Estimator):
         """The estimators' beliefs, averaged by trust. Where they differ, that adds to the variance."""
         beliefs = [estimator.belief() for estimator in self.estimators]
 
-        def average(rows):
-            return tuple(sum(map(float.__mul__, column, self._trust)) for column in zip(*rows))
-
-        mean = average([belief.mean for belief in beliefs])
-        variance = average([[own + (guess - middle) ** 2 for own, guess, middle in
-                             zip(belief.variance, belief.mean, mean)] for belief in beliefs])
-        return Belief(mean, variance, average([belief.probabilities for belief in beliefs]))
+        mean, variance = pooled([belief.mean for belief in beliefs], [belief.variance for belief in beliefs], self._trust)
+        chances, _ = pooled([belief.probabilities for belief in beliefs], [], self._trust)
+        return Belief(mean, variance, chances)

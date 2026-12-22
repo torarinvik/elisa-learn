@@ -1,9 +1,21 @@
 """Stepping many environments in one call matches stepping them one at a time."""
-from array import array
-from random import Random
+import pickle
+import tempfile
 import unittest
+from array import array
+from copy import deepcopy
+from ctypes import addressof
+from pathlib import Path
+from random import Random
+from unittest import mock
 
-from elisa_learn import ActorCritic, BatchActorCritic, MultilayerGLE, _cpu_backend
+from elisa_learn import (
+    ActorCritic,
+    BatchActorCritic,
+    Critic,
+    MultilayerGLE,
+    _cpu_backend,
+)
 
 ROWS, ACTIONS, WIDTH, SEED = 5, 3, 2, 11
 OPTIONS = dict(dt=0.125, tau_m=0.25, tau_r=0.125, gamma=0.9, actor_learning_rate=0.3,
@@ -37,20 +49,27 @@ class BatchActorCriticChecks(unittest.TestCase):
         rewards = array("d", [0.25] * ROWS)
         ended = array("I", [0] * ROWS)
         elapsed = array("d", [0.125] * ROWS)
-        native = self.batch._step
+        native = self.batch._steps
+        seen = []
 
-        def observe(frames, *args):
-            self.assertIs(frames.obj, raw)
-            self.assertEqual(frames[0], raw[0])
-            return native(frames, *args)
+        def observing(name):
+            def observe(*arguments):
+                # The library reads the caller's own frames, which follow what came of the agent's actions.
+                frames = arguments[0 if name == "act" else 6]
+                self.assertEqual(addressof(frames._obj), raw.buffer_info()[0])
+                seen.append(name)
+                return native[name](*arguments)
+            return observe
 
-        self.batch._step = observe
-        with memoryview(raw).cast("B").cast("f", (1, ROWS, WIDTH)) as frames:
+        watched = {name: observing(name) for name in ("act", "learn")}
+        with (memoryview(raw).cast("B").cast("f", (1, ROWS, WIDTH)) as frames,
+              mock.patch.object(self.batch, "_steps", watched)):
             self.batch.start(frames)
             raw[0] = 0.75
-            self.batch.step(memoryview(rewards), frames.toreadonly(), memoryview(ended), elapsed=memoryview(elapsed))
+            self.batch.step(memoryview(rewards), frames, memoryview(ended), elapsed=memoryview(elapsed))
             with self.assertRaises(ValueError):
                 self.batch.step(memoryview(rewards), frames, [True], elapsed=memoryview(elapsed))
+        self.assertEqual(seen, ["act", "learn", "learn"])
         for values in (raw, rewards, ended, elapsed):
             values.append(0)
 
@@ -92,6 +111,44 @@ class BatchActorCriticChecks(unittest.TestCase):
                              [list(decision.probabilities) for decision in decisions])
         self.assertEqual(self.batch.actor_weights, single.actor_weights)
         self.assertEqual(self.batch.critic_weights, single.critic_weights)
+
+    def test_copies_and_checkpoints_carry_on_between_an_action_and_its_reward(self) -> None:
+        options = dict(OPTIONS, hidden_learning_rate=0.1, lambda_hidden=0.8, critics={"far": Critic(0.99, 0.5)})
+        agent = BatchActorCritic(self.model, ACTIONS, ROWS, seed=SEED, **options)
+        source = Random(6)
+
+        def turn(agents: list[BatchActorCritic]) -> None:
+            seen = array("f", (source.uniform(-1, 1) for _ in range(ROWS * WIDTH))).tobytes()
+            frames = memoryview(seen).cast("f", (1, ROWS, WIDTH))
+            rewards = [source.random() for _ in range(ROWS)]
+            ended = [source.random() < 0.3 for _ in range(ROWS)]
+            outcomes = [(one.step(rewards, frames, ended).tolist(), one.actions.tolist(), one.probabilities.tolist(),
+                         one.actor_weights, one.critic_weights, one.network.state_dict()) for one in agents]
+            for outcome in outcomes[1:]:
+                self.assertEqual(outcome, outcomes[0])
+
+        agent.start(packed([[(0.5, -0.5)] * ROWS]))
+        for _ in range(3):
+            turn([agent])
+        resumed = BatchActorCritic(self.model, ACTIONS, ROWS, **options)
+        with tempfile.TemporaryDirectory() as folder:
+            agent.save(Path(folder) / "agent")
+            resumed.load(Path(folder) / "agent")
+            with self.assertRaisesRegex(ValueError, "shape"):
+                self.batch.load(Path(folder) / "agent")
+            (Path(folder) / "agent").write_bytes(b"nothing")
+            with self.assertRaisesRegex(ValueError, "damaged"):
+                resumed.load(Path(folder) / "agent")
+        copies = [agent, resumed, deepcopy(agent), pickle.loads(pickle.dumps(agent))]
+        for _ in range(4):
+            turn(copies)
+
+    def test_the_network_can_be_copied_away_from_the_agent(self) -> None:
+        network = self.batch.network
+        for copied in (deepcopy(network), pickle.loads(pickle.dumps(network))):
+            self.assertEqual(copied.state_dict(), network.state_dict())
+            copied.layers[0].weights[0] += 1.0
+            self.assertNotEqual(copied.layers[0].weights[0], network.layers[0].weights[0])
 
     def test_rejects_misuse_without_changing_weights(self):
         observation = packed([[(0.5, -0.5)] * ROWS])

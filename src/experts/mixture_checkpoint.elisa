@@ -1,0 +1,36 @@
+"""
+What a mixture of experts remembers besides its networks, which have checkpoints
+of their own, in the format of `checkpoints/doubles.elisa`.
+"""
+include "../checkpoints/doubles.elisa"
+include "./mixture_learner.elisa"
+
+module MixtureCheckpoints:
+    private:
+        def magic() -> sview:
+            "ELMIXTU1"
+
+        # Whole numbers where the state counts, and finite ones everywhere.
+        def sound(state: view[f64]) -> bool:
+            return false if state.len < MixtureCell::Fixed or (any value in state where value - value != 0.0)
+            all index in 0..<MixtureCell::Baseline where state[index] >= 0.0 and state[index] <= 9007199254740992.0 and state[index] == state[index].u64().f64()
+
+    public:
+        def save(mixture: ExpertMixture, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch ExpertMixtures::checked(mixture):
+                _:
+                    pass
+                error _:
+                    raise CheckpointError.Format
+            try DoubleFiles::save(mixture.state, magic(), path)
+
+        # Fill a mixture of networks with the checkpoint's shape. An answer from before the save cannot be learned from.
+        # On failure its contents are not a mixture.
+        def resume(mixture: ExpertMixture, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try DoubleFiles::load(mixture.state, magic(), path)
+            raise CheckpointError.Format if not sound(mixture.state)
+            catch ExpertMixtures::rested(mixture):
+                _:
+                    pass
+                error _:
+                    raise CheckpointError.Format

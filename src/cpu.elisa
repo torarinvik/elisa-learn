@@ -20,7 +20,12 @@ include "./estimation/linear.elisa"
 include "./estimation/least_squares.elisa"
 include "./estimation/square_root_ridge.elisa"
 include "./estimation/kalman.elisa"
+include "./estimation/calibration.elisa"
+include "./estimation/pooling.elisa"
 include "./estimation/bandits.elisa"
+include "./exploration/bandit_calls.elisa"
+include "./exploration/exploration_rate.elisa"
+include "./exploration/intrinsic_rewards.elisa"
 include "./estimation/beliefs.elisa"
 include "./objectives/pairs.elisa"
 include "./objectives/quantiles.elisa"
@@ -322,8 +327,6 @@ export pymodule _cpu:
     fn observe_hidden_actor = DenseLayer::observe_hidden_actor
     fn credit_hidden_choice = DenseLayer::credit_hidden_choice
     fn observe_hidden_actor_reward = DenseLayer::observe_hidden_actor_reward
-    fn step_actor_batch = DenseLayer::step_actor_batch
-    fn step_hidden_actor_batch = DenseLayer::step_hidden_actor_batch
     fn actor_draw = DenseLayer::actor_draw
     fn run_block = DenseLayer::run_block
     fn reverse_block = DenseLayer::reverse_block
@@ -366,9 +369,13 @@ export pymodule _cpu:
     fn yes_no_signals = Outcomes::yes_no
     fn choice_probabilities = Outcomes::probabilities
     fn plan_scores = Planning::scores
-    fn linear_batch = Bandits::linear_batch
-    fn ucb_batch = Bandits::ucb_batch
-    fn thompson_batch = Bandits::thompson_batch
+    fn bandit_begin = BanditCalls::begin
+    fn bandit_choose = BanditCalls::choose
+    fn bandit_choose_any = BanditCalls::choose_any
+    fn bandit_learn = BanditCalls::learn
+    fn bandit_learn_plain = BanditCalls::learn_plain
+    fn bandit_play = BanditCalls::play
+    fn bandit_best = BanditCalls::best
     fn forecast = Outcomes::forecast
     fn yes_chances = Outcomes::chances
     fn spread_variances = Outcomes::variances
@@ -402,6 +409,10 @@ export pymodule _cpu:
     fn follow_averages = Averages::follow
     fn feature_precision = Averages::precision
     fn watch_changes = Averages::watch
+    fn calibrate = Calibrations::followed
+    fn pool_beliefs = Pooling::pool
+    fn kalman_predict = Kalman::predict_linear
+    fn kalman_observe = Kalman::correct_linear
     fn kalman_filter_sequence = Kalman::filter_sequence
     fn kalman_spread = Kalman::spread
     fn kalman_correct = Kalman::correct
@@ -446,8 +457,13 @@ export pymodule _cpu:
     fn withhold_rows = Amounts::withhold
     fn follow_progress = Progress::follow
     fn regulate = Progress::regulate
-    fn explore = Progress::explore
-    fn mix_actions = Progress::mix_actions
+    fn explore_begin = ExplorationRates::begin
+    fn explore = ExplorationRates::update
+    fn explore_steps = ExplorationRates::run
+    fn explore_actions = ExplorationRates::run_mixed
+    fn mix_exploration = ExplorationRates::mix
+    fn progress_verdict = Progress::verdict
+    fn intrinsic_reward = IntrinsicRewards::once
     fn progress_made = Progress::made
     fn intrinsic_rewards = Progress::rewards
     fn train_sgd_routes = Routing::train_sgd_routes

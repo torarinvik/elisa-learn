@@ -3,13 +3,24 @@
 from __future__ import annotations
 
 from array import array
-from collections.abc import Mapping
 from functools import partial
-from math import inf, log, sqrt
+from math import inf
 from random import Random
 from threading import Lock
+from typing import TYPE_CHECKING, Any, Final
 
 from .._layers import _cpu_backend
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable, Mapping, Sequence
+
+    from .. import Buffer
+
+# Where the random words are among a bandit's cells, and where what each option brought begins.
+_WORDS: Final = 11
+_FIRST: Final = 640
+_NOTHING: Final = array("d")
+_EVERY: Final = array("I")
 
 
 class Bandit:
@@ -18,156 +29,157 @@ class Bandit:
     discount below one forgets old results, for options that change. With
     cost_limit, only options whose cost may well be within it are chosen, or
     the cheapest where none may.
+
+    Everything the bandit knows, the state of its random numbers included, is
+    in one array of doubles that the native library works on.
     """
 
-    def __init__(self, arms: int, *, discount: float = 1.0, cost_limit: float | None = None, seed: int = 0):
+    # How the library scores the options: not at all, or as the classes below say.
+    _KIND = 0
+
+    def __init__(self, arms: int, *, discount: float = 1.0, cost_limit: float | None = None, seed: int = 0) -> None:
+        self._begin(arms, 0, discount, cost_limit, seed)
+
+    def _begin(self, arms: int, features: int, discount: float, cost_limit: float | None, seed: int,
+               confidence: float = 0.0, noise: float = 0.0, prior: float = 0.0, drift: float = 0.0) -> None:
         if arms < 1 or not 0.0 < discount <= 1.0:
             raise ValueError("a bandit needs arms, and a discount in (0, 1]")
-        self.arms, self._discount, self._cost_limit = int(arms), discount, cost_limit
-        self._random = Random(seed)
-        self._native_counts = array("d", [0.0]) * arms
-        self._counts = self._native_counts
-        self._sums = array("d", [0.0]) * arms
-        self._ties = None
-        self._squares, self._costs = array("d", [0.0]) * arms, array("d", [0.0]) * arms
+        self.arms, self._features = int(arms), int(features)
+        self._cells = array("d", bytes(8 * (_FIRST + self.arms * (4 + features + features * features) + 3 * features + 3)))
+        # The list of counts, once a caller has obtained a mutable reference.
+        self._shown: list[float] | None = None
+        plain = type(seed) is int and 0 <= seed < 2**64
+        if not _cpu_backend().bandit_begin(self._cells, self._KIND, self.arms, self._features, discount,
+                                           inf if cost_limit is None else cost_limit, confidence, noise, prior, drift,
+                                           seed if plain else 0):
+            raise ValueError("a bandit cannot have these settings")
+        if not plain:
+            words = Random(seed).getstate()[1]
+            self._cells[_WORDS:_WORDS + 624] = array("d", words[:-1])
 
-    def choose(self, context=None, *, available=None) -> int:
+    def choose(self, context: Sequence[float] | None = None, *, available: Iterable[int] | None = None) -> int:
         """The option to take now, among the available ones."""
-        allowed = list(range(self.arms) if available is None else available)
-        if not allowed:
-            raise ValueError("there must be an option to choose")
-        allowed = self._affordable(allowed)
-        untried = [arm for arm in allowed if not self._counts[arm]]
-        if untried:
-            return self._random.choice(untried)
-        scores = [self._score(arm, context) for arm in allowed]
-        best = max(scores)
-        return self._random.choice([arm for arm, score in zip(allowed, scores) if score == best])
+        shown = self._shown
+        if shown is not None:
+            self._take_counts(shown)
+        if available is None and not self._features:
+            arm = _cpu_backend().bandit_choose_any(self._cells)
+        else:
+            allowed = _EVERY if available is None else array("I", available)
+            if available is not None and not allowed:
+                raise ValueError("there must be an option to choose")
+            arm = _cpu_backend().bandit_choose(self._cells, self._row(context), allowed)
+        if arm < 0:
+            if not self._KIND:
+                raise NotImplementedError
+            raise ValueError("the options must exist, and their results be finite")
+        return arm
 
-    def learn(self, arm: int, reward: float, *, cost: float = 0.0, context=None) -> None:
+    def learn(self, arm: int, reward: float, *, cost: float = 0.0, context: Sequence[float] | None = None) -> None:
         """Take in what an option brought."""
-        if self._discount < 1.0:
-            for values in (self._counts, self._sums, self._squares, self._costs):
-                for index in range(self.arms):
-                    values[index] *= self._discount
-        self._counts[arm] += 1.0
-        self._sums[arm] += reward
-        self._squares[arm] += reward * reward
-        self._costs[arm] += cost
+        shown = self._shown
+        if shown is not None:
+            self._take_counts(shown)
+        learned = (_cpu_backend().bandit_learn(self._cells, arm, reward, cost, self._row(context)) if self._features
+                   else _cpu_backend().bandit_learn_plain(self._cells, arm, reward, cost))
+        if not learned:
+            raise IndexError("there is no such option")
+        if shown is not None:
+            shown[:] = self._part(0)
+
+    def _row(self, context: Sequence[float] | None) -> Any:
+        """What the library takes for a context, which the bandits without features ignore."""
+        return _NOTHING
+
+    def _part(self, number: int) -> memoryview:
+        """One number for each option: how often it was tried, then the sums of its results, of their squares and of its costs."""
+        return memoryview(self._cells)[_FIRST + number * self.arms:_FIRST + (number + 1) * self.arms]
 
     @property
-    def counts(self):
+    def counts(self) -> list[float]:
         """The live list of counts, including discounted observations."""
-        if self._counts is self._native_counts:
-            self._counts = self._native_counts.tolist()
-        return self._counts
+        if self._shown is None:
+            self._shown = self._part(0).tolist()
+        return self._shown
 
     @counts.setter
-    def counts(self, values):
-        self._counts = values
+    def counts(self, values: list[float]) -> None:
+        self._shown = values
 
-    def _arguments(self, rewards, draws, choices, costs, available, *parameters):
-        if self._ties is None:
-            self._ties = array("I", [0]) * self.arms
-        limit = inf if self._cost_limit is None else self._cost_limit
-        return (self._native_counts, self._sums, self._squares, self._costs, rewards, costs,
-                available, draws, self._discount, limit, self._ties, choices, *parameters)
+    def _take_counts(self, shown: list[float]) -> None:
+        """Take over what a caller may have changed in the list of counts."""
+        if len(shown) != self.arms:
+            raise ValueError("expected one count per arm")
+        self._part(0)[:] = array("d", shown)
 
-    def _execute(self, kernel, arguments):
-        # Only synchronize a list when a caller has obtained a mutable reference.
-        counts = self._counts
-        if counts is not self._native_counts:
-            if len(counts) != self.arms:
-                raise ValueError("expected one count per arm")
-            for arm, count in enumerate(counts):
-                self._native_counts[arm] = count
-        ok = kernel(*arguments)
-        if counts is not self._native_counts:
-            counts[:] = self._native_counts
-        if not ok:
+    def _play(self, rewards: Any, costs: Any, available: Any, draws: Any, extra: Any, choices: Any) -> None:
+        shown = self._shown
+        if shown is not None:
+            self._take_counts(shown)
+        played = _cpu_backend().bandit_play(self._cells, rewards, costs, available, draws, extra, choices)
+        if shown is not None:
+            shown[:] = self._part(0)
+        if not played:
             raise ValueError("check bandit batch dimensions, finite inputs, available arms and draws in [0, 1)")
 
-    def _prepare(self, kernel, rewards, draws, choices, costs, available, *parameters):
+    def _prepare(self, rewards: Buffer, draws: Buffer, choices: Buffer, costs: Buffer | None, available: Buffer,
+                 extra: Buffer) -> Callable[[], None]:
         output = memoryview(choices)
         if output.readonly or not output.c_contiguous or output.format != "I":
             raise ValueError("provide writable contiguous unsigned integer choices")
-        args = self._arguments(memoryview(rewards), memoryview(draws), output,
-                               memoryview(costs) if costs is not None else memoryview(b"").cast("d"),
-                               memoryview(available), *parameters)
-        pinned = tuple(memoryview(value) if isinstance(value, array) else value for value in args)
-        return partial(self._execute, kernel, pinned)
+        return partial(self._play, memoryview(rewards), memoryview(_NOTHING if costs is None else costs),
+                       memoryview(available), memoryview(draws), memoryview(extra), output)
 
-    def decision_context(self, context):
+    def decision_context(self, context: Any) -> Any:
         """Keep the context for delayed feedback. Override for mutable inputs."""
         return context
 
     def mean(self, arm: int) -> float:
         """What an option has brought on average, or zero before its first try."""
-        return self._sums[arm] / self._counts[arm] if self._counts[arm] else 0.0
+        count = self._cells[_FIRST + range(self.arms)[arm]] if self._shown is None else self._shown[arm]
+        return self._part(1)[arm] / count if count else 0.0
 
     def best(self) -> int:
         """The option that has brought the most on average."""
-        return max(range(self.arms), key=lambda arm: self.mean(arm) if self._counts[arm] else -inf)
-
-    def _score(self, arm, context):
-        raise NotImplementedError
-
-    def _affordable(self, allowed):
-        if self._cost_limit is None:
-            return allowed
-        total = max(2.0, sum(self._counts))
-
-        def least(arm):
-            count = self._counts[arm]
-            return self._costs[arm] / count - abs(self._cost_limit) * sqrt(0.5 * log(total) / count) if count else -inf
-
-        within = [arm for arm in allowed if least(arm) <= self._cost_limit]
-        return within or [min(allowed, key=least)]
-
-    def _noise(self):
-        """How much one option's results vary, over all of them."""
-        total = sum(self._counts)
-        spread = sum(square - added * added / count for square, added, count in
-                     zip(self._squares, self._sums, self._counts) if count)
-        return sqrt(max(spread, 0.0) / max(1.0, total - sum(1 for count in self._counts if count))) or 1e-3
+        if self._shown is not None:
+            self._take_counts(self._shown)
+        return _cpu_backend().bandit_best(self._cells)
 
 
 class UCB(Bandit):
     """Takes each option for as good as it may well be: its average, and more the less it was tried."""
 
-    def __init__(self, arms: int, *, confidence: float = 2.0, **options):
-        super().__init__(arms, **options)
-        self._confidence = confidence
+    _KIND = 1
 
-    def run_into(self, rewards, draws, choices, *, costs=(), available=b"") -> None:
+    def __init__(self, arms: int, *, confidence: float = 2.0, discount: float = 1.0, cost_limit: float | None = None,
+                 seed: int = 0) -> None:
+        self._begin(arms, 0, discount, cost_limit, seed, confidence)
+
+    def run_into(self, rewards: Buffer, draws: Buffer, choices: Buffer, *, costs: Buffer = (),
+                 available: Buffer = b"") -> None:
         """Play rows of rewards in Elisa with a uniform tie draw per step."""
-        args = self._arguments(rewards, draws, choices, costs, available, self._confidence)
-        self._execute(_cpu_backend().ucb_batch, args)
+        self._play(rewards, costs, available, draws, _NOTHING, choices)
 
-    def prepare_batch(self, rewards, draws, choices, *, costs=None, available=b""):
+    def prepare_batch(self, rewards: Buffer, draws: Buffer, choices: Buffer, *, costs: Buffer | None = None,
+                      available: Buffer = b"") -> Callable[[], None]:
         """Bind reusable trial buffers. Fill them in place before each call."""
-        return self._prepare(_cpu_backend().ucb_batch, rewards, draws, choices, costs, available, self._confidence)
-
-    def _score(self, arm, context):
-        total = max(2.0, sum(self._counts))
-        return self.mean(arm) + self._confidence * self._noise() * sqrt(log(total) / self._counts[arm])
+        return self._prepare(rewards, draws, choices, costs, available, _NOTHING)
 
 
 class ThompsonSampling(Bandit):
     """Draws how good each option is from what is known of it, and takes the best draw."""
 
-    def run_into(self, rewards, draws, choices, *, samples, costs=(), available=b"") -> None:
+    _KIND = 2
+
+    def run_into(self, rewards: Buffer, draws: Buffer, choices: Buffer, *, samples: Buffer, costs: Buffer = (),
+                 available: Buffer = b"") -> None:
         """Play rows in Elisa with independent standard normal samples per arm and step."""
-        args = self._arguments(rewards, draws, choices, costs, available, samples)
-        self._execute(_cpu_backend().thompson_batch, args)
+        self._play(rewards, costs, available, draws, samples, choices)
 
-    def prepare_batch(self, rewards, draws, choices, *, samples, costs=None, available=b""):
+    def prepare_batch(self, rewards: Buffer, draws: Buffer, choices: Buffer, *, samples: Buffer,
+                      costs: Buffer | None = None, available: Buffer = b"") -> Callable[[], None]:
         """Bind reusable trial buffers. Fill them in place before each call."""
-        return self._prepare(_cpu_backend().thompson_batch, rewards, draws, choices, costs, available,
-                             memoryview(samples))
-
-    def _score(self, arm, context):
-        return self._random.gauss(self.mean(arm), self._noise() / sqrt(self._counts[arm]))
+        return self._prepare(rewards, draws, choices, costs, available, samples)
 
 
 class LinearBandit(Bandit):
@@ -177,65 +189,36 @@ class LinearBandit(Bandit):
     Where options change, doubt about them grows by `drift` at each result.
     """
 
-    def __init__(self, arms: int, features: int, *, confidence: float = 1.0, noise: float = 1.0, prior: float = 1.0,
-                 drift: float = 0.0, **options):
-        super().__init__(arms, **options)
-        size = features
-        self._confidence, self._noise_variance, self._drift = confidence, array("d", [noise]), drift
-        self._workspace = None
-        self._lines = [dict(mean=array("d", bytes(8 * size)),
-                            covariance=array("d", (prior * (row == column) for row in range(size)
-                                                   for column in range(size)))) for _ in range(arms)]
+    _KIND = 3
 
-    def decision_context(self, context):
+    def __init__(self, arms: int, features: int, *, confidence: float = 1.0, noise: float = 1.0, prior: float = 1.0,
+                 drift: float = 0.0, discount: float = 1.0, cost_limit: float | None = None, seed: int = 0) -> None:
+        self._begin(arms, features, discount, cost_limit, seed, confidence, noise, prior, drift)
+
+    def decision_context(self, context: Iterable[float]) -> array[float]:
         return array("d", context)
 
-    def _model(self, contexts):
-        if self._workspace is None:
-            self._workspace = array("d", [0]) * (3 * len(self._lines[0]["mean"]) + 3)
-        return dict(rows=contexts, confidence=self._confidence, drift=self._drift,
-                    variance=self._noise_variance[0], workspace=self._workspace)
-
-    def run_into(self, rewards, draws, choices, *, contexts, costs=(), available=b"") -> None:
+    def run_into(self, rewards: Buffer, draws: Buffer, choices: Buffer, *, contexts: Buffer, costs: Buffer = (),
+                 available: Buffer = b"") -> None:
         """Choose and update one model per step using a flat row of features per step."""
-        args = self._arguments(rewards, draws, choices, costs, available, self._lines, self._model(contexts))
-        self._execute(_cpu_backend().linear_batch, args)
+        self._play(rewards, costs, available, draws, contexts, choices)
 
-    def prepare_batch(self, rewards, draws, choices, *, contexts, costs=None, available=b""):
+    def prepare_batch(self, rewards: Buffer, draws: Buffer, choices: Buffer, *, contexts: Buffer,
+                      costs: Buffer | None = None, available: Buffer = b"") -> Callable[[], None]:
         """Bind reusable trials and one context row per step."""
-        model = self._model(memoryview(contexts))
-        return self._prepare(_cpu_backend().linear_batch, rewards, draws, choices, costs, available,
-                             self._lines, model)
+        return self._prepare(rewards, draws, choices, costs, available, contexts)
 
-    def _check_context(self, context):
-        if len(context) != len(self._lines[0]["mean"]):
+    def _row(self, context: Sequence[float] | None) -> array[float]:
+        row = context if type(context) is array and context.typecode == "d" else array("d", context)
+        if len(row) != self._features:
             raise ValueError("a context has as many numbers as the bandit has features")
+        return row
 
-    def choose(self, context=None, *, available=None) -> int:
-        self._check_context(context)
-        allowed = self._affordable(list(range(self.arms) if available is None else available))
-        scores = [self._score(arm, context) for arm in allowed]
-        best = max(scores)
-        return self._random.choice([arm for arm, score in zip(allowed, scores) if score == best])
-
-    def _score(self, arm, context):
-        line, size = self._lines[arm], len(context)
-        mean = sum(map(float.__mul__, line["mean"], map(float, context)))
-        doubt = sum(own * other * line["covariance"][row * size + column]
-                    for row, own in enumerate(context) for column, other in enumerate(context))
-        return mean + self._confidence * sqrt(max(doubt, 0.0))
-
-    def learn(self, arm: int, reward: float, *, cost: float = 0.0, context=None) -> None:
-        row = context if isinstance(context, array) and context.typecode == "d" else array("d", context)
-        self._check_context(row)
-        line = self._lines[arm]
-        super().learn(arm, reward, cost=cost)
-        if self._drift:
-            for own in self._lines:
-                for place in range(len(row)):
-                    own["covariance"][place * (len(row) + 1)] += self._drift
-        miss = array("d", [reward - sum(map(float.__mul__, line["mean"], row))])
-        _cpu_backend().kalman_correct(line, miss, row, self._noise_variance)
+    def _line(self, arm: int) -> tuple[memoryview, memoryview]:
+        """The mean and the covariance of what is believed of an option's slopes."""
+        size = self._features * (self._features + 1)
+        line = memoryview(self._cells)[_FIRST + 4 * self.arms + arm * size:][:size]
+        return line[:self._features], line[self._features:]
 
 
 class Decision:

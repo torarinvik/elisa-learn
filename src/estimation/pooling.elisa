@@ -1,0 +1,41 @@
+"""
+The belief of several estimators, or of many weighted guesses, as one mean and
+one variance for each number of the state. The products are added as Python's
+sum() adds them, which keeps small terms that large ones would hide.
+"""
+include "./linear.elisa"
+
+module Pooling:
+    public:
+        # The mean and the variance of all at once, for as many rows as weights. `variances` may be empty.
+        def pool(means: view[f64], variances: view[f64], weights: view[f64], mean: mutable view[f64], variance: mutable view[f64]) -> bool:
+            average(means, weights, mean) and spread(means, variances, weights, mean, variance)
+
+        # The average of each column of `rows`, a row for each weight.
+        def average(rows: view[f64], weights: view[f64], mean: mutable view[f64]) -> bool:
+            return false if not fits(rows, weights, mean.len)
+            for column in 0..<mean.len |mean| -> true:
+                mean[column] <- for weight in weights |place: usize = column, sum: (high: f64, low: f64) = (high: 0.0, low: 0.0)| -> Linear::settled(sum):
+                    sum <- Linear::accumulate(sum, rows[place] * weight)
+                    place <- place + mean.len
+
+        # How far each column strays from `mean`, plus each row's own variance where `variances` are given.
+        def spread(rows: view[f64], variances: view[f64], weights: view[f64], mean: view[f64], variance: mutable view[f64]) -> bool:
+            return false if:
+                variance.len != mean.len or not fits(rows, weights, mean.len)
+                variances.len != 0 and variances.len != rows.len
+            for column in 0..<mean.len |variance| -> true:
+                variance[column] <- for weight in weights |place: usize = column, sum: (high: f64, low: f64) = (high: 0.0, low: 0.0)| -> Linear::settled(sum):
+                    sum <- Linear::accumulate(sum, spreading(square(rows[place] - mean[column]), 0.0 if variances.len == 0 else variances[place], weight))
+                    place <- place + mean.len
+
+    private:
+        # The system's pow(), as in Python's `**`: it rounds one square in a thousand unlike a product does.
+        def square(value: f64) -> f64:
+            pow(value, 2.0)
+
+        def spreading(apart: f64, variance: f64, weight: f64) -> f64:
+            (variance + apart) * weight
+
+        def fits(rows: view[f64], weights: view[f64], width: usize) -> bool:
+            width != 0 and weights.len != 0 and rows.len % width == 0 and rows.len / width == weights.len

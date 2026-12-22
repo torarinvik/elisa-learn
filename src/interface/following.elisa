@@ -1,0 +1,213 @@
+"""
+Following a state that cannot be seen, as part of `elisa_learn_estimation.elisa`.
+
+Situations. A belief is n probabilities, one for each of a few situations.
+`transition` holds, for each situation, the probability of going to each other,
+and `chances` that of each of `outcomes` observations. `elisa_learn_situation_advance`
+moves the belief on by `steps`. `elisa_learn_situation_observe` takes in one
+observation and `elisa_learn_situation_weigh` how likely each situation made what
+was seen; both write its log likelihood. `elisa_learn_situation_smooth` starts from
+the belief and writes the probabilities at each step given every observation
+before and after it. Its `seen` are 0 for none and otherwise one plus the
+observation. The first step has no transition before it.
+
+Nearly straight lines. A belief about n numbers is their mean and then their
+covariance, n + n n doubles. `elisa_learn_kalman_predict` moves it on by one step
+and `elisa_learn_kalman_correct` takes in one row of `readings`, writing its log
+likelihood. `elisa_learn_kalman_filter` does both for each step: it takes in a row of `readings` for each
+number of `scores`, which get their log likelihoods. A reading that is not a
+number is missing. `control` and `actions` may be empty. `record` keeps what
+`elisa_learn_kalman_smooth` needs; `elisa_learn_kalman_record` answers its length.
+Smoothing writes a belief for the start and one after each step.
+
+Guesses. `elisa_learn_particle_walk` follows a scalar random walk with weighted
+guesses, one row of `increments` and one of `draws` in [0, 1) for each reading. Guesses
+are drawn anew once only the share `renew` of them still counts.
+
+Trust. Several estimators of one thing are trusted by how well each expected what
+came: `elisa_learn_trust_combine` takes one row of log likelihoods for each
+estimator. `switching` is the chance at each step that another becomes the right one.
+
+`elisa_learn_belief_pool` averages rows of means by weights, and writes the variance
+around that; `variances` are the rows' own, or nothing for guesses.
+
+A call that is refused changes no belief, weight or trust. Status 41 says that a
+setting is outside its range, and 43 that nothing allows what was observed.
+"""
+include "../estimation/linear.elisa"
+include "../estimation/kalman.elisa"
+include "../estimation/beliefs.elisa"
+include "../estimation/pooling.elisa"
+
+module FollowingInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Setting: i32 = 41
+        const Impossible: i32 = 43
+
+        # The transition and every observation's column, as smoothing reads them.
+        def columns(chances: view[f64], outcomes: usize) -> darray[f64] can[Memory.Allocate]:
+            requires outcomes > 0 and chances.len % outcomes == 0
+            [chances[place / (chances.len / outcomes) + place % (chances.len / outcomes) * outcomes] for place in 0..<chances.len]
+
+        def square(cells: view[f64], size: usize) -> bool:
+            size != 0 and cells.len / size == size and cells.len % size == 0
+
+        # What a filter keeps of `steps` steps: each state before it moved, and the start and each state before its correction.
+        struct Record:
+            filtered: Kalman::Gaussian
+            expected: Kalman::Gaussian
+
+        def parted(cells: mutable view[f64], steps: usize, size: usize) -> Record:
+            requires cells.len == (2 * steps + 1) * (size + size * size)
+            Record{filtered: gaussian(cells, 0, steps, size), expected: gaussian(cells, steps * (size + size * size), steps + 1, size)}
+
+        def after_first(states: Kalman::Gaussian, size: usize) -> Kalman::Gaussian:
+            requires states.mean.len >= size and states.covariance.len >= size * size
+            Kalman::Gaussian{mean: states.mean[size:states.mean.len], covariance: states.covariance[size * size:states.covariance.len]}
+
+        def gaussian(cells: mutable view[f64], start: usize, rows: usize, size: usize) -> Kalman::Gaussian:
+            requires start + rows * (size + size * size) <= cells.len
+            Kalman::Gaussian{mean: cells[start:start + rows * size], covariance: cells[start + rows * size:start + rows * (size + size * size)]}
+
+        def numbers(count: usize) -> darray[f64] can[Memory.Allocate]:
+            made: mutable darray[f64] = []
+            made <- made.resize(count)
+            made
+
+        def keep(cells: mutable view[f64], values: view[f64]) -> void:
+            requires cells.len == values.len
+            for place, value in values.enumerate():
+                cells[place] <- value
+
+    public:
+        def advance(belief: mutable view[f64], transition: view[f64], steps: u64) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Shape if not square(transition, belief.len)
+            next: mutable darray[f64] = numbers(belief.len)
+            return Shape if not Beliefs::advance_steps(belief, transition, steps.usize(), next[:])
+            if steps % 2 != 0:
+                keep(belief, next[:])
+            Success
+
+        def weigh(belief: mutable view[f64], likelihoods: view[f64], score: mutable view[f64]) -> i32 can[Abort.Panic]:
+            return Shape if score.len != 1 or belief.len == 0 or likelihoods.len != belief.len
+            score[0] <- Beliefs::weigh(belief, likelihoods)
+            Success if score[0] == score[0] else Impossible
+
+        def observe(belief: mutable view[f64], chances: view[f64], outcomes: u64, seen: u64, score: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Shape if belief.len == 0 or outcomes == 0 or seen >= outcomes or chances.len % belief.len != 0 or (chances.len / belief.len).u64() != outcomes
+            likelihoods: darray[f64] = [chances[place * outcomes.usize() + seen.usize()] for place in 0..<belief.len]
+            weigh(belief, likelihoods[:], score)
+
+        def entropy(belief: view[f64]) -> f64:
+            Beliefs::entropy(belief)
+
+        def smooth(belief: view[f64], transition: view[f64], chances: view[f64], seen: view[u32], rows: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Shape if not square(transition, belief.len) or chances.len == 0 or chances.len % belief.len != 0 or rows.len % belief.len != 0 or rows.len / belief.len != seen.len
+            for code in seen:
+                return Shape if code.usize() > chances.len / belief.len
+            table = columns(chances, chances.len / belief.len)
+            sensors: darray[Beliefs::Sensor] = [Beliefs::Sensor{transition: transition, columns: table[:]}]
+            actions: darray[u32] = [0.u32() for _ in seen]
+            now: mutable darray[f64] = [share for share in belief]
+            later: mutable darray[f64] = numbers(belief.len)
+            work: mutable darray[f64] = numbers(belief.len)
+            Success if Beliefs::smooth(now[:], sensors, actions[:], seen, rows, later[:], work[:]) else Impossible
+
+        def record(size: u64, steps: u64) -> u64:
+            return 0 if size == 0 or size > 65535 or steps > 0xffffffff
+            (2 * steps + 1) * (size + size * size)
+
+        def filter(belief: mutable view[f64], transition: view[f64], noise: view[f64], observation: view[f64], observation_noise: view[f64], control: view[f64], actions: view[f64], readings: view[f64], scores: mutable view[f64], record: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Shape if belief.len <= transition.len or scores.len == 0 or readings.len % scores.len != 0 or actions.len % scores.len != 0
+            return Shape if not square(transition, belief.len - transition.len) or record.len.u64() != record_size(belief.len - transition.len, scores.len)
+            follow(belief, Kalman::LinearModel{transition: transition, control: control, noise: noise, observation: observation, observation_noise: observation_noise}, actions, readings, scores, parted(record, scores.len, belief.len - transition.len))
+
+        def predict(belief: mutable view[f64], transition: view[f64], noise: view[f64], control: view[f64], action: view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Shape if belief.len <= transition.len or not square(transition, belief.len - transition.len)
+            Success if Kalman::predict_linear(gaussian(belief, 0, 1, belief.len - transition.len), transition, control, action, noise) else Shape
+
+        def correct(belief: mutable view[f64], observation: view[f64], observation_noise: view[f64], readings: view[f64], score: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Shape if score.len != 1 or readings.len == 0 or observation.len % readings.len != 0 or observation_noise.len != readings.len * readings.len
+            now: mutable darray[f64] = [value for value in belief]
+            score[0] <-
+                size = observation.len / readings.len
+                return Shape if size == 0 or belief.len != size + size * size
+                Kalman::correct_linear(gaussian(now[:], 0, 1, size), observation, readings, observation_noise)
+            return Impossible if score[0] != score[0]
+            keep(belief, now[:])
+            Success
+
+        def smooth_lines(belief: mutable view[f64], transition: view[f64], record: mutable view[f64], means: mutable view[f64], covariances: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Shape if belief.len <= transition.len
+            size = belief.len - transition.len
+            return Shape if:
+                not square(transition, size) or means.len < size or means.len % size != 0
+                record.len.u64() != record_size(size, means.len / size - 1) or covariances.len / size != means.len or covariances.len % size != 0
+            moves: darray[f64] = [transition[place % transition.len] for place in 0..<covariances.len]
+            parts = parted(record, means.len / size - 1, size)
+            Success if Kalman::smooth_into(seen_state(parts.filtered), seen_state(gaussian(belief, 0, 1, size)), parts.expected, moves[:], means, covariances) else Impossible
+
+        def walk(guesses: mutable view[f64], weights: mutable view[f64], increments: view[f64], readings: view[f64], draws: view[f64], variance: f64, renew: f64, scores: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Setting if not (variance > 0.0 and variance < 1.0 / 0.0 and renew >= 0.0 and renew <= 1.0)
+            return Shape if guesses.len == 0 or guesses.len > 0xffffffff or weights.len != guesses.len or increments.len % guesses.len != 0 or increments.len / guesses.len != scores.len or readings.len != scores.len or draws.len != scores.len
+            for draw in draws:
+                return Setting if not (draw >= 0.0 and draw < 1.0)
+            states: mutable darray[f64] = [guess for guess in guesses]
+            shares: mutable darray[f64] = [weight for weight in weights]
+            evidence: mutable darray[f64] = numbers(guesses.len)
+            snapshot: mutable darray[f64] = numbers(guesses.len)
+            chosen: mutable darray[u32] = []
+            chosen <- chosen.resize(guesses.len)
+            return Impossible if not Beliefs::particle_walk(states[:], shares[:], increments, readings, draws, variance, renew, scores, evidence[:], chosen[:], snapshot[:])
+            keep(guesses, states[:])
+            keep(weights, shares[:])
+            Success
+
+        def combine(trust: mutable view[f64], switching: f64, likelihoods: view[f64], scores: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Setting if not (switching >= 0.0 and switching < 1.0)
+            return Shape if trust.len == 0 or scores.len == 0 or likelihoods.len % trust.len != 0 or likelihoods.len / trust.len != scores.len
+            work: mutable darray[f64] = numbers(trust.len)
+            posterior: mutable darray[f64] = numbers(trust.len)
+            return Impossible if not Beliefs::posterior_sequence(trust, switching, likelihoods, work[:], scores, scores.len, posterior[:])
+            keep(trust, posterior[:])
+            Success
+
+        def pool(means: view[f64], variances: view[f64], weights: view[f64], mean: mutable view[f64], variance: mutable view[f64]) -> i32 can[Abort.Panic]:
+            Success if Pooling::pool(means, variances, weights, mean, variance) else Shape
+
+    private:
+        def follow(belief: mutable view[f64], model: Kalman::LinearModel, actions: view[f64], readings: view[f64], scores: mutable view[f64], parts: Record) -> i32 can[Abort.Panic, Memory.Allocate]:
+            requires belief.len > model.transition.len and scores.len > 0
+            now: mutable darray[f64] = [value for value in belief]
+            state, expected =
+                size = belief.len - model.transition.len
+                (gaussian(now[:], 0, 1, size), after_first(parts.expected, size))
+            return Shape if not Kalman::linear_fits(state, model, actions.len / scores.len, readings.len / scores.len, scores.len, parts.filtered, expected)
+            keep(parts.expected.mean[0:belief.len - model.transition.len], belief[0:belief.len - model.transition.len])
+            keep(parts.expected.covariance[0:model.transition.len], belief[belief.len - model.transition.len:belief.len])
+            can Kalman::Filtering:
+                return Impossible if not Kalman::filter_sequence(state, model, actions, readings, parts.filtered, expected, scores)
+            keep(belief, now[:])
+            Success
+
+        def seen_state(state: Kalman::Gaussian) -> Kalman::Filtered:
+            Kalman::Filtered{mean: state.mean, covariance: state.covariance}
+
+        def record_size(size: usize, steps: usize) -> u64:
+            record(size.u64(), steps.u64())
+
+export fn elisa_learn_situation_advance(belief: mutable view[f64], transition: view[f64], steps: u64) -> i32 = FollowingInterface::advance
+export fn elisa_learn_situation_weigh(belief: mutable view[f64], likelihoods: view[f64], score: mutable view[f64]) -> i32 = FollowingInterface::weigh
+export fn elisa_learn_situation_observe(belief: mutable view[f64], chances: view[f64], outcomes: u64, seen: u64, score: mutable view[f64]) -> i32 = FollowingInterface::observe
+export fn elisa_learn_situation_entropy(belief: view[f64]) -> f64 = FollowingInterface::entropy
+export fn elisa_learn_situation_smooth(belief: view[f64], transition: view[f64], chances: view[f64], seen: view[u32], rows: mutable view[f64]) -> i32 = FollowingInterface::smooth
+export fn elisa_learn_kalman_record(size: u64, steps: u64) -> u64 = FollowingInterface::record
+export fn elisa_learn_kalman_filter(belief: mutable view[f64], transition: view[f64], noise: view[f64], observation: view[f64], observation_noise: view[f64], control: view[f64], actions: view[f64], readings: view[f64], scores: mutable view[f64], record: mutable view[f64]) -> i32 = FollowingInterface::filter
+export fn elisa_learn_kalman_predict(belief: mutable view[f64], transition: view[f64], noise: view[f64], control: view[f64], action: view[f64]) -> i32 = FollowingInterface::predict
+export fn elisa_learn_kalman_correct(belief: mutable view[f64], observation: view[f64], observation_noise: view[f64], readings: view[f64], score: mutable view[f64]) -> i32 = FollowingInterface::correct
+export fn elisa_learn_kalman_smooth(belief: mutable view[f64], transition: view[f64], record: mutable view[f64], means: mutable view[f64], covariances: mutable view[f64]) -> i32 = FollowingInterface::smooth_lines
+export fn elisa_learn_particle_walk(guesses: mutable view[f64], weights: mutable view[f64], increments: view[f64], readings: view[f64], draws: view[f64], variance: f64, renew: f64, scores: mutable view[f64]) -> i32 = FollowingInterface::walk
+export fn elisa_learn_trust_combine(trust: mutable view[f64], switching: f64, likelihoods: view[f64], scores: mutable view[f64]) -> i32 = FollowingInterface::combine
+export fn elisa_learn_belief_pool(means: view[f64], variances: view[f64], weights: view[f64], mean: mutable view[f64], variance: mutable view[f64]) -> i32 = FollowingInterface::pool

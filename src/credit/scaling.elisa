@@ -1,0 +1,7 @@
+"""Scaling amounts in place, apart from `amounts.elisa` for code that needs nothing else of it."""
+
+module Amounts:
+    public:
+        def scale(values: mutable view[f32], factor: f32) -> void:
+            for position in 0..<values.len:
+                values[position] <- values[position] * factor

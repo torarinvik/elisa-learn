@@ -22,6 +22,11 @@ module Progress:
             fall: f64 = track[1] - track[0] - confidence * sqrt(track[2] * apart(quick, slow))
             fall if fall > 0.0 else 0.0
 
+        # What the errors call for: 0 to go on learning, where there is progress or fewer than SETTLE were seen, 1 to preserve what is known, where they are at most LOW, and 2 to doubt.
+        def verdict(track: view[f64], quick: f64, slow: f64, confidence: f64, low: f64, settle: f64) -> u32:
+            return 0 if track.len != SIZE or made(track, quick, slow, confidence) > 0.0 or track[3] < settle
+            1 if track[0] <= low else 2
+
         # A trajectory advances the regulator after each observation, even
         # when the observation is missing and the error track stays put.
         def regulate(track: mutable view[f64], errors: view[f32], shares: mutable view[f64], quick: f64, slow: f64, confidence: f64, settle: usize, low: f64, preserve: f64, doubt: f64, speed: f64, initial: f64) -> bool:

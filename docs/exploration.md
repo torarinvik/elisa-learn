@@ -134,10 +134,10 @@ choices. Use contiguous buffers. Keep inputs separate from output.
 Release the callable before resizing buffers. Each call validates the
 current inputs, including draws and availability.
 
-The policy keeps its statistics in native buffers. Reading `policy.counts`
-exposes a live, editable Python list for compatibility. Subsequent batches
-synchronize that list in both directions. For short, repeated batches,
-inspect counts after the run to avoid this extra work.
+The policy keeps everything it knows in one native array. Reading
+`policy.counts` exposes a live, editable Python list for compatibility.
+Every later call synchronizes that list in both directions. For many short
+calls, inspect counts at the end to avoid this extra work.
 
 Elisa updates the same policy statistics used by `choose` and `learn`,
 using only the chosen arm's outcome. Splitting a run at a row boundary

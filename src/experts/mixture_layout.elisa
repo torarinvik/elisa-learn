@@ -1,0 +1,144 @@
+"""
+Where a mixture of experts keeps what. Its state is one array of doubles: the
+cells below, and then for every expert how many rows it answered, what running it
+costs, whether it is awake, and how many Adam steps it took. Two more
+arrays hold the latest answer until the lesson from it.
+"""
+include "../networks/network.elisa"
+
+const module MixtureCell:
+    Rows: usize = 0
+    Experts: usize = 1
+    Kept: usize = 2
+    Seed: usize = 3
+    # How many answers there were, which the draws go by, and how many lessons from rewards.
+    Answers: usize = 4
+    Lessons: usize = 5
+    # What rows earn on average, and how much an undecided router counts for.
+    Baseline: usize = 6
+    Entropy: usize = 7
+    # 0 with no answer to learn from, 1 with one, and 2 with one whose experts were drawn.
+    Answered: usize = 8
+    Fixed: usize = 9
+
+const module MixturePart:
+    Usage: usize = 0
+    Costs: usize = 1
+    Awake: usize = 2
+    Steps: usize = 3
+    Count: usize = 4
+
+struct ExpertMixture:
+    # The router reads a batch of rows and scores every expert. The experts are a population.
+    router: DenseNetwork
+    experts: DenseNetwork
+    state: mutable view[f64]
+    choices: mutable view[u32]
+    cells: mutable view[f32]
+
+# The parts of the choices: a number for each expert, then where each expert's rows start, and then a number for each place.
+const module MixtureChoice:
+    Awake: usize = 0
+    Steps: usize = 1
+    Depths: usize = 2
+    Widths: usize = 3
+    Active: usize = 4
+    Nested: usize = 5
+    Starts: usize = 6
+    Chosen: usize = 7
+    Places: usize = 8
+    Count: usize = 9
+
+# The parts of the cells, in order.
+const module MixtureSpace:
+    Costs: usize = 0
+    # Of the rows: what came in, what the router's layers said, what its scores are asked for, and its scores with luck added.
+    Seen: usize = 1
+    RouterRates: usize = 2
+    Asked: usize = 3
+    Tried: usize = 4
+    # Of the places: how much each counts, what it was worth, and the rows, answers, signals and rates of its expert.
+    Shares: usize = 5
+    Worth: usize = 6
+    OwnInputs: usize = 7
+    OwnAnswers: usize = 8
+    OwnSignals: usize = 9
+    OwnRates: usize = 10
+    RouterGradient: usize = 11
+    Gradients: usize = 12
+    Count: usize = 13
+
+# The sizes that everything else follows from.
+struct MixtureShape:
+    rows: usize
+    experts: usize
+    kept: usize
+    inputs: usize
+    outputs: usize
+    # How many layers each expert has, and how many numbers they say about one row.
+    depth: usize
+    width: usize
+    # How many weights and biases an expert has, and how many the router.
+    parameters: usize
+    router_parameters: usize
+    # How many numbers the router's layers say about one row.
+    router_width: usize
+
+module MixtureLayout:
+    public:
+        const Largest: f64 = 4294967295.0
+
+        def layer_total(counts: view[u64]) -> usize can[Abort.Panic]:
+            for layer in 0..<NetworkLayout::layers(counts) |total: usize = 0| -> total:
+                total <- total + NetworkLayout::width(counts, layer + 1).usize()
+
+        def parameter_total(counts: view[u64]) -> usize can[Abort.Panic]:
+            for layer in 0..<NetworkLayout::layers(counts) |total: usize = 0| -> total:
+                total <- total + (NetworkLayout::width(counts, layer).usize() + 1) * NetworkLayout::width(counts, layer + 1).usize()
+
+        # Whether a network answers each row on its own: no layer has time constants, feedback or marks of its own.
+        def rowwise(counts: view[u64]) -> bool can[Abort.Panic]:
+            all layer in 0..<NetworkLayout::layers(counts) where NetworkLayout::extras(counts, layer) == 0
+
+        # The counts have to be those of networks.
+        def shape(router: view[u64], experts: view[u64], kept: usize) -> MixtureShape can[Abort.Panic]:
+            MixtureShape{rows: router[0].usize(), experts: NetworkLayout::width(router, NetworkLayout::layers(router)).usize(), kept: kept, inputs: NetworkLayout::width(router, 0).usize(), outputs: NetworkLayout::width(experts, NetworkLayout::layers(experts)).usize(), depth: NetworkLayout::layers(experts), width: layer_total(experts), parameters: parameter_total(experts), router_parameters: parameter_total(router), router_width: layer_total(router)}
+
+        def fits(shape: MixtureShape, router: view[u64], experts: view[u64]) -> bool can[Abort.Panic]:
+            return false if:
+                shape.kept == 0 or shape.kept > shape.experts or NetworkLayout::width(experts, 0).usize() != shape.inputs
+                not rowwise(router) or not rowwise(experts)
+            shape.rows.f64() * shape.kept.f64() <= Largest and shape.rows.f64() * shape.experts.f64() <= Largest
+
+        def choice_lengths(shape: MixtureShape) -> usize[MixtureChoice::Count]:
+            places = shape.rows * shape.kept
+            each = shape.experts
+            [each, each, each, each, each, each, each + 1, places, places]
+
+        def space_lengths(shape: MixtureShape) -> usize[MixtureSpace::Count]:
+            places = shape.rows * shape.kept
+            scores = shape.rows * shape.experts
+            [
+                shape.experts, shape.rows * shape.inputs, shape.rows * shape.router_width, scores, scores,
+                places, places, places * shape.inputs, places * shape.outputs, places * shape.outputs, places * shape.width,
+                shape.router_parameters, shape.experts * shape.parameters
+            ]
+
+        def state_length(experts: usize) -> usize:
+            MixtureCell::Fixed + MixturePart::Count * experts
+
+        # Where the part at NUMBER starts, or all of them end.
+        def start(lengths: view[usize], number: usize) -> usize:
+            (first + length for length in lengths[0:number] with first: usize = 0)
+
+        def choice(choices: mutable view[u32], shape: MixtureShape, number: usize) -> mutable view[u32] can[Abort.Panic]:
+            lengths = choice_lengths(shape)
+            choices[start(lengths[:], number):start(lengths[:], number + 1)]
+
+        def space(cells: mutable view[f32], shape: MixtureShape, number: usize) -> mutable view[f32] can[Abort.Panic]:
+            lengths = space_lengths(shape)
+            cells[start(lengths[:], number):start(lengths[:], number + 1)]
+
+        def part(state: mutable view[f64], number: usize) -> mutable view[f64] can[Abort.Panic]:
+            experts = state[MixtureCell::Experts].usize()
+            state[MixtureCell::Fixed + number * experts:MixtureCell::Fixed + (number + 1) * experts]

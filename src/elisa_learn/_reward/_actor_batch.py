@@ -2,24 +2,98 @@
 
 from __future__ import annotations
 
+import os
 from array import array
-from functools import partial
+from ctypes import (
+    POINTER,
+    Structure,
+    byref,
+    c_char_p,
+    c_double,
+    c_float,
+    c_int32,
+    c_size_t,
+    c_uint32,
+    c_uint64,
+)
+from functools import lru_cache, partial
 from operator import index
+from typing import TYPE_CHECKING, Any, Final
 
+from .. import _library_binding
 from .._arguments import _step_parameters, _thread_count
-from .._layers import _cpu_backend, _sequence_buffer
+from .._layers import _sequence_buffer
+from .._library_calls import choice, lend, quick
 from .._network import MultilayerGLE
+from ..networks._dense_network import PARTS, DenseNetwork
+from ..networks._native_fit import _extras
 from ._critics import Critic, CriticSet, learning_rate, unit_interval
-from ._native_actor import creditable, hidden_credit
+from ._native_actor import creditable
 
-_SEEDS = 2**32
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping
+    from typing import SupportsIndex
+
+    from .. import Buffer, _Matrix
+
+_SEEDS: Final = 2**32
+_COUNTS: Final = (POINTER(c_uint64), c_size_t)
+_CELLS: Final = (POINTER(c_float), c_size_t)
+_REALS: Final = (POINTER(c_double), c_size_t)
+_CHOICES: Final = (POINTER(c_uint32), c_size_t)
+_POLICY: Final = (*_COUNTS, *_CELLS, *_REALS)
+# How each letter of a buffer reads in C.
+_KINDS: Final = {"d": c_double, "f": c_float, "I": c_uint32, "Q": c_uint64}
+# Where the library keeps the network's counts, its steps among them, and the parts of the values that Python shows.
+_NETWORK, _STEPS = 7, 9
+_CRITIC_WEIGHTS, _ACTOR, _CRITIC, _PROBABILITIES, _ERRORS, _CRITIC_ERRORS = 4, 5, 6, 11, 12, 13
+_NONE: Final = lend(array("d"))
+# The parts of a layer that hold numbers and stay at one address.
+_SHOWN: Final = tuple(name for name in PARTS if name != "eta_scale")
 
 
-def _zeros(code, size):
-    return array(code, [0]) * size
+class Rule(Structure):
+    """`ElisaLearnPolicyRule`."""
+
+    _fields_ = [(name, c_double) for name in ("dt", "tau_m", "tau_r", "actor_rate", "actor_decay", "hidden_rate",
+                                              "hidden_decay", "hidden_limit")]
 
 
-def _lent(values, code):
+# The parameters of each function that answers a status, as elisa_learn_policies.h declares them.
+SIGNATURES: Final = {
+    "describe": (*_COUNTS, *_COUNTS, c_uint64, c_uint64, c_uint64, c_uint64, c_uint32),
+    "sizes": (*_COUNTS, *_COUNTS, *_COUNTS),
+    "place": (*_COUNTS, c_uint64, *_COUNTS),
+    "begin": (*_POLICY, *_COUNTS, *_CELLS, POINTER(Rule), *_REALS, c_uint32),
+    "act": (*_POLICY, *_CELLS, c_uint32, *_CHOICES),
+    "learn": (*_POLICY, *_REALS, *_REALS, *_CHOICES, *_CELLS, c_uint32, *_CHOICES),
+    "save": (*_POLICY, c_char_p),
+    "saved": (c_char_p, *_COUNTS),
+    "load": (*_POLICY, c_char_p),
+}
+
+
+@lru_cache(maxsize=1)
+def _functions() -> dict[str, Any]:
+    return _library_binding.functions("policy_", SIGNATURES, c_int32)
+
+
+def _call(name: str, *arguments: object) -> None:
+    status = _functions()[name](*arguments)
+    if status:
+        raise ValueError(_library_binding.explained(status))
+
+
+def _borrowed(values: Any) -> tuple[Any, int]:
+    """A flat buffer and its length for one call, copied only where it is read-only."""
+    view = memoryview(values)
+    if not len(view):
+        return None, 0
+    kind = _KINDS[view.format] * len(view)
+    return (kind.from_buffer_copy(view) if view.readonly else kind.from_buffer(view)), len(view)
+
+
+def _lent(values: Any, code: str) -> Any:
     """A flat buffer of native `code` values as it is, or None where the values need converting."""
     if type(values) is array and values.typecode == code:
         return values
@@ -28,6 +102,22 @@ def _lent(values, code):
     except TypeError:
         return None
     return view if view.format == code and view.ndim == 1 and view.c_contiguous and len(view) else None
+
+
+def _described(model: MultilayerGLE) -> DenseNetwork:
+    """The network in the library's layout, with everything it has learned."""
+    layers = model._layers
+    moments = 2 if any(len(layer.second_moment) for layer in layers) else int(any(len(layer.velocity) for layer in layers))
+    native = DenseNetwork._described(1, layers[0].batch, [layers[0].inputs, *(layer.outputs for layer in layers)],
+                                     [layer.activation for layer in layers], [_extras(layer) for layer in layers], moments)
+    for position, layer in enumerate(layers):
+        native.part(position, "eta_scale")[0] = layer.eta_scale
+        for name in _SHOWN:
+            values = getattr(layer, name)
+            if values is not None and len(values):
+                native.part(position, name)[:] = memoryview(values)
+    native._counts[2], native._counts[3] = model._steps, model._adam_steps
+    return native
 
 
 class BatchActorCritic:
@@ -44,11 +134,18 @@ class BatchActorCritic:
     also teaches the hidden layers the policy reads, as it does in
     ActorCritic. hidden_update_limit then caps how far one environment's
     reward moves them, and critics adds critics by name.
+
+    The state is three arrays this object owns, and everything else happens
+    in the library. save() writes the state, pending actions included, and
+    load() carries on from it. A copy or a pickled agent carries on too.
     """
 
-    def __init__(self, model, actions, environments, *, dt, tau_m, tau_r, actor_learning_rate,
-                 critic_learning_rate, gamma=0.99, lambda_actor=0.0, lambda_critic=0.0, record_layer=-2, seed=0,
-                 threads=None, hidden_learning_rate=0.0, lambda_hidden=0.0, hidden_update_limit=0.0, critics=None):
+    def __init__(self, model: MultilayerGLE, actions: SupportsIndex, environments: SupportsIndex, *, dt: float,
+                 tau_m: float, tau_r: float, actor_learning_rate: float, critic_learning_rate: float,
+                 gamma: float = 0.99, lambda_actor: float = 0.0, lambda_critic: float = 0.0,
+                 record_layer: SupportsIndex = -2, seed: int = 0, threads: SupportsIndex | None = None,
+                 hidden_learning_rate: float = 0.0, lambda_hidden: float = 0.0, hidden_update_limit: float = 0.0,
+                 critics: Mapping[str, Critic] | None = None) -> None:
         actions, rows, record_layer, seed = map(index, (actions, environments, record_layer, seed))
         if min(actions, rows) < 1:
             raise ValueError("actions and environments must be positive")
@@ -60,115 +157,154 @@ class BatchActorCritic:
         if not 0 <= seed < _SEEDS:
             raise ValueError("seed must be a nonnegative 32-bit integer")
         _step_parameters(1, dt, tau_m, tau_r, 0.0)
-        self._backend = _cpu_backend()
-        if not hasattr(self._backend, "step_actor_batch"):
-            raise RuntimeError("rebuild the CPU extension for batched actor-critic steps")
         gamma = unit_interval(gamma, "gamma")
         own = Critic(gamma, 1.0, "reward", learning_rate(critic_learning_rate, "critic_learning_rate"),
                      unit_interval(lambda_critic, "lambda_critic"))
         self._critics = CriticSet(own, critics)
-        count = len(self._critics)
-        # The agent alone holds this copy, so its buffers are checked and bound once.
-        self._rows, self._actions = rows, actions
-        self._model = model.with_batch(rows)
-        self._hidden = self._hidden_credit(record_layer, gamma, hidden_learning_rate, lambda_hidden,
-                                           hidden_update_limit)
-        step = self._backend.step_actor_batch if self._hidden is None else self._backend.step_hidden_actor_batch
-        self._step = partial(step, *self._model._cpu_bindings(dt))
-        self._seen = self._frames = None
-        self._inputs = model._layers[0].inputs
-        width = model._layers[record_layer].outputs + 1
-        self._width = width
-        self._observation = dict(layer=record_layer % layer_count, threads=_thread_count(threads),
-                                 dt=dt, tau_m=tau_m, tau_r=tau_r)
-        self._rates = dict(actor_rate=learning_rate(actor_learning_rate, "actor_learning_rate"),
-                           actor_lambda=unit_interval(lambda_actor, "lambda_actor"), **self._critics.settings)
-        self._heads = dict(actor=_zeros("d", actions * width), critic=_zeros("d", count * width),
-                           actor_trace=_zeros("d", rows * actions * width),
-                           critic_trace=_zeros("d", rows * count * width))
-        self._batch = dict(features=_zeros("d", rows * width), next_features=_zeros("d", rows * width),
-                           probabilities=_zeros("d", rows * actions), actions=_zeros("I", rows),
-                           errors=_zeros("d", rows), menu=array("I", range(actions)))
-        self._none = array("d"), array("I")
-        self._feedback = dict(rewards=self._none[0], elapsed=self._none[0], critic_errors=_zeros("d", rows * count),
-                              terminated=self._none[1], pending=False, seed=seed, step=0)
-        self._chosen = memoryview(self._batch["actions"]).toreadonly()
-        self._errors = memoryview(self._batch["errors"]).toreadonly()
+        self._threads = _thread_count(threads)
+        rule = Rule(dt, tau_m, tau_r, learning_rate(actor_learning_rate, "actor_learning_rate"),
+                    unit_interval(lambda_actor, "lambda_actor"),
+                    learning_rate(hidden_learning_rate, "hidden_learning_rate"),
+                    unit_interval(lambda_hidden, "lambda_hidden"),
+                    learning_rate(hidden_update_limit, "hidden_update_limit"))
+        layer = record_layer % layer_count
+        taught = rule.hidden_rate > 0.0
+        if taught and not creditable(model._layers[:layer + 1]):
+            raise ValueError("hidden_learning_rate requires hidden layers without time constants of their own")
+        copied = model.with_batch(rows)
+        copied._models(dt)
+        native = _described(copied)
+        counts, cells, values = array("Q", bytes(8 * (_NETWORK + len(native._counts) + rows))), c_uint64(), c_uint64()
+        _call("describe", *_borrowed(counts), *_borrowed(native._counts), rows, actions, len(self._critics), layer, taught)
+        _call("sizes", *_borrowed(counts), byref(cells), 1, byref(values), 1)
+        self._hold(copied, counts, array("f", bytes(4 * cells.value)), array("d", bytes(8 * values.value)))
+        settings = self._critics.settings
+        each = zip(*(settings[name] for name in ("gamma", "critic_lambda", "critic_rate", "critic_weight")))
+        _call("begin", *self._policy, *_borrowed(native._counts), *_borrowed(native._cells), byref(rule),
+              *_borrowed(array("d", (value for critic in each for value in critic))), seed)
+
+    def _hold(self, model: MultilayerGLE, counts: array[int], cells: array[float], values: array[float]) -> None:
+        """Own these arrays, and show `model`'s layers and the live views from them."""
+        self._counts, self._cells, self._values = counts, cells, values
+        self._policy = (*_borrowed(counts), *_borrowed(cells), *_borrowed(values))
+        self._steps = {name: partial(quick(f"policy_{name}"), *lend(counts), *lend(cells), *lend(values))
+                       for name in ("act", "learn")}
+        self._rows, self._inputs = counts[_NETWORK], model._layers[0].inputs
+        self._pending = array("I", counts[-self._rows:])
+        self._answer = choice(self._threads), *lend(self._pending)
+        self._own = {id(owned) for owned in (counts, cells, values, self._pending)}
+        self._chosen = memoryview(self._pending).toreadonly()
+        self._errors = self._part(_ERRORS).toreadonly()
+        self._seen: Any = None
+        self._frames: tuple[Any, int] = None, 0
+        # Only where the parts of a network of this shape lie is asked of this one.
+        shape = DenseNetwork._described(1, self._rows, [self._inputs, *(layer.outputs for layer in model._layers)],
+                                        [layer.activation for layer in model._layers],
+                                        [_extras(layer) for layer in model._layers], counts[_NETWORK + 4])
+        whole = memoryview(cells)
+        for position, layer in enumerate(model._layers):
+            views = {}
+            for name in _SHOWN:
+                shown = getattr(layer, name)
+                if shown is not None and len(shown):
+                    first, length = shape._place(position, name)
+                    views[name] = whole[first:first + length]
+            layer._install_packed_views(views)
+        self._model = model
+
+    def _part(self, number: int) -> memoryview:
+        """The live values of one of the policy's parts, as the library numbers them."""
+        found = (c_uint64 * 2)()
+        _call("place", *_borrowed(self._counts), number, found, 2)
+        return memoryview(self._values)[found[0]:found[0] + found[1]]
+
+    def __getstate__(self) -> dict[str, Any]:
+        return {"counts": self._counts[:], "cells": self._cells[:], "values": self._values[:],
+                "network": self._model.state_dict(), "critics": self._critics, "threads": self._threads}
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self._critics, self._threads = state["critics"], state["threads"]
+        self._hold(MultilayerGLE.from_state_dict(state["network"]), state["counts"][:], state["cells"][:],
+                   state["values"][:])
+
+    def save(self, path: str | os.PathLike[str]) -> None:
+        """Replace the file at `path` in one step with a checkpoint, which any language can load."""
+        _call("save", *self._policy, os.fsencode(path))
+
+    def load(self, path: str | os.PathLike[str]) -> None:
+        """Carry on from the checkpoint at `path`, whose agent must have this one's shape. Its settings come with it."""
+        name, lengths = os.fsencode(path), (c_uint64 * 3)()
+        _call("saved", name, lengths, 3)
+        counts, cells, values = (array(code, bytes(size * length)) for code, size, length
+                                 in zip("Qfd", (8, 4, 8), lengths))
+        _call("load", *_borrowed(counts), *_borrowed(cells), *_borrowed(values), name)
+        # Seeds, draws and steps differ between agents of one shape, and so do the pending actions.
+        moving = {4, 5, 6, _STEPS, _STEPS + 1, *range(len(self._counts) - self._rows, len(self._counts))}
+        if len(counts) != len(self._counts) or any(counts[place] != self._counts[place]
+                                                   for place in range(len(counts)) if place not in moving):
+            raise ValueError("the checkpoint holds an agent of another shape")
+        pending = array("I", counts[-self._rows:])
+        for kept, loaded in ((self._counts, counts), (self._cells, cells), (self._values, values), (self._pending, pending)):
+            memoryview(kept)[:] = memoryview(loaded)
+        self._model._steps, self._model._adam_steps = counts[_STEPS], counts[_STEPS + 1]
 
     @property
-    def actor_weights(self):
+    def actor_weights(self) -> tuple[tuple[float, ...], ...]:
         """One row of actor weights per action, each ending in its bias."""
-        actor, width = self._heads["actor"], self._width
+        actor = self._part(_ACTOR)
+        width = len(actor) // self._counts[0]
         return tuple(tuple(actor[start:start + width]) for start in range(0, len(actor), width))
 
     @property
-    def critic_weights(self):
+    def critic_weights(self) -> tuple[float, ...]:
         """The critic's weights, with the bias in the final position."""
-        return tuple(self._heads["critic"][:self._width])
+        weights = self._part(_CRITIC)
+        return tuple(weights[:len(weights) // len(self._critics)])
 
     @property
-    def network(self):
+    def network(self) -> MultilayerGLE:
         """The network every environment shares, with one row per environment."""
         return self._model
 
     @property
-    def critic_errors(self):
+    def critic_errors(self) -> memoryview:
         """Each environment's TD errors at the last rewards, a live read-only view of one column per critic."""
-        errors = memoryview(self._feedback["critic_errors"]).toreadonly()
-        return errors.cast("B").cast("d", (self._rows, len(self._critics)))
+        return self._part(_CRITIC_ERRORS).cast("B").cast("d", (self._rows, len(self._critics))).toreadonly()
 
     @property
-    def critic_mix(self):
+    def critic_mix(self) -> dict[str, float]:
         """How much each critic's error counts in what teaches the policy, by name."""
-        return self._critics.weights()
+        return dict(zip(self._critics.names, self._part(_CRITIC_WEIGHTS)))
 
-    def set_critic_mix(self, weights):
+    def set_critic_mix(self, weights: Mapping[str, float]) -> None:
         """Change how much the named critics' errors count in what teaches the policy."""
         self._critics.set_weights(weights)
-
-    def _hidden_credit(self, record_layer, gamma, rate, trace_decay, limit):
-        settings = dict(rate=learning_rate(rate, "hidden_learning_rate"), gamma=gamma,
-                        limit=learning_rate(limit, "hidden_update_limit"),
-                        trace_decay=unit_interval(trace_decay, "lambda_hidden"))
-        if not settings["rate"]:
-            return None
-        taught = self._model._layers[:record_layer % len(self._model._layers) + 1]
-        if not creditable(taught):
-            raise ValueError("hidden_learning_rate requires hidden layers without time constants of their own")
-        return hidden_credit(taught, self._rows, **settings)
+        kept = self._part(_CRITIC_WEIGHTS)
+        for name, weight in weights.items():
+            kept[self._critics.position(name)] = float(weight)
 
     @property
-    def actions(self):
+    def actions(self) -> memoryview:
         """Each environment's pending action, as a live read-only view of unsigned integers."""
         return self._chosen
 
     @property
-    def probabilities(self):
+    def probabilities(self) -> memoryview:
         """The policy each pending action was drawn from, as a live read-only (environments, actions) view."""
-        return memoryview(self._batch["probabilities"]).cast("B").cast("d", (self._rows, self._actions)).toreadonly()
+        return self._part(_PROBABILITIES).cast("B").cast("d", (self._rows, self._counts[0])).toreadonly()
 
-    def start(self, observations):
+    def start(self, observations: Iterable[_Matrix] | Buffer) -> memoryview:
         """Begin a new episode in every environment and return each one's first action.
 
         Observations have shape (steps, environments, width). Pass one packed
         FP32 buffer to avoid copying.
         """
-        self._model.reset_state()
-        for name in ("actor_trace", "critic_trace"):
-            trace = self._heads[name]
-            trace[:] = _zeros("d", len(trace))
-        if self._hidden is not None:
-            for name in ("membrane", "prospective", "eligibility"):
-                self._hidden[name][:] = _zeros("f", len(self._hidden[name]))
-        feedback = self._feedback
-        feedback["rewards"], feedback["terminated"] = self._none
-        feedback["elapsed"] = self._none[0]
-        feedback["pending"] = False
-        self._run(observations)
-        feedback["pending"] = True
+        self._run("act", observations)
         return self._chosen
 
-    def step(self, rewards, observations, terminated=None, *, streams=None, elapsed=None):
+    def step(self, rewards: Iterable[float], observations: Iterable[_Matrix] | Buffer,
+             terminated: Iterable[bool] | None = None, *, streams: Mapping[str, Iterable[float]] | None = None,
+             elapsed: Iterable[float] | None = None) -> memoryview:
         """Credit every pending action, choose the next ones, and return the TD errors.
 
         Give one reward per environment. A flat buffer of doubles, such as
@@ -182,39 +318,31 @@ class BatchActorCritic:
         environment, and elapsed how much time each transition took, counted
         in the steps gamma discounts.
         """
-        feedback = self._feedback
-        if not feedback["pending"]:
+        if not self._counts[6]:
             raise RuntimeError("start() the environments before stepping them")
-        try:
-            if self._critics.is_single and not streams:
-                feedback["rewards"] = _lent(rewards, "d") or array("d", rewards)
-            else:
-                feedback["rewards"] = self._critics.packed_rewards(rewards, streams, self._rows)
-            feedback["elapsed"] = self._none[0] if elapsed is None else _lent(elapsed, "d") or array("d", elapsed)
-            if terminated is None:
-                feedback["terminated"] = self._none[1]
-            else:
-                feedback["terminated"] = _lent(terminated, "I") or array("I", map(bool, terminated))
-            self._run(observations)
-        finally:
-            feedback["rewards"], feedback["terminated"] = self._none
-            feedback["elapsed"] = self._none[0]
+        if self._critics.is_single and not streams:
+            gained = _lent(rewards, "d") or array("d", rewards)
+        else:
+            gained = self._critics.packed_rewards(rewards, streams, self._rows)
+        spans = _NONE if elapsed is None else lend(_lent(elapsed, "d") or array("d", elapsed))
+        ended = _NONE if terminated is None else lend(_lent(terminated, "I") or array("I", map(bool, terminated)))
+        self._run("learn", observations, *lend(gained), *spans, *ended)
         return self._errors
 
-    def _run(self, observations):
-        model, feedback = self._model, self._feedback
+    def _run(self, name: str, observations: Iterable[_Matrix] | Buffer, *outcome: object) -> None:
         if observations is self._seen:
-            frames, steps = self._frames
+            frames = self._frames
         else:
-            frames = _sequence_buffer(observations, self._rows, self._inputs, "observations", borrow=True)
-            steps = len(frames) // (self._rows * self._inputs)
+            values = _sequence_buffer(observations, self._rows, self._inputs, "observations", borrow=True)
+            if type(values) is memoryview and id(values.obj) in self._own:
+                raise ValueError("observations must not share the agent's own state")
+            frames = lend(values)
             # A view of immutable bytes holds the same frames whenever the same object returns.
-            if type(frames) is memoryview and type(frames.obj) is bytes:
-                self._seen, self._frames = observations, (frames, steps)
-        hidden = () if self._hidden is None else (self._hidden,)
-        if not self._step(frames, self._observation, self._heads, self._batch, feedback, self._rates, *hidden):
-            raise ValueError("observations, rewards and terminated must match the environments, "
-                             "with finite rewards and action probabilities")
-        feedback["step"] = (feedback["step"] + 1) % _SEEDS
-        model._steps += steps
-        model._block_learner.continues = False
+            if type(values) is memoryview and type(values.obj) is bytes:
+                self._seen, self._frames = observations, frames
+        status = self._steps[name](*outcome, *frames, *self._answer)
+        if status:
+            raise ValueError("observations, rewards and terminated must match the environments, with finite rewards "
+                             f"and action probabilities: {_library_binding.explained(status)}")
+        self._model._steps = self._counts[_STEPS]
+        self._model._block_learner.continues = False

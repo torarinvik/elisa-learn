@@ -131,8 +131,11 @@ extend DenseLayer:
         def update_critic(heads: ActorHeads, transition: ActorTransition, rates: ActorRates, critic: usize) -> void:
             decay: f64 = discount(rates.gamma[critic], transition.elapsed) * rates.critic_lambda[critic]
             gain: f64 = rates.critic_rate[critic] * transition.errors[critic]
-            for feature in 0..<transition.features.len:
-                teach(heads.critic, heads.critic_trace, critic * transition.features.len + feature, transition.features[feature], decay, gain, transition.clear)
+            first: usize = critic * transition.features.len
+            weights: mutable view[f64] = heads.critic[first:first + transition.features.len]
+            trace: mutable view[f64] = heads.critic_trace[first:first + transition.features.len]
+            for position, feature in transition.features.enumerate():
+                teach(weights, trace, position, feature, decay, gain, transition.clear)
 
         def dot(weights: view[f64], values: view[f64]) -> f64:
             for feature in 0..<weights.len |total: f64 = 0.0| -> total:
@@ -206,11 +209,15 @@ extend DenseLayer:
             trace[position] <- 0.0 if clear else eligibility
 
         def update_actions(heads: ActorHeads, transition: ActorTransition, rates: ActorRates, delta: f64) -> void:
-            for action in 0..<transition.probabilities.len:
-                score: f64 = (1.0 if action == transition.action else 0.0) - transition.probabilities[action]
-                for feature in 0..<transition.features.len:
-                    teach(heads.actor, heads.actor_trace, action * transition.features.len + feature,
-                          score * transition.features[feature], discount(rates.gamma[0], transition.elapsed) * rates.actor_lambda, rates.actor_rate * delta, transition.clear)
+            width: usize = transition.features.len
+            decay: f64 = discount(rates.gamma[0], transition.elapsed) * rates.actor_lambda
+            gain: f64 = rates.actor_rate * delta
+            for action, probability in transition.probabilities.enumerate():
+                score: f64 = (1.0 if action == transition.action else 0.0) - probability
+                weights: mutable view[f64] = heads.actor[action * width:(action + 1) * width]
+                trace: mutable view[f64] = heads.actor_trace[action * width:(action + 1) * width]
+                for position, feature in transition.features.enumerate():
+                    teach(weights, trace, position, score * feature, decay, gain, transition.clear)
 
 extend DenseLayer:
     public:

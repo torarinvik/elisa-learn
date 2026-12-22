@@ -181,6 +181,11 @@ live views of the pending decisions. The shared heads receive one update
 per environment each step, so scale the learning rates down as the
 number of environments grows.
 
+`agent.save(path)` writes everything the agent has, pending actions included,
+and `load(path)` carries on from it in an agent of the same shape. Copied and
+pickled agents carry on too. The agent runs in
+[the native library](library.md#policies-from-c), which `make library` builds.
+
 Pass packed buffers to keep Python out of the loop: one FP32 buffer for
 the observations, doubles for the rewards and unsigned integers for
 `terminated`. Contiguous native buffers of those types can be read directly.

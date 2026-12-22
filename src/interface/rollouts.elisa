@@ -1,0 +1,152 @@
+"""
+The part of the C interface that teaches a network to act from whole rollouts.
+`elisa_learn_policies.elisa` includes it and has the rules for all of it.
+
+The network is the caller's, with a row for each environment, and stays usable
+as a network. Its last layer is linear, with one output for each action and one
+more that guesses the reward still to come. The record of a rollout is three
+arrays: ELISA_LEARN_ROLLOUT_COUNTS = 13 counts of uint64_t, and as many
+uint32_t choices and float cells as `elisa_learn_rollout_sizes` answers for the
+network's counts and the frames there is room for, one more than the steps.
+
+`start` takes the first frame of every environment and `step` the next ones,
+with what the actions led to. Both write one action for each environment.
+`elapsed` says how many discounted steps each action took, and `ended` is other
+than 0 where the episode ended with that reward; both may be empty. `learn`
+teaches every layer from the steps since `start`, by exact credit through time,
+`passes` times, and ends the rollout. `report` receives the mean reward, how
+undecided the choices were, the mean squared miss of the guesses, and the share
+of the choices that `limit` held back.
+
+Status 30 says that `start` has to come first, and 32 that the record is full:
+`move` copies it, wherever it has got to, into one with room for its frames.
+`start` and `step` read the rule's time constants and threads only. What the
+rule carries from step to step has to be among the moments the network was
+described with.
+"""
+include "../reward/rollout_checkpoint.elisa"
+
+# How the network integrates and learns, as `ElisaLearnNetworkRule` describes. Backward weights and time constants do not learn here.
+struct ElisaLearnRolloutRule layout(c):
+    dt: f64
+    tau_m: f64
+    tau_r: f64
+    eta: f64
+    weight_decay: f64
+    # Under Adam, what the first moments decay by.
+    momentum: f64
+    second_decay: f64
+    epsilon: f64
+    nesterov: u32
+    adam: u32
+    # The most threads to use, and 0 for one.
+    threads: u32
+    reserved: u32
+
+# What a rollout learner aims for.
+struct ElisaLearnRolloutAims layout(c):
+    # What a reward one step later is worth, and how far past the next guess an action's credit looks, both from 0 to 1.
+    discount: f32
+    reach: f32
+    # How much undecided choices and good guesses count.
+    entropy: f32
+    guess: f32
+    # The largest share by which `learn` may change a choice's probability, or 0 for any.
+    limit: f32
+    # Nonzero to put advantages on one scale, and nonzero where an environment goes on with a new episode after one ends.
+    even: u32
+    continuing: u32
+    seed: u32
+
+module RolloutInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Storage: i32 = 6
+        const Format: i32 = 7
+        const Setting: i32 = 11
+        const Unstarted: i32 = 30
+        const Full: i32 = 32
+
+        def refused(reason: RolloutError) -> i32:
+            match reason:
+                RolloutError.Shape: Shape
+                RolloutError.Setting: Setting
+                RolloutError.Unstarted: Unstarted
+                RolloutError.Full: Full
+
+        def rule_of(rule: ElisaLearnRolloutRule&) -> NetworkRule:
+            NetworkRule{dt: rule.dt, tau_m: rule.tau_m, tau_r: rule.tau_r, eta: rule.eta, weight_decay: rule.weight_decay, momentum: rule.momentum, nesterov: rule.nesterov != 0, adam: rule.adam != 0, second_decay: rule.second_decay, epsilon: rule.epsilon, feedback: FeedbackRule{eta: 0.0, noise: 0.0, noise_rate: 0.0, noise_decay: 0.0, noise_seed: 0}, time_rate: 0.0, threads: rule.threads if rule.threads > 0 else 1}
+
+        def keeping(reason: CheckpointError) -> i32:
+            match reason:
+                CheckpointError.Storage: Storage
+                CheckpointError.Format: Format
+
+    public:
+        def sizes(network_counts: view[u64], room: u64, choices: mutable view[u64], cells: mutable view[u64]) -> i32 can[Abort.Panic]:
+            return Shape if choices.len != 1 or cells.len != 1
+            catch RolloutLearners::sizes(network_counts, room):
+                sizes:
+                    choices[0] <- sizes.choices.u64()
+                    cells[0] <- sizes.cells.u64()
+                    Success
+                error reason:
+                    refused(reason)
+
+        def begin(counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], network_counts: view[u64], room: u64, aims: ElisaLearnRolloutAims&) -> i32 can[Abort.Panic]:
+            plan = RolloutLearners::RolloutPlan{aims: Rollouts::Aims{gamma: aims.discount, reach: aims.reach, entropy: aims.entropy, guess: aims.guess, limit: aims.limit, even: aims.even != 0, continuing: aims.continuing != 0}, seed: aims.seed}
+            catch RolloutLearners::begin(RolloutLearner{counts: counts, choices: choices, cells: cells}, network_counts, room, plan):
+                _: Success
+                error reason: refused(reason)
+
+        def move(network_counts: view[u64], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], new_counts: mutable view[u64], new_choices: mutable view[u32], new_cells: mutable view[f32]) -> i32 can[Abort.Panic]:
+            catch RolloutLearners::move(network_counts, RolloutLearner{counts: counts, choices: choices, cells: cells}, RolloutLearner{counts: new_counts, choices: new_choices, cells: new_cells}):
+                _: Success
+                error reason: refused(reason)
+
+        def start(network_counts: mutable view[u64], network_cells: mutable view[f32], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnRolloutRule&, observations: view[f32], actions: mutable view[u32]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch RolloutLearners::start(DenseNetwork{counts: network_counts, cells: network_cells}, RolloutLearner{counts: counts, choices: choices, cells: cells}, rule_of(rule), observations, actions):
+                _: Success
+                error reason: refused(reason)
+
+        def step(network_counts: mutable view[u64], network_cells: mutable view[f32], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnRolloutRule&, rewards: view[f32], elapsed: view[f32], ended: view[u32], observations: view[f32], actions: mutable view[u32]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch RolloutLearners::step(DenseNetwork{counts: network_counts, cells: network_cells}, RolloutLearner{counts: counts, choices: choices, cells: cells}, rule_of(rule), RolloutLearners::RolloutOutcome{rewards: rewards, elapsed: elapsed, ended: ended}, observations, actions):
+                _: Success
+                error reason: refused(reason)
+
+        def learn(network_counts: mutable view[u64], network_cells: mutable view[f32], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnRolloutRule&, passes: u64, report: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch RolloutLearners::learn(DenseNetwork{counts: network_counts, cells: network_cells}, RolloutLearner{counts: counts, choices: choices, cells: cells}, rule_of(rule), passes, report):
+                _: Success
+                error reason: refused(reason)
+
+        def save(counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch RolloutCheckpoints::save(RolloutLearner{counts: counts, choices: choices, cells: cells}, path):
+                _: Success
+                error reason: keeping(reason)
+
+        # The number of choices and cells the learner saved at PATH has.
+        def saved(path: cstr, choices: mutable view[u64], cells: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if choices.len != 1 or cells.len != 1
+            catch RolloutCheckpoints::sizes(path):
+                sizes:
+                    choices[0] <- sizes.choices.u64()
+                    cells[0] <- sizes.cells.u64()
+                    Success
+                error reason:
+                    keeping(reason)
+
+        def resume(counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch RolloutCheckpoints::resume(RolloutLearner{counts: counts, choices: choices, cells: cells}, path):
+                _: Success
+                error reason: keeping(reason)
+
+export fn elisa_learn_rollout_sizes(network_counts: view[u64], room: u64, choices: mutable view[u64], cells: mutable view[u64]) -> i32 = RolloutInterface::sizes
+export fn elisa_learn_rollout_begin(counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], network_counts: view[u64], room: u64, aims: ElisaLearnRolloutAims&) -> i32 = RolloutInterface::begin
+export fn elisa_learn_rollout_move(network_counts: view[u64], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], new_counts: mutable view[u64], new_choices: mutable view[u32], new_cells: mutable view[f32]) -> i32 = RolloutInterface::move
+export fn elisa_learn_rollout_start(network_counts: mutable view[u64], network_cells: mutable view[f32], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnRolloutRule&, observations: view[f32], actions: mutable view[u32]) -> i32 = RolloutInterface::start
+export fn elisa_learn_rollout_step(network_counts: mutable view[u64], network_cells: mutable view[f32], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnRolloutRule&, rewards: view[f32], elapsed: view[f32], ended: view[u32], observations: view[f32], actions: mutable view[u32]) -> i32 = RolloutInterface::step
+export fn elisa_learn_rollout_learn(network_counts: mutable view[u64], network_cells: mutable view[f32], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnRolloutRule&, passes: u64, report: mutable view[f64]) -> i32 = RolloutInterface::learn
+export fn elisa_learn_rollout_save(counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], path: cstr) -> i32 = RolloutInterface::save
+export fn elisa_learn_rollout_saved(path: cstr, choices: mutable view[u64], cells: mutable view[u64]) -> i32 = RolloutInterface::saved
+export fn elisa_learn_rollout_load(counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], path: cstr) -> i32 = RolloutInterface::resume

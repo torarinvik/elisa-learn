@@ -1,0 +1,138 @@
+"""
+Rewards an agent gives itself for what it found out in one context: how fast its
+errors and its failures become fewer, how much less undecided it is, how seldom
+it was there, how much its actions matter, and how much other contexts gain.
+`estimation/progress.elisa` rewards whole trajectories; a single step rounds
+every product on its own.
+"""
+include "../estimation/progress.elisa"
+
+# What one context's array holds for a caller that keeps it all in one place.
+const module CuriosityCell:
+    # The rates of the quick and the slow average, and how many deviations of noise do not count as progress.
+    Quick: usize = 0
+    Slow: usize = 1
+    Confidence: usize = 2
+    # How much each source counts, in the order of `Progress::Contributions`.
+    Weights: usize = 3
+    # `Progress::SIZE` numbers each.
+    Errors: usize = 9
+    Failures: usize = 14
+    # `ContextCell`.
+    Context: usize = 19
+    # What each source gave last and in all.
+    Latest: usize = 23
+    Totals: usize = 29
+    Count: usize = 35
+
+# How often a context was visited, and by how much knowing the action helped there: how often that was seen, on average, and its variance.
+const module ContextCell:
+    Visits: usize = 0
+    Seen: usize = 1
+    Mean: usize = 2
+    Spread: usize = 3
+    Count: usize = 4
+
+# What was seen at one step. What is not a number was not seen.
+struct Discovery:
+    error_seen: f64
+    success: f64
+    before: f64
+    after: f64
+    # How wrong a prediction was that did not know the action.
+    blind_error: f64
+    # What other contexts gained.
+    transfer: f64
+
+module IntrinsicRewards:
+    private:
+        def seen(value: f64) -> bool:
+            value == value
+
+        def follow(track: mutable view[f64], value: f64, quick: f64, slow: f64) -> void can[Abort.Panic]:
+            if seen(value):
+                error_now: f32[1] = [value.f32()]
+                _ = Progress::follow(track, error_now[:], quick, slow)
+
+        def controlled(context: mutable view[f64], gain: f64) -> void can[Abort.Panic]:
+            count = context[ContextCell::Seen] + 1.0
+            share = 1.0 / count if 1.0 / count > 0.02 else 0.02
+            away = gain - context[ContextCell::Mean]
+            context[ContextCell::Seen] <- count
+            context[ContextCell::Mean] <-
+                step = share * away
+                context[ContextCell::Mean] + step
+            context[ContextCell::Spread] <-
+                growth = share * away * away
+                (1.0 - share) * (context[ContextCell::Spread] + growth)
+
+        # The least that knowing the action can be said to help, given how much that varies.
+        def controllability(context: view[f64]) -> f64 can[Abort.Panic]:
+            return 0.0 if context[ContextCell::Seen] < 2.0
+            least =
+                doubt =
+                    share = 1.0 / context[ContextCell::Seen]
+                    2.5 * sqrt(context[ContextCell::Spread] * (share if share > 0.02 else 0.02))
+                context[ContextCell::Mean] - doubt
+            least if least > 0.0 else 0.0
+
+        def contributions(cells: view[f64], first: usize) -> Progress::Contributions can[Abort.Panic]:
+            Progress::Contributions{learning: cells[first], competence: cells[first + 1], information: cells[first + 2], novelty: cells[first + 3], controllability: cells[first + 4], transfer: cells[first + 5]}
+
+        def keep(cells: mutable view[f64], first: usize, values: Progress::Contributions) -> void can[Abort.Panic]:
+            for index, value in kept[:].enumerate() |cells, kept: f64[6] = [values.learning, values.competence, values.information, values.novelty, values.controllability, values.transfer]|:
+                cells[first + index] <- value
+
+        def tracker(cells: mutable view[f64], first: usize) -> Progress::Tracker can[Abort.Panic]:
+            Progress::Tracker{track: cells[first:first + Progress::SIZE], quick: cells[CuriosityCell::Quick], slow: cells[CuriosityCell::Slow], confidence: cells[CuriosityCell::Confidence]}
+
+    public:
+        def fits(prediction: Progress::Tracker, failures: Progress::Tracker, context: view[f64]) -> bool:
+            prediction.track.len == Progress::SIZE and failures.track.len == Progress::SIZE and context.len == ContextCell::Count
+
+        # Take in one step in a context, and answer what each source gives for it.
+        def once(prediction: Progress::Tracker, failures: Progress::Tracker, context: mutable view[f64], step: Discovery, weights: Progress::Contributions) -> Progress::Contributions? can[Abort.Panic]:
+            return null if not fits(prediction, failures, context)
+            context[ContextCell::Visits] <- context[ContextCell::Visits] + 1.0
+            follow(prediction.track, step.error_seen, prediction.quick, prediction.slow)
+            follow(failures.track, 1.0 - step.success, failures.quick, failures.slow)
+            if seen(step.error_seen) and seen(step.blind_error):
+                controlled(context, step.blind_error - step.error_seen)
+            Progress::Contributions{
+                learning: weights.learning * Progress::made(prediction.track, prediction.quick, prediction.slow, prediction.confidence),
+                competence: weights.competence * Progress::made(failures.track, failures.quick, failures.slow, failures.confidence),
+                information: weights.information * (step.before - step.after if seen(step.before) and seen(step.after) else 0.0),
+                novelty: weights.novelty * (1.0 / sqrt(context[ContextCell::Visits])),
+                controllability: weights.controllability * controllability(context),
+                transfer: weights.transfer * step.transfer
+            }
+
+        # Start with nothing seen. WEIGHTS holds one number for each source.
+        def begin(cells: mutable view[f64], quick: f64, slow: f64, confidence: f64, weights: view[f64]) -> bool can[Abort.Panic]:
+            return false if cells.len != CuriosityCell::Count or weights.len != 6
+            return false if not (slow > 0.0 and slow < quick and quick <= 1.0 and confidence >= 0.0)
+            for index in 0..<cells.len |cells|:
+                cells[index] <- 0.0
+            cells[CuriosityCell::Quick] <- quick
+            cells[CuriosityCell::Slow] <- slow
+            cells[CuriosityCell::Confidence] <- confidence
+            for index, weight in weights.enumerate() |cells|:
+                cells[CuriosityCell::Weights + index] <- weight
+            true
+
+        # Reward every step of a trajectory in one context. Refused arguments change nothing.
+        def run(cells: mutable view[f64], observed: Progress::Observations, transfer: f64, rewards: mutable view[f64]) -> bool can[Abort.Panic]:
+            return false if cells.len != CuriosityCell::Count
+            context = cells[CuriosityCell::Context:CuriosityCell::Context + ContextCell::Count]
+            earned =
+                started =
+                    control = Progress::Control{count: context[ContextCell::Seen].usize(), mean: context[ContextCell::Mean], spread: context[ContextCell::Spread]}
+                    Progress::RewardSummary{control: control, latest: contributions(cells, CuriosityCell::Latest), totals: contributions(cells, CuriosityCell::Totals)}
+                get Progress::rewards(observed, tracker(cells, CuriosityCell::Errors), tracker(cells, CuriosityCell::Failures), context[ContextCell::Visits].usize(), transfer, contributions(cells, CuriosityCell::Weights), started, rewards) else return false
+            context[ContextCell::Visits] <- context[ContextCell::Visits] + rewards.len.f64()
+            context[ContextCell::Seen] <- earned.control.count.f64()
+            context[ContextCell::Mean] <- earned.control.mean
+            context[ContextCell::Spread] <- earned.control.spread
+            keep(cells, CuriosityCell::Latest, earned.latest)
+            keep(cells, CuriosityCell::Totals, earned.totals)
+            true

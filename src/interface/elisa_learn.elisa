@@ -80,6 +80,14 @@ module LearnInterface:
                 13: "another process with networks of this population ended the fit"
                 20: "a damped curvature factor has no inverse: raise the damping"
                 21: "the device is missing or refused a call"
+                30: "nothing has been acted on or answered yet, so there is nothing to learn from"
+                31: "the policy no longer gives finite probabilities: lower the learning rates"
+                32: "the record of the rollout is full: learn from it, or move it to a larger one"
+                40: "a bandit cannot have these settings, or was not made to choose"
+                41: "an estimator cannot have these settings"
+                42: "no solution was found: a value is infinite or not a number"
+                43: "nothing allows what was observed, or a covariance is not one"
+                50: "fewer experts are awake than answer a row"
                 _: "unknown status"
 
         # Nought where no learner can have these dimensions.

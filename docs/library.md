@@ -2,15 +2,16 @@
 
 Parts of Elisa Learn can be used without Python: from an Elisa program, or
 from any language that can call C. The library holds the ridge learner,
-dense networks on the CPU, the learning-rate schedules and the evaluation
-measures.
+dense networks on the CPU, policies that learn from rewards, the
+learning-rate schedules and the evaluation measures.
 
 The ridge learner fits a linear map to rows of features and responses, a few
 rows at a time. Learners and networks can stop, save what they have learned,
 and carry on later in another process or another language.
 
 Everything else this documentation describes is still called from Python:
-networks on a GPU, other ways to train a network, policies and estimators.
+networks on a GPU, other ways to train a network, other ways to learn from
+rewards, and estimators.
 
 ## Build and test
 
@@ -24,6 +25,8 @@ make test-library           # the Elisa and C callers, and the Python binding ag
 ```
 
 `make library` writes `build/elisa_learn.h`, `build/elisa_learn_networks.h`,
+`build/elisa_learn_policies.h`, `build/elisa_learn_exploration.h`,
+`build/elisa_learn_estimation.h`, `build/elisa_learn_mixtures.h`,
 `build/libelisa_learn.a` and the shared library that the Python bindings load.
 The compiler generates the headers from the interface's own source, so the two
 cannot disagree. The library needs only the system's C library, and on a
@@ -147,6 +150,157 @@ almost nothing, so keep a `step_bound`.
 
 A layer may have time constants of its own, but not learned ones, plasticity or
 backward weights.
+
+## Policies from C
+
+A policy chooses actions in several environments at once and learns from their
+rewards, however late they come. It copies a network, which may be new or
+trained, and is three arrays that you own:
+
+```c
+#include "elisa_learn_policies.h"
+
+/* 16 environments, 2 actions and 1 critic, reading layer 0, which rewards teach too. */
+size_t length = elisa_learn_policy_counts(2, 16);        /* for a network of 2 layers */
+uint64_t *counts = calloc(length, sizeof *counts), cells, values;
+elisa_learn_policy_describe(counts, length, network_counts, 12, 16, 2, 1, 0, 1);
+elisa_learn_policy_sizes(counts, length, &cells, 1, &values, 1);
+float *state = malloc(cells * sizeof *state);
+double *heads = malloc(values * sizeof *heads);
+
+ElisaLearnPolicyRule rule = {.dt = 0.125, .tau_m = 0.125, .tau_r = 0.125, .actor_rate = 0.05,
+                             .actor_decay = 0.9, .hidden_rate = 0.01, .hidden_decay = 0.9};
+double critic[] = {0.9, 0.9, 0.01, 1};                   /* discount, trace decay, learning rate, weight */
+elisa_learn_policy_begin(counts, length, state, cells, heads, values, network_counts, 12,
+                         network_cells, network_size, &rule, critic, 4, 1);
+
+uint32_t actions[16];
+elisa_learn_policy_act(counts, length, state, cells, heads, values, seen, 32, 1, actions, 16);
+elisa_learn_policy_learn(counts, length, state, cells, heads, values, rewards, 16, NULL, 0,
+                         ended, 16, seen, 32, 1, actions, 16);
+elisa_learn_policy_save(counts, length, state, cells, heads, values, "agent.policy");
+```
+
+`learn` credits the actions chosen last and chooses the next ones. Where
+`ended` is 1, the observation is the first of a new episode. A checkpoint also
+keeps the actions that wait for a reward, so a resumed policy goes on exactly
+as if it had never stopped.
+
+[`elisa_learn_policies.elisa`](../src/interface/elisa_learn_policies.elisa) is
+the contract, and [`policy_consumer.c`](../tests/interface/policy_consumer.c)
+a complete program. Elisa programs include
+`src/reward/policy_checkpoint.elisa` and lend `PolicyLearner` its arrays.
+In Python, [`BatchActorCritic`](delayed_rewards.md#step-many-environments-in-one-call)
+is the binding, so a checkout needs `make library`.
+
+## Exploration from C
+
+A bandit is one array of doubles, which holds its random numbers too:
+
+```c
+#include "elisa_learn_exploration.h"
+
+uint64_t size = elisa_learn_bandit_cells(4, 0);          /* 4 options without a context */
+double *bandit = malloc(size * sizeof *bandit);
+ElisaLearnBanditRule rule = {.discount = 1, .cost_limit = INFINITY, .confidence = 2, .kind = 1};   /* UCB */
+elisa_learn_bandit_begin(bandit, size, 4, 0, &rule, 0);
+
+uint32_t option;
+elisa_learn_bandit_choose(bandit, size, NULL, 0, NULL, 0, &option, 1);
+elisa_learn_bandit_learn(bandit, size, option, reward, cost, NULL, 0);
+```
+
+The same header has Thompson sampling, linear bandits, whole tables of outcomes,
+checkpoints, exploration rates, learning progress, expected information and
+rewards for finding out. The contracts are
+[`bandits.elisa`](../src/interface/bandits.elisa) and
+[`curiosity.elisa`](../src/interface/curiosity.elisa), and
+[`exploration_consumer.c`](../tests/interface/exploration_consumer.c) is a
+complete program. In Python, [`elisa_learn.exploration`](exploration.md) works on
+the same arrays with the same code.
+
+## Estimation from C
+
+`elisa_learn_estimation.h` follows states that cannot be seen outright: which of a
+few situations one is in, numbers that move in nearly straight lines (one step
+or a whole sequence at a time, and smoothing), weighted guesses, and the trust
+in several estimators. It also has noise estimates, change detection,
+calibration and least squares of least norm. A belief is an array of doubles:
+
+```c
+#include "elisa_learn_estimation.h"
+
+double belief[] = {0, 0, 10, 0, 0, 10};   /* a mean of 2 numbers and its covariance */
+double score;
+elisa_learn_kalman_predict(belief, 6, transition, 4, noise, 4, NULL, 0, NULL, 0);
+elisa_learn_kalman_correct(belief, 6, observation, 2, doubt, 1, &reading, 1, &score, 1);
+```
+
+A call that is refused leaves the belief as it was. The contracts are
+[`following.elisa`](../src/interface/following.elisa) and
+[`watching.elisa`](../src/interface/watching.elisa), and
+[`estimation_consumer.c`](../tests/interface/estimation_consumer.c) is a complete
+program.
+
+## Experts from C
+
+A mixture sends each row to a few of many networks, chosen by a router. Both
+the router and the experts are networks of `elisa_learn_networks.h`:
+
+```c
+#include "elisa_learn_mixtures.h"
+
+#define MIXTURE router_counts, router_count, router_cells, router_size, expert_counts, expert_count, \
+                expert_cells, experts * expert_size, state, lengths[0], choices, lengths[1], cells, lengths[2]
+
+elisa_learn_mixture_sizes(router_counts, router_count, expert_counts, expert_count, 2, lengths, 3);
+/* ... allocate double state[], uint32_t choices[] and float cells[] ... */
+elisa_learn_mixture_begin(MIXTURE, 2, &rule, NULL, 0);                /* two experts answer each row */
+
+elisa_learn_mixture_answer(MIXTURE, threads, inputs, input_count, 0, answers, answer_count);
+elisa_learn_mixture_learn(MIXTURE, &step, signals, answer_count, NULL, 0);
+```
+
+The contract is [`elisa_learn_mixtures.elisa`](../src/interface/elisa_learn_mixtures.elisa),
+and [`mixture_consumer.c`](../tests/interface/mixture_consumer.c) is a complete
+program. From Python, `elisa_learn.networks.MixtureLearner` does the same with
+the same results as `ExpertNetwork`, which also takes experts of different
+shapes and mixtures as experts:
+
+```python
+from elisa_learn.networks import DenseNetwork, DensePopulation, MixtureLearner
+
+router = DenseNetwork(64, (8, 4), ("linear",), seed=1)
+experts = DensePopulation(4, 1, (8, 32, 2), ("tanh", "linear"), seed=2)
+mixture = MixtureLearner(router, experts, keep=2)
+answers = mixture.rows(inputs)
+mixture.learn(0.05, signals)
+```
+
+## Learning from whole rollouts
+
+`elisa_learn_rollout_start`, `_step` and `_learn`, in the same header, teach a
+network to act from everything that happened over some steps, as
+[`PolicyTrainer`](rollouts.md) does, with the same results. The network stays
+yours and stays a network: predict with it or save it as before. The record of
+the rollout is three more arrays, which can be saved in the middle of a rollout
+and moved to arrays with more room when they are full, or with less when they
+are not.
+
+[`rollouts.elisa`](../src/interface/rollouts.elisa) is the contract, and
+[`rollout_consumer.c`](../tests/interface/rollout_consumer.c) a complete
+program. In Python, `RolloutLearner` does it for a `DenseNetwork`:
+
+```python
+from elisa_learn.networks import DenseNetwork, RolloutLearner
+
+network = DenseNetwork(64, (2, 16, 3), ("tanh", "linear"), optimizer="adam")   # 2 actions and a guess
+learner = RolloutLearner(network, dt=0.1, tau_m=0.1, tau_r=0.1)
+actions = learner.start(first_observations)
+for _ in range(8):
+    actions = learner.step(rewards, observations, ended)
+report = learner.learn(0.02)
+```
 
 ## From Elisa
 

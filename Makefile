@@ -234,8 +234,20 @@ NETWORK_SOURCES := src/interface/elisa_learn_networks.elisa $(wildcard src/netwo
 	src/interface/blocks.elisa $(wildcard src/blocks/*.elisa) src/matrices/curvature.elisa src/matrices/double_products.elisa \
 	src/matrices/newton_blocks.elisa src/matrices/pivoted.elisa \
 	$(wildcard src/gpu/*.elisa src/gpu/blocks/*.elisa src/gpu/newton/*.elisa)
-LIBRARY_OBJECTS := build/elisa_learn.o build/elisa_learn_networks.o
-LIBRARY_HEADERS := build/elisa_learn.h build/elisa_learn_networks.h
+# The policies step networks, and fuse as they do.
+POLICY_SOURCES := src/interface/elisa_learn_policies.elisa $(wildcard src/reward/*.elisa) $(wildcard src/credit/*.elisa) \
+	src/interface/rollouts.elisa src/plasticity/parameters.elisa src/objectives/outcomes.elisa $(NETWORK_SOURCES)
+# Exploration fuses as the module Python loads does.
+EXPLORATION_SOURCES := src/interface/elisa_learn_exploration.elisa src/interface/bandits.elisa src/interface/curiosity.elisa \
+	$(wildcard src/exploration/*.elisa) $(wildcard src/checkpoints/*.elisa) \
+	$(patsubst %,src/estimation/%.elisa,bandits beliefs kalman linear progress)
+ESTIMATION_SOURCES := src/interface/elisa_learn_estimation.elisa src/interface/watching.elisa src/interface/following.elisa \
+	$(patsubst %,src/estimation/%.elisa,averages beliefs calibration kalman least_squares linear pooling)
+MIXTURE_SOURCES := src/interface/elisa_learn_mixtures.elisa $(wildcard src/experts/*.elisa) $(wildcard src/checkpoints/*.elisa) \
+	$(wildcard src/credit/*.elisa) src/objectives/outcomes.elisa $(NETWORK_SOURCES)
+LIBRARY_OBJECTS := build/elisa_learn.o build/elisa_learn_networks.o build/elisa_learn_policies.o build/elisa_learn_exploration.o build/elisa_learn_estimation.o build/elisa_learn_mixtures.o
+LIBRARY_HEADERS := build/elisa_learn.h build/elisa_learn_networks.h build/elisa_learn_policies.h build/elisa_learn_exploration.h build/elisa_learn_estimation.h \
+	build/elisa_learn_mixtures.h
 # What a program that holds the library links besides it: a Mac's own library takes the large matrix products.
 SYSTEM_LIBRARIES := -lm -lpthread $(if $(filter Darwin,$(shell uname -s 2>/dev/null)),-framework Accelerate)
 LIBRARY := src/elisa_learn/_library$(if $(filter Windows_NT,$(OS)),.dll,$(if $(filter Darwin,$(shell uname -s 2>/dev/null)),.dylib,.so))
@@ -253,6 +265,38 @@ build/elisa_learn.o: $(LIBRARY_SOURCES)
 build/elisa_learn_networks.o: $(NETWORK_SOURCES)
 	mkdir -p build
 	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
+
+build/elisa_learn_policies.o: $(POLICY_SOURCES)
+	mkdir -p build
+	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
+
+build/elisa_learn_exploration.o: $(EXPLORATION_SOURCES)
+	mkdir -p build
+	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
+
+build/elisa_learn_exploration.h: $(EXPLORATION_SOURCES)
+	mkdir -p build
+	"$(ELISAC)" -emit header -o "$@" "$<"
+
+build/elisa_learn_estimation.o: $(ESTIMATION_SOURCES)
+	mkdir -p build
+	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
+
+build/elisa_learn_estimation.h: $(ESTIMATION_SOURCES)
+	mkdir -p build
+	"$(ELISAC)" -emit header -o "$@" "$<"
+
+build/elisa_learn_mixtures.o: $(MIXTURE_SOURCES)
+	mkdir -p build
+	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
+
+build/elisa_learn_mixtures.h: $(MIXTURE_SOURCES)
+	mkdir -p build
+	"$(ELISAC)" -emit header -o "$@" "$<"
+
+build/elisa_learn_policies.h: $(POLICY_SOURCES)
+	mkdir -p build
+	"$(ELISAC)" -emit header -o "$@" "$<"
 
 build/elisa_learn.h: $(LIBRARY_SOURCES)
 	mkdir -p build
@@ -289,6 +333,21 @@ build/sample_consumer: tests/interface/sample_consumer.c build/libelisa_learn.a 
 build/block_consumer: tests/interface/block_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
 	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
 
+build/policy_consumer: tests/interface/policy_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
+	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
+
+build/exploration_consumer: tests/interface/exploration_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
+	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
+
+build/estimation_consumer: tests/interface/estimation_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
+	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
+
+build/mixture_consumer: tests/interface/mixture_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
+	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
+
+build/rollout_consumer: tests/interface/rollout_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
+	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
+
 build/ridge_direct: tests/interface/ridge_direct.elisa $(LIBRARY_SOURCES)
 	"$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit exe -o "$@" "$<"
 
@@ -299,7 +358,12 @@ LIBRARY_TESTS := build/ridge_direct \
 	build/sample_consumer \
 	build/network_consumer \
 	build/observed_fit_consumer \
-	build/block_consumer
+	build/block_consumer \
+	build/policy_consumer \
+	build/rollout_consumer \
+	build/exploration_consumer \
+	build/estimation_consumer \
+	build/mixture_consumer
 # The Elisa and C callers need no Python: `make test-library PYTHON=` tests them alone. The last line compares
 # the Python binding with both.
 test-library: library $(LIBRARY_TESTS)
@@ -312,6 +376,11 @@ test-library: library $(LIBRARY_TESTS)
 	./build/network_consumer build/library_test/network
 	./build/observed_fit_consumer build/library_test/best build/library_test/fit
 	./build/block_consumer build/library_test/block $(if $(wildcard src/elisa_learn/_metal.dylib),metal src/elisa_learn)
+	./build/policy_consumer build/library_test/policy
+	./build/rollout_consumer build/library_test/acting build/library_test/rollout
+	./build/exploration_consumer build/library_test/exploration
+	./build/estimation_consumer
+	./build/mixture_consumer build/library_test/mixture
 	cmp build/library_test/direct_half build/library_test/consumer_half
 	cmp build/library_test/direct build/library_test/consumer
 	for file in "$(LIBRARY)" $(LIBRARY_TESTS); do \

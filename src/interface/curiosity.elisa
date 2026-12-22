@@ -1,0 +1,90 @@
+"""
+Whether something is still being learned, how often to explore, how much an
+action would tell, and rewards for finding out, as part of
+`elisa_learn_exploration.elisa`.
+
+`elisa_learn_progress_follow` takes in errors in the order they came. What it
+keeps are 5 doubles that start at zero: the quick and the slow average, the
+variance of the errors' noise, how many there were, and the latest. An error
+that is not a number is passed over. `made` answers how far the errors have
+fallen of late beyond `confidence` times what noise alone would show. `quick` and
+`slow` are the averages' rates, 0 < slow < quick <= 1.
+
+An exploration rate is 6 doubles, which `elisa_learn_exploration_rate_begin`
+fills in; the last is the rate. `update` takes in one step and `run` many, whose
+`progress` and `changed` may be empty. `mix` also mixes each step's rate into a
+row of probabilities for `actions` actions.
+
+`elisa_learn_expected_information` writes how many nats less undecided each action
+is expected to leave a belief. `chances` holds, for each action and situation, the
+probability of every outcome. `elisa_learn_plan_information` does so for the best
+plan of `steps` actions; `transitions` holds, for each action and situation, the
+probabilities of where it leads, or nothing where situations stay.
+
+A curiosity is 35 doubles for one context, which `elisa_learn_curiosity_begin`
+fills in. `weights` says how much each of six sources counts: falling errors,
+falling failures, information, novelty, how much the action matters, and what
+other contexts gain. `reward` writes one reward for each step. `errors`,
+`successes`, `before` and `after` (how undecided a belief was) and `blind_errors`
+(of a prediction that does not know the action) hold one number for each step or
+none; `blind_errors` need `errors`. The cells from ELISA_LEARN_CURIOSITY_LATEST =
+23 on hold what each source gave last, and the 6 after them what it gave in all.
+"""
+include "../exploration/exploration_rate.elisa"
+include "../exploration/intrinsic_rewards.elisa"
+include "../estimation/linear.elisa"
+include "../estimation/beliefs.elisa"
+
+module CuriosityInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+
+        def fitting(fits: bool) -> i32:
+            Success if fits else Shape
+
+    public:
+        def follow(track: mutable view[f64], errors: view[f32], quick: f64, slow: f64) -> i32:
+            return Shape if not (slow > 0.0 and slow < quick and quick <= 1.0)
+            fitting(Progress::follow(track, errors, quick, slow))
+
+        def made(track: view[f64], quick: f64, slow: f64, confidence: f64) -> f64:
+            Progress::made(track, quick, slow, confidence)
+
+        def begin_rate(cells: mutable view[f64], low: f64, high: f64, speed: f64, patience: u64) -> i32 can[Abort.Panic]:
+            fitting(ExplorationRates::begin(cells, low, high, speed, patience.f64()))
+
+        def update_rate(cells: mutable view[f64], uncertainty: f64, progress: f64, changed: u32) -> i32 can[Abort.Panic]:
+            rate = ExplorationRates::update(cells, uncertainty, progress, changed != 0)
+            fitting(rate == rate)
+
+        def run_rate(cells: mutable view[f64], uncertainty: view[f64], progress: view[f64], changed: view[u8], rates: mutable view[f64]) -> i32 can[Abort.Panic]:
+            can Progress::Exploration:
+                return fitting(ExplorationRates::run(cells, uncertainty, progress, changed, rates))
+
+        def mix_rate(cells: mutable view[f64], probabilities: view[f64], actions: u64, uncertainty: view[f64], progress: view[f64], changed: view[u8], mixed: mutable view[f64]) -> i32 can[Abort.Panic]:
+            can Progress::Exploration:
+                return fitting(ExplorationRates::run_mixed(cells, probabilities, actions.usize(), uncertainty, progress, changed, mixed))
+
+        def expected(belief: view[f64], chances: view[f64], outcomes: u64, gains: mutable view[f64]) -> i32 can[Abort.Panic]:
+            fitting(Beliefs::information(belief, chances, outcomes.usize(), gains))
+
+        def planned(belief: view[f64], chances: view[f64], transitions: view[f64], outcomes: u64, steps: u64, gains: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            fitting(Beliefs::foresight(belief, chances, transitions, outcomes.usize(), steps.usize(), gains))
+
+        def begin(cells: mutable view[f64], quick: f64, slow: f64, confidence: f64, weights: view[f64]) -> i32 can[Abort.Panic]:
+            fitting(IntrinsicRewards::begin(cells, quick, slow, confidence, weights))
+
+        def reward(cells: mutable view[f64], errors: view[f64], successes: view[f64], before: view[f64], after: view[f64], blind_errors: view[f64], transfer: f64, rewards: mutable view[f64]) -> i32 can[Abort.Panic]:
+            fitting(IntrinsicRewards::run(cells, Progress::Observations{errors: errors, successes: successes, before: before, after: after, blind: blind_errors}, transfer, rewards))
+
+export fn elisa_learn_progress_follow(track: mutable view[f64], errors: view[f32], quick: f64, slow: f64) -> i32 = CuriosityInterface::follow
+export fn elisa_learn_progress_made(track: view[f64], quick: f64, slow: f64, confidence: f64) -> f64 = CuriosityInterface::made
+export fn elisa_learn_exploration_rate_begin(cells: mutable view[f64], low: f64, high: f64, speed: f64, patience: u64) -> i32 = CuriosityInterface::begin_rate
+export fn elisa_learn_exploration_rate_update(cells: mutable view[f64], uncertainty: f64, progress: f64, changed: u32) -> i32 = CuriosityInterface::update_rate
+export fn elisa_learn_exploration_rate_run(cells: mutable view[f64], uncertainty: view[f64], progress: view[f64], changed: view[u8], rates: mutable view[f64]) -> i32 = CuriosityInterface::run_rate
+export fn elisa_learn_exploration_rate_mix(cells: mutable view[f64], probabilities: view[f64], actions: u64, uncertainty: view[f64], progress: view[f64], changed: view[u8], mixed: mutable view[f64]) -> i32 = CuriosityInterface::mix_rate
+export fn elisa_learn_expected_information(belief: view[f64], chances: view[f64], outcomes: u64, gains: mutable view[f64]) -> i32 = CuriosityInterface::expected
+export fn elisa_learn_plan_information(belief: view[f64], chances: view[f64], transitions: view[f64], outcomes: u64, steps: u64, gains: mutable view[f64]) -> i32 = CuriosityInterface::planned
+export fn elisa_learn_curiosity_begin(cells: mutable view[f64], quick: f64, slow: f64, confidence: f64, weights: view[f64]) -> i32 = CuriosityInterface::begin
+export fn elisa_learn_curiosity_reward(cells: mutable view[f64], errors: view[f64], successes: view[f64], before: view[f64], after: view[f64], blind_errors: view[f64], transfer: f64, rewards: mutable view[f64]) -> i32 = CuriosityInterface::reward

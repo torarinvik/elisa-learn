@@ -22,20 +22,6 @@ module Bandits:
         effect Ranking:
             def score(index: usize, mean: f64, count: f64, noise: f64, growth: f64) -> f64
 
-        # The Python boundary takes buffers directly so repeated calls need
-        # no record conversion. Native callers use the typed records below.
-        def ucb_batch(counts: mutable view[f64], sums: mutable view[f64], squares: mutable view[f64], accumulated: mutable view[f64], rewards: view[f64], costs: view[f64], available: view[u8], draws: view[f64], discount: f64, limit: f64, ties: mutable view[u32], choices: mutable view[u32], confidence: f64) -> bool:
-            state = Statistics{counts: counts, sums: sums, squares: squares, costs: accumulated}
-            trials = Trials{rewards: rewards, costs: costs, available: available, draws: draws, discount: discount, limit: limit}
-            can Bandits::Selection:
-                return ucb(state, trials, ties, choices, confidence)
-
-        def thompson_batch(counts: mutable view[f64], sums: mutable view[f64], squares: mutable view[f64], accumulated: mutable view[f64], rewards: view[f64], costs: view[f64], available: view[u8], draws: view[f64], discount: f64, limit: f64, ties: mutable view[u32], choices: mutable view[u32], samples: view[f64]) -> bool:
-            state = Statistics{counts: counts, sums: sums, squares: squares, costs: accumulated}
-            trials = Trials{rewards: rewards, costs: costs, available: available, draws: draws, discount: discount, limit: limit}
-            can Bandits::Selection:
-                return thompson(state, trials, ties, choices, samples)
-
         def ucb(state: Statistics, trials: Trials, ties: mutable view[u32], choices: mutable view[u32], confidence: f64) -> bool:
             return false if not finite(confidence)
             can Ranking as Selection:
@@ -56,12 +42,6 @@ module Bandits:
             drift: f64
             variance: f64
             workspace: mutable view[f64]
-
-        def linear_batch(counts: mutable view[f64], sums: mutable view[f64], squares: mutable view[f64], accumulated: mutable view[f64], rewards: view[f64], costs: view[f64], available: view[u8], draws: view[f64], discount: f64, limit: f64, ties: mutable view[u32], choices: mutable view[u32], lines: darray[Kalman::Gaussian], contexts: Contexts) -> bool:
-            state = Statistics{counts: counts, sums: sums, squares: squares, costs: accumulated}
-            trials = Trials{rewards: rewards, costs: costs, available: available, draws: draws, discount: discount, limit: limit}
-            can Bandits::Selection:
-                return linear(state, trials, ties, choices, lines[:], contexts)
 
         def linear(state: Statistics, trials: Trials, ties: mutable view[u32], choices: mutable view[u32], lines: view[Kalman::Gaussian], contexts: Contexts) -> bool:
             return false if lines.len == 0 or lines.len != state.counts.len

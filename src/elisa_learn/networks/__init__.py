@@ -9,6 +9,8 @@ from ._dense_network import (
     Fitted,
     NetworkError,
 )
+from ._mixture_learner import MixtureLearner
+from ._rollout_learner import RolloutLearner, RolloutReport
 
 __all__ = ["BlockLearner", "BlockTimes", "Cancellation", "DenseNetwork", "DensePopulation", "FitStopped", "Fitted",
-           "NetworkError"]
+           "MixtureLearner", "NetworkError", "RolloutLearner", "RolloutReport"]

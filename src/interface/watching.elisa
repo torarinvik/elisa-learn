@@ -1,0 +1,115 @@
+"""
+How noisy numbers are, whether they have changed for good, and how far to
+believe a predicted variance, as part of `elisa_learn_estimation.elisa`.
+
+What is known of the noise of n features are 3 n doubles that start at zero: the
+means, the variances and how many values each feature had. `elisa_learn_noise_observe`
+takes in rows of values; one that is not a number is missing. It forgets the
+oldest at `rate`, or never where that is zero. `precision` writes one over each
+variance plus `floor`; with `even` these average one.
+
+A change detector for n features is 8 n doubles that start at zero, the first 3 n
+as above. `elisa_learn_changes_watch` takes in rows up to the first that settles
+a change. It writes how many rows it took in to `row`, or 0 where nothing
+changed, and to `changed` each feature's kind of change: 1 for its size, 2 for
+its spread.
+
+A calibration is 4 doubles, which `elisa_learn_calibration_begin` fills in: the
+scale to multiply a predicted variance by, the share of errors within twice the
+calibrated standard deviation, how many errors there were, and the rate.
+
+`elisa_learn_least_squares` finds the solution of least norm of design @ solution
+≈ targets, all row by row. Singular values at or below `cutoff` times the largest
+count as nought. `rank` gets the rank found.
+
+Status 41 says that a setting is outside its range, and 42 that no solution was
+found since the numbers are infinite or not numbers.
+"""
+include "../estimation/averages.elisa"
+include "../estimation/calibration.elisa"
+include "../estimation/least_squares.elisa"
+
+# When a drift counts as a lasting change. All but the first two are in standard deviations.
+struct ElisaLearnChangeRule layout(c):
+    # How fast what is usual follows the values, and how many values it needs first, at least 2.
+    rate: f64
+    settle: f64
+    # The drift each value is forgiven, the drift that counts as a change, and the furthest a single value counts.
+    slack: f64
+    limit: f64
+    spike: f64
+
+module WatchingInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Unsettled: i32 = 42
+        const Setting: i32 = 41
+
+        def running(cells: mutable view[f64], features: usize) -> Averages::Running:
+            requires cells.len >= 3 * features
+            Averages::Running{mean: cells[0:features], variance: cells[features:2 * features], count: cells[2 * features:3 * features]}
+
+        def watched(cells: mutable view[f64], features: usize) -> Averages::Watch:
+            requires cells.len == 8 * features
+            Averages::Watch{usual: running(cells, features), drifted: cells[3 * features:8 * features]}
+
+        def alarming(rule: ElisaLearnChangeRule&) -> bool:
+            rule.rate > 0.0 and rule.rate <= 1.0 and rule.settle >= 2.0 and rule.slack >= 0.0 and rule.spike > 0.0 and rule.spike < rule.limit
+
+    public:
+        def observe(cells: mutable view[f64], values: view[f32], rate: f64) -> i32 can[Abort.Panic]:
+            return Setting if not (rate >= 0.0 and rate <= 1.0)
+            return Shape if cells.len == 0 or cells.len % 3 != 0
+            Success if Averages::follow(running(cells, cells.len / 3), values, rate) else Shape
+
+        def precision(cells: view[f64], floor: f64, even: u32, trust: mutable view[f32]) -> i32 can[Abort.Panic]:
+            return Setting if not floor > 0.0
+            return Shape if cells.len == 0 or cells.len % 3 != 0
+            Success if Averages::precision(cells[cells.len / 3:2 * (cells.len / 3)], floor, even != 0, trust) else Shape
+
+        def watch(cells: mutable view[f64], values: view[f32], rule: ElisaLearnChangeRule&, changed: mutable view[u32], row: mutable view[u64]) -> i32 can[Abort.Panic]:
+            return Setting if not alarming(rule)
+            return Shape if cells.len == 0 or cells.len % 8 != 0 or row.len != 1
+            found = Averages::watch(watched(cells, cells.len / 8), values, Averages::Alarm{rate: rule.rate, settle: rule.settle, slack: rule.slack, limit: rule.limit, spike: rule.spike}, changed)
+            if found < 0:
+                Shape
+            else:
+                row[0] <- found.u64()
+                Success
+
+        def begin(cells: mutable view[f64], rate: f64) -> i32 can[Abort.Panic]:
+            return Shape if cells.len != Calibrations::Cells
+            Success if Calibrations::begin(cells, rate) else Setting
+
+        def calibrate(cells: mutable view[f64], variance: f64, miss: f64) -> i32 can[Abort.Panic]:
+            return Shape if cells.len != Calibrations::Cells
+            Success if Calibrations::observe(cells, variance, miss) else Setting
+
+        def least_squares(design: view[f64], targets: view[f64], columns: u64, cutoff: f64, solution: mutable view[f64], rank: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Setting if not cutoff >= 0.0
+            return Shape if columns == 0 or design.len == 0 or design.len.u64() % columns != 0 or rank.len != 1
+            solve(design, targets, columns.usize(), cutoff, solution, rank)
+
+    private:
+        def solve(design: view[f64], targets: view[f64], columns: usize, cutoff: f64, solution: mutable view[f64], rank: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            requires columns > 0 and design.len % columns == 0 and design.len > 0 and rank.len == 1
+            return Shape if:
+                targets.len % (design.len / columns) != 0 or solution.len % columns != 0
+                solution.len / columns != targets.len / (design.len / columns)
+            found =
+                work: mutable darray[f64] = []
+                work <- work.resize(LeastSquares::work_needed(design.len / columns, columns))
+                LeastSquares::solve(design, targets, columns, cutoff, solution, work[:])
+            if found < 0:
+                Unsettled
+            else:
+                rank[0] <- found.u64()
+                Success
+
+export fn elisa_learn_noise_observe(cells: mutable view[f64], values: view[f32], rate: f64) -> i32 = WatchingInterface::observe
+export fn elisa_learn_noise_precision(cells: view[f64], floor: f64, even: u32, trust: mutable view[f32]) -> i32 = WatchingInterface::precision
+export fn elisa_learn_changes_watch(cells: mutable view[f64], values: view[f32], rule: ElisaLearnChangeRule&, changed: mutable view[u32], row: mutable view[u64]) -> i32 = WatchingInterface::watch
+export fn elisa_learn_calibration_begin(cells: mutable view[f64], rate: f64) -> i32 = WatchingInterface::begin
+export fn elisa_learn_calibration_observe(cells: mutable view[f64], variance: f64, miss: f64) -> i32 = WatchingInterface::calibrate
+export fn elisa_learn_least_squares(design: view[f64], targets: view[f64], columns: u64, cutoff: f64, solution: mutable view[f64], rank: mutable view[u64]) -> i32 = WatchingInterface::least_squares

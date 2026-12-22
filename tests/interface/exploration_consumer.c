@@ -1,0 +1,140 @@
+/* Finds the best of a few options, stops and resumes, and rewards finding out, through the generated headers alone. */
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "elisa_learn.h"
+#include "elisa_learn_exploration.h"
+
+enum { ARMS = 4, FEATURES = 2, STEPS = 400, SHAPE = 1, NONFINITE = 2, FORMAT = 7, SETTING = 40 };
+enum { REMEMBERS = 0, OPTIMISTIC = 1, SAMPLED = 2, LINEAR = 3, KINDS = 4 };
+enum { CURIOSITY = 35, LATEST = 23, TOTALS = 29 };
+
+#define REQUIRE(condition)                                            \
+    do {                                                              \
+        if (!(condition)) {                                           \
+            fprintf(stderr, "line %d: %s\n", __LINE__, #condition);   \
+            exit(1);                                                  \
+        }                                                             \
+    } while (0)
+
+/* An even draw from -1 up to 1. */
+static double noise(uint32_t *state) {
+    *state = *state * 1664525u + 1013904223u;
+    return *state / 2147483648.0 - 1.0;
+}
+
+/* Play from step FIRST up to LAST with a bandit, and answer how often it took the option that was best there. */
+static int played(double *cells, uint64_t size, uint32_t kind, int first, int last, uint32_t *random) {
+    int right = 0;
+    for (int step = first; step < last; step++) {
+        double context[FEATURES] = {1, step % 3 == 0 ? 1 : -1};
+        size_t width = kind == LINEAR ? FEATURES : 0;
+        uint32_t arm, best = kind == LINEAR && context[1] < 0 ? 0 : 2;
+        REQUIRE(elisa_learn_bandit_choose(cells, size, context, width, NULL, 0, &arm, 1) == 0 && arm < ARMS);
+        right += arm == best;
+        REQUIRE(elisa_learn_bandit_learn(cells, size, arm, (arm == best) + 0.2 * noise(random), 1, context, width) == 0);
+    }
+    return right;
+}
+
+static void bandits(const char *path) {
+    for (uint32_t kind = OPTIMISTIC; kind < KINDS; kind++) {
+        ElisaLearnBanditRule rule = {.discount = 1, .cost_limit = INFINITY, .confidence = 1, .variance = 0.1, .prior = 1, .kind = kind};
+        uint64_t features = kind == LINEAR ? FEATURES : 0, size = elisa_learn_bandit_cells(ARMS, features), saved;
+        double *cells = malloc(size * sizeof *cells), *resumed = malloc(size * sizeof *resumed);
+        uint32_t random = 7, best;
+        REQUIRE(elisa_learn_bandit_begin(cells, size, ARMS, features, &rule, 3) == 0);
+        played(cells, size, kind, 0, STEPS / 2, &random);
+
+        /* A bandit that stopped in the middle goes on as if it had not. */
+        REQUIRE(elisa_learn_bandit_save(cells, size, path) == 0);
+        REQUIRE(elisa_learn_bandit_saved(path, &saved, 1) == 0 && saved == size);
+        REQUIRE(elisa_learn_bandit_load(resumed, size - 1, path) == FORMAT);
+        REQUIRE(elisa_learn_bandit_load(resumed, size, path) == 0);
+        uint32_t again = random;
+        REQUIRE(played(cells, size, kind, STEPS / 2, STEPS, &random) > STEPS * 4 / 10);
+        played(resumed, size, kind, STEPS / 2, STEPS, &again);
+        REQUIRE(memcmp(cells, resumed, size * sizeof *cells) == 0);
+        if (kind != LINEAR) REQUIRE(elisa_learn_bandit_best(cells, size, &best, 1) == 0 && best == 2);
+
+        double parts[4 * ARMS], tries = 0;
+        REQUIRE(elisa_learn_bandit_statistics(cells, size, parts, 4 * ARMS) == 0);
+        for (int arm = 0; arm < ARMS; arm++) tries += parts[arm];
+        REQUIRE(tries == STEPS);
+
+        /* Refused arguments change nothing. */
+        double nowhere[FEATURES] = {NAN, 0};
+        uint32_t arm, missing = ARMS, two[] = {3, 1};
+        REQUIRE(elisa_learn_bandit_choose(cells, size, nowhere, 1, NULL, 0, &arm, 1) == SHAPE);
+        REQUIRE(elisa_learn_bandit_choose(cells, size, nowhere, features, &missing, 1, &arm, 1) == SHAPE);
+        REQUIRE(elisa_learn_bandit_learn(cells, size, ARMS, 1, 0, nowhere, features) == SHAPE);
+        REQUIRE(elisa_learn_bandit_learn(cells, size - 1, 0, 1, 0, nowhere, features) == SHAPE);
+        if (kind == LINEAR) REQUIRE(elisa_learn_bandit_choose(cells, size, nowhere, features, NULL, 0, &arm, 1) == NONFINITE);
+        REQUIRE(memcmp(cells, resumed, size * sizeof *cells) == 0);
+        nowhere[0] = 1;
+        REQUIRE(elisa_learn_bandit_choose(cells, size, nowhere, features, two, 2, &arm, 1) == 0 && (arm == 3 || arm == 1));
+        rule.discount = 0;
+        REQUIRE(elisa_learn_bandit_begin(cells, size, ARMS, features, &rule, 3) == SETTING);
+        free(cells);
+        free(resumed);
+    }
+}
+
+static void tables(void) {
+    ElisaLearnBanditRule rule = {.discount = 1, .cost_limit = INFINITY, .confidence = 2, .kind = OPTIMISTIC};
+    double cells[1024], rewards[] = {1, 2, 1, 2, 1, 2}, draws[] = {0.8, 0, 0};
+    uint64_t size = elisa_learn_bandit_cells(2, 0);
+    uint32_t chosen[3], arm;
+    REQUIRE(size <= 1024 && elisa_learn_bandit_begin(cells, size, 2, 0, &rule, 0) == 0);
+    REQUIRE(elisa_learn_bandit_play(cells, size, rewards, 6, NULL, 0, NULL, 0, draws, 3, NULL, 0, chosen, 3) == 0);
+    REQUIRE(chosen[0] == 1 && chosen[1] == 0 && chosen[2] == 1);
+    REQUIRE(elisa_learn_bandit_play(cells, size, rewards, 5, NULL, 0, NULL, 0, draws, 3, NULL, 0, chosen, 3) == SHAPE);
+    rule.kind = REMEMBERS;
+    REQUIRE(elisa_learn_bandit_begin(cells, size, 2, 0, &rule, 0) == 0);
+    REQUIRE(elisa_learn_bandit_learn(cells, size, 1, 2, 0, NULL, 0) == 0);
+    REQUIRE(elisa_learn_bandit_best(cells, size, &arm, 1) == 0 && arm == 1);
+    REQUIRE(elisa_learn_bandit_choose(cells, size, NULL, 0, NULL, 0, &arm, 1) == SETTING);
+    REQUIRE(elisa_learn_bandit_cells(0, 0) == 0 && elisa_learn_bandit_cells(1, 1ull << 40) == 0);
+}
+
+static void curiosity(void) {
+    double track[5] = {0}, rate[6];
+    float errors[STEPS];
+    for (int step = 0; step < STEPS; step++) errors[step] = (float)exp(-step / 100.0);
+    REQUIRE(elisa_learn_progress_follow(track, 5, errors, STEPS, 0.1, 0.01) == 0 && track[3] == STEPS);
+    REQUIRE(elisa_learn_progress_made(track, 5, 0.1, 0.01, 2.5) > 0.01);
+    REQUIRE(elisa_learn_progress_follow(track, 4, errors, STEPS, 0.1, 0.01) == SHAPE);
+
+    double unsure[] = {1, 1, 1}, rates[3];
+    REQUIRE(elisa_learn_exploration_rate_begin(rate, 6, 0, 1, 0.5, 2) == 0);
+    REQUIRE(elisa_learn_exploration_rate_run(rate, 6, unsure, 3, NULL, 0, NULL, 0, rates, 3) == 0);
+    REQUIRE(rates[0] == 1 && rates[1] == 0.5 && rates[2] == 0.25 && rate[5] == 0.25);
+    REQUIRE(elisa_learn_exploration_rate_update(rate, 6, 1, 0, 1) == 0 && rate[5] == 1);
+    double sure[] = {1, 0}, mixed[2];
+    REQUIRE(elisa_learn_exploration_rate_mix(rate, 6, sure, 2, 2, unsure, 1, NULL, 0, NULL, 0, mixed, 2) == 0);
+    REQUIRE(mixed[0] == 0.5 && mixed[1] == 0.5);
+    REQUIRE(elisa_learn_exploration_rate_begin(rate, 6, 1, 0, 0.5, 2) == SHAPE);
+
+    double belief[] = {0.5, 0.5}, chances[] = {0.9, 0.1, 0.1, 0.9, 0.5, 0.5, 0.5, 0.5}, gains[2], planned[2];
+    REQUIRE(elisa_learn_expected_information(belief, 2, chances, 8, 2, gains, 2) == 0);
+    REQUIRE(fabs(gains[0] - (log(2) + 0.9 * log(0.9) + 0.1 * log(0.1))) < 1e-12 && fabs(gains[1]) < 1e-12);
+    REQUIRE(elisa_learn_plan_information(belief, 2, chances, 8, NULL, 0, 2, 2, planned, 2) == 0 && planned[0] > gains[0]);
+
+    double cells[CURIOSITY], weights[] = {0, 0, 2, 1, 0, 1}, before[] = {0.5, 0.25}, after[] = {0.25, 0.5}, rewards[2];
+    REQUIRE(elisa_learn_curiosity_begin(cells, CURIOSITY, 0.1, 0.01, 2.5, weights, 6) == 0);
+    REQUIRE(elisa_learn_curiosity_reward(cells, CURIOSITY, NULL, 0, NULL, 0, before, 2, after, 2, NULL, 0, 0.25, rewards, 2) == 0);
+    REQUIRE(rewards[0] == 0.5 + 1 + 0.25 && fabs(rewards[1] - (-0.5 + sqrt(0.5) + 0.25)) < 1e-12);
+    REQUIRE(cells[LATEST + 2] == -0.5 && cells[TOTALS + 2] == 0 && cells[TOTALS + 5] == 0.5);
+    REQUIRE(elisa_learn_curiosity_reward(cells, CURIOSITY, before, 1, NULL, 0, NULL, 0, NULL, 0, NULL, 0, 0, rewards, 2) == SHAPE);
+}
+
+int main(int count, char **values) {
+    REQUIRE(count == 2 && elisa_learn_abi_version() == 1);
+    REQUIRE(strstr(elisa_learn_status_text(SETTING), "bandit") != NULL);
+    bandits(values[1]);
+    tables();
+    curiosity();
+    return 0;
+}

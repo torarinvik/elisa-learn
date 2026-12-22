@@ -301,9 +301,9 @@ module DenseNetworks:
             timing_valid(rule) and descent_valid(rule, network.counts[4]) and feedback_valid(rule.feedback) and rule.time_rate >= 0.0 and finite(rule.time_rate)
 
         def checked(network: DenseNetwork, rule: NetworkRule) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate]:
-            try shaped(network)
-            raise NetworkError.Setting if not rule_valid(network, rule)
             size = try cells(network.counts)
+            raise NetworkError.Shape if network.cells.len == 0 or network.cells.len % size != 0
+            raise NetworkError.Setting if not rule_valid(network, rule)
             raise NetworkError.Setting if any index in 0..<network.cells.len / size where not settings_valid(member(network, size, index), rule.dt.f32())
 
         # Fill in the counts, before `cells` and `begin`. EXTRAS holds one sum of `NetworkExtra` for each layer.

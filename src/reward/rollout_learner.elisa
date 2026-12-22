@@ -1,0 +1,289 @@
+"""
+A network that learns to act from whole rollouts of as many environments as it
+has rows, and owns no memory. The network is the caller's, stays usable as a
+network, and is taught in place; the record of the rollout is lent beside it,
+as `rollout_layout.elisa` lays it out. `rollouts.elisa` explains the learning.
+"""
+include "./rollout_layout.elisa"
+include "../networks/lending.elisa"
+include "../credit/rows.elisa"
+include "./actor_credit.elisa"
+include "./actor_batch.elisa"
+include "./hidden_credit.elisa"
+include "../credit/amounts.elisa"
+include "../plasticity/parameters.elisa"
+include "./rollouts.elisa"
+include "./acting.elisa"
+
+error RolloutError:
+    # The arrays do not have the sizes the counts or the call need.
+    Shape
+    # A setting is outside its range.
+    Setting
+    # The rollout has not begun, or has no reward to learn from.
+    Unstarted
+    # Every frame there was room for is taken: learn, or move to a larger record.
+    Full
+
+module RolloutLearners:
+    private:
+        def refused(reason: NetworkError) -> RolloutError:
+            match reason:
+                NetworkError.Shape: RolloutError.Shape
+                NetworkError.Setting: RolloutError.Setting
+
+        def held(network: DenseNetwork, rule: NetworkRule) -> void error[RolloutError] can[Abort.Panic, Memory.Allocate]:
+            catch DenseNetworks::checked(network, rule):
+                _:
+                    pass
+                error reason:
+                    raise refused(reason)
+
+        def dimensions(network: view[u64]) -> u64[5] can[Abort.Panic]:
+            neurons, parameters = for layer in 0..<NetworkLayout::layers(network) |neurons: mutable u64 = 0, parameters: mutable u64 = 0| -> (neurons, parameters):
+                width = NetworkLayout::width(network, layer + 1)
+                neurons <- neurons + width
+                parameters <- parameters + width * (NetworkLayout::width(network, layer) + 1)
+            [network[0], NetworkLayout::width(network, 0), neurons, NetworkLayout::width(network, NetworkLayout::layers(network)), parameters]
+
+        # Whether the record belongs to a network of this shape.
+        def paired(network: DenseNetwork, learner: RolloutLearner) -> void error[RolloutError] can[Abort.Panic]:
+            try checked(learner)
+            sizes = dimensions(network.counts)
+            raise RolloutError.Shape if any place, size in sizes[:].enumerate() where learner.counts[place] != size
+
+        def aims_valid(aims: view[f32]) -> bool can[Abort.Panic]:
+            return false if any aim in aims where not (aim - aim == 0.0)
+            aims[RolloutAim::Discount] >= 0.0 and aims[RolloutAim::Discount] <= 1.0 and aims[RolloutAim::Reach] >= 0.0 and aims[RolloutAim::Reach] <= 1.0
+
+        def aims(learner: RolloutLearner) -> Rollouts::Aims can[Abort.Panic]:
+            Rollouts::Aims{gamma: learner.cells[RolloutAim::Discount], reach: learner.cells[RolloutAim::Reach], entropy: learner.cells[RolloutAim::Entropy], guess: learner.cells[RolloutAim::Guess], limit: learner.cells[RolloutAim::Limit], even: learner.counts[RolloutCount::Even] != 0, continuing: learner.counts[RolloutCount::Continuing] != 0}
+
+        def timing(learner: RolloutLearner, rule: NetworkRule, steps: usize, fresh: bool) -> DenseLayer::BlockTiming can[Abort.Panic]:
+            none = learner.cells[0:0]
+            DenseLayer::BlockTiming{batch: RolloutLayout::number(learner, RolloutCount::Rows), steps: steps, dt: rule.dt.f32(), tau_m: rule.tau_m.f32(), tau_r: rule.tau_r.f32(), elapsed: none, gates: none, threads: rule.threads.usize(), fresh: fresh}
+
+        # Whether a step's rates can depend on the steps before it.
+        def remembers(network: DenseNetwork, rule: NetworkRule) -> bool can[Abort.Panic]:
+            return true if rule.dt.f32() < rule.tau_m.f32() or rule.tau_r.f32() != rule.tau_m.f32()
+            any layer in 0..<NetworkLayout::layers(network.counts) where NetworkLayout::extras(network.counts, layer) & (NetworkExtra::MembraneTimes | NetworkExtra::ProspectiveTimes) != 0
+
+        # Whether the network could be shown frame number FRAME, and it, what came before and the new choices are on record.
+        def acted(network: DenseNetwork, learner: RolloutLearner, rule: NetworkRule, outcome: RolloutOutcome, observations: view[f32], frame: usize) -> bool can[Abort.Panic, Memory.Allocate]:
+            ended: darray[u8] = [1.u8() if end != 0 else 0.u8() for end in outcome.ended]
+            record = Rollouts::Record{observations: RolloutLayout::observations(learner), rates: RolloutLayout::rates(learner), actions: RolloutLayout::actions(learner), chances: RolloutLayout::column(learner, 0), rewards: RolloutLayout::column(learner, 1), ended: RolloutLayout::ended(learner), elapsed: RolloutLayout::column(learner, 2), seed: RolloutLayout::number(learner, RolloutCount::Seed)}
+            lent = DenseNetworks::lent(network)
+            Rollouts::act(lent.layers, lent.models, record, observations, outcome.rewards, ended[:], outcome.elapsed, frame, RolloutLayout::number(learner, RolloutCount::Drawn), timing(learner, rule, 1, frame == 0))
+
+        # Show the environments one frame, record what came of the choices before, and choose again.
+        def shown(network: DenseNetwork, learner: RolloutLearner, rule: NetworkRule, outcome: RolloutOutcome, observations: view[f32], chosen: mutable view[u32]) -> void error[RolloutError] can[Abort.Panic, Memory.Allocate]:
+            frame = RolloutLayout::number(learner, RolloutCount::Frames)
+            raise RolloutError.Shape if not acted(network, learner, rule, outcome, observations, frame)
+            for row, action in RolloutLayout::actions(learner)[frame * chosen.len:(frame + 1) * chosen.len].enumerate() |chosen|:
+                chosen[row] <- action
+            network.counts[2] <- network.counts[2] + 1
+            learner.counts[RolloutCount::Ran] <- network.counts[2]
+            learner.counts[RolloutCount::Drawn] <- (learner.counts[RolloutCount::Drawn] + 1) & 0xffffffff
+            learner.counts[RolloutCount::Frames] <- frame.u64() + 1
+
+        # Copy a record into the first places of one with as much room or more.
+        def copied(source: view[f32], target: mutable view[f32]) -> void can[Abort.Panic]:
+            for index, value in source.enumerate() |target|:
+                target[index] <- value
+
+        def repeated(source: view[u32], target: mutable view[u32]) -> void can[Abort.Panic]:
+            for index, choice in source.enumerate() |target|:
+                target[index] <- choice
+
+        # Move every layer's rates over FRAMES frames from where they are with room for OLD_ROOM frames to where they go with room for NEW_ROOM.
+        def moved(network: view[u64], source: view[f32], target: mutable view[f32], old_room: usize, new_room: usize, frames: usize) -> void can[Abort.Panic]:
+            for layer in 0..<NetworkLayout::layers(network) |below: mutable usize = 0, target|:
+                size = network[0].usize() * NetworkLayout::width(network, layer + 1).usize()
+                copied(source[old_room * below:old_room * below + frames * size], target[new_room * below:new_room * below + frames * size])
+                below <- below + size
+
+        # Close the gaps that a rollout of FRAMES frames leaves between the layers where there is room for ROOM.
+        def closed_up(network: view[u64], rates: mutable view[f32], room: usize, frames: usize) -> void can[Abort.Panic]:
+            return if room == frames
+            for layer in 0..<NetworkLayout::layers(network) |below: mutable usize = 0, rates|:
+                size = network[0].usize() * NetworkLayout::width(network, layer + 1).usize()
+                for index in 0..<frames * size |rates|:
+                    rates[frames * below + index] <- rates[room * below + index]
+                below <- below + size
+
+        """
+        Whether the rates found while acting are what the network would find now:
+        nobody ran it or changed its weights meanwhile. They are then moved together
+        as a block of the rollout's own length would leave them.
+        """
+        def remembered(network: DenseNetwork, learner: RolloutLearner) -> bool can[Abort.Panic, Memory.Allocate]:
+            return false if learner.counts[RolloutCount::Alone] == 0 or network.counts[2] != learner.counts[RolloutCount::Ran]
+            return false if DenseLayer::limit_change(DenseNetworks::lent_layers(network), RolloutLayout::weights(learner), 1.0 / 0.0) != 0.0
+            closed_up(network.counts, RolloutLayout::rates(learner), RolloutLayout::number(learner, RolloutCount::Room), RolloutLayout::number(learner, RolloutCount::Frames))
+            true
+
+        # Run the whole rollout again.
+        def rerun(network: DenseNetwork, learner: RolloutLearner, rule: NetworkRule) -> void error[RolloutError] can[Abort.Panic, Memory.Allocate]:
+            frames = RolloutLayout::number(learner, RolloutCount::Frames)
+            _ =
+                rows = frames * RolloutLayout::number(learner, RolloutCount::Rows)
+                lent = DenseNetworks::lent(network)
+                raise RolloutError.Shape if not DenseLayer::run_block(lent.layers, lent.models, RolloutLayout::observations(learner)[0:rows * RolloutLayout::number(learner, RolloutCount::Inputs)], RolloutLayout::rates(learner)[0:rows * RolloutLayout::number(learner, RolloutCount::Neurons)], timing(learner, rule, frames, remembers(network, rule)))
+            network.counts[2] <- network.counts[2] + frames.u64()
+
+        # Turn the signals at the last layer into gradients, and descend.
+        def taught(network: DenseNetwork, learner: RolloutLearner, rule: NetworkRule, signals: mutable view[f32], gradients: mutable view[f32]) -> void error[RolloutError] can[Abort.Panic, Memory.Allocate]:
+            nothing: mutable darray[f32] = []
+            no_gates: mutable darray[f32] = []
+            rows = RolloutLayout::number(learner, RolloutCount::Rows)
+            _ = |signals, gradients, nothing, no_gates|
+                frames = RolloutLayout::number(learner, RolloutCount::Frames)
+                lent = DenseNetworks::lent(network)
+                raise RolloutError.Shape if not DenseLayer::reverse_block(lent.layers, lent.models, RolloutLayout::observations(learner)[0:frames * rows * RolloutLayout::number(learner, RolloutCount::Inputs)], RolloutLayout::rates(learner)[0:frames * rows * RolloutLayout::number(learner, RolloutCount::Neurons)], signals, gradients, nothing[:], no_gates[:], timing(learner, rule, frames, false))
+            catch DenseNetworks::descend(network, rule, gradients, rows):
+                _:
+                    pass
+                error reason:
+                    raise refused(reason)
+
+        # What happened from the first frame to the last, with the last layer's rates as they lie in a block of that length.
+        def rollout(learner: RolloutLearner) -> Rollouts::Rollout can[Abort.Panic]:
+            rows = RolloutLayout::number(learner, RolloutCount::Rows)
+            size = (RolloutLayout::number(learner, RolloutCount::Frames) - 1) * rows
+            answers =
+                last = (size + rows) * RolloutLayout::number(learner, RolloutCount::Neurons)
+                RolloutLayout::rates(learner)[last - (size + rows) * RolloutLayout::number(learner, RolloutCount::Outputs):last]
+            Rollouts::Rollout{rates: answers, actions: RolloutLayout::actions(learner)[0:size], rewards: RolloutLayout::column(learner, 1)[0:size], ended: RolloutLayout::ended(learner)[0:size], elapsed: RolloutLayout::column(learner, 2)[0:size], batch: rows}
+
+    public:
+        # What came of the actions chosen last, for each row.
+        struct RolloutOutcome:
+            rewards: view[f32]
+            # How many discounted steps each took, or empty where all took one.
+            elapsed: view[f32]
+            # Other than zero where the episode ended, or empty where none did.
+            ended: view[u32]
+
+        # What the learner aims for, as `Rollouts::Aims` describes, and the seed of its choices.
+        struct RolloutPlan:
+            aims: Rollouts::Aims
+            seed: u32
+
+        # How long the choices and the cells are for a network with these counts and room for ROOM frames, one more than the steps.
+        def sizes(network: view[u64], room: u64) -> (choices: usize, cells: usize) error[RolloutError] can[Abort.Panic]:
+            catch DenseNetworks::cells(network):
+                _:
+                    pass
+                error reason:
+                    raise refused(reason)
+            shape = dimensions(network)
+            raise RolloutError.Shape if room < 2 or room > 0xffffffff or shape[RolloutCount::Outputs] < 2
+            counts: u64[RolloutCount::Fixed] = [shape[0], shape[1], shape[2], shape[3], shape[4], room, 0, 0, 0, 0, 0, 0, 0]
+            lengths = RolloutLayout::lengths(counts[:])
+            raise RolloutError.Shape if lengths.choices > RolloutLayout::Largest or lengths.cells > RolloutLayout::Largest
+            (lengths.choices.usize(), lengths.cells.usize())
+
+        # Whether the arrays are as long as the counts ask, and the counts are possible.
+        def checked(learner: RolloutLearner) -> void error[RolloutError] can[Abort.Panic]:
+            raise RolloutError.Shape if learner.counts.len != RolloutCount::Fixed
+            _ =
+                lengths = RolloutLayout::lengths(learner.counts)
+                raise RolloutError.Shape if lengths.choices != learner.choices.len.f64() or lengths.cells != learner.cells.len.f64()
+            raise RolloutError.Shape if learner.counts[RolloutCount::Rows] == 0 or learner.counts[RolloutCount::Outputs] < 2 or learner.counts[RolloutCount::Room] < 2 or learner.counts[RolloutCount::Frames] > learner.counts[RolloutCount::Room]
+            raise RolloutError.Setting if not aims_valid(learner.cells[0:RolloutAim::Count])
+
+        # Get ready for rollouts of a network with the counts NETWORK. On failure the contents are not a learner.
+        def begin(learner: RolloutLearner, network: view[u64], room: u64, plan: RolloutPlan) -> void error[RolloutError] can[Abort.Panic]:
+            _ =
+                needed = try sizes(network, room)
+                raise RolloutError.Shape if learner.counts.len != RolloutCount::Fixed or learner.choices.len != needed.choices or learner.cells.len != needed.cells
+            for index in 0..<learner.counts.len:
+                learner.counts[index] <- 0
+            for index in 0..<learner.choices.len:
+                learner.choices[index] <- 0
+            for index in 0..<learner.cells.len:
+                learner.cells[index] <- 0.0
+            for index, size in shape[:].enumerate() |shape: u64[5] = dimensions(network)|:
+                learner.counts[index] <- size
+            for index, aim in wanted[:].enumerate() |wanted: f32[RolloutAim::Count] = [plan.aims.gamma, plan.aims.reach, plan.aims.entropy, plan.aims.guess, plan.aims.limit]|:
+                learner.cells[index] <- aim
+            learner.counts[RolloutCount::Room] <- room
+            learner.counts[RolloutCount::Seed] <- plan.seed.u64()
+            learner.counts[RolloutCount::Even] <- 1 if plan.aims.even else 0
+            learner.counts[RolloutCount::Continuing] <- 1 if plan.aims.continuing else 0
+            try checked(learner)
+
+        # Begin a rollout from rest with one frame, and choose each environment's first action.
+        def start(network: DenseNetwork, learner: RolloutLearner, rule: NetworkRule, observations: view[f32], chosen: mutable view[u32]) -> void error[RolloutError] can[Abort.Panic, Memory.Allocate]:
+            try held(network, rule)
+            try paired(network, learner)
+            _ =
+                rows = RolloutLayout::number(learner, RolloutCount::Rows)
+                raise RolloutError.Shape if chosen.len != rows or observations.len != rows * RolloutLayout::number(learner, RolloutCount::Inputs)
+            raise RolloutError.Shape if not DenseLayer::read_parameters(DenseNetworks::lent_layers(network), RolloutLayout::weights(learner))
+            learner.counts[RolloutCount::Frames] <- 0
+            learner.counts[RolloutCount::Alone] <- 1
+            _ =
+                none = learner.cells[0:0]
+                try shown(network, learner, rule, RolloutOutcome{rewards: none, elapsed: none, ended: chosen[0:0]}, observations, chosen)
+
+        # Record what the actions led to, and choose the next ones. Refused arguments change nothing.
+        def step(network: DenseNetwork, learner: RolloutLearner, rule: NetworkRule, outcome: RolloutOutcome, observations: view[f32], chosen: mutable view[u32]) -> void error[RolloutError] can[Abort.Panic, Memory.Allocate]:
+            try held(network, rule)
+            try paired(network, learner)
+            raise RolloutError.Unstarted if learner.counts[RolloutCount::Frames] == 0
+            _ =
+                rows = RolloutLayout::number(learner, RolloutCount::Rows)
+                raise RolloutError.Shape if chosen.len != rows or outcome.rewards.len != rows or observations.len != rows * RolloutLayout::number(learner, RolloutCount::Inputs)
+                raise RolloutError.Shape if (outcome.elapsed.len != 0 and outcome.elapsed.len != rows) or (outcome.ended.len != 0 and outcome.ended.len != rows)
+            raise RolloutError.Full if learner.counts[RolloutCount::Frames] == learner.counts[RolloutCount::Room]
+            learner.counts[RolloutCount::Alone] <- 0 if network.counts[2] != learner.counts[RolloutCount::Ran]
+            try shown(network, learner, rule, outcome, observations, chosen)
+
+        # Copy a rollout, wherever it has got to, into a learner with room for its frames, at least two.
+        def move(network: view[u64], source: RolloutLearner, target: RolloutLearner) -> void error[RolloutError] can[Abort.Panic]:
+            try checked(source)
+            frames = RolloutLayout::number(source, RolloutCount::Frames)
+            wanted = target.choices.len / 2 / RolloutLayout::number(source, RolloutCount::Rows)
+            raise RolloutError.Shape if wanted < frames
+            try begin(target, network, wanted.u64(), RolloutPlan{aims: aims(source), seed: source.counts[RolloutCount::Seed].u32()})
+            for place in [RolloutCount::Frames, RolloutCount::Ran, RolloutCount::Alone, RolloutCount::Drawn]:
+                target.counts[place] <- source.counts[place]
+            _ =
+                used = frames * RolloutLayout::number(source, RolloutCount::Rows)
+                repeated(RolloutLayout::actions(source)[0:used], RolloutLayout::actions(target))
+                repeated(RolloutLayout::ended(source)[0:used], RolloutLayout::ended(target))
+                copied(RolloutLayout::observations(source)[0:used * RolloutLayout::number(source, RolloutCount::Inputs)], RolloutLayout::observations(target))
+                for place in 0..<3:
+                    copied(RolloutLayout::column(source, place)[0:used], RolloutLayout::column(target, place))
+            copied(RolloutLayout::weights(source), RolloutLayout::weights(target))
+            moved(network, RolloutLayout::rates(source), RolloutLayout::rates(target), RolloutLayout::number(source, RolloutCount::Room), wanted, frames)
+
+        """
+        Teach every layer from the rollout, which is over then, PASSES times. REPORT
+        receives the mean reward, how undecided the choices were, the mean squared
+        miss of the guesses, and the share of choices the limit held back.
+        """
+        def learn(network: DenseNetwork, learner: RolloutLearner, rule: NetworkRule, passes: u64, report: mutable view[f64]) -> void error[RolloutError] can[Abort.Panic, Memory.Allocate]:
+            try held(network, rule)
+            try paired(network, learner)
+            raise RolloutError.Shape if report.len != 4
+            raise RolloutError.Unstarted if learner.counts[RolloutCount::Frames] < 2
+            for index in 0..<report.len |report|:
+                report[index] <- 0.0
+            _ = |report|
+                rollout = rollout(learner)
+                size = rollout.rewards.len
+                advantages: mutable darray[f32] = [0.0 for _ in 0..<size]
+                returns: mutable darray[f32] = [0.0 for _ in 0..<size]
+                counted: mutable darray[f32] = [0.0 for _ in 0..<size]
+                gradients: mutable darray[f32] = [0.0 for _ in 0..<RolloutLayout::number(learner, RolloutCount::Parameters)]
+                for turn in 0..<passes.usize() |report, advantages, returns, counted, gradients|:
+                    if turn > 0 or not remembered(network, learner):
+                        try rerun(network, learner, rule)
+                    if turn == 0:
+                        raise RolloutError.Shape if Rollouts::judge(rollout, aims(learner), advantages[:], returns[:], counted[:]) == 0
+                    signals: mutable darray[f32] = [0.0 for _ in rollout.rates]
+                    raise RolloutError.Shape if not Rollouts::teach(rollout, aims(learner), advantages[:], returns[:], counted[:], RolloutLayout::column(learner, 0)[0:size], report, signals[:])
+                    try taught(network, learner, rule, signals[:], gradients[:])
+            learner.counts[RolloutCount::Frames] <- 0

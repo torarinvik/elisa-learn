@@ -1,0 +1,170 @@
+"""
+The C interface of the policies that learn from rewards, from which `make library`
+also generates `elisa_learn_policies.h`. It is part of the same library as
+`elisa_learn.elisa`, whose rules on ownership, buffers, errors, threads and
+compatibility hold here too.
+
+A policy acts in several environments at once and learns after every action.
+Its network, described and begun with `elisa_learn_networks.h`, has a row for
+each environment. The policy and its critics are linear in the rates of one
+hidden layer. Each critic predicts the rewards of its own that are still to
+come, and TD errors teach them all, with traces for rewards that come late.
+
+A policy is three arrays the caller owns: as many uint64_t counts as
+`elisa_learn_policy_counts` answers, and as many floats and doubles as
+`elisa_learn_policy_sizes` answers for its counts. `describe` fills in the
+counts and `begin` the rest. Copying the three copies the policy.
+
+`describe` takes the counts of the network to copy, of any batch, the number
+of environments, actions and critics, the layer the policy reads, counted from
+0, which must not be the last, and whether rewards also teach the layers up to
+that one. Those layers then need time constants in common and no softmax.
+
+`begin` copies the network. `critics` holds four doubles for each critic: its
+discount, its trace decay, its learning rate, and how much its error counts in
+what teaches the policy. The first critic's discount also fades the policy's
+traces. `seed` picks the actions that are drawn.
+
+`act` begins an episode in every environment, and `learn` credits the actions
+chosen last and chooses the next. Both write one action for each environment
+to `actions`. Observations hold one step after another, each a row for every
+environment. `rewards` holds one for each critic, the first environment's
+first. `elapsed` says how many discounted steps each action took, and `ended`
+is other than 0 where the episode ended, so that the observation is the first
+of the next one; both may be empty. `threads` is the most threads to use, and
+0 is one. It does not change the results.
+
+A call that is refused leaves the policy as it was, except that a policy whose
+status is 31 has diverged and has to begin again or load a checkpoint.
+
+`place` says which doubles hold a part, for reading or writing between calls.
+The parts are 0 settings, 1 discounts, 2 trace decays, 3 learning rates and 4
+weights of the critics, 5 the policy's weights (actions as rows, the bias
+last), 6 the critics' weights, 7 and 8 their traces in each environment, 9 the
+rates each pending action was chosen by and 10 the latest, 11 probabilities
+(environments as rows), 12 the errors that taught the policy and 13 every
+critic's error. The network is the first of the floats, and its counts are the
+counts from ELISA_LEARN_POLICY_NETWORK = 7 on, as `elisa_learn_network_counts`
+long: call the network's functions with them.
+"""
+include "../reward/policy_checkpoint.elisa"
+include "./rollouts.elisa"
+
+# How a policy learns. Its rates may be zero, and no decay is more than one.
+struct ElisaLearnPolicyRule layout(c):
+    dt: f64
+    tau_m: f64
+    tau_r: f64
+    actor_rate: f64
+    # What the policy's traces keep from step to step besides the discount.
+    actor_decay: f64
+    # The same for the hidden layers, where rewards teach them, and the longest step one environment's reward may move them, or 0 for any.
+    hidden_rate: f64
+    hidden_decay: f64
+    hidden_limit: f64
+
+module PolicyInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Nonfinite: i32 = 2
+        const Storage: i32 = 6
+        const Format: i32 = 7
+        const Setting: i32 = 11
+        const Unstarted: i32 = 30
+        const Diverged: i32 = 31
+
+        def refused(reason: PolicyError) -> i32:
+            match reason:
+                PolicyError.Shape: Shape
+                PolicyError.Setting: Setting
+                PolicyError.Nonfinite: Nonfinite
+                PolicyError.Unstarted: Unstarted
+                PolicyError.Diverged: Diverged
+
+        def keeping(reason: CheckpointError) -> i32:
+            match reason:
+                CheckpointError.Storage: Storage
+                CheckpointError.Format: Format
+
+    public:
+        # Nought where no policy can have so many.
+        def counts(layers: u64, environments: u64) -> u64:
+            PolicyLearners::counts(layers, environments).u64()
+
+        def describe(counts: mutable view[u64], network_counts: view[u64], environments: u64, actions: u64, critics: u64, layer: u64, taught: u32) -> i32 can[Abort.Panic]:
+            catch PolicyLearners::describe(counts, network_counts, environments, actions, critics, layer, taught != 0):
+                _: Success
+                error reason: refused(reason)
+
+        def sizes(counts: view[u64], cells: mutable view[u64], values: mutable view[u64]) -> i32 can[Abort.Panic]:
+            return Shape if cells.len != 1 or values.len != 1
+            catch PolicyLearners::sizes(counts):
+                sizes:
+                    cells[0] <- sizes.cells.u64()
+                    values[0] <- sizes.values.u64()
+                    Success
+                error reason:
+                    refused(reason)
+
+        # FOUND_AT receives the first double of the part and how many it has.
+        def place(counts: view[u64], number: u64, found_at: mutable view[u64]) -> i32 can[Abort.Panic]:
+            return Shape if found_at.len != 2 or number >= PolicyPart::Count.u64()
+            catch PolicyLearners::sizes(counts):
+                _:
+                    _ = |found_at|
+                        places = PolicyLayout::places(counts)
+                        found_at[0] <- places.starts[number.usize()].u64()
+                        found_at[1] <- (places.starts[number.usize() + 1] - places.starts[number.usize()]).u64()
+                    Success
+                error reason:
+                    refused(reason)
+
+        def begin(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], network_counts: mutable view[u64], network_cells: mutable view[f32], rule: ElisaLearnPolicyRule&, critics: view[f64], seed: u32) -> i32 can[Abort.Panic, Memory.Allocate]:
+            policy = PolicyRule{dt: rule.dt, tau_m: rule.tau_m, tau_r: rule.tau_r, actor_rate: rule.actor_rate, actor_decay: rule.actor_decay, hidden_rate: rule.hidden_rate, hidden_decay: rule.hidden_decay, hidden_limit: rule.hidden_limit}
+            catch PolicyLearners::begin(PolicyLearner{counts: counts, cells: cells, values: values}, DenseNetwork{counts: network_counts, cells: network_cells}, policy, critics, seed):
+                _: Success
+                error reason: refused(reason)
+
+        def act(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], observations: view[f32], threads: u32, actions: mutable view[u32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            catch PolicyLearners::act(PolicyLearner{counts: counts, cells: cells, values: values}, observations, threads, actions):
+                _: Success
+                error reason: refused(reason)
+
+        def learn(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], rewards: view[f64], elapsed: view[f64], ended: view[u32], observations: view[f32], threads: u32, actions: mutable view[u32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            catch PolicyLearners::learn(PolicyLearner{counts: counts, cells: cells, values: values}, PolicyOutcome{rewards: rewards, elapsed: elapsed, ended: ended}, observations, threads, actions):
+                _: Success
+                error reason: refused(reason)
+
+        def save(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch PolicyCheckpoints::save(PolicyLearner{counts: counts, cells: cells, values: values}, path):
+                _: Success
+                error reason: keeping(reason)
+
+        # The number of counts, cells and values the policy saved at PATH has.
+        def saved(path: cstr, lengths: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if lengths.len != 3
+            catch PolicyCheckpoints::sizes(path):
+                sizes:
+                    lengths[0] <- sizes.counts.u64()
+                    lengths[1] <- sizes.cells.u64()
+                    lengths[2] <- sizes.values.u64()
+                    Success
+                error reason:
+                    keeping(reason)
+
+        def resume(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch PolicyCheckpoints::resume(PolicyLearner{counts: counts, cells: cells, values: values}, path):
+                _: Success
+                error reason: keeping(reason)
+
+export fn elisa_learn_policy_counts(layers: u64, environments: u64) -> u64 = PolicyInterface::counts
+export fn elisa_learn_policy_describe(counts: mutable view[u64], network_counts: view[u64], environments: u64, actions: u64, critics: u64, layer: u64, taught: u32) -> i32 = PolicyInterface::describe
+export fn elisa_learn_policy_sizes(counts: view[u64], cells: mutable view[u64], values: mutable view[u64]) -> i32 = PolicyInterface::sizes
+export fn elisa_learn_policy_place(counts: view[u64], number: u64, found_at: mutable view[u64]) -> i32 = PolicyInterface::place
+export fn elisa_learn_policy_begin(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], network_counts: mutable view[u64], network_cells: mutable view[f32], rule: ElisaLearnPolicyRule&, critics: view[f64], seed: u32) -> i32 = PolicyInterface::begin
+export fn elisa_learn_policy_act(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], observations: view[f32], threads: u32, actions: mutable view[u32]) -> i32 = PolicyInterface::act
+export fn elisa_learn_policy_learn(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], rewards: view[f64], elapsed: view[f64], ended: view[u32], observations: view[f32], threads: u32, actions: mutable view[u32]) -> i32 = PolicyInterface::learn
+export fn elisa_learn_policy_save(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], path: cstr) -> i32 = PolicyInterface::save
+export fn elisa_learn_policy_saved(path: cstr, lengths: mutable view[u64]) -> i32 = PolicyInterface::saved
+export fn elisa_learn_policy_load(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], path: cstr) -> i32 = PolicyInterface::resume

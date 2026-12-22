@@ -1,0 +1,8 @@
+"""
+The C interface of finding out what is worth finding out, from which
+`make library` also generates `elisa_learn_exploration.h`. It is part of the same
+library as `elisa_learn.elisa`, whose rules on ownership, buffers, errors,
+threads and compatibility hold here too.
+"""
+include "./bandits.elisa"
+include "./curiosity.elisa"
