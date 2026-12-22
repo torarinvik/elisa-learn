@@ -24,7 +24,7 @@ make test-library           # the same, and the Python binding against both
 ```
 
 `make library` writes `build/elisa_learn.h`, `build/elisa_learn_networks.h`,
-`build/elisa_learn_policies.h`, `build/libelisa_learn.a` and the shared library that the Python bindings load.
+`build/elisa_learn_policies.h`, `build/elisa_learn_exploration.h`, `build/libelisa_learn.a` and the shared library that the Python bindings load.
 The compiler generates the headers from the interface's own source, so the two
 cannot disagree. The library needs only the system's C library, and on a
 Mac also Accelerate, which the networks use for large matrix products: link
@@ -148,6 +148,32 @@ a complete program. Elisa programs include
 `src/reward/policy_checkpoint.elisa` and lend `PolicyLearner` its arrays.
 In Python, [`BatchActorCritic`](delayed_rewards.md#step-many-environments-in-one-call)
 is the binding, so a checkout needs `make library`.
+
+## Exploration from C
+
+A bandit is one array of doubles, which holds its random numbers too:
+
+```c
+#include "elisa_learn_exploration.h"
+
+uint64_t size = elisa_learn_bandit_cells(4, 0);          /* 4 options without a context */
+double *bandit = malloc(size * sizeof *bandit);
+ElisaLearnBanditRule rule = {.discount = 1, .cost_limit = INFINITY, .confidence = 2, .kind = 1};   /* UCB */
+elisa_learn_bandit_begin(bandit, size, 4, 0, &rule, 0);
+
+uint32_t option;
+elisa_learn_bandit_choose(bandit, size, NULL, 0, NULL, 0, &option, 1);
+elisa_learn_bandit_learn(bandit, size, option, reward, cost, NULL, 0);
+```
+
+The same header has Thompson sampling, linear bandits, whole tables of outcomes,
+checkpoints, exploration rates, learning progress, expected information and
+rewards for finding out. The contracts are
+[`bandits.elisa`](../src/interface/bandits.elisa) and
+[`curiosity.elisa`](../src/interface/curiosity.elisa), and
+[`exploration_consumer.c`](../tests/interface/exploration_consumer.c) is a
+complete program. In Python, [`elisa_learn.exploration`](exploration.md) works on
+the same arrays with the same code.
 
 ## Learning from whole rollouts
 

@@ -1,0 +1,45 @@
+"""
+The steps of a bandit for the module Python loads, which hands over an array
+faster than the C interface could be called. A negative answer, or false, says
+that the arguments were refused and nothing changed.
+"""
+include "./bandit_learner.elisa"
+
+module BanditCalls:
+    public:
+        def begin(cells: mutable view[f64], kind: usize, arms: usize, features: usize, discount: f64, cost_limit: f64, confidence: f64, variance: f64, prior: f64, drift: f64, seed: u64) -> bool can[Abort.Panic]:
+            catch BanditLearners::begin(BanditLearner{cells: cells}, BanditRule{kind: kind, arms: arms, features: features, discount: discount, cost_limit: cost_limit, confidence: confidence, variance: variance, prior: prior, drift: drift}, seed):
+                _: true
+                error _: false
+
+        def choose(cells: mutable view[f64], context: view[f64], allowed: view[u32]) -> i64 can[Abort.Panic, Memory.Allocate]:
+            catch BanditLearners::choose(BanditLearner{cells: cells}, context, allowed):
+                arm: arm.i64()
+                error _: -1
+
+        # The same where every option may be chosen and none has a context.
+        def choose_any(cells: mutable view[f64]) -> i64 can[Abort.Panic, Memory.Allocate]:
+            none: f64[1] = [0.0]
+            every: u32[1] = [0]
+            choose(cells, none[0:0], every[0:0])
+
+        def learn(cells: mutable view[f64], arm: u64, reward: f64, cost: f64, context: view[f64]) -> bool can[Abort.Panic, Memory.Allocate]:
+            catch BanditLearners::learn(BanditLearner{cells: cells}, arm, reward, cost, context):
+                _: true
+                error _: false
+
+        # The same without a context.
+        def learn_plain(cells: mutable view[f64], arm: u64, reward: f64, cost: f64) -> bool can[Abort.Panic, Memory.Allocate]:
+            none: f64[1] = [0.0]
+            learn(cells, arm, reward, cost, none[0:0])
+
+        def play(cells: mutable view[f64], rewards: view[f64], costs: view[f64], available: view[u8], draws: view[f64], extra: view[f64], chosen: mutable view[u32]) -> bool can[Abort.Panic, Memory.Allocate]:
+            can Bandits::Selection:
+                catch BanditLearners::play(BanditLearner{cells: cells}, BanditLearners::BanditTable{rewards: rewards, costs: costs, available: available, draws: draws, extra: extra}, chosen):
+                    _: true
+                    error _: false
+
+        def best(cells: mutable view[f64]) -> i64 can[Abort.Panic]:
+            catch BanditLearners::best(BanditLearner{cells: cells}):
+                arm: arm.i64()
+                error _: -1

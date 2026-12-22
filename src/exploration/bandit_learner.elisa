@@ -1,0 +1,280 @@
+"""
+Choosing one of a few options again and again, and learning from what each
+brought. The bandit owns no memory: the caller lends its cells, which
+`bandit_layout.elisa` lays out. `estimation/bandits.elisa` plays whole tables of
+known outcomes with the same statistics.
+
+Sums are compensated and every product is rounded on its own, so the scores are
+the same however the library is compiled.
+"""
+include "../estimation/linear.elisa"
+include "./bandit_layout.elisa"
+include "../estimation/bandits.elisa"
+include "./random_numbers.elisa"
+
+error BanditError:
+    # The arrays do not have the sizes the bandit or the call needs, or an option does not exist.
+    Shape
+    # A setting is outside its range.
+    Setting
+    # No option can be scored, for want of finite numbers.
+    Nonfinite
+
+struct BanditRule:
+    # `BanditKind`.
+    kind: usize
+    arms: usize
+    # 0 for all kinds but the linear.
+    features: usize
+    discount: f64
+    # Infinity where cost does not matter.
+    cost_limit: f64
+    confidence: f64
+    variance: f64
+    # How unsure a linear bandit is of each line's slopes before it has seen anything.
+    prior: f64
+    drift: f64
+
+# What is known of all options together: the logarithm of how many results there were, at least of two, and how much results vary.
+struct BanditOutlook:
+    growth: f64
+    noise: f64
+
+module BanditLearners:
+    private:
+        def random(learner: BanditLearner) -> KeptRandom::KeptState can[Abort.Panic]:
+            KeptRandom::KeptState{words: learner.cells[BanditCell::Words:BanditCell::Words + MT_N], next: learner.cells[BanditCell::NextWord:BanditCell::NextWord + 1], normal: learner.cells[BanditCell::Normal:BanditCell::Words]}
+
+        def finite(value: f64) -> bool:
+            value - value == 0.0
+
+        # A compensated sum. The remainder of one that overflowed says nothing.
+        def closed(sum: (high: f64, low: f64)) -> f64:
+            sum.high + sum.low if finite(sum.low) else sum.high
+
+        def total(values: view[f64]) -> f64:
+            for value in values |sum: (high: f64, low: f64) = (high: 0.0, low: 0.0)| -> closed(sum):
+                sum <- Linear::accumulate(sum, value)
+
+        def growth_of(counts: view[f64]) -> f64:
+            total = total(counts)
+            log(total if total > 2.0 else 2.0)
+
+        # How much one option's results vary, over all of them.
+        def noise_of(learner: BanditLearner) -> f64 can[Abort.Panic]:
+            noise =
+                spread, tried = for arm, count in BanditLayout::part(learner, BanditPart::Counts).enumerate() |sum: (high: f64, low: f64) = (high: 0.0, low: 0.0), tried: f64 = 0.0| -> (closed(sum), tried):
+                    if count != 0.0:
+                        sum <-
+                            square = BanditLayout::held(learner, BanditPart::Sums, arm) * BanditLayout::held(learner, BanditPart::Sums, arm)
+                            Linear::accumulate(sum, BanditLayout::held(learner, BanditPart::Squares, arm) - square / count)
+                        tried <- tried + 1.0
+                free = total(BanditLayout::part(learner, BanditPart::Counts)) - tried
+                sqrt((0.0 if spread < 0.0 else spread) / (free if free > 1.0 else 1.0))
+            0.001 if noise == 0.0 else noise
+
+        def outlook(learner: BanditLearner) -> BanditOutlook can[Abort.Panic]:
+            BanditOutlook{growth: growth_of(BanditLayout::part(learner, BanditPart::Counts)), noise: noise_of(learner)}
+
+        # The least an option may well cost.
+        def least_cost(learner: BanditLearner, arm: usize, growth: f64) -> f64 can[Abort.Panic]:
+            count = BanditLayout::held(learner, BanditPart::Counts, arm)
+            return -1.0 / 0.0 if count == 0.0
+            doubt =
+                limit = learner.cells[BanditCell::CostLimit]
+                (-limit if limit < 0.0 else limit) * sqrt(0.5 * growth / count)
+            BanditLayout::held(learner, BanditPart::Costs, arm) / count - doubt
+
+        # How many of the options at the front may be worth their cost, once those are moved there in order, or else the cheapest.
+        def affordable(learner: BanditLearner, options: mutable view[u32]) -> usize can[Abort.Panic]:
+            growth = growth_of(BanditLayout::part(learner, BanditPart::Counts))
+            for arm in options |options, within: usize = 0, least: f64 = 1.0 / 0.0| -> (within if within > 0 else 1):
+                cost = least_cost(learner, arm.usize(), growth)
+                if cost <= learner.cells[BanditCell::CostLimit]:
+                    options[within] <- arm
+                    within <- within + 1
+                elif within == 0 and cost < least:
+                    least <- cost
+                    options[0] <- arm
+
+        def product(weights: view[f64], values: view[f64]) -> f64 can[Abort.Panic]:
+            for index, value in values.enumerate() |sum: (high: f64, low: f64) = (high: 0.0, low: 0.0)| -> closed(sum):
+                term = weights[index] * value
+                sum <- Linear::accumulate(sum, term)
+
+        # What the option's line says of a context, and how much more it may well be.
+        def line_score(learner: BanditLearner, arm: usize, context: view[f64]) -> f64 can[Abort.Panic]:
+            line = BanditLayout::line(learner, arm)
+            more =
+                doubt = for row, own in context.enumerate() |sum: (high: f64, low: f64) = (high: 0.0, low: 0.0)| -> closed(sum):
+                    for column, other in context.enumerate() |sum|:
+                        term = own * other * line.covariance[row * context.len + column]
+                        sum <- Linear::accumulate(sum, term)
+                learner.cells[BanditCell::Confidence] * sqrt(0.0 if doubt < 0.0 else doubt)
+            product(line.mean, context) + more
+
+        def score(learner: BanditLearner, arm: usize, context: view[f64], outlook: BanditOutlook) -> f64 can[Abort.Panic]:
+            return line_score(learner, arm, context) if learner.cells[BanditCell::Kind].usize() == BanditKind::Linear
+            more =
+                count = BanditLayout::held(learner, BanditPart::Counts, arm)
+                if learner.cells[BanditCell::Kind].usize() == BanditKind::Optimistic:
+                    learner.cells[BanditCell::Confidence] * outlook.noise * sqrt(outlook.growth / count)
+                else:
+                    KeptRandom::normal(random(learner)) * (outlook.noise / sqrt(count))
+            mean(learner, arm) + more
+
+        # One of the options whose score is BEST, each as likely.
+        def drawn(learner: BanditLearner, options: view[u32], scores: view[f64], best: f64) -> u32 error[BanditError] can[Abort.Panic]:
+            ties = (count + (1.u32() if score == best else 0.u32()) for score in scores with count: u32 = 0)
+            raise BanditError.Nonfinite if ties == 0
+            for index, score in scores.enumerate() |left: u32 = KeptRandom::below(random(learner), ties)|:
+                if score == best:
+                    return options[index] if left == 0
+                    left <- left - 1
+            raise BanditError.Nonfinite
+
+        def best_of(learner: BanditLearner, options: view[u32], context: view[f64]) -> u32 error[BanditError] can[Abort.Panic, Memory.Allocate]:
+            scores: darray[f64] =
+                linear = learner.cells[BanditCell::Kind].usize() == BanditKind::Linear
+                if not linear and (any arm in options where BanditLayout::held(learner, BanditPart::Counts, arm.usize()) == 0.0):
+                    [1.0 if BanditLayout::held(learner, BanditPart::Counts, arm.usize()) == 0.0 else 0.0 for arm in options]
+                else:
+                    outlook = BanditOutlook{growth: 0.0, noise: 0.0} if linear else outlook(learner)
+                    [score(learner, arm.usize(), context, outlook) for arm in options]
+            best = for score in scores |best: f64 = scores[0]| -> best:
+                best <- score if score > best else best
+            try drawn(learner, options, scores[:], best)
+
+        def valid(rule: BanditRule) -> bool:
+            return false if:
+                rule.arms == 0 or rule.arms.u64() > 0xffffffff or rule.kind >= BanditKind::Count
+                (rule.kind == BanditKind::Linear) != (rule.features > 0)
+                not (rule.discount > 0.0 and rule.discount <= 1.0) or not (rule.cost_limit > -1.0 / 0.0)
+            BanditLayout::size(rule.arms.f64(), rule.features.f64()) <= BanditLayout::Largest
+
+        def faded(values: mutable view[f64], discount: f64) -> void can[Abort.Panic]:
+            for index in 0..<values.len |values|:
+                values[index] <- values[index] * discount
+
+        def added(values: mutable view[f64], arm: usize, value: f64) -> void can[Abort.Panic]:
+            values[arm] <- values[arm] + value
+
+        # Move the option's line by how far the result was from it.
+        def corrected(learner: BanditLearner, arm: usize, reward: f64, context: view[f64]) -> void can[Abort.Panic, Memory.Allocate]:
+            if learner.cells[BanditCell::Drift] != 0.0:
+                for other in 0..<BanditLayout::arms(learner):
+                    covariance = BanditLayout::line(learner, other).covariance
+                    for place in 0..<context.len |covariance|:
+                        added(covariance, place * (context.len + 1), learner.cells[BanditCell::Drift])
+            line = BanditLayout::line(learner, arm)
+            _ = Kalman::correct_scalar(line, reward - product(line.mean, context), context, learner.cells[BanditCell::Variance], BanditLayout::workspace(learner))
+
+        def trials(learner: BanditLearner, table: BanditTable) -> Bandits::Trials can[Abort.Panic]:
+            Bandits::Trials{rewards: table.rewards, costs: table.costs, available: table.available, draws: table.draws, discount: learner.cells[BanditCell::Discount], limit: learner.cells[BanditCell::CostLimit]}
+
+        def statistics(learner: BanditLearner) -> Bandits::Statistics can[Abort.Panic]:
+            Bandits::Statistics{counts: BanditLayout::part(learner, BanditPart::Counts), sums: BanditLayout::part(learner, BanditPart::Sums), squares: BanditLayout::part(learner, BanditPart::Squares), costs: BanditLayout::part(learner, BanditPart::Costs)}
+
+    public:
+        # Outcomes known beforehand: a number for each option at each step, one step after another.
+        struct BanditTable:
+            rewards: view[f64]
+            # Empty where nothing costs anything.
+            costs: view[f64]
+            # Other than zero where an option may be chosen, or empty where all may.
+            available: view[u8]
+            # For each step, a number from zero up to one that settles ties.
+            draws: view[f64]
+            # Standard normal numbers for each option at each step, for a bandit that samples, or a context for each step.
+            extra: view[f64]
+
+        # How many cells a bandit needs, or nought where there can be none.
+        def cells(arms: u64, features: u64) -> usize:
+            return 0 if arms == 0 or arms > 0xffffffff or features > 0xffffffff
+            size = BanditLayout::size(arms.f64(), features.f64())
+            0 if size > BanditLayout::Largest else size.usize()
+
+        def checked(learner: BanditLearner) -> void error[BanditError] can[Abort.Panic]:
+            raise BanditError.Shape if learner.cells.len < BanditCell::Fixed or learner.cells.len.f64() != BanditLayout::size(learner.cells[BanditCell::Arms], learner.cells[BanditCell::Features])
+
+        # Start knowing nothing. SEED picks the draws, which are those of Python's `random.Random`.
+        def begin(learner: BanditLearner, rule: BanditRule, seed: u64) -> void error[BanditError] can[Abort.Panic]:
+            raise BanditError.Setting if not valid(rule)
+            raise BanditError.Shape if learner.cells.len != cells(rule.arms.u64(), rule.features.u64())
+            for index in 0..<learner.cells.len:
+                learner.cells[index] <- 0.0
+            for index, value in settings[:].enumerate() |settings: f64[BanditCell::NextWord] = [rule.kind.f64(), rule.arms.f64(), rule.features.f64(), rule.discount, rule.cost_limit, rule.confidence, rule.variance, rule.drift]|:
+                learner.cells[index] <- value
+            KeptRandom::begin(random(learner), seed)
+            for arm in 0..<(rule.arms if rule.features > 0 else 0):
+                covariance = BanditLayout::line(learner, arm).covariance
+                for place in 0..<rule.features |covariance|:
+                    covariance[place * (rule.features + 1)] <- rule.prior
+
+        # Whether the cells hold a bandit that can go on.
+        def usable(learner: BanditLearner) -> bool can[Abort.Panic]:
+            return false if any place in [BanditCell::Kind, BanditCell::Arms, BanditCell::Features] where learner.cells[place] != learner.cells[place].u64().f64()
+            rule = BanditRule{kind: learner.cells[BanditCell::Kind].usize(), arms: BanditLayout::arms(learner), features: BanditLayout::features(learner), discount: learner.cells[BanditCell::Discount], cost_limit: learner.cells[BanditCell::CostLimit], confidence: 0.0, variance: 0.0, prior: 0.0, drift: 0.0}
+            valid(rule) and KeptRandom::valid(random(learner))
+
+        """
+        The option to take now among ALLOWED, or among all where that is empty. A
+        linear bandit needs a CONTEXT, and the others take none. Options never tried
+        come first, unless a line says what to expect of them.
+        """
+        def choose(learner: BanditLearner, context: view[f64], allowed: view[u32]) -> u32 error[BanditError] can[Abort.Panic, Memory.Allocate]:
+            try checked(learner)
+            raise BanditError.Setting if learner.cells[BanditCell::Kind].usize() == BanditKind::None
+            raise BanditError.Shape if context.len != BanditLayout::features(learner) or (any arm in allowed where arm.usize() >= BanditLayout::arms(learner))
+            options: mutable darray[u32] = allowed.clone() if allowed.len > 0 else [arm.u32() for arm in 0..<BanditLayout::arms(learner)]
+            left = options.count if learner.cells[BanditCell::CostLimit] == 1.0 / 0.0 else affordable(learner, options[:])
+            try best_of(learner, options[0:left], context)
+
+        # Take in what an option brought and cost. Refused arguments change nothing.
+        def learn(learner: BanditLearner, arm: u64, reward: f64, cost: f64, context: view[f64]) -> void error[BanditError] can[Abort.Panic, Memory.Allocate]:
+            try checked(learner)
+            raise BanditError.Shape if arm >= BanditLayout::arms(learner).u64() or context.len != BanditLayout::features(learner)
+            _ =
+                statistics = statistics(learner)
+                if learner.cells[BanditCell::Discount] < 1.0:
+                    for values in [statistics.counts, statistics.sums, statistics.squares, statistics.costs]:
+                        faded(values, learner.cells[BanditCell::Discount])
+                added(statistics.counts, arm.usize(), 1.0)
+                added(statistics.sums, arm.usize(), reward)
+                added(statistics.costs, arm.usize(), cost)
+                square = reward * reward
+                added(statistics.squares, arm.usize(), square)
+            if context.len > 0:
+                corrected(learner, arm.usize(), reward, context)
+
+        # Choose at every step of a table and learn from the chosen outcome alone. Refused arguments change nothing.
+        def play(learner: BanditLearner, table: BanditTable, chosen: mutable view[u32]) -> void error[BanditError] can[Abort.Panic, Memory.Allocate, Bandits::Selection]:
+            try checked(learner)
+            ties: mutable darray[u32] = [0.u32() for _ in 0..<BanditLayout::arms(learner)]
+            played = |chosen, ties|
+                match learner.cells[BanditCell::Kind].usize():
+                    BanditKind::Optimistic:
+                        table.extra.len == 0 and Bandits::ucb(statistics(learner), trials(learner, table), ties[:], chosen, learner.cells[BanditCell::Confidence])
+                    BanditKind::Sampled:
+                        Bandits::thompson(statistics(learner), trials(learner, table), ties[:], chosen, table.extra)
+                    BanditKind::Linear:
+                        lines: darray[Kalman::Gaussian] = [BanditLayout::line(learner, arm) for arm in 0..<BanditLayout::arms(learner)]
+                        contexts = Bandits::Contexts{rows: table.extra, confidence: learner.cells[BanditCell::Confidence], drift: learner.cells[BanditCell::Drift], variance: learner.cells[BanditCell::Variance], workspace: BanditLayout::workspace(learner)}
+                        Bandits::linear(statistics(learner), trials(learner, table), ties[:], chosen, lines[:], contexts)
+                    _:
+                        false
+            raise BanditError.Shape if not played
+
+        # What an option has brought on average, or zero before its first try.
+        def mean(learner: BanditLearner, arm: usize) -> f64 can[Abort.Panic]:
+            count = BanditLayout::held(learner, BanditPart::Counts, arm)
+            0.0 if count == 0.0 else BanditLayout::held(learner, BanditPart::Sums, arm) / count
+
+        # The option that has brought the most on average.
+        def best(learner: BanditLearner) -> u32 error[BanditError] can[Abort.Panic]:
+            try checked(learner)
+            for arm, count in BanditLayout::part(learner, BanditPart::Counts).enumerate() |found: u32 = 0, highest: f64 = -1.0 / 0.0| -> found:
+                average = -1.0 / 0.0 if count == 0.0 else mean(learner, arm)
+                if average > highest:
+                    found <- arm.u32()
+                    highest <- average

@@ -1,0 +1,31 @@
+"""A bandit's checkpoint: its cells, in the format of `checkpoints/doubles.elisa`."""
+include "../checkpoints/doubles.elisa"
+include "./bandit_learner.elisa"
+
+module BanditCheckpoints:
+    private:
+        def magic() -> sview:
+            "ELBANDI1"
+
+        def sound(learner: BanditLearner) -> void error[CheckpointError] can[Abort.Panic]:
+            catch BanditLearners::checked(learner):
+                _:
+                    pass
+                error _:
+                    raise CheckpointError.Format
+            raise CheckpointError.Format if not BanditLearners::usable(learner)
+
+    public:
+        # How many cells the bandit saved at PATH has.
+        def cells(path: cstr) -> usize error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try DoubleFiles::count(magic(), path)
+
+        def save(learner: BanditLearner, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try sound(learner)
+            try DoubleFiles::save(learner.cells, magic(), path)
+
+        # Fill a bandit whose array has the checkpoint's length. A file that does not fit
+        # it changes nothing; one that holds no usable bandit leaves none.
+        def resume(learner: BanditLearner, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try DoubleFiles::load(learner.cells, magic(), path)
+            try sound(learner)

@@ -1,0 +1,36 @@
+"""
+Checkpoints of whatever keeps all it knows in one array of doubles, in the format
+of `files.elisa`: how many doubles there are, and then the doubles.
+"""
+include "./files.elisa"
+
+module DoubleFiles:
+    private:
+        const HeaderBytes: usize = CheckpointFiles::MagicBytes + 8
+
+        # How many doubles an undamaged checkpoint holds.
+        def held(bytes: view[u8], magic: sview) -> usize error[CheckpointError] can[Abort.Panic]:
+            raise CheckpointError.Format if bytes.len < HeaderBytes + 8 + CheckpointFiles::DigestBytes or not CheckpointFiles::intact(bytes, magic)
+            count = (bytes.len - HeaderBytes - CheckpointFiles::DigestBytes) / 8
+            raise CheckpointError.Format if CheckpointFiles::word(bytes, CheckpointFiles::MagicBytes) != count.u64() or bytes.len != HeaderBytes + 8 * count + CheckpointFiles::DigestBytes
+            count
+
+    public:
+        def save(cells: view[f64], magic: sview, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            requires cells.len > 0
+            bytes =
+                count: u64[1] = [cells.len.u64()]
+                CheckpointFiles::sealed(magic, count[:], (&cells[0]).cast[void&], 8 * cells.len)
+            try CheckpointFiles::replace(bytes[:], path)
+
+        # How many doubles the checkpoint at PATH holds.
+        def count(magic: sview, path: cstr) -> usize error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            bytes = try CheckpointFiles::read(path)
+            try held(bytes[:], magic)
+
+        # Fill CELLS, which has to have the checkpoint's length. A file that does not fit changes nothing.
+        def load(cells: mutable view[f64], magic: sview, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            bytes = try CheckpointFiles::read(path)
+            count = try held(bytes[:], magic)
+            raise CheckpointError.Format if cells.len != count
+            _ = memcpy((&cells[0]).cast[mutable void&], (&bytes[HeaderBytes]).cast[void&], 8 * count)

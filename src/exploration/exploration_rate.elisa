@@ -1,0 +1,78 @@
+"""
+How often to explore, kept in six doubles. The rate rises where one is unsure for
+as long as that leads somewhere. `estimation/progress.elisa` runs whole
+trajectories; a single step rounds every product on its own.
+"""
+include "../estimation/progress.elisa"
+
+# The bounds and the speed of the rate, how many steps uncertainty may last without progress, how many are left, and the rate.
+const module RateCell:
+    Low: usize = 0
+    High: usize = 1
+    Speed: usize = 2
+    Patience: usize = 3
+    Left: usize = 4
+    Rate: usize = 5
+    Count: usize = 6
+
+module ExplorationRates:
+    private:
+        def valid(cells: view[f64]) -> bool can[Abort.Panic]:
+            return false if cells.len != RateCell::Count
+            return false if not (cells[RateCell::Low] >= 0.0 and cells[RateCell::Low] <= cells[RateCell::High] and cells[RateCell::High] <= 1.0)
+            return false if not (cells[RateCell::Speed] > 0.0 and cells[RateCell::Speed] <= 1.0)
+            cells[RateCell::Left] >= 0.0 and cells[RateCell::Left] <= cells[RateCell::Patience] and cells[RateCell::Patience] <= 9007199254740991.0
+
+        # Keep where a trajectory ended.
+        def kept(cells: mutable view[f64], ended: Progress::ExplorationState?) -> bool can[Abort.Panic]:
+            state = get ended else return false
+            cells[RateCell::Left] <- state.remaining.f64()
+            cells[RateCell::Rate] <- state.rate
+            true
+
+    public:
+        def begin(cells: mutable view[f64], low: f64, high: f64, speed: f64, patience: f64) -> bool can[Abort.Panic]:
+            return false if cells.len != RateCell::Count
+            for index, value in started[:].enumerate() |started: f64[RateCell::Count] = [low, high, speed, patience, patience, high]|:
+                cells[index] <- value
+            valid(cells)
+
+        # Take in how unsure one is, from 0 to 1, how much progress is made and whether something changed. Answers the rate, or NaN where the cells hold none.
+        def update(cells: mutable view[f64], uncertainty: f64, progress: f64, changed: bool) -> f64 can[Abort.Panic]:
+            return 0.0 / 0.0 if not valid(cells)
+            patience = cells[RateCell::Patience]
+            if changed:
+                cells[RateCell::Left] <- patience
+                cells[RateCell::Rate] <- cells[RateCell::High]
+            elif progress > 0.0:
+                cells[RateCell::Left] <- cells[RateCell::Left] + 1.0 if cells[RateCell::Left] < patience else patience
+            else:
+                cells[RateCell::Left] <- cells[RateCell::Left] - 1.0 if cells[RateCell::Left] > 1.0 else 0.0
+            cells[RateCell::Rate] <-
+                step =
+                    raised =
+                        drive =
+                            if (progress > 0.0 or cells[RateCell::Left] != 0.0) and uncertainty > 0.0:
+                                uncertainty if uncertainty < 1.0 else 1.0
+                            else:
+                                0.0
+                        drive * (cells[RateCell::High] - cells[RateCell::Low])
+                    cells[RateCell::Speed] * (cells[RateCell::Low] + raised - cells[RateCell::Rate])
+                cells[RateCell::Rate] + step
+            cells[RateCell::Rate]
+
+        # The rate after each step of a trajectory. Refused arguments change nothing.
+        def run(cells: mutable view[f64], uncertainty: view[f64], progress: view[f64], changed: view[u8], rates: mutable view[f64]) -> bool can[Abort.Panic, Progress::Exploration]:
+            return false if not valid(cells)
+            kept(cells, Progress::explore(uncertainty, progress, changed, rates, cells[RateCell::Low], cells[RateCell::High], cells[RateCell::Speed], cells[RateCell::Patience].usize(), cells[RateCell::Left].usize(), cells[RateCell::Rate]))
+
+        # The same, but mix each step's rate into a row of probabilities for ACTIONS actions.
+        def run_mixed(cells: mutable view[f64], probabilities: view[f64], actions: usize, uncertainty: view[f64], progress: view[f64], changed: view[u8], mixed: mutable view[f64]) -> bool can[Abort.Panic, Progress::Exploration]:
+            return false if not valid(cells)
+            kept(cells, Progress::mix_actions(probabilities, actions, uncertainty, progress, changed, mixed, cells[RateCell::Low], cells[RateCell::High], cells[RateCell::Speed], cells[RateCell::Patience].usize(), cells[RateCell::Left].usize(), cells[RateCell::Rate]))
+
+        # Make probabilities explore at a rate: that share of the time, any action.
+        def mix(probabilities: mutable view[f64], rate: f64) -> void can[Abort.Panic]:
+            for index in 0..<probabilities.len |probabilities, share: f64 = rate / probabilities.len.f64()|:
+                kept: f64 = (1.0 - rate) * probabilities[index]
+                probabilities[index] <- kept + share

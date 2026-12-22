@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from array import array
 
-from .._layers import _cpu_backend
 from .._credit._buffers import flat
-
+from .._layers import _cpu_backend
 
 _SETTLE = 50
+_VERDICTS = "learn", "preserve", "doubt"
 
 
 class LearningProgress:
@@ -83,6 +83,6 @@ class LearningProgress:
         "preserve" where the error is at most `low`, and "doubt" where it is
         higher and not falling: it may be noise, or more than the learner can hold.
         """
-        if self.progress(key) > 0.0 or self.count(key) < settle:
-            return "learn"
-        return "preserve" if self.error(key) <= low else "doubt"
+        track = self._tracks.get(key)
+        return "learn" if track is None else _VERDICTS[
+            _cpu_backend().progress_verdict(track, *self._rates, self._confidence, low, settle)]

@@ -3,10 +3,18 @@
 from __future__ import annotations
 
 from array import array
-from math import sqrt
+from math import nan
+from typing import TYPE_CHECKING
 
 from .._layers import _cpu_backend
 from ._progress import LearningProgress
+
+if TYPE_CHECKING:
+    from collections.abc import Hashable
+
+_UNSEEN = nan, nan
+# What is known of a context before its first visit.
+_NEW = 0.0, 0.0, 0.0, 0.0
 
 
 def _tracker(progress, context):
@@ -49,12 +57,14 @@ class IntrinsicReward:
         self.weights = weights
         self.progress = LearningProgress() if progress is None else progress
         self._failures = LearningProgress()
-        self._visits: dict = {}
-        self._control: dict = {}
+        # For each context how often it was visited, and by how much knowing the action helped there: how often that was
+        # seen, on average, and its variance.
+        self._contexts: dict[Hashable, array[float]] = {}
         self.latest: dict = {}
         self.totals = dict.fromkeys(weights, 0.0)
 
-    def reward(self, context=None, *, error=None, success=None, entropy=None, blind_error=None) -> float:
+    def reward(self, context: Hashable = None, *, error: float | None = None, success: float | None = None,
+               entropy: tuple[float, float] | None = None, blind_error: float | None = None) -> float:
         """The reward for what was just done in `context`.
 
         error is how wrong its prediction was, success from zero to one how
@@ -62,22 +72,21 @@ class IntrinsicReward:
         before and after, and blind_error how wrong the prediction was that
         did not know the action.
         """
-        self._visits[context] = self._visits.get(context, 0) + 1
+        known = self._contexts.get(context)
+        if known is None:
+            known = self._contexts[context] = array("d", _NEW)
+        prediction, failures = _tracker(self.progress, context), _tracker(self._failures, context)
         if error is not None:
-            self.progress.observe(float(error), context)
+            self.progress._tracks[context] = prediction["track"]
         if success is not None:
-            self._failures.observe(1.0 - float(success), context)
-        if error is not None and blind_error is not None:
-            self._follow_control(context, float(blind_error) - float(error))
-        found = {
-            "learning": lambda: self.progress.progress(context),
-            "competence": lambda: self._failures.progress(context),
-            "information": lambda: 0.0 if entropy is None else entropy[0] - entropy[1],
-            "novelty": lambda: 1.0 / sqrt(self._visits[context]),
-            "controllability": lambda: self._controllability(context),
-            "transfer": lambda: sum(self.progress.progress(other) for other in self.progress if other != context),
-        }
-        self.latest = {name: weight * found[name]() for name, weight in self.weights.items()}
+            self._failures._tracks[context] = failures["track"]
+        before, after = _UNSEEN if entropy is None else entropy
+        weights = self.weights if len(self.weights) == len(self.SOURCES) else self._EMPTY | self.weights
+        step = {"error_seen": nan if error is None else error, "success": nan if success is None else success,
+                "before": before, "after": after, "blind_error": nan if blind_error is None else blind_error,
+                "transfer": self._transfer(context) if weights["transfer"] else 0.0}
+        found = _cpu_backend().intrinsic_reward(prediction, failures, known, step, weights)
+        self.latest = found if tuple(self.weights) == self.SOURCES else {name: found[name] for name in self.weights}
         for name, value in self.latest.items():
             self.totals[name] += value
         return sum(self.latest.values())
@@ -88,47 +97,45 @@ class IntrinsicReward:
         Supply a double buffer per observed stream and a pair of buffers for
         entropy before and after. Leave absent streams empty.
         """
-        has_errors, has_successes, has_blind = len(errors), len(successes), len(blind_errors)
+        errors_seen, successes_seen = len(errors), len(successes)
         before, after = ((), ()) if entropy is None else entropy
         observed = {"errors": errors, "successes": successes, "before": before, "after": after, "blind": blind_errors}
         prediction, failures = _tracker(self.progress, context), _tracker(self._failures, context)
-        count, mean, spread = self._control.get(context, (0, 0., 0.))
+        known = self._contexts.get(context)
+        visits, seen, mean, spread = _NEW if known is None else known
         # The kernel overwrites latest at every step. An empty batch leaves Python state untouched.
         complete = len(self.weights) == len(self.SOURCES)
-        initial = {"control": {"count": count, "mean": mean, "spread": spread},
+        initial = {"control": {"count": int(seen), "mean": mean, "spread": spread},
                    "latest": self._EMPTY, "totals": self.totals if complete else self._EMPTY | self.totals}
         weights = self.weights if complete else self._EMPTY | self.weights
-        visits = self._visits.get(context, 0)
-        transfer = 0.
-        tracks = self.progress._tracks
-        if weights["transfer"] and (len(tracks) > 1 or context not in tracks):
-            transfer = sum(self.progress.progress(other) for other in self.progress if other != context)
-        result = _cpu_backend().intrinsic_rewards(observed, prediction, failures, visits, transfer,
+        transfer = self._transfer(context) if weights["transfer"] else 0.
+        result = _cpu_backend().intrinsic_rewards(observed, prediction, failures, int(visits), transfer,
                                                   weights, initial, output)
         if result is None:
             raise ValueError("provide one value per step in each intrinsic reward stream")
         if not len(output):
             return
-        if has_errors:
+        if errors_seen:
             self.progress._tracks[context] = prediction["track"]
-            if has_blind:
-                control = result["control"]
-                self._control[context] = control["count"], control["mean"], control["spread"]
-        if has_successes:
+        if successes_seen:
             self._failures._tracks[context] = failures["track"]
-        self._visits[context] = visits + len(output)
+        if known is None:
+            known = self._contexts[context] = array("d", _NEW)
+        known[0] = visits + len(output)
+        if errors_seen and len(blind_errors):
+            known[1], known[2], known[3] = result["control"].values()
         latest, totals = result["latest"], result["totals"]
-        self.latest = latest if tuple(self.weights) == self.SOURCES else {name: latest[name] for name in self.weights}
+        if tuple(self.weights) == self.SOURCES:
+            self.latest = latest
+            self.totals.update(totals)
+            return
+        self.latest = {name: latest[name] for name in self.weights}
         for name in self.weights:
             self.totals[name] = totals[name]
 
-    def _follow_control(self, context, gain):
-        count, mean, spread = self._control.get(context, (0, 0.0, 0.0))
-        share = max(0.02, 1.0 / (count + 1))
-        away = gain - mean
-        self._control[context] = count + 1, mean + share * away, (1.0 - share) * (spread + share * away * away)
-
-    def _controllability(self, context):
-        """The least that knowing the action can be said to help, given how much that varies."""
-        count, mean, spread = self._control.get(context, (0, 0.0, 0.0))
-        return max(0.0, mean - 2.5 * sqrt(spread * max(0.02, 1.0 / count))) if count > 1 else 0.0
+    def _transfer(self, context: Hashable) -> float:
+        """How fast the other contexts improve."""
+        tracks = self.progress._tracks
+        if len(tracks) == (context in tracks):
+            return 0.0
+        return sum(self.progress.progress(other) for other in tracks if other != context)
