@@ -1,5 +1,5 @@
 """FP64 square-root ridge on a CUDA primary context. No CPU fallback."""
-include "../estimation/square_root_ridge.elisa"
+include "./ridge_clock.elisa"
 include "../gpu/cuda_driver.elisa"
 
 extern cuCtxPushCurrent_v2(context: uintptr) -> i32
@@ -162,7 +162,14 @@ module CudaRidge:
         def merge(upper: mutable view[f64], targets: mutable view[f64], width: usize, right: view[f64], responses: view[f64], panel: mutable view[f64], ordinal: i32, solution: mutable view[f64], weights: mutable view[f64], metrics: mutable view[f64]) -> void error[RidgeError]:
             try batch(1, upper, targets, width, right, responses, panel, ordinal, solution, weights, metrics, true)
 
+        def measured_update_batch(count: usize, upper: mutable view[f64], targets: mutable view[f64], width: usize, features: view[f64], responses: view[f64], panel: mutable view[f64], ordinal: i32, solution: mutable view[f64], weights: mutable view[f64], metrics: mutable view[f64], clock: i32, elapsed: mutable view[u64]) -> void error[RidgeError]:
+            raise RidgeError.Shape if elapsed.len != 1
+            start = try RidgeClock::thread_time(clock)
+            try update_batch(count, upper, targets, width, features, responses, panel, ordinal, solution, weights, metrics)
+            elapsed[0] <- (try RidgeClock::thread_time(clock)) - start
+
 export pymodule ridge_cuda:
+    fn measured_update_batch = CudaRidge::measured_update_batch
     fn update_batch = CudaRidge::update_batch
     fn update = CudaRidge::update
     fn merge = CudaRidge::merge

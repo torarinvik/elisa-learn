@@ -49,6 +49,11 @@ class RidgePanelTest(unittest.TestCase):
         ridge_qr.measured_update(upper, targets, 1, *buffers, clock, elapsed)
         self.assertEqual((upper, targets), expected)
         self.assertGreater(elapsed[0], 0)
+        weights = zeros(1)
+        with self.assertRaises(ridge_qr.RidgeError):
+            ridge_qr.measured_coefficients(upper, targets, 1, weights, clock, array("Q"))
+        ridge_qr.measured_coefficients(upper, targets, 1, weights, clock, elapsed)
+        self.assertEqual(weights[0], 0)
 
     def test_invalid_storage_and_nonfinite_inputs_leave_prior_intact(self):
         from elisa_learn import ridge_qr
@@ -161,8 +166,11 @@ class ResidentBatchTest(unittest.TestCase):
         projected = array("d", [4, 3, 2, 1])
         factors, outputs = upper[:], targets[:]
         metrics, weights = zeros(6), zeros(4)
-        ridge_cuda.update_batch(2, factors, outputs, 2, features, labels, zeros(12),
-                                0, zeros(0), zeros(0), metrics)
+        elapsed = array("Q", [0])
+        ridge_cuda.measured_update_batch(2, factors, outputs, 2, features, labels, zeros(12),
+                                         0, zeros(0), zeros(0), metrics,
+                                         time.CLOCK_THREAD_CPUTIME_ID, elapsed)
+        self.assertGreater(elapsed[0], 0)
         self.assertEqual(metrics[1::3], zeros(2))
         ridge_cuda.merge_batch(2, factors, outputs, 2, right, projected, zeros(12),
                                0, zeros(2), weights, metrics)

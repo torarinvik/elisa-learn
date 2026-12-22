@@ -646,6 +646,12 @@ transformed targets in place of the features and responses. Use N = W
 for the scratch layout. Both states must share the same feature and
 output ordering. Divide any common prior across shards before fitting.
 
+For CPU profiling, `ridge_qr.measured_update` and
+`ridge_qr.measured_coefficients` append a thread CPU clock ID and a
+single writable u64 nanosecond counter to the corresponding operation.
+The same convention applies to `ridge_cuda.measured_update_batch`.
+These intervals exclude binding conversion, other threads and device time.
+
 #### Optional CUDA ridge panels
 
 On a Linux CUDA host with the driver, cuSOLVER and cuBLAS available,

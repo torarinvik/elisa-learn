@@ -1,0 +1,10 @@
+include "../estimation/square_root_ridge.elisa"
+include "std:elisacore_runtime_clock.elisa"
+
+module RidgeClock:
+    public:
+        def thread_time(clock: i32) -> u64 error[RidgeError]:
+            can Time.Read:
+                stamp: mutable MonotonicClockTime = MonotonicClockTime{seconds: 0, nanoseconds: 0}
+                raise RidgeError.Shape if monotonic_clock_read(clock, &stamp) != 0
+                (stamp.seconds * 1000000000 + stamp.nanoseconds).u64()

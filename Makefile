@@ -216,7 +216,7 @@ QR_MODULE := src/elisa_learn/ridge_qr$(if $(filter Windows_NT,$(OS)),.pyd,.so)
 .PHONY: ridge-qr test-ridge-qr
 ridge-qr: $(QR_MODULE)
 
-$(QR_MODULE): src/matrices/ridge_qr.elisa src/estimation/square_root_ridge.elisa src/estimation/linear.elisa
+$(QR_MODULE): src/matrices/ridge_qr.elisa src/matrices/ridge_clock.elisa src/estimation/square_root_ridge.elisa src/estimation/linear.elisa
 	mkdir -p build
 	PYTHON_BIN="$(PYTHON)" "$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit pymodule-so $(QR_LIBRARIES) -o "build/$(@F)" "$<"
 	cp "build/$(@F)" "$@"
@@ -225,7 +225,7 @@ test-ridge-qr: ridge-qr $(CPU_MODULE)
 	PYTHONPATH=src "$(PYTHON)" -m unittest discover -s tests/estimation -p test_ridge_qr.py
 
 # CUDA panel QR is independent of the neural training PTX modules.
-CUDA_RIDGE_SOURCES := src/matrices/ridge_cuda.elisa src/gpu/cuda_driver.elisa src/estimation/square_root_ridge.elisa src/estimation/linear.elisa
+CUDA_RIDGE_SOURCES := src/matrices/ridge_cuda.elisa src/matrices/ridge_clock.elisa src/gpu/cuda_driver.elisa src/estimation/square_root_ridge.elisa src/estimation/linear.elisa
 .PHONY: ridge-cuda cross-ridge-cuda test-ridge-cuda
 ridge-cuda: src/elisa_learn/ridge_cuda.so
 
