@@ -54,7 +54,8 @@ include "./plasticity/importance.elisa"
 include "./plasticity/rehearsal.elisa"
 include "./plasticity/feature_gates.elisa"
 include "./plasticity/capacity.elisa"
-include "./hierarchy/predictive_coding.elisa"
+include "./plasticity/picking.elisa"
+include "./hierarchy/hierarchies.elisa"
 include "./python_buffer.elisa"
 
 # The binding may batch exact lists and tuples. Other rows can run user
@@ -563,7 +564,9 @@ export pymodule _cpu:
     fn weigh_decays = DenseLayer::weigh_decays
     fn see_hierarchy = PredictiveCoding::see
     fn learn_hierarchy = PredictiveCoding::learn
-    fn predict_level = PredictiveCoding::predict
+    fn draw_hierarchy = Hierarchies::draw
+    fn predict_levels = Hierarchies::predict
+    fn complete_rows = Hierarchies::complete
     fn quantile_signals = Quantiles::teach_features
     fn teach_quantiles = Quantiles::teach
     fn weigh_quantiles = Quantiles::weigh
@@ -586,6 +589,12 @@ export pymodule _cpu:
     fn seed_random = ExpertCalls::seed
     fn nudge_weights = ExpertCalls::nudge
     fn share_out = Rivalry::share_out
-    fn pick_values = DenseLayer::pick_values
-    fn follow_neurons = DenseLayer::follow_neurons
-    fn weigh_neurons = DenseLayer::weigh_neurons
+    fn pick_values = Picking::pick
+    fn share_copies = Picking::share
+    fn average_values = Picking::average
+    fn capacity_cells = Capacity::cells
+    fn capacity_begin = Capacity::begin
+    fn capacity_weigh = Capacity::weigh
+    fn capacity_observe = Capacity::observe
+    fn capacity_absorb = Capacity::absorb
+    fn capacity_moved = Capacity::moved

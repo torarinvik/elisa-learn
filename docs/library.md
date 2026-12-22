@@ -117,6 +117,12 @@ feedback or plasticity, and `elisa_learn_network_place` finds the cells to write
 them to. Their checkpoints are files of their own: Python's
 `MultilayerGLE.load` does not read them.
 
+`elisa_learn_network_resize` copies a network into one in which a layer has more
+neurons, or only some of them. The `elisa_learn_capacity_` functions tell from the
+error of each lesson when a hidden layer needs either, as
+[`AdaptiveCapacity`](plasticity.md#give-a-network-the-size-it-needs) does;
+[`capacity.elisa`](../src/interface/capacity.elisa) is their contract.
+
 Cells for several networks, one after another, are a population: every call
 takes one in place of a network, shares its networks out among threads and
 answers one loss for each. The first network's frames come first, then the
@@ -383,18 +389,25 @@ round by round, as `BeliefPlanner` does. Score the plans yourself, or let
 functions propose actions toward a goal, measure how far codes are from it, and
 turn a way that worked into examples.
 
+A [`PredictiveHierarchy`](world_models.md#explain-what-is-seen) is an array of
+counts and one of floats here. `elisa_learn_hierarchy_see` finds what lies behind
+the rows it is given, `_learn` makes its predictions miss less, and `_complete`
+fills in what was not seen.
+
 [`successors.elisa`](../src/interface/successors.elisa),
 [`searches.elisa`](../src/interface/searches.elisa),
 [`corrections.elisa`](../src/interface/corrections.elisa),
 [`contexts.elisa`](../src/interface/contexts.elisa),
 [`worlds.elisa`](../src/interface/worlds.elisa),
-[`plans.elisa`](../src/interface/plans.elisa) and
-[`goals.elisa`](../src/interface/goals.elisa) are the contracts,
+[`plans.elisa`](../src/interface/plans.elisa),
+[`goals.elisa`](../src/interface/goals.elisa) and
+[`hierarchies.elisa`](../src/interface/hierarchies.elisa) are the contracts,
 and [`prediction_consumer.c`](../tests/interface/prediction_consumer.c),
 [`search_consumer.c`](../tests/interface/search_consumer.c),
 [`correction_consumer.c`](../tests/interface/correction_consumer.c),
-[`context_consumer.c`](../tests/interface/context_consumer.c) and
-[`world_consumer.c`](../tests/interface/world_consumer.c) complete
+[`context_consumer.c`](../tests/interface/context_consumer.c),
+[`world_consumer.c`](../tests/interface/world_consumer.c) and
+[`hierarchy_consumer.c`](../tests/interface/hierarchy_consumer.c) complete
 programs. Python calls the same code through its CPU module, where a call
 costs less than one through the shared library.
 

@@ -1,0 +1,44 @@
+"""
+A hierarchy's checkpoint: its counts and its cells, in the format of
+`checkpoints/files.elisa`.
+"""
+include "../checkpoints/files.elisa"
+include "./hierarchies.elisa"
+
+module HierarchyCheckpoints:
+    private:
+        # What a file has besides the counts and the cells.
+        const Around: usize = CheckpointFiles::MagicBytes + CheckpointFiles::DigestBytes
+
+        def magic() -> sview:
+            "ELHIERA1"
+
+        # The counts and how many cells follow them, once they are known to account for every byte.
+        def read_counts(bytes: view[u8]) -> (counts: usize, cells: usize) error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            raise CheckpointError.Format if bytes.len < Around + 8 * (HierarchyCount::Fixed + 2) or not CheckpointFiles::intact(bytes, magic())
+            counts: darray[u64] =
+                levels = CheckpointFiles::word(bytes, CheckpointFiles::MagicBytes)
+                raise CheckpointError.Format if levels > ((bytes.len - Around) / 8 - HierarchyCount::Fixed).u64()
+                [CheckpointFiles::word(bytes, CheckpointFiles::MagicBytes + 8 * index) for index in 0..<HierarchyCount::Fixed + levels.usize()]
+            raise CheckpointError.Format if not Hierarchies::described(counts[:]) or bytes.len != Around + 8 * counts.count + 4 * Hierarchies::cells(counts[:])
+            (counts: counts.count, cells: Hierarchies::cells(counts[:]))
+
+    public:
+        # How long the arrays of the hierarchy saved at PATH are.
+        def sizes(path: cstr) -> (counts: usize, cells: usize) error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            bytes = try CheckpointFiles::read(path)
+            try read_counts(bytes[:])
+
+        def save(hierarchy: Hierarchy, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            raise CheckpointError.Format if not Hierarchies::fits(hierarchy)
+            bytes = CheckpointFiles::sealed(magic(), hierarchy.counts, (&hierarchy.cells[0]).cast[void&], 4 * hierarchy.cells.len)
+            try CheckpointFiles::replace(bytes[:], path)
+
+        # Fill arrays that have the checkpoint's lengths. A file that does not fit them changes nothing.
+        def resume(counts: mutable view[u64], cells: mutable view[f32], path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            bytes = try CheckpointFiles::read(path)
+            _ =
+                needed = try read_counts(bytes[:])
+                raise CheckpointError.Format if counts.len != needed.counts or cells.len != needed.cells
+            _ = memcpy((&counts[0]).cast[mutable void&], (&bytes[CheckpointFiles::MagicBytes]).cast[void&], 8 * counts.len)
+            _ = memcpy((&cells[0]).cast[mutable void&], (&bytes[CheckpointFiles::MagicBytes + 8 * counts.len]).cast[void&], 4 * cells.len)

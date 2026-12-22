@@ -1,0 +1,115 @@
+"""
+The part of the C interface for hierarchies that see by explaining: each level's
+activity predicts the level beneath it, down to what is observed.
+`elisa_learn_predictions.elisa` includes it and has the rules for all of it.
+
+A hierarchy is two arrays the caller owns: two uint64_t counts more than it has
+levels, which `describe` fills in from how many rows it sees at once and the
+width of every level from the lowest up, and as many floats as
+`elisa_learn_hierarchy_cells` answers for them. Copying both copies the
+hierarchy. `place` says where a part of a level lies: 0 weights, 1 bias,
+2 the variance of each unit's misses, 3 activity and 4 misses; the topmost level
+has only its activity. Part 5 of the topmost level is how surprising each row was,
+a row of negative log likelihoods with a number for each level.
+
+`begin` draws the weights and gives every unit the same `variance`. `see` finds
+in `rounds` rounds the activities whose predictions miss least, and values that
+are not numbers cost nothing: they were not seen. It starts anew, or where it
+last came to if `fresh` is 0. `learn` makes those misses smaller. `predict` says
+what the lowest level should be by rows of activities of another, and
+`complete` what was not seen of the rows seen last.
+"""
+include "../hierarchy/hierarchy_checkpoint.elisa"
+
+struct ElisaLearnHierarchyRule layout(c):
+    # How precisely the topmost activities are known to be zero.
+    prior: f64
+    # How far weights and variances go toward what the last rows ask for, from 0 to 1, and the smallest a variance may be.
+    eta: f64
+    spread_rate: f64
+    floor: f64
+
+module HierarchyInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Storage: i32 = 6
+        const Format: i32 = 7
+        const Setting: i32 = 11
+
+        def keeping(reason: CheckpointError) -> i32:
+            match reason:
+                CheckpointError.Storage: Storage
+                CheckpointError.Format: Format
+
+        def lent(counts: view[u64], cells: mutable view[f32]) -> Hierarchy:
+            Hierarchy{counts: counts, cells: cells}
+
+    public:
+        def describe(counts: mutable view[u64], rows: u64, widths: view[u64]) -> i32 can[Abort.Panic]:
+            return Shape if counts.len != widths.len + HierarchyCount::Fixed
+            counts[HierarchyCount::Levels] <- widths.len.u64()
+            counts[HierarchyCount::Rows] <- rows
+            for level, width in widths.enumerate() |counts|:
+                counts[HierarchyCount::Fixed + level] <- width
+            Success if Hierarchies::described(counts) else Shape
+
+        def cells(counts: view[u64]) -> u64 can[Abort.Panic]:
+            Hierarchies::cells(counts).u64() if Hierarchies::described(counts) else 0
+
+        def place(counts: view[u64], level: u64, number: u64, found_at: mutable view[u64]) -> i32 can[Abort.Panic]:
+            return Shape if found_at.len != 2 or number > HierarchyPart::Surprise.u64() or not Hierarchies::described(counts) or level >= counts[HierarchyCount::Levels]
+            found_at[0] <- Hierarchies::found(counts, level.usize(), number.usize()).first.u64()
+            found_at[1] <- Hierarchies::found(counts, level.usize(), number.usize()).count.u64()
+            Success
+
+        def begin(counts: view[u64], cells: mutable view[f32], variance: f64, seed: u64) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Shape if not Hierarchies::fits(lent(counts, cells))
+            Success if Hierarchies::begin(lent(counts, cells), variance, seed) else Setting
+
+        def see(counts: view[u64], cells: mutable view[f32], rule: ElisaLearnHierarchyRule&, observations: view[f32], rounds: u64, fresh: u32) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Shape if not Hierarchies::fits(lent(counts, cells)) or observations.len != Hierarchies::found(counts, 0, HierarchyPart::Values).count
+            Success if Hierarchies::see(lent(counts, cells), rule.prior, rounds.usize(), observations, fresh != 0) else Setting
+
+        def learn(counts: view[u64], cells: mutable view[f32], rule: ElisaLearnHierarchyRule&) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Shape if not Hierarchies::fits(lent(counts, cells))
+            Success if Hierarchies::learn(lent(counts, cells), rule.prior, rule.eta, rule.spread_rate, rule.floor) else Setting
+
+        def predict(counts: view[u64], cells: mutable view[f32], level: u64, activities: view[f32], predicted: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            Success if level <= 0xffffff and Hierarchies::predict_from(lent(counts, cells), level.usize(), activities, predicted) else Shape
+
+        def complete(counts: view[u64], cells: mutable view[f32], completed: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            Success if Hierarchies::completed(lent(counts, cells), completed) else Shape
+
+        def save(counts: view[u64], cells: mutable view[f32], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch HierarchyCheckpoints::save(lent(counts, cells), path):
+                _: Success
+                error reason: keeping(reason)
+
+        def saved(path: cstr, lengths: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if lengths.len != 2
+            catch HierarchyCheckpoints::sizes(path):
+                needed:
+                    lengths[0] <- needed.counts.u64()
+                    lengths[1] <- needed.cells.u64()
+                    Success
+                error reason:
+                    keeping(reason)
+
+        def load(counts: mutable view[u64], cells: mutable view[f32], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Format if counts.len == 0 or cells.len == 0
+            catch HierarchyCheckpoints::resume(counts, cells, path):
+                _: Success
+                error reason: keeping(reason)
+
+export fn elisa_learn_hierarchy_describe(counts: mutable view[u64], rows: u64, widths: view[u64]) -> i32 = HierarchyInterface::describe
+export fn elisa_learn_hierarchy_cells(counts: view[u64]) -> u64 = HierarchyInterface::cells
+export fn elisa_learn_hierarchy_place(counts: view[u64], level: u64, number: u64, found_at: mutable view[u64]) -> i32 = HierarchyInterface::place
+export fn elisa_learn_hierarchy_begin(counts: view[u64], cells: mutable view[f32], variance: f64, seed: u64) -> i32 = HierarchyInterface::begin
+export fn elisa_learn_hierarchy_see(counts: view[u64], cells: mutable view[f32], rule: ElisaLearnHierarchyRule&, observations: view[f32], rounds: u64, fresh: u32) -> i32 = HierarchyInterface::see
+export fn elisa_learn_hierarchy_learn(counts: view[u64], cells: mutable view[f32], rule: ElisaLearnHierarchyRule&) -> i32 = HierarchyInterface::learn
+export fn elisa_learn_hierarchy_predict(counts: view[u64], cells: mutable view[f32], level: u64, activities: view[f32], predicted: mutable view[f32]) -> i32 = HierarchyInterface::predict
+export fn elisa_learn_hierarchy_complete(counts: view[u64], cells: mutable view[f32], completed: mutable view[f32]) -> i32 = HierarchyInterface::complete
+export fn elisa_learn_hierarchy_save(counts: view[u64], cells: mutable view[f32], path: cstr) -> i32 = HierarchyInterface::save
+export fn elisa_learn_hierarchy_saved(path: cstr, lengths: mutable view[u64]) -> i32 = HierarchyInterface::saved
+export fn elisa_learn_hierarchy_load(counts: mutable view[u64], cells: mutable view[f32], path: cstr) -> i32 = HierarchyInterface::load

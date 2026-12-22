@@ -1,0 +1,93 @@
+"""
+Networks in which a hidden layer, or the last one, gets other neurons. The
+arrays of a network have the size of its layers, so the changed one takes other
+arrays.
+"""
+include "../plasticity/picking.elisa"
+include "./network.elisa"
+
+extend DenseNetworks:
+    public:
+        # Give COPY what SOURCE has learned, but for LAYER: there it has only the NEURONS listed, and then as many new ones as its
+        # counts make room for. A neuron listed more than once shares its weights above among its copies. New ones of a hidden
+        # layer read what is below by weights that SEED draws, and nothing above heeds them yet; those of the last layer answer 0.
+        def resize(source: DenseNetwork, copy: DenseNetwork, layer: usize, neurons: view[u32], seed: u64) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            try shaped(source)
+            try shaped(copy)
+            raise NetworkError.Shape if not resizes(source.counts, copy.counts, layer, neurons)
+            raise NetworkError.Setting if keeps_neurons(source.counts, layer)
+            copy.counts[2] <- source.counts[2]
+            copy.counts[3] <- source.counts[3]
+            old = NetworkLayout::places(source.counts)
+            for own, place in NetworkLayout::places(copy.counts).enumerate():
+                rows = listed(neurons, NetworkLayout::width(copy.counts, own + 1).usize(), own == layer)
+                columns = listed(neurons, NetworkLayout::width(copy.counts, own).usize(), own == layer + 1)
+                carried(source, old[own], copy, place, LayerMove{rows: rows, columns: columns, inputs: NetworkLayout::width(source.counts, own).usize(), outputs: NetworkLayout::width(source.counts, own + 1).usize()})
+                if own == layer + 1:
+                    _ = Picking::share(part(copy, place, NetworkPart::Weights), columns.count, neurons, false)
+                    _ = Picking::share(part(copy, place, NetworkPart::BackwardWeights), rows.count, neurons, true)
+                    _ = Picking::share(part(copy, place, NetworkPart::AlignedWeights), rows.count, neurons, true)
+                elif own == layer and layer + 1 != old.count and rows.count != neurons.len:
+                    fresh(part(copy, place, NetworkPart::Weights), neurons.len, columns.count, seed)
+
+    private:
+        # Where the neurons of a layer and what they read come from, and how many of both there were.
+        struct LayerMove:
+            rows: darray[u32]
+            columns: darray[u32]
+            inputs: usize
+            outputs: usize
+
+        # Whether the counts are of the same network but for the width of one layer, which has room for the neurons listed.
+        def resizes(old: view[u64], changed: view[u64], layer: usize, neurons: view[u32]) -> bool can[Abort.Panic]:
+            return false if old.len != changed.len or layer >= NetworkLayout::layers(old)
+            return false if any neuron in neurons where neuron.u64() >= NetworkLayout::width(old, layer + 1)
+            return false if neurons.len.u64() > NetworkLayout::width(changed, layer + 1)
+            all index in 0..<old.len where index == 2 or index == 3 or index == NetworkLayout::Fixed + layer + 1 or old[index] == changed[index]
+
+        # Layers that learn their time constants keep their neurons.
+        def keeps_neurons(counts: view[u64], layer: usize) -> bool can[Abort.Panic]:
+            any own in 0..<NetworkLayout::layers(counts) where (own == layer or own == layer + 1) and NetworkLayout::extras(counts, own) & NetworkExtra::LearnedTimes != 0
+
+        # Where each of COUNT neurons comes from: from the place listed, where the layer CHANGES, and else from its own.
+        def listed(neurons: view[u32], count: usize, changes: bool) -> darray[u32] can[Abort.Panic, Memory.Allocate]:
+            [place.u32() if not changes else (neurons[place] if place < neurons.len else Picking::New) for place in 0..<count]
+
+        # Draw the weights of the neurons from the one at FIRST on.
+        def fresh(weights: mutable view[f32], first: usize, inputs: usize, seed: u64) -> void can[Abort.Panic]:
+            added = weights.len / inputs - first
+            drawn(weights[first * inputs:weights.len], sqrt(6.0 / (added + inputs).f64()), seed)
+
+        def carried(source: DenseNetwork, old: LayerPlace, copy: DenseNetwork, place: LayerPlace, change: LayerMove) -> void can[Abort.Panic, Memory.Allocate]:
+            samples: darray[u32] = [row.u32() for row in 0..<source.counts[0].usize()]
+            one: u32[1] = [0]
+            for number in 0..<NetworkPart::Count:
+                from = part(source, old, number)
+                into = part(copy, place, number)
+                match number:
+                    NetworkPart::Weights: _ = Picking::pick(from, change.inputs, change.rows[:], change.columns[:], 0.0, into)
+                    NetworkPart::Bias: _ = Picking::pick(from, 1, change.rows[:], one[:], 0.0, into)
+                    NetworkPart::MembraneTimes: times(from, change.rows[:], into)
+                    NetworkPart::ProspectiveTimes: times(from, change.rows[:], into)
+                    NetworkPart::BackwardWeights: _ = Picking::pick(from, change.outputs, change.columns[:], change.rows[:], 0.0, into)
+                    NetworkPart::AlignedWeights: _ = Picking::pick(from, change.outputs, change.columns[:], change.rows[:], 0.0, into)
+                    NetworkPart::Feedback: _ = Picking::pick(from, change.inputs, samples[:], change.columns[:], 0.0, into)
+                    NetworkPart::Plasticity: parameters(from, change, 1.0, into)
+                    NetworkPart::Velocity: parameters(from, change, 0.0, into)
+                    NetworkPart::SecondMoment: parameters(from, change, 0.0, into)
+                    NetworkPart::LearningScale: copied(from, into)
+                    NetworkPart::TimeState: copied(from, into)
+                    NetworkPart::TimeMoments: copied(from, into)
+                    _: _ = Picking::pick(from, change.outputs, samples[:], change.rows[:], 0.0, into)
+
+        # What a layer keeps for each weight and then for each bias.
+        def parameters(source: view[f32], change: LayerMove, fresh: f32, copy: mutable view[f32]) -> void can[Abort.Panic]:
+            return if source.len == 0
+            one: u32[1] = [0]
+            _ = Picking::pick(source[0:change.inputs * change.outputs], change.inputs, change.rows[:], change.columns[:], fresh, copy[0:change.rows.count * change.columns.count])
+            _ = Picking::pick(source[change.inputs * change.outputs:source.len], 1, change.rows[:], one[:], fresh, copy[change.rows.count * change.columns.count:copy.len])
+
+        def times(source: view[f32], rows: view[u32], copy: mutable view[f32]) -> void can[Abort.Panic]:
+            return if source.len == 0
+            one: u32[1] = [0]
+            _ = Picking::pick(source, 1, rows, one[:], Picking::average(source), copy)
