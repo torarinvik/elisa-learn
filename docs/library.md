@@ -165,7 +165,7 @@ elisa_learn_plateau_observe(schedule, 8, loss);              /* after each pass 
 [`schedules.elisa`](../src/interface/schedules.elisa) describes every
 argument. Elisa programs include `src/training/schedules.elisa`. In Python,
 `cosine_decay`, `reduce_on_plateau` and the other schedules for `fit` call
-these functions, so they need `make library`.
+these functions, so a checkout needs `make library`.
 
 ## Checkpoints
 
