@@ -1,0 +1,65 @@
+"""
+A rollout learner's checkpoint, in the format of `checkpoints/files.elisa`: its
+counts, its choices and its cells. The network is saved on its own, and both
+together carry on in the middle of a rollout.
+"""
+include "../checkpoints/files.elisa"
+include "./rollout_learner.elisa"
+
+module RolloutCheckpoints:
+    private:
+        const HeaderBytes: usize = CheckpointFiles::MagicBytes + 8 * RolloutCount::Fixed
+
+        def magic() -> sview:
+            "ELROLLO1"
+
+        # The choices and then the cells, byte for byte.
+        def body(learner: RolloutLearner) -> darray[u8] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            requires learner.choices.len > 0 and learner.cells.len > 0
+            bytes: mutable darray[u8] = [0.u8() for _ in 0..<4 * (learner.choices.len + learner.cells.len)]
+            _ = memcpy((&bytes[0]).cast[mutable void&], (&learner.choices[0]).cast[void&], 4 * learner.choices.len)
+            _ = memcpy((&bytes[4 * learner.choices.len]).cast[mutable void&], (&learner.cells[0]).cast[void&], 4 * learner.cells.len)
+            bytes
+
+        # The lengths of the choices and the cells, once the counts are known to account for every byte.
+        def lengths(bytes: view[u8]) -> (choices: usize, cells: usize) error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            raise CheckpointError.Format if bytes.len < HeaderBytes + CheckpointFiles::DigestBytes or not CheckpointFiles::intact(bytes, magic())
+            lengths =
+                counts: darray[u64] = [CheckpointFiles::word(bytes, CheckpointFiles::MagicBytes + 8 * index) for index in 0..<RolloutCount::Fixed]
+                RolloutLayout::lengths(counts[:])
+            raise CheckpointError.Format if lengths.choices > RolloutLayout::Largest or lengths.cells > RolloutLayout::Largest or 4.0 * (lengths.choices + lengths.cells) != (bytes.len - HeaderBytes - CheckpointFiles::DigestBytes).f64()
+            (lengths.choices.usize(), lengths.cells.usize())
+
+        def sound(learner: RolloutLearner) -> void error[CheckpointError] can[Abort.Panic]:
+            catch RolloutLearners::checked(learner):
+                _:
+                    pass
+                error _:
+                    raise CheckpointError.Format
+            raise CheckpointError.Format if (any action in RolloutLayout::actions(learner) where action.u64() + 1 >= learner.counts[RolloutCount::Outputs]) or (any cell in learner.cells where not (cell - cell == 0.0))
+
+    public:
+        # How long the choices and the cells of the learner saved at PATH are.
+        def sizes(path: cstr) -> (choices: usize, cells: usize) error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            bytes = try CheckpointFiles::read(path)
+            try lengths(bytes[:])
+
+        def save(learner: RolloutLearner, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try sound(learner)
+            _ =
+                bytes =
+                    kept = body(learner)
+                    CheckpointFiles::sealed(magic(), learner.counts, (&kept[0]).cast[void&], kept.count)
+                try CheckpointFiles::replace(bytes[:], path)
+
+        # Fill a learner whose arrays have the checkpoint's sizes. A file that does not fit
+        # them changes nothing; one that holds no usable learner leaves none.
+        def resume(learner: RolloutLearner, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            _ =
+                bytes = try CheckpointFiles::read(path)
+                needed = try lengths(bytes[:])
+                raise CheckpointError.Format if learner.counts.len != RolloutCount::Fixed or learner.choices.len != needed.choices or learner.cells.len != needed.cells
+                _ = memcpy((&learner.counts[0]).cast[mutable void&], (&bytes[CheckpointFiles::MagicBytes]).cast[void&], 8 * learner.counts.len)
+                _ = memcpy((&learner.choices[0]).cast[mutable void&], (&bytes[HeaderBytes]).cast[void&], 4 * needed.choices)
+                _ = memcpy((&learner.cells[0]).cast[mutable void&], (&bytes[HeaderBytes + 4 * needed.choices]).cast[void&], 4 * needed.cells)
+            try sound(learner)

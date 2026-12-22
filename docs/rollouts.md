@@ -57,6 +57,9 @@ a rollout, `learn()` runs the whole rollout again first, which takes longer.
 far off the guesses were, and the share of choices `clip` held back. Pass
 `elapsed=` to `step()` where actions take different lengths of time.
 
+To learn from rollouts without Python, or with a network that lives in the
+native library, see [the library](library.md#learning-from-whole-rollouts).
+
 The network may have a memory and run on a GPU. Pass `credit="traces"`,
 on the CPU, to learn from fading traces instead of reversing the rollout.
 

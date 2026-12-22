@@ -48,6 +48,7 @@ counts from ELISA_LEARN_POLICY_NETWORK = 7 on, as `elisa_learn_network_counts`
 long: call the network's functions with them.
 """
 include "../reward/policy_checkpoint.elisa"
+include "./rollouts.elisa"
 
 # How a policy learns. Its rates may be zero, and no decay is more than one.
 struct ElisaLearnPolicyRule layout(c):

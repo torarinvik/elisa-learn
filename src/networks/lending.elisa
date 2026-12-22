@@ -32,3 +32,9 @@ extend DenseNetworks:
                     copied(span(source, sources[layer], NetworkPart::LearningScale, NetworkPart::Count), span(copy, place, NetworkPart::LearningScale, NetworkPart::Count))
             copy.counts[2] <- source.counts[2]
             copy.counts[3] <- source.counts[3]
+
+        # Move every weight along the gradient of COUNT rows as the rule says, clear the gradient, and count Adam's step.
+        def descend(network: DenseNetwork, rule: NetworkRule, gradients: mutable view[f32], count: usize) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            raise NetworkError.Setting if not rule_valid(network, rule)
+            raise NetworkError.Shape if not DenseLayer::step_block(lent_layers(network), gradients, count, rule.eta.f32(), weight_keep(rule), rule.momentum.f32(), rule.nesterov, adam_of(network, rule))
+            network.counts[3] <- network.counts[3] + 1 if rule.adam

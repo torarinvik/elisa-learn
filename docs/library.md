@@ -149,6 +149,30 @@ a complete program. Elisa programs include
 In Python, [`BatchActorCritic`](delayed_rewards.md#step-many-environments-in-one-call)
 is the binding, so a checkout needs `make library`.
 
+## Learning from whole rollouts
+
+`elisa_learn_rollout_start`, `_step` and `_learn`, in the same header, teach a
+network to act from everything that happened over some steps, as
+[`PolicyTrainer`](rollouts.md) does, with the same results. The network stays
+yours and stays a network: predict with it or save it as before. The record of
+the rollout is three more arrays, which can be saved in the middle of a rollout
+and moved to larger ones when they are full.
+
+[`rollouts.elisa`](../src/interface/rollouts.elisa) is the contract, and
+[`rollout_consumer.c`](../tests/interface/rollout_consumer.c) a complete
+program. In Python, `RolloutLearner` does it for a `DenseNetwork`:
+
+```python
+from elisa_learn.networks import DenseNetwork, RolloutLearner
+
+network = DenseNetwork(64, (2, 16, 3), ("tanh", "linear"), optimizer="adam")   # 2 actions and a guess
+learner = RolloutLearner(network, dt=0.1, tau_m=0.1, tau_r=0.1)
+actions = learner.start(first_observations)
+for _ in range(8):
+    actions = learner.step(rewards, observations, ended)
+report = learner.learn(0.02)
+```
+
 ## From Elisa
 
 Include `src/estimation/ridge_checkpoint.elisa` and lend `RidgeLearner` two

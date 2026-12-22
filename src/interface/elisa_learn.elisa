@@ -77,8 +77,9 @@ module LearnInterface:
                 11: "a network cannot have or use these settings"
                 12: "the loss became infinite or not a number: lower the learning rate"
                 13: "another process with networks of this population ended the fit"
-                20: "the policy has not acted yet, so no action waits for a reward"
+                20: "nothing has been acted on yet, so there are no rewards to learn from"
                 21: "the policy no longer gives finite probabilities: lower the learning rates"
+                22: "the record of the rollout is full: learn from it, or move it to a larger one"
                 _: "unknown status"
 
         # Nought where no learner can have these dimensions.
