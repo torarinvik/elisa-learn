@@ -41,7 +41,7 @@ module Inverses:
                             Commands::commit(prepared(trainer, move recording, call))
                         Commands::wait(move committed)
                     status: i32 = NewtonLaunch::outcome(&completed, "the Metal Gauss-Newton inversion failed", message)
-                    Commands::finished(move completed, status)
+                    Commands::finished(trainer, move completed, status)
                 finished(trainer, call, message) if device_ran != 0 else 0
             judged(trainer, call) if ran != 0 else NewtonLayout::Inversion.Failed
 
@@ -86,4 +86,4 @@ module Inverses:
                     Commands::commit(NewtonHalves::inverses_narrowed(trainer, move recording, call, NewtonLaunch::table_of(trainer)))
                 Commands::wait(move committed)
             ran: i32 = NewtonLaunch::outcome(&completed, "the Metal Gauss-Newton inversion failed", message)
-            Commands::finished(move completed, ran)
+            Commands::finished(trainer, move completed, ran)

@@ -457,7 +457,3 @@ module BlockTable:
 
         def flag(condition: bool) -> u32:
             1 if condition else 0
-
-export fn elisa_gpu_supports_masked_targets() -> i32 = BlockHost::supports_masked_targets
-
-export fn elisa_gpu_supports_composed_targets() -> i32 = BlockHost::supports_composed_targets

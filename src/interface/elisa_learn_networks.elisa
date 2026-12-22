@@ -77,6 +77,7 @@ include "./flag.elisa"
 include "./network_settings.elisa"
 include "../networks/network_checkpoint.elisa"
 include "./observed_fits.elisa"
+include "./blocks.elisa"
 
 module NetworkInterface:
     private:

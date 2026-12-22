@@ -1,0 +1,133 @@
+"""
+A block learner that owns no memory: a network, or a population of them, with
+what block learning keeps besides the network's own cells. The caller lends
+an array of counts of progress and one of values.
+
+Each network's values are its damping, then the boundary's: every neuron's
+error estimate at the end of the last block for each sample, and its sum of
+products, sum of squares and gain. Where a curvature divides the gradients,
+its factors follow and then their damped inverses.
+"""
+include "./block_rule.elisa"
+include "./host_factors.elisa"
+
+error BlockError:
+    # The arrays do not fit each other.
+    Shape
+    # A setting is outside its range, or differs from the one the learner began with.
+    Setting
+    Cancelled
+    # The loss is infinite or not a number.
+    Diverged
+    # A damped curvature factor has no inverse.
+    Unsolved
+    # The device refused or failed.
+    Device
+
+# What the counts of progress hold.
+const module BlockProgress:
+    # Blocks that a curvature divided, and folds into the factors.
+    Blocks: usize = 0
+    Folds: usize = 1
+    # Steps that the trust region kept, and those it took back.
+    Kept: usize = 2
+    Refused: usize = 3
+    # One where the next block follows the last in time.
+    Continues: usize = 4
+    # One where the inverses are those of the factors and the damping.
+    Inverted: usize = 5
+    # What the learner began with: whether it has a curvature, and the rows of its diagonal blocks.
+    Curved: usize = 6
+    Block: usize = 7
+    Count: usize = 8
+
+struct BlockLearner:
+    network: DenseNetwork
+    progress: mutable view[u64]
+    values: mutable view[f64]
+
+module BlockLearners:
+    private:
+        def finite(value: f64) -> bool:
+            value - value == 0.0
+
+        # Block learning carries credit through the forward weights of layers that learn nothing else.
+        def network_valid(network: DenseNetwork) -> bool can[Abort.Panic]:
+            all layer in 0..<NetworkLayout::layers(network.counts) where NetworkLayout::extras(network.counts, layer) & ~(NetworkExtra::MembraneTimes | NetworkExtra::ProspectiveTimes) == 0
+
+        def networks_of(network: DenseNetwork) -> usize error[BlockError] can[Abort.Panic]:
+            catch DenseNetworks::networks(network):
+                count: count
+                error _: raise BlockError.Shape
+
+        def matrices(counts: view[u64], curved: bool) -> usize can[Abort.Panic]:
+            HostFactors::count(counts) if curved else 0
+
+    public:
+        const Damping: usize = 0
+        const Boundary: usize = 1
+
+        # How many values the boundary keeps of one network.
+        def boundary_count(counts: view[u64]) -> usize can[Abort.Panic]:
+            (counts[0].usize() + 3) * HostLayers::neurons(counts)
+
+        # Where one network's factors start among its values. Their inverses follow them.
+        def factors_start(counts: view[u64]) -> usize can[Abort.Panic]:
+            Boundary + boundary_count(counts)
+
+        # How many values one network of a learner takes.
+        def stride(counts: view[u64], curved: bool) -> usize can[Abort.Panic]:
+            factors_start(counts) + 2 * matrices(counts, curved)
+
+        # How many values the learner of a population of NETWORKS takes.
+        def values(counts: view[u64], networks: usize, rule: BlockRule) -> usize error[BlockError] can[Abort.Panic]:
+            raise BlockError.Setting if not BlockRules::valid(rule)
+            catch DenseNetworks::cells(counts):
+                _: pass
+                error _: raise BlockError.Shape
+            networks * stride(counts, BlockRules::divides(rule.curvature))
+
+        def curved(learner: BlockLearner) -> bool can[Abort.Panic]:
+            learner.progress[BlockProgress::Curved] != 0
+
+        # The values of the network at INDEX.
+        def member(learner: BlockLearner, index: usize) -> mutable view[f64] can[Abort.Panic]:
+            width = stride(learner.network.counts, curved(learner))
+            learner.values[index * width:(index + 1) * width]
+
+        # Start with nothing learned besides the network.
+        def begin(learner: BlockLearner, rule: BlockRule) -> void error[BlockError] can[Abort.Panic]:
+            networks = try networks_of(learner.network)
+            raise BlockError.Setting if not network_valid(learner.network) or (BlockRules::divides(rule.curvature) and learner.network.counts[4] != 0)
+            raise BlockError.Shape if learner.progress.len != BlockProgress::Count or learner.values.len != (try values(learner.network.counts, networks, rule))
+            for index in 0..<learner.progress.len |learner|:
+                learner.progress[index] <- 0
+            learner.progress[BlockProgress::Curved] <- 1 if BlockRules::divides(rule.curvature) else 0
+            learner.progress[BlockProgress::Block] <- rule.curvature.block.u64()
+            for index in 0..<learner.values.len |learner|:
+                learner.values[index] <- 0.0
+            for index in 0..<networks:
+                values = member(learner, index)
+                values[Damping] <- rule.curvature.damping if rule.curvature.damping > rule.curvature.floor else rule.curvature.floor
+
+        # Whether the arrays fit each other and hold a learner. Answers how many networks it has.
+        def shaped(learner: BlockLearner) -> usize error[BlockError] can[Abort.Panic]:
+            networks = try networks_of(learner.network)
+            raise BlockError.Shape if learner.progress.len != BlockProgress::Count or not network_valid(learner.network)
+            raise BlockError.Shape if learner.values.len != networks * stride(learner.network.counts, curved(learner))
+            networks
+
+        # Whether the learner can follow both rules at the learning rate of the network's. Answers how many networks it has.
+        def checked(learner: BlockLearner, network_rule: NetworkRule, rule: BlockRule) -> usize error[BlockError] can[Abort.Panic, Memory.Allocate]:
+            networks = try shaped(learner)
+            catch DenseNetworks::checked(learner.network, network_rule):
+                _: pass
+                error reason:
+                    match reason:
+                        NetworkError.Shape: raise BlockError.Shape
+                        NetworkError.Setting: raise BlockError.Setting
+            raise BlockError.Setting if not BlockRules::valid(rule) or not finite(network_rule.eta)
+            raise BlockError.Setting if BlockRules::divides(rule.curvature) != curved(learner)
+            if curved(learner):
+                raise BlockError.Setting if network_rule.adam or network_rule.momentum != 0.0 or rule.curvature.block.u64() != learner.progress[BlockProgress::Block]
+            networks

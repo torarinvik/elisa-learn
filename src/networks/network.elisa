@@ -101,17 +101,6 @@ module DenseNetworks:
                 plasticity: part(network, place, NetworkPart::Plasticity)
             }
 
-        def kind_of(number: u64) -> Activation::Kind:
-            match number:
-                1: Activation::Kind.HyperbolicTangent
-                2: Activation::Kind.Logistic
-                3: Activation::Kind.Rectifier
-                4: Activation::Kind.Softmax
-                5: Activation::Kind.LeakyRectifier
-                6: Activation::Kind.ExponentialLinear
-                7: Activation::Kind.Softplus
-                _: Activation::Kind.Linear
-
         def model(network: DenseNetwork, place: LayerPlace, kind: u64, time_rate: f32) -> DenseLayer::LayerModel can[Abort.Panic]:
             learned = part(network, place, NetworkPart::TimeState)
             DenseLayer::LayerModel{
@@ -264,6 +253,18 @@ module DenseNetworks:
             number < Activations and (number != 4 or last)
 
     public:
+        # What activation a count names. Those `cells` refuses are linear.
+        def kind_of(number: u64) -> Activation::Kind:
+            match number:
+                1: Activation::Kind.HyperbolicTangent
+                2: Activation::Kind.Logistic
+                3: Activation::Kind.Rectifier
+                4: Activation::Kind.Softmax
+                5: Activation::Kind.LeakyRectifier
+                6: Activation::Kind.ExponentialLinear
+                7: Activation::Kind.Softplus
+                _: Activation::Kind.Linear
+
         # How many counts a network of LAYERS layers has.
         def counts(layers: usize) -> usize:
             NetworkLayout::count(layers)

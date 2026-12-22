@@ -1,0 +1,116 @@
+"""
+The forward pass of a block on the processor. A layer's inputs at every step
+of the block are known once the layer below has finished, so each layer takes
+one matrix product for the whole block and then scans its steps, as the spans
+of the GPU backends do.
+
+A tape holds a value for each step, sample and neuron. A layer's part of it
+starts after room for a whole block of every layer below.
+"""
+include "./host_layers.elisa"
+include "../matrices/matrices.elisa"
+include "../matrices/products.elisa"
+
+module HostForward:
+    public:
+        # How many steps a block and a tape have, and how many samples a step has.
+        struct Extent:
+            steps: usize
+            length: usize
+            batch: usize
+
+        # The part of a tape that a layer fills over the block.
+        def taped(tape: mutable view[f32], layer: HostLayers::Layer, extent: Extent) -> mutable view[f32] can[Abort.Panic]:
+            first = extent.length * extent.batch * layer.first_neuron
+            tape[first:first + extent.steps * extent.batch * layer.outputs]
+
+        # What a layer reads over the block: the frames, or the rates of the layer below.
+        def inputs_of(layers: view[HostLayers::Layer], index: usize, frames: view[f32], rates: mutable view[f32], extent: Extent) -> view[f32] can[Abort.Panic]:
+            frames if index == 0 else taped(rates, layers[index - 1], extent)
+
+        # Tape every layer's rates and move the membranes on. The layers keep the rates from before the block.
+        def advance(layers: view[HostLayers::Layer], frames: view[f32], rates: mutable view[f32], extent: Extent, timing: HostLayers::Timing) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            for index, layer in layers.enumerate():
+                drives = taped(rates, layer, extent)
+                Matrices::project_rows(inputs_of(layers, index, frames, rates, extent), layer.weights, layer.bias, drives, timing.threads)
+                for step in 0..<extent.steps |width = extent.batch * layer.outputs|:
+                    charge(layer, drives[step * width:(step + 1) * width], timing)
+                fire(layer, drives)
+
+        # Leave each layer the rates of the block's last step.
+        def settle(layers: view[HostLayers::Layer], rates: mutable view[f32], extent: Extent) -> void can[Abort.Panic]:
+            for layer in layers:
+                width = extent.batch * layer.outputs
+                Matrices::copy_row(taped(rates, layer, extent)[(extent.steps - 1) * width:extent.steps * width], layer.rates)
+
+        # The mean squared distance of the output layer's rates from their targets.
+        def loss(top: HostLayers::Layer, targets: view[f32], rates: mutable view[f32], extent: Extent) -> f64 can[Abort.Panic]:
+            found = taped(rates, top, extent)
+            total = for index, target in targets.enumerate() |total: mutable f64 = 0.0| -> total:
+                failure = (target - found[index]).f64()
+                total <- total + failure * failure
+            total / found.len.f64()
+
+        """
+        Run the error neurons through the block, from the output layer down.
+        A hidden layer hears at each step what the layer above fed back at
+        the step before, and takes its slope at the rate of the step before.
+        `errors` is a tape to work in, and `heard` has room for a block and
+        one more step of the widest layer or input.
+        """
+        def hear(layers: view[HostLayers::Layer], targets: view[f32], rates: mutable view[f32], errors: mutable view[f32], heard: mutable view[f32], extent: Extent, timing: HostLayers::Timing) -> void can[Abort.Panic, Unsafe.PointerCast]:
+            for below_top in 0..<layers.len:
+                layer = layers[layers.len - 1 - below_top]
+                told = taped(errors, layer, extent)
+                feel(layer, targets if below_top == 0 else heard, below_top == 0, taped(rates, layer, extent), told, extent, timing)
+                fed = extent.batch * layer.inputs
+                Matrices::copy_row(layer.feedback, heard[0:fed])
+                Matrices::carry_rows(told, layer.weights, layer.outputs, heard[fed:(extent.steps + 1) * fed], timing.threads)
+                Matrices::copy_row(heard[extent.steps * fed:(extent.steps + 1) * fed], layer.feedback)
+
+    private:
+        # Run one layer's error neurons through the block, leaving each step's errors in TOLD. SHOWN holds the targets of the output layer, or what the layer above fed back.
+        def feel(layer: HostLayers::Layer, shown: view[f32], top: bool, rates: view[f32], told: mutable view[f32], extent: Extent, timing: HostLayers::Timing) -> void can[Abort.Panic]:
+            for step in 0..<extent.steps |width = extent.batch * layer.outputs|:
+                row = told[step * width:(step + 1) * width]
+                if top:
+                    shown_targets(layer, shown[step * width:(step + 1) * width], rates[step * width:(step + 1) * width], row)
+                else:
+                    shown_feedback(layer, shown[step * width:(step + 1) * width], layer.rates if step == 0 else rates[(step - 1) * width:step * width], row)
+                err(layer, row, timing)
+
+        # Move the membranes one step toward their drives, which the prospective potentials replace.
+        def charge(layer: HostLayers::Layer, drives: mutable view[f32], timing: HostLayers::Timing) -> void can[Abort.Panic]:
+            for index in 0..<drives.len |drives|:
+                output = index % layer.outputs
+                before = layer.soma[index]
+                slope = (drives[index] - before) / HostLayers::time_of(layer.tau_m, output, timing.tau_m)
+                layer.soma[index] <- before + timing.dt * slope
+                drives[index] <- before + HostLayers::time_of(layer.tau_r, output, timing.tau_r) * slope
+
+        # Turn prospective potentials into rates.
+        def fire(layer: HostLayers::Layer, potentials: mutable view[f32]) -> void can[Abort.Panic]:
+            if layer.kind == Activation::Kind.Softmax:
+                for row in 0..<potentials.len / layer.outputs:
+                    Activation::normalise(potentials, row * layer.outputs, layer.outputs)
+            else:
+                for index in 0..<potentials.len |potentials|:
+                    potentials[index] <- Activation::rate(layer.kind, potentials[index])
+
+        def shown_targets(layer: HostLayers::Layer, targets: view[f32], rates: view[f32], shown: mutable view[f32]) -> void can[Abort.Panic]:
+            for index in 0..<shown.len |shown|:
+                shown[index] <- Activation::slope(layer.kind, rates[index]) * (targets[index] - rates[index])
+
+        def shown_feedback(layer: HostLayers::Layer, feedback: view[f32], rates: view[f32], shown: mutable view[f32]) -> void can[Abort.Panic]:
+            for index in 0..<shown.len |shown|:
+                shown[index] <- Activation::slope(layer.kind, rates[index]) * feedback[index]
+
+        # Move the error neurons one step toward what they are shown, which their prospective errors replace.
+        def err(layer: HostLayers::Layer, shown: mutable view[f32], timing: HostLayers::Timing) -> void can[Abort.Panic]:
+            for index in 0..<shown.len |shown|:
+                output = index % layer.outputs
+                before = layer.error_state[index]
+                slope = (shown[index] - before) / HostLayers::time_of(layer.tau_r, output, timing.tau_r)
+                layer.error_state[index] <- before + timing.dt * slope
+                shown[index] <- before + HostLayers::time_of(layer.tau_m, output, timing.tau_m) * slope
+            Matrices::copy_row(shown, layer.errors)

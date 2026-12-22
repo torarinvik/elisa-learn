@@ -1,0 +1,110 @@
+"""
+The curvature that divides each layer's gradient, on the processor, in double
+precision. A layer keeps two factors: running means of the products of its
+gradients' rows, and of their columns, where a gradient is a matrix with a row
+for each neuron, a column for each input, and one more for the bias. A step
+multiplies a gradient by both factors' damped inverses.
+
+A layer's factor over its neurons comes first, then the one over its inputs,
+and the inverses lie in the same order. The one over the neurons also holds
+the scale of the step.
+"""
+include "./host_layers.elisa"
+include "../matrices/curvature.elisa"
+include "../matrices/double_products.elisa"
+
+module HostFactors:
+    public:
+        # How many values the factors of all layers take, and their inverses as many again.
+        def count(counts: view[u64]) -> usize can[Abort.Panic]:
+            for layer in 0..<NetworkLayout::layers(counts) |total: mutable usize = 0| -> total:
+                inputs = NetworkLayout::width(counts, layer).usize() + 1
+                outputs = NetworkLayout::width(counts, layer + 1).usize()
+                total <- total + outputs * outputs + inputs * inputs
+
+        # Take a gradient into the factors, which keep DECAY of themselves and only diagonal blocks of about BLOCK rows, where that is not zero.
+        def fold(layers: view[HostLayers::Layer], gradient: view[f32], factors: mutable view[f64], decay: f64, block: u32) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            for layer in layers |factors, first: mutable usize = 0|:
+                _ = |factors|
+                    between = first + layer.outputs * layer.outputs
+                    matrix = matrix_of(layer, gradient)
+                    fold_one(factors[first:between], layer.outputs, matrix[:], layer.inputs + 1, true, decay, block)
+                    fold_one(factors[between:first + inverse_count(layer)], layer.inputs + 1, matrix[:], layer.outputs, false, decay, block)
+                first <- first + inverse_count(layer)
+
+        """
+        Replace the inverses by those of the factors, once each is divided by
+        CORRECTION, the share of their final weight that the running means
+        have, and damped relative to its mean diagonal. False where a damped
+        factor has no inverse, with the inverses unfit for a step.
+        """
+        def invert(layers: view[HostLayers::Layer], factors: view[f64], inverses: mutable view[f64], damping: f64, correction: f64, block: u32) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            for layer in layers |inverses, first: mutable usize = 0| -> true:
+                last = first + inverse_count(layer)
+                _ = |inverses|
+                    between = first + layer.outputs * layer.outputs
+                    scale = trace(factors[first:between], layer.outputs) / correction
+                    return false if not invert_one(factors[first:between], inverses[first:between], layer.outputs, damping * scale / layer.outputs.f64(), correction, scale, block)
+                    return false if not invert_one(factors[between:last], inverses[between:last], layer.inputs + 1, damping * scale / (layer.inputs + 1).f64(), correction, 1.0, block)
+                first <- last
+
+        # Replace GRADIENT by the step of HELD, each layer's scaled down to a root mean square of BOUND where that is positive.
+        def divide(layers: view[HostLayers::Layer], held: view[f32], inverses: view[f64], gradient: mutable view[f32], bound: f64) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            for layer in layers |gradient, first: mutable usize = 0|:
+                step: darray[f64] = divided(layer, matrix_of(layer, held)[:], inverses[first:first + inverse_count(layer)])
+                first <- first + inverse_count(layer)
+                share = bounded_share(step[:], bound)
+                for output in 0..<layer.outputs |gradient|:
+                    row = output * (layer.inputs + 1)
+                    for input in 0..<layer.inputs |gradient|:
+                        gradient[layer.first_parameter + output * layer.inputs + input] <- (step[row + input] * share).f32()
+                    gradient[layer.first_parameter + layer.weights.len + output] <- (step[row + layer.inputs] * share).f32()
+
+    private:
+        def inverse_count(layer: HostLayers::Layer) -> usize:
+            layer.outputs * layer.outputs + (layer.inputs + 1) * (layer.inputs + 1)
+
+        # A layer's part of a gradient, with the biases as one more input.
+        def matrix_of(layer: HostLayers::Layer, gradient: view[f32]) -> darray[f64] can[Abort.Panic, Memory.Allocate]:
+            columns = layer.inputs + 1
+            [gradient[layer.first_parameter + (layer.weights.len + place / columns if place % columns == layer.inputs else place / columns * layer.inputs + place % columns)].f64() for place in 0..<layer.outputs * columns]
+
+        # Fold a matrix's products of rows with each other where OVER_ROWS, or else of columns, into one factor of SIZE rows. The products sum TERMS terms.
+        def fold_one(factor: mutable view[f64], size: usize, matrix: view[f64], terms: usize, over_rows: bool, decay: f64, block: u32) -> void can[Abort.Panic, Unsafe.PointerCast]:
+            stride = terms if over_rows else size
+            for part in 0..<NewtonLayout::block_count(size.u32(), block) |factor|:
+                span = NewtonLayout::diagonal_block(size.u32(), block, part)
+                shown = matrix[span.first.usize() * (stride if over_rows else 1):matrix.len]
+                rows = span.rows.usize()
+                DoubleProducts::add(factor[span.first.usize() * (size + 1):factor.len], size, decay, 1.0 - decay, DoubleProducts::Factor{values: shown, stride: stride, turned: not over_rows}, DoubleProducts::Factor{values: shown, stride: stride, turned: over_rows}, DoubleProducts::Size{rows: rows, columns: rows, terms: terms})
+
+        def trace(factor: view[f64], size: usize) -> f64 can[Abort.Panic]:
+            (total + factor[row * (size + 1)] for row in 0..<size with total: f64 = 0.0)
+
+        def invert_one(factor: view[f64], inverse: mutable view[f64], size: usize, shift: f64, correction: f64, scale: f64, block: u32) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            for index in 0..<inverse.len |inverse|:
+                inverse[index] <- 0.0
+            for part in 0..<NewtonLayout::block_count(size.u32(), block) |inverse| -> true:
+                first, rows =
+                    span = NewtonLayout::diagonal_block(size.u32(), block, part)
+                    (span.first.usize(), span.rows.usize())
+                matrix: mutable darray[f64] = [factor[(first + place / rows) * size + first + place % rows] / correction + (shift if place / rows == place % rows else 0.0) for place in 0..<rows * rows]
+                return false if not HostCurvature::invert_square(matrix[:], rows)
+                for place, value in matrix.enumerate() |inverse|:
+                    inverse[(first + place / rows) * size + first + place % rows] <- scale * value
+
+        # The product of the inverse over the neurons, the gradient, and the inverse over the inputs.
+        def divided(layer: HostLayers::Layer, matrix: view[f64], inverses: view[f64]) -> darray[f64] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            columns = layer.inputs + 1
+            half: darray[f64] = product(DoubleProducts::Factor{values: inverses, stride: layer.outputs, turned: false}, DoubleProducts::Factor{values: matrix, stride: columns, turned: false}, DoubleProducts::Size{rows: layer.outputs, columns: columns, terms: layer.outputs})
+            product(DoubleProducts::Factor{values: half[:], stride: columns, turned: false}, DoubleProducts::Factor{values: inverses[layer.outputs * layer.outputs:inverses.len], stride: columns, turned: false}, DoubleProducts::Size{rows: layer.outputs, columns: columns, terms: columns})
+
+        def product(left: DoubleProducts::Factor, right: DoubleProducts::Factor, size: DoubleProducts::Size) -> darray[f64] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            totals: mutable darray[f64] = [0.0 for _ in 0..<size.rows * size.columns]
+            DoubleProducts::add(totals[:], size.columns, 0.0, 1.0, left, right, size)
+            totals
+
+        # What scales a step down to a root mean square of BOUND, or one where it needs none.
+        def bounded_share(step: view[f64], bound: f64) -> f64:
+            size = sqrt((total + value * value for value in step with total: f64 = 0.0) / step.len.f64())
+            bound / size if bound > 0.0 and size > bound else 1.0

@@ -221,7 +221,10 @@ LIBRARY_SOURCES := src/interface/elisa_learn.elisa src/estimation/ridge_checkpoi
 NETWORK_SOURCES := src/interface/elisa_learn_networks.elisa $(wildcard src/networks/*.elisa) src/checkpoints/files.elisa \
 	src/interface/flag.elisa src/interface/network_settings.elisa src/interface/observed_fits.elisa src/control/cancellation.elisa src/objectives/grouping.elisa \
 	$(filter-out src/cpu.elisa src/python_buffer.elisa,$(wildcard src/*.elisa)) \
-	src/matrices/system_library.elisa src/matrices/products.elisa src/matrices/matrices.elisa src/matrices/rows.elisa
+	src/matrices/system_library.elisa src/matrices/products.elisa src/matrices/matrices.elisa src/matrices/rows.elisa \
+	src/interface/blocks.elisa $(wildcard src/blocks/*.elisa) src/matrices/curvature.elisa src/matrices/double_products.elisa \
+	src/matrices/newton_blocks.elisa src/matrices/pivoted.elisa \
+	$(wildcard src/gpu/*.elisa src/gpu/blocks/*.elisa src/gpu/newton/*.elisa)
 LIBRARY_OBJECTS := build/elisa_learn.o build/elisa_learn_networks.o
 LIBRARY_HEADERS := build/elisa_learn.h build/elisa_learn_networks.h
 # What a program that holds the library links besides it: a Mac's own library takes the large matrix products.
@@ -274,12 +277,23 @@ build/observed_fit_consumer: tests/interface/observed_fit_consumer.c build/libel
 build/sample_consumer: tests/interface/sample_consumer.c build/libelisa_learn.a build/elisa_learn.h
 	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
 
+build/block_consumer: tests/interface/block_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
+	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
+
 build/ridge_direct: tests/interface/ridge_direct.elisa $(LIBRARY_SOURCES)
 	"$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit exe -o "$@" "$<"
 
+LIBRARY_TESTS := build/ridge_direct \
+	build/ridge_consumer \
+	build/schedule_consumer \
+	build/evaluation_consumer \
+	build/sample_consumer \
+	build/network_consumer \
+	build/observed_fit_consumer \
+	build/block_consumer
 # The Elisa and C callers need no Python: `make test-library PYTHON=` tests them alone. The last line compares
 # the Python binding with both.
-test-library: library build/ridge_direct build/ridge_consumer build/schedule_consumer build/evaluation_consumer build/network_consumer build/observed_fit_consumer build/sample_consumer
+test-library: library $(LIBRARY_TESTS)
 	rm -rf build/library_test && mkdir -p build/library_test
 	./build/ridge_direct build/library_test/direct_half build/library_test/direct
 	./build/ridge_consumer build/library_test/consumer_half build/library_test/consumer
@@ -288,9 +302,10 @@ test-library: library build/ridge_direct build/ridge_consumer build/schedule_con
 	./build/sample_consumer
 	./build/network_consumer build/library_test/network
 	./build/observed_fit_consumer build/library_test/best build/library_test/fit
+	./build/block_consumer build/library_test/block $(if $(wildcard src/elisa_learn/_metal.dylib),metal src/elisa_learn)
 	cmp build/library_test/direct_half build/library_test/consumer_half
 	cmp build/library_test/direct build/library_test/consumer
-	for file in "$(LIBRARY)" build/ridge_direct build/ridge_consumer build/schedule_consumer build/evaluation_consumer build/network_consumer build/observed_fit_consumer build/sample_consumer; do \
+	for file in "$(LIBRARY)" $(LIBRARY_TESTS); do \
 		$(LINKED) "$$file" > build/library_test/linked || exit 1; \
 		if grep -i 'libpython\|Python\.framework' build/library_test/linked; then echo "$$file needs Python" >&2; exit 1; fi; \
 	done

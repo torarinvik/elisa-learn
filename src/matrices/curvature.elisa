@@ -34,6 +34,17 @@ module HostCurvature:
                 offset <- offset + rows * rows
             return true
 
+        # Invert a square matrix in place. False, with the matrix spoilt, where it has no inverse.
+        def invert_square(matrix: mutable view[f64], width: usize) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            requires width > 0 and matrix.len == width * width
+            return Pivoted::invert(matrix, width) if use_local(width)
+            inverse: mutable darray[f64] = [0.0 for _ in 0..<matrix.len]
+            for row in 0..<width |inverse|:
+                inverse[row * (width + 1)] <- 1.0
+            return false if not solve(matrix, inverse[:], width)
+            for index, value in inverse.enumerate() |matrix| -> true:
+                matrix[index] <- value
+
     private:
         def narrow(rows: u32, block: u32) -> bool:
             parts: u32 = NewtonLayout::block_count(rows, block)
@@ -65,15 +76,8 @@ module HostCurvature:
                                     copy[row * width + column] <- values[(first + row) * rows + first + column].f64() / correction
                     for row in 0..<width |matrix|:
                         matrix[row * (width + 1)] += shift
-                    if use_local(width):
-                        return false if not Pivoted::invert(matrix[:], width)
-                        matrix
-                    else:
-                        identity: mutable darray[f64] = [0.0 for _ in 0..<width * width]
-                        for row in 0..<width |identity|:
-                            identity[row * (width + 1)] <- 1.0
-                        return false if not solve(matrix[:], identity[:], width)
-                        identity
+                    return false if not invert_square(matrix[:], width)
+                    matrix
                 if width == rows:
                     for index, value in inverse.enumerate() |values|:
                         values[index] <- (scale * value).f32()

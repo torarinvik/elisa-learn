@@ -1,0 +1,243 @@
+"""
+Learning in blocks through the C interface. The weights stay still while a
+block of steps is taken, the exact reverse of the block gives every neuron its
+credit, and the weights move once, along the gradient or divided by a
+curvature. `docs/block_learning.md` says what the settings do.
+
+A block learner is a network's two arrays with two more that the caller owns:
+ELISA_LEARN_BLOCK_PROGRESS = 8 counts of uint64_t, and as many doubles as
+`elisa_learn_blocks_values` answers. The progress holds the blocks a curvature
+divided, the folds into its factors, the steps the trust region kept and those
+it took back, and four private numbers. Copying the four arrays copies the
+learner. The network functions read and evaluate the network meanwhile.
+
+`train` takes one pass over the lessons for each of `rates`, a learning rate,
+which replaces the rule's own. With a plan's `sequence` the lessons are
+sequences of so many steps, each from rest. Without, they are one trajectory
+that carries on from call to call. `losses` receives every network's mean loss
+of each pass. `seconds` receives how long the call took, how much of that it
+spent in calls to the device, how long the device says it was working, and
+how much processor time this process used. The second less the third is what
+waiting for the device and copying cost.
+
+`train` runs on the processor where its device is zero, and else on the GPU
+that `elisa_learn_device_open` opened. That takes a backend, "metal", "cuda" or
+"rocm", and the folder that `make metal`, `make cuda` or `make rocm` built it
+in. Each call hands the learner to the GPU and brings it back, so a call should
+take many passes. MESSAGE, which may be empty, receives a device's own words
+for a refusal. After the status 21 of a training the learner is not to be used.
+Only Metal has been run through these functions: the hosts for CUDA and ROCm
+follow the same path, but no such device has tested it.
+"""
+include "./flag.elisa"
+include "./network_settings.elisa"
+include "../blocks/block_checkpoint.elisa"
+include "../blocks/host_device.elisa"
+include "../blocks/gpu_device.elisa"
+
+# How a learner's blocks take their credit, and how a curvature divides their gradients.
+struct ElisaLearnBlockPlan layout(c):
+    # Steps in a block, and in each independent sequence, or 0 for one trajectory.
+    length: u64
+    sequence: u64
+    forgetting: f64
+    whiten: f64
+    # Zero for the step.
+    whiten_cut: f64
+    whiten_band: f64
+    damping: f64
+    damping_floor: f64
+    curvature_decay: f64
+    # Zero for no bound.
+    step_bound: f64
+    # Nonzero for the calibrated boundary.
+    calibrated: u32
+    # 0 for none, 1 for Gauss-Newton and 2 for the empirical Fisher.
+    curvature: u32
+    probe_every: u32
+    invert_every: u32
+    curvature_block: u32
+    probe_seed: u32
+    # Nonzero to keep only the steps that lower their block's loss.
+    trust: u32
+    # Nonzero to let wide matrix products on a GPU read half-precision operands.
+    halves: u32
+
+extern clock() -> i64
+
+module BlockInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Cancelled: i32 = 5
+        const Storage: i32 = 6
+        const Format: i32 = 7
+        const Setting: i32 = 11
+        const Diverged: i32 = 12
+        const Unsolved: i32 = 20
+        const Device: i32 = 21
+
+        def now() -> f64:
+            (monotonic_microseconds() can Time.Read).f64() / 1000000.0
+
+        def processor_seconds() -> f64:
+            clock().f64() / 1000000.0
+
+        def refused(reason: BlockError) -> i32:
+            match reason:
+                BlockError.Shape: Shape
+                BlockError.Setting: Setting
+                BlockError.Cancelled: Cancelled
+                BlockError.Diverged: Diverged
+                BlockError.Unsolved: Unsolved
+                BlockError.Device: Device
+
+        def keeping(reason: CheckpointError) -> i32:
+            match reason:
+                CheckpointError.Storage: Storage
+                CheckpointError.Format: Format
+
+        def source_of(number: u32) -> CurvatureSource:
+            match number:
+                1: CurvatureSource.GaussNewton
+                2: CurvatureSource.EmpiricalFisher
+                _: CurvatureSource.Plain
+
+        # A plan's rule. The numbers without a meaning become a length of zero, which no learner takes.
+        def rule_of(plan: ElisaLearnBlockPlan&, dt: f64) -> BlockRule:
+            BlockRule{
+                length: plan.length.usize() if plan.curvature <= 2 else 0,
+                sequence: plan.sequence.usize(),
+                boundary: BlockLayout::Boundary.Calibrated if plan.calibrated != 0 else BlockLayout::Boundary.Zero,
+                forgetting: plan.forgetting.f32(),
+                whitening: BlockLayout::Whitening{strength: plan.whiten.f32(), cut: (plan.whiten_cut if plan.whiten_cut != 0.0 else dt).f32(), band: plan.whiten_band.f32()},
+                curvature: CurvatureRule{source: source_of(plan.curvature), damping: plan.damping, floor: plan.damping_floor, decay: plan.curvature_decay, bound: plan.step_bound, probe_every: plan.probe_every, invert_every: plan.invert_every, block: plan.curvature_block, seed: plan.probe_seed, trust: plan.trust != 0},
+                halves: plan.halves != 0
+            }
+
+        def learner_of(counts: mutable view[u64], cells: mutable view[f32], progress: mutable view[u64], values: mutable view[f64]) -> BlockLearner:
+            BlockLearner{network: DenseNetwork{counts: counts, cells: cells}, progress: progress, values: values}
+
+        def on_processor(learner: BlockLearner, network_rule: NetworkRule, rule: BlockRule, lessons: BlockLessons, losses: mutable view[f64]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Cancellation]:
+            fit = try BlockTraining::fitting(learner, network_rule, rule, lessons, losses.len)
+            room: mutable HostRoom = HostBlocks::room(learner, rule, fit.networks)
+            work = HostBlocks::over(&room, learner, network_rule, rule, lessons, fit.networks)
+            HostBlocks::begin(work)
+            # What the boundary kept is given back however the training ends.
+            defer block:
+                HostBlocks::finish(work)
+            can BlockDevice with OnProcessor(work):
+                try BlockTraining::train(learner, rule, network_rule.adam, lessons.rates, fit.steps, losses)
+
+        # As `on_processor`, on the GPU that HANDLE stands for. SECONDS receives those in its calls and its own.
+        def on_backend(learner: BlockLearner, network_rule: NetworkRule, rule: BlockRule, lessons: BlockLessons, losses: mutable view[f64], handle: uintptr, seconds: mutable view[f64], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, Cancellation]:
+            fit = try BlockTraining::fitting(learner, network_rule, rule, lessons, losses.len)
+            trainer = try trainer_of(handle, learner.network.cells, seconds, message)
+            defer block:
+                GpuBlocks::release(handle, trainer)
+            room: mutable GpuRoom = GpuBlocks::room(learner, rule, fit.networks)
+            try brought_back(GpuBlocks::over(&room, learner, network_rule, rule, lessons, fit.networks, handle, trainer, seconds, message), fit.steps, losses)
+
+        # Train a learner on its GPU. What was learned comes back however the training ends, unless the device refuses.
+        def brought_back(work: GpuWork, steps: usize, losses: mutable view[f64]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, Cancellation]:
+            raise BlockError.Device if not GpuBlocks::begin(work)
+            trained = stopped(work, steps, losses)
+            raise BlockError.Device if trained == Device or not GpuBlocks::finish(work)
+            raise BlockError.Cancelled if trained == Cancelled
+            raise BlockError.Diverged if trained == Diverged
+            raise BlockError.Unsolved if trained == Unsolved
+
+        # The status a training on a GPU ends with, so that its learner can be brought back first.
+        def stopped(work: GpuWork, steps: usize, losses: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, Cancellation]:
+            can BlockDevice with OnBackend(work):
+                catch BlockTraining::train(work.learner, work.rule, work.network_rule.adam, work.lessons.rates, steps, losses):
+                    _: Success
+                    error reason: refused(reason)
+
+        def trainer_of(handle: uintptr, cells: view[f32], seconds: mutable view[f64], message: mutable view[u8]) -> uintptr error[BlockError] can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            seconds[0] <- seconds[0] - now()
+            trainer = GpuBlocks::trainer(handle, cells, message)
+            seconds[0] <- seconds[0] + now()
+            raise BlockError.Device if trainer == 0
+            trainer
+
+        def on_device(learner: BlockLearner, network_rule: NetworkRule, rule: BlockRule, lessons: BlockLessons, losses: mutable view[f64], device: u64, seconds: mutable view[f64], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, Cancellation]:
+            if device == 0:
+                try on_processor(learner, network_rule, rule, lessons, losses)
+            else:
+                try on_backend(learner, network_rule, rule, lessons, losses, device.uintptr(), seconds, message)
+
+        def cancellable(learner: BlockLearner, network_rule: NetworkRule, rule: BlockRule, lessons: BlockLessons, losses: mutable view[f64], device: u64, seconds: mutable view[f64], message: mutable view[u8], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            can Cancellation with Flagged(cancelled):
+                catch on_device(learner, network_rule, rule, lessons, losses, device, seconds, message):
+                    _: Success
+                    error reason: refused(reason)
+
+    public:
+        # Nought where no learner can follow the plan.
+        def values(counts: view[u64], networks: u64, plan: ElisaLearnBlockPlan&) -> u64 can[Abort.Panic]:
+            catch BlockLearners::values(counts, networks.usize(), rule_of(plan, 1.0)):
+                count: count.u64()
+                error _: 0
+
+        def begin(counts: mutable view[u64], cells: mutable view[f32], progress: mutable view[u64], values: mutable view[f64], plan: ElisaLearnBlockPlan&) -> i32 can[Abort.Panic]:
+            catch BlockLearners::begin(learner_of(counts, cells, progress, values), rule_of(plan, 1.0)):
+                _: Success
+                error reason: refused(reason)
+
+        def train(counts: mutable view[u64], cells: mutable view[f32], progress: mutable view[u64], values: mutable view[f64], rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, rates: view[f64], inputs: view[f32], targets: view[f32], losses: mutable view[f64], seconds: mutable view[f64], device: u64, message: mutable view[u8], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if seconds.len != 4
+            seconds[0] <- -now()
+            seconds[1] <- 0.0
+            seconds[2] <- 0.0
+            seconds[3] <- -processor_seconds()
+            status = cancellable(learner_of(counts, cells, progress, values), NetworkSettings::rule_of(rule), rule_of(plan, rule.dt), BlockLessons{rates: rates, inputs: inputs, targets: targets}, losses, device, seconds[1:3], message, cancelled)
+            seconds[0] <- seconds[0] + now()
+            seconds[3] <- seconds[3] + processor_seconds()
+            status
+
+        # DEVICE, one number, receives a handle that lasts until `close`.
+        def open(kind: cstr, folder: cstr, device: mutable view[u64], message: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall, SharedLibrary.Load]:
+            return Shape if device.len != 1
+            catch GpuLibrary::open(kind, folder, message):
+                handle:
+                    device[0] <- handle.u64()
+                    Success
+                error _:
+                    device[0] <- 0
+                    Device
+
+        # No training may be using the device.
+        def close(device: u64) -> void can[Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            GpuLibrary::close(device.uintptr()) if device != 0
+
+        def save(counts: mutable view[u64], cells: mutable view[f32], progress: mutable view[u64], values: mutable view[f64], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch BlockCheckpoints::save(learner_of(counts, cells, progress, values), path):
+                _: Success
+                error reason: keeping(reason)
+
+        # SIZES receives how many layers, cells and values the learner saved at PATH has.
+        def saved(path: cstr, sizes: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if sizes.len != 3
+            catch BlockCheckpoints::sizes(path):
+                found:
+                    sizes[0] <- found.layers
+                    sizes[1] <- found.cells
+                    sizes[2] <- found.values
+                    Success
+                error reason:
+                    keeping(reason)
+
+        def resume(counts: mutable view[u64], cells: mutable view[f32], progress: mutable view[u64], values: mutable view[f64], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch BlockCheckpoints::resume(learner_of(counts, cells, progress, values), path):
+                _: Success
+                error reason: keeping(reason)
+
+export fn elisa_learn_blocks_values(counts: view[u64], networks: u64, plan: ElisaLearnBlockPlan&) -> u64 = BlockInterface::values
+export fn elisa_learn_blocks_begin(counts: mutable view[u64], cells: mutable view[f32], progress: mutable view[u64], values: mutable view[f64], plan: ElisaLearnBlockPlan&) -> i32 = BlockInterface::begin
+export fn elisa_learn_blocks_train(counts: mutable view[u64], cells: mutable view[f32], progress: mutable view[u64], values: mutable view[f64], rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, rates: view[f64], inputs: view[f32], targets: view[f32], losses: mutable view[f64], seconds: mutable view[f64], device: u64, message: mutable view[u8], cancelled: u32&?) -> i32 = BlockInterface::train
+export fn elisa_learn_blocks_save(counts: mutable view[u64], cells: mutable view[f32], progress: mutable view[u64], values: mutable view[f64], path: cstr) -> i32 = BlockInterface::save
+export fn elisa_learn_blocks_saved(path: cstr, sizes: mutable view[u64]) -> i32 = BlockInterface::saved
+export fn elisa_learn_blocks_load(counts: mutable view[u64], cells: mutable view[f32], progress: mutable view[u64], values: mutable view[f64], path: cstr) -> i32 = BlockInterface::resume
+export fn elisa_learn_device_open(kind: cstr, folder: cstr, device: mutable view[u64], message: mutable view[u8]) -> i32 = BlockInterface::open
+export fn elisa_learn_device_close(device: u64) -> void = BlockInterface::close

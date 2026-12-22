@@ -1,0 +1,77 @@
+"""What a block learner is told: how its blocks take their credit, and how a curvature divides their gradients."""
+include "../networks/network.elisa"
+include "../gpu/blocks/block_layout.elisa"
+
+# Where the matrices come from that divide each layer's gradient.
+enum CurvatureSource:
+    # None: the gradient moves the weights as it is, or by the network rule's momentum or Adam.
+    Plain
+    # The block's reverse, run again on random output errors.
+    GaussNewton
+    # The block's own gradient.
+    EmpiricalFisher
+
+struct CurvatureRule:
+    source: CurvatureSource
+    # Relative to the mean curvature. It never falls below the floor.
+    damping: f64
+    floor: f64
+    # What the factors keep of themselves at each fold.
+    decay: f64
+    # The largest root mean square of a layer's step, zero for none.
+    bound: f64
+    # How many blocks apart the folds come, and how many folds apart the inversions.
+    probe_every: u32
+    invert_every: u32
+    # The rows of the diagonal blocks the factors are kept as, zero for whole factors.
+    block: u32
+    seed: u32
+    # Whether each step is kept only where it lowers its block's loss, which moves the damping.
+    trust: bool
+
+struct BlockRule:
+    # Steps in a block. The last block of a trajectory may be shorter.
+    length: usize
+    # Steps in each independent sequence, which starts from rest. Zero for one trajectory.
+    sequence: usize
+    boundary: BlockLayout::Boundary
+    # What the gains of the calibrated boundary keep of earlier blocks.
+    forgetting: f32
+    whitening: BlockLayout::Whitening
+    curvature: CurvatureRule
+    # Whether wide matrix products on a GPU may read half-precision operands.
+    halves: bool
+
+module BlockRules:
+    private:
+        const LargestCount: u64 = 0xffffffff
+
+        def finite(value: f64) -> bool:
+            narrowed = value.f32()
+            narrowed - narrowed == 0.0
+
+        def curvature_valid(rule: CurvatureRule) -> bool:
+            return true if not divides(rule)
+            return false if rule.probe_every == 0 or rule.invert_every == 0 or rule.block > 0x7fffffff
+            return false if not (finite(rule.damping) and finite(rule.floor) and finite(rule.bound))
+            rule.damping >= 0.0 and rule.floor >= 0.0 and rule.bound >= 0.0 and rule.decay >= 0.0 and rule.decay < 1.0
+
+    public:
+        # Whether a curvature divides the gradients.
+        def divides(rule: CurvatureRule) -> bool:
+            match rule.source:
+                CurvatureSource.Plain: false
+                _: true
+
+        def calibrated(rule: BlockRule) -> bool:
+            rule.boundary == BlockLayout::Boundary.Calibrated
+
+        def whitens(rule: BlockRule) -> bool:
+            rule.whitening.strength != 0.0 or rule.whitening.band != 0.0
+
+        def valid(rule: BlockRule) -> bool:
+            return false if rule.length == 0 or rule.length.u64() > LargestCount or rule.sequence.u64() > LargestCount
+            return false if not (rule.forgetting >= 0.0 and rule.forgetting <= 1.0)
+            return false if not (rule.whitening.strength >= 0.0 and rule.whitening.band >= 0.0 and rule.whitening.cut > 0.0)
+            return false if not (finite(rule.whitening.strength.f64()) and finite(rule.whitening.band.f64()) and finite(rule.whitening.cut.f64()))
+            curvature_valid(rule.curvature)

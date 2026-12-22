@@ -1,0 +1,173 @@
+"""
+The exact reverse of a block on the processor: every neuron's credit at every
+step, from the output layer down, with what the steps after the block owe its
+last step at the calibrated boundary, and the whitening of those credits.
+"""
+include "./host_forward.elisa"
+include "../gpu/blocks/block_layout.elisa"
+include "../noise.elisa"
+
+# What the calibrated boundary keeps of a network, for each neuron, or for each neuron of each sample.
+struct BoundaryMemory:
+    # What the steps after the block owe each membrane, by its error neuron and by the later block's reverse.
+    adjoint: mutable view[f32]
+    feature: mutable view[f32]
+    earlier_feature: mutable view[f32]
+    # Running sums of feature times adjoint and of feature squared, and their quotient.
+    products: mutable view[f32]
+    squares: mutable view[f32]
+    gains: mutable view[f32]
+
+module HostReverse:
+    public:
+        # What the output layer is shown: the distance to its targets, or a probe's random errors from the stream KEY.
+        enum Shown:
+            Targets(targets: view[f32])
+            Probe(key: u32)
+
+        # What a reverse reads and writes besides the layers. `shown` has room for a block of the widest layer.
+        struct Tapes:
+            rates: mutable view[f32]
+            credits: mutable view[f32]
+            shown: mutable view[f32]
+
+        # What the steps after the block owe each membrane, scaled by the gains.
+        def owed(layers: view[HostLayers::Layer], memory: BoundaryMemory, batch: usize, timing: HostLayers::Timing) -> void can[Abort.Panic]:
+            for layer in layers:
+                for index in 0..<batch * layer.outputs |memory|:
+                    place = batch * layer.first_neuron + index
+                    memory.feature[place] <- feature_of(layer, index, timing)
+                    memory.adjoint[place] <- memory.gains[layer.first_neuron + index % layer.outputs] * memory.feature[place]
+
+        # Fill the tape of credits, with ADJOINT holding what each membrane is owed after the block, and then before it.
+        def credit(layers: view[HostLayers::Layer], shown: Shown, tapes: Tapes, adjoint: mutable view[f32], extent: HostForward::Extent, timing: HostLayers::Timing) -> void can[Abort.Panic, Unsafe.PointerCast]:
+            for below_top in 0..<layers.len:
+                layer = layers[layers.len - 1 - below_top]
+                rates = HostForward::taped(tapes.rates, layer, extent)
+                signals = tapes.shown[0:rates.len]
+                if below_top == 0:
+                    show(shown, rates, signals, extent.length * extent.batch * layer.first_neuron)
+                else:
+                    above = layers[layers.len - below_top]
+                    Matrices::carry_rows(HostForward::taped(tapes.credits, above, extent), above.weights, above.outputs, signals, timing.threads)
+                credit_layer(layer, rates, signals, HostForward::taped(tapes.credits, layer, extent), adjoint[extent.batch * layer.first_neuron:extent.batch * (layer.first_neuron + layer.outputs)], timing)
+
+        """
+        Fit each neuron's gain where LEARNS. The adjoint a reverse leaves at
+        a block's start is what the feature of the block before should have
+        been scaled to. The block's own feature then waits for the next one.
+        """
+        def calibrate(memory: BoundaryMemory, layers: view[HostLayers::Layer], batch: usize, forgetting: f32, learns: bool) -> void can[Abort.Panic]:
+            for layer in layers:
+                for output in 0..<layer.outputs:
+                    first = batch * layer.first_neuron + output
+                    if learns:
+                        fit(memory, layer.first_neuron + output, first, layer.outputs, batch, forgetting)
+                    for sample in 0..<batch |memory|:
+                        memory.earlier_feature[first + sample * layer.outputs] <- memory.feature[first + sample * layer.outputs]
+
+        """
+        Scale each frequency of every credit as `Whitening` says, without a
+        shift in time. Where the cut is no longer than a step there is no
+        smoothing to share the gain with, and a credit loses its second
+        difference in time, scaled. SMOOTH has room for a block's steps.
+        """
+        def whiten(layers: view[HostLayers::Layer], credits: mutable view[f32], smooth: mutable view[f32], whitening: BlockLayout::Whitening, extent: HostForward::Extent, timing: HostLayers::Timing) -> void can[Abort.Panic]:
+            for layer in layers:
+                width = extent.batch * layer.outputs
+                taped = HostForward::taped(credits, layer, extent)
+                for index in 0..<width:
+                    line = Line{values: taped[index:taped.len], stride: width, count: extent.steps}
+                    raise_fast_changes(line, smooth, whitening, whitening.strength * HostLayers::time_of(layer.tau_m, index % layer.outputs, timing.tau_m), timing.dt)
+                    if whitening.band > 0.0:
+                        smooth_both_ways(line, smoothing_rate(timing.dt, whitening.band))
+
+    private:
+        # One neuron of one sample through the steps of a tape.
+        struct Line:
+            values: mutable view[f32]
+            stride: usize
+            count: usize
+
+        # The error neuron's estimate of what the steps after this one owe its membrane.
+        def feature_of(layer: HostLayers::Layer, index: usize, timing: HostLayers::Timing) -> f32 can[Abort.Panic]:
+            membrane_time = HostLayers::time_of(layer.tau_m, index % layer.outputs, timing.tau_m)
+            return 0.0 if membrane_time <= timing.dt
+            rate_time = HostLayers::time_of(layer.tau_r, index % layer.outputs, timing.tau_r)
+            shown =
+                slope = (layer.errors[index] - layer.error_state[index]) / (membrane_time - timing.dt)
+                layer.error_state[index] + (rate_time - timing.dt) * slope
+            (layer.errors[index] - rate_time / membrane_time * shown) / (timing.dt / membrane_time)
+
+        # A probe draws by each rate's place on the tape, as the GPU backends do.
+        def show(shown: Shown, rates: view[f32], signals: mutable view[f32], first: usize) -> void can[Abort.Panic]:
+            match shown:
+                Shown.Targets(targets):
+                    for index in 0..<signals.len |signals|:
+                        signals[index] <- targets[index] - rates[index]
+                Shown.Probe(key):
+                    for index in 0..<signals.len |signals|:
+                        signals[index] <- Noise::value(key, (first + index).u32(), Noise::scale_for(1.0))
+
+        # One layer's credits, from the block's last step to its first.
+        def credit_layer(layer: HostLayers::Layer, rates: view[f32], signals: view[f32], credits: mutable view[f32], adjoint: mutable view[f32], timing: HostLayers::Timing) -> void can[Abort.Panic]:
+            for taken in 0..<credits.len / adjoint.len |width = adjoint.len|:
+                first = credits.len - (taken + 1) * width
+                credit_step(layer, rates[first:first + width], signals[first:first + width], credits[first:first + width], adjoint, timing)
+
+        # One layer's credits at one step, and what its membranes then owe the step before.
+        def credit_step(layer: HostLayers::Layer, rates: view[f32], signals: view[f32], credits: mutable view[f32], adjoint: mutable view[f32], timing: HostLayers::Timing) -> void can[Abort.Panic]:
+            for index in 0..<credits.len |credits, adjoint|:
+                credits[index] <- |adjoint|
+                    lookahead, leak =
+                        membrane_time = HostLayers::time_of(layer.tau_m, index % layer.outputs, timing.tau_m)
+                        (HostLayers::time_of(layer.tau_r, index % layer.outputs, timing.tau_r) / membrane_time, timing.dt / membrane_time)
+                    prospective = Activation::slope(layer.kind, rates[index]) * signals[index]
+                    owing = adjoint[index]
+                    adjoint[index] <- (1.0 - lookahead) * prospective + (1.0 - leak) * owing
+                    lookahead * prospective + leak * owing
+
+        def fit(memory: BoundaryMemory, neuron: usize, first: usize, stride: usize, batch: usize, forgetting: f32) -> void can[Abort.Panic]:
+            products, squares = for sample in 0..<batch |products: mutable f32 = 0.0, squares: mutable f32 = 0.0| -> (products, squares):
+                feature = memory.earlier_feature[first + sample * stride]
+                products <- products + feature * memory.adjoint[first + sample * stride]
+                squares <- squares + feature * feature
+            memory.products[neuron] <- products + forgetting * memory.products[neuron]
+            memory.squares[neuron] <- squares + forgetting * memory.squares[neuron]
+            memory.gains[neuron] <- memory.products[neuron] / memory.squares[neuron] if memory.squares[neuron] > 0.0 else 0.0
+
+        # The share of the way a value smoothed with time constant TIME moves toward each new value.
+        def smoothing_rate(dt: f32, time: f32) -> f32:
+            dt / time if dt < time else 1.0
+
+        # REACH is the whitening's strength times the neuron's membrane time constant.
+        def raise_fast_changes(line: Line, smooth: mutable view[f32], whitening: BlockLayout::Whitening, reach: f32, dt: f32) -> void can[Abort.Panic]:
+            if whitening.strength != 0.0 and whitening.cut <= dt:
+                sharpen(line, (reach / dt) * (reach / dt))
+            elif whitening.strength != 0.0 and reach > whitening.cut:
+                lift(line, smooth, (reach / whitening.cut) * (reach / whitening.cut), smoothing_rate(dt, whitening.cut))
+
+        # Take SCALE times each value's second difference in time away from it, with the ends repeated.
+        def sharpen(line: Line, scale: f32) -> void can[Abort.Panic]:
+            for step in 0..<line.count |line, earlier: mutable f32 = line.values[0]|:
+                current = line.values[step * line.stride]
+                line.values[step * line.stride] <- current - scale * ((line.values[(step + 1) * line.stride] if step + 1 < line.count else current) - 2.0 * current + earlier)
+                earlier <- current
+
+        # Replace each credit by GAIN times itself less GAIN - 1 times its smoothed self.
+        def lift(line: Line, smooth: mutable view[f32], gain: f32, rate: f32) -> void can[Abort.Panic]:
+            for step in 0..<line.count |smooth|:
+                smooth[step] <- line.values[step * line.stride]
+            smooth_both_ways(Line{values: smooth, stride: 1, count: line.count}, rate)
+            for step in 0..<line.count |line|:
+                line.values[step * line.stride] <- gain * line.values[step * line.stride] - (gain - 1.0) * smooth[step]
+
+        # Smooth the values forwards and then backwards, so that no frequency is shifted in time.
+        def smooth_both_ways(line: Line, rate: f32) -> void can[Abort.Panic]:
+            for step in 1..<line.count |line|:
+                earlier = line.values[(step - 1) * line.stride]
+                line.values[step * line.stride] <- earlier + rate * (line.values[step * line.stride] - earlier)
+            for taken in 1..<line.count |line|:
+                step = line.count - 1 - taken
+                later = line.values[(step + 1) * line.stride]
+                line.values[step * line.stride] <- later + rate * (line.values[step * line.stride] - later)
