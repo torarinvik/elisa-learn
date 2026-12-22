@@ -266,6 +266,27 @@ module SquareRootRidge:
                 try score_heads(upper, rows, solved, slots, precision, point, actions, rates.len, design, work, means, variances)
 
     private:
+        # Limit the number of source rows revisited by adjacent column sweeps.
+        const PanelTileRows: usize = 64
+
+        def pack_rows(panel: mutable view[f64], stride: usize, offset: usize, width: usize, features: view[f64], responses: view[f64], outputs: usize, triangular: bool) -> void:
+            count = responses.len / outputs
+            while first < count |first: mutable usize = 0, panel|:
+                stop = count if count - first < PanelTileRows else first + PanelTileRows
+                for column in 0..<width |panel|:
+                    for row in first..<stop |panel|:
+                        panel[column * stride + offset + row] <-
+                            if not triangular:
+                                features[row * width + column]
+                            elif row > column:
+                                0.0
+                            else:
+                                features[row * width - row * (row + 1) / 2 + column]
+                for output in 0..<outputs |panel|:
+                    for row in first..<stop |panel|:
+                        panel[(width + output) * stride + offset + row] <- responses[row * outputs + output]
+                first <- stop
+
         def factor_panel(upper: mutable view[f64], targets: mutable view[f64], width: usize, features: view[f64], responses: view[f64], panel: mutable view[f64], rows: usize, outputs: usize, triangular: bool) -> void error[RidgeError] can[PanelQR]:
             _ = |panel|
                 columns = width + outputs
@@ -274,21 +295,8 @@ module SquareRootRidge:
                     panel.len % rows != 0 or panel.len / rows != columns
                 # [R Z] above [X Y]. Later reflections on the response columns
                 # leave the first width rows unchanged.
-                for column in 0..<columns |panel|:
-                    for row in 0..<rows |panel|:
-                        panel[column * rows + row] <-
-                            if column >= width:
-                                output = column - width
-                                targets[row * outputs + output] if row < width else responses[(row - width) * outputs + output]
-                            elif triangular and row >= width:
-                                index = row - width
-                                0.0 if index > column else features[index * width - index * (index + 1) / 2 + column]
-                            elif row >= width:
-                                features[(row - width) * width + column]
-                            elif row > column:
-                                0.0
-                            else:
-                                upper[row * width - row * (row + 1) / 2 + column]
+                pack_rows(panel, rows, 0, width, upper, targets, outputs, true)
+                pack_rows(panel, rows, width, width, features, responses, outputs, triangular)
                 raise RidgeError.Backend if not PanelQR.factor(panel, rows, columns)
             raise RidgeError.Nonfinite if not finite(panel)
             for row in 0..<width:

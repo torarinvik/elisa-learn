@@ -20,7 +20,7 @@ class RidgePanelTest(unittest.TestCase):
         from elisa_learn import ridge_qr
 
         rng = Random(43)
-        for width, outputs, rows in [(1, 3, 1), (7, 2, 257), (9, 5, 3)]:
+        for width, outputs, rows in [(1, 3, 1), (7, 2, 257), (9, 5, 3), (65, 3, 64)]:
             columns = width + outputs
             upper = array("d", (1.0 if i == j else 0.2 for i in range(width) for j in range(i, width)))
             targets = array("d", [0.25]) * (width * outputs)
