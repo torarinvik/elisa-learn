@@ -21,9 +21,17 @@ A frame is one step's batch of rows. Inputs, targets and rates hold whole
 frames, one step after another. `rule` is borrowed for the call. `train`
 moves the network on; `evaluate` and `predict` run a copy from rest and leave
 it as it is. The loss is the mean squared error. It is infinite or not a
-number once training has diverged, which is no error here.
+number once training has diverged, which is an error in `fit` alone.
+
+`fit` takes one pass over the frames for each of `rates`, the learning rates
+of the passes, and ignores the rule's own. It writes each pass's loss to
+`losses`, and with held-out frames the loss on them to `validation`, which is
+empty without. `passes` receives how many passes were taken and how many it took
+to reach the best one, or zero for none. A cancelled or diverged fit fills in the passes it finished.
 """
+include "./flag.elisa"
 include "../networks/network_checkpoint.elisa"
+include "../networks/fitting.elisa"
 
 # How a network integrates and learns, as `NetworkRule` describes.
 struct ElisaLearnNetworkRule layout(c):
@@ -43,18 +51,43 @@ struct ElisaLearnNetworkRule layout(c):
     threads: u32
     reserved: u32
 
+# How `fit` takes its passes, as `FitPlan` describes.
+struct ElisaLearnFitPlan layout(c):
+    margin: f64
+    chunk: u64
+    copies: u64
+    hold: u64
+    seed: u64
+    patience: u64
+    shuffled: u32
+    rested: u32
+    restored: u32
+    reserved: u32
+
 module NetworkInterface:
     private:
         const Success: i32 = 0
         const Shape: i32 = 1
+        const Cancelled: i32 = 5
         const Storage: i32 = 6
         const Format: i32 = 7
         const Setting: i32 = 11
+        const Diverged: i32 = 12
 
         def refused(reason: NetworkError) -> i32:
             match reason:
                 NetworkError.Shape: Shape
                 NetworkError.Setting: Setting
+
+        def fitting(reason: FitError) -> i32:
+            match reason:
+                FitError.Shape: Shape
+                FitError.Setting: Setting
+                FitError.Diverged: Diverged
+                FitError.Cancelled: Cancelled
+
+        def plan_of(plan: ElisaLearnFitPlan&, rates: view[f64]) -> NetworkFitting::FitPlan:
+            NetworkFitting::FitPlan{rates: rates, chunk: plan.chunk.usize(), copies: plan.copies.usize(), shuffled: plan.shuffled != 0, hold: plan.hold.usize(), seed: plan.seed, rested: plan.rested != 0, patience: plan.patience, margin: plan.margin, restored: plan.restored != 0}
 
         def keeping(reason: CheckpointError) -> i32:
             match reason:
@@ -98,6 +131,12 @@ module NetworkInterface:
                 error reason:
                     refused(reason)
 
+        def fit(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, plan: ElisaLearnFitPlan&, rates: view[f64], inputs: view[f32], targets: view[f32], held_inputs: view[f32], held_targets: view[f32], losses: mutable view[f64], validation: mutable view[f64], passes: mutable view[u64], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            can Cancellation with Flagged(cancelled):
+                catch NetworkFitting::fit(DenseNetwork{counts: counts, cells: cells}, rule_of(rule), plan_of(plan, rates), NetworkFitting::Lessons{inputs: inputs, targets: targets}, NetworkFitting::Lessons{inputs: held_inputs, targets: held_targets}, NetworkFitting::FitRecord{losses: losses, validation: validation, passes: passes}):
+                    _: Success
+                    error reason: fitting(reason)
+
         def evaluate(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, inputs: view[f32], targets: view[f32], loss: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return Shape if loss.len != 1
             catch DenseNetworks::evaluate(DenseNetwork{counts: counts, cells: cells}, rule_of(rule), inputs, targets):
@@ -139,6 +178,7 @@ export fn elisa_learn_network_cells(counts: view[u64]) -> u64 = NetworkInterface
 export fn elisa_learn_network_begin(counts: mutable view[u64], cells: mutable view[f32], seed: u64) -> i32 = NetworkInterface::begin
 export fn elisa_learn_network_rest(counts: mutable view[u64], cells: mutable view[f32]) -> i32 = NetworkInterface::rest
 export fn elisa_learn_network_train(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, inputs: view[f32], targets: view[f32], loss: mutable view[f64]) -> i32 = NetworkInterface::train
+export fn elisa_learn_network_fit(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, plan: ElisaLearnFitPlan&, rates: view[f64], inputs: view[f32], targets: view[f32], held_inputs: view[f32], held_targets: view[f32], losses: mutable view[f64], validation: mutable view[f64], passes: mutable view[u64], cancelled: u32&?) -> i32 = NetworkInterface::fit
 export fn elisa_learn_network_evaluate(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, inputs: view[f32], targets: view[f32], loss: mutable view[f64]) -> i32 = NetworkInterface::evaluate
 export fn elisa_learn_network_predict(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, inputs: view[f32], rates: mutable view[f32]) -> i32 = NetworkInterface::predict
 export fn elisa_learn_network_save(counts: mutable view[u64], cells: mutable view[f32], path: cstr) -> i32 = NetworkInterface::save

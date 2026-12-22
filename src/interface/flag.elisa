@@ -1,0 +1,9 @@
+"""Cancellation by a flag a caller of the C interface may set from any thread."""
+include "std:elisacore_runtime_prelude.elisa"
+include "std:elisacore_runtime_atomics.elisa"
+include "../control/cancellation.elisa"
+
+handler static Flagged(flag: u32&?) for Cancellation:
+    def requested() -> bool:
+        place: u32& = get flag else return false
+        (load[u32](place.cast[AtomicSlot[u32]&], MemoryOrder.Acquire) != 0) can Atomics.Load, Unsafe.PointerCast

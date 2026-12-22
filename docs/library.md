@@ -22,10 +22,9 @@ make test-library           # the same, and the Python binding against both
 ```
 
 `make library` writes `build/elisa_learn.h`, `build/elisa_learn_networks.h`,
-`build/libelisa_learn.a` and the
-shared library that the Python binding loads. The compiler generates the
-header from [`elisa_learn.elisa`](../src/interface/elisa_learn.elisa), so the
-two cannot disagree. The library needs only the system's C library, and on a
+`build/libelisa_learn.a` and the shared library that the Python bindings load.
+The compiler generates the headers from the interface's own source, so the two
+cannot disagree. The library needs only the system's C library, and on a
 Mac also Accelerate, which the networks use for large matrix products: link
 with `-framework Accelerate` there.
 
@@ -80,13 +79,20 @@ elisa_learn_network_save(counts, 10, cells, size, "network.dense");
 `inputs` and `targets` hold one step after another, each a batch of rows.
 A call may hold any number of steps, and the network carries on where the last
 one ended; `elisa_learn_network_rest` starts it from rest again.
+
+`elisa_learn_network_fit` takes many passes over the same frames in one call,
+each with its own learning rate. It can shuffle the frames, hold each for
+several steps, stop when the loss on held-out frames no longer falls and end
+with the best network, and another thread can cancel it.
+
 [`elisa_learn_networks.elisa`](../src/interface/elisa_learn_networks.elisa)
 is the contract, and
 [`network_consumer.c`](../tests/interface/network_consumer.c) a complete
 program.
 
 With the same seed, settings and frames, these networks have the same
-weights, state and losses as Python's `MultilayerGLE` on the CPU, bit for bit.
+weights, state and losses as Python's `MultilayerGLE` on the CPU, bit for bit,
+and so has a whole fit.
 They do not yet have learned feedback, learned time constants, plasticity or
 training over blocks. Their checkpoints are files of their own: Python's
 `MultilayerGLE.load` does not read them.
@@ -96,7 +102,8 @@ training over blocks. Their checkpoints are files of their own: Python's
 Include `src/estimation/ridge_checkpoint.elisa` and lend `RidgeLearner` two
 arrays. [`ridge_direct.elisa`](../tests/interface/ridge_direct.elisa) trains,
 saves, resumes and evaluates one. For networks, include
-`src/networks/network_checkpoint.elisa` and lend `DenseNetwork` its arrays.
+`src/networks/network_checkpoint.elisa` and lend `DenseNetwork` its arrays;
+`src/networks/fitting.elisa` holds `NetworkFitting::fit`.
 
 ## From Python
 
@@ -116,6 +123,21 @@ copied unless it is read-only. The library releases the interpreter while it
 works. Each call costs a few microseconds of Python, so pass many rows at a
 time: on an Apple laptop, updates of 16 rows took 0.4% of their CPU time in
 Python with 384 features, but 13% with 64 features.
+
+`DenseNetwork` is the same kind of binding, over `float32` buffers:
+
+```python
+from elisa_learn.networks import DenseNetwork
+
+network = DenseNetwork(4, (2, 16, 1), ("tanh", "linear"), seed=1, optimizer="adam")
+fitted = network.fit(inputs, targets, rates=[0.01] * 100, dt=0.1, tau_m=0.4, tau_r=0.4)
+print(fitted.losses[-1])
+network.save("network.dense")
+```
+
+A fit is one call, so its cost in Python does not grow with the passes. On the
+same laptop that was 6 microseconds: 0.06% of the CPU time of 200 passes over
+100 frames of a network with 16 hidden neurons, but 10% of a single such pass.
 
 ## Learning-rate schedules
 

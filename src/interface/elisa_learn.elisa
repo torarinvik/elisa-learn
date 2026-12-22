@@ -28,8 +28,7 @@ Compatibility. `elisa_learn_abi_version` is 1 for every library with this
 interface. A change that would break a caller raises it. New functions and
 new status numbers do not. Compare it before the first call.
 """
-include "std:elisacore_runtime_prelude.elisa"
-include "std:elisacore_runtime_atomics.elisa"
+include "./flag.elisa"
 include "../estimation/ridge_checkpoint.elisa"
 include "./schedules.elisa"
 
@@ -43,11 +42,6 @@ module LearnInterface:
         const Cancelled: i32 = 5
         const Storage: i32 = 6
         const Format: i32 = 7
-
-        handler static Flagged(flag: u32&?) for Cancellation:
-            def requested() -> bool:
-                place: u32& = get flag else return false
-                (load[u32](place.cast[AtomicSlot[u32]&], MemoryOrder.Acquire) != 0) can Atomics.Load, Unsafe.PointerCast
 
         def learning(reason: LearnerError) -> i32:
             match reason:
@@ -78,6 +72,7 @@ module LearnInterface:
                 7: "the file is damaged or is not such a checkpoint"
                 10: "a plateau schedule cannot have these settings"
                 11: "a network cannot have or use these settings"
+                12: "the loss became infinite or not a number: lower the learning rate"
                 _: "unknown status"
 
         # Nought where no learner can have these dimensions.

@@ -215,9 +215,11 @@ QR_LIBRARIES ?= $(if $(filter Darwin,$(shell uname -s)),-link "-framework Accele
 QR_MODULE := src/elisa_learn/ridge_qr$(if $(filter Windows_NT,$(OS)),.pyd,.so)
 # The library any language with a C interface can call, and the header the compiler writes for it. Neither needs Python.
 LIBRARY_SOURCES := src/interface/elisa_learn.elisa src/estimation/ridge_checkpoint.elisa src/estimation/ridge_learner.elisa src/estimation/square_root_ridge.elisa src/estimation/linear.elisa \
-	src/interface/schedules.elisa src/training/schedules.elisa src/checkpoints/files.elisa
+	src/interface/schedules.elisa src/training/schedules.elisa src/checkpoints/files.elisa \
+	src/interface/flag.elisa src/control/cancellation.elisa
 # The networks may fuse a product and a sum, as in the module Python loads. The rest must not.
 NETWORK_SOURCES := src/interface/elisa_learn_networks.elisa $(wildcard src/networks/*.elisa) src/checkpoints/files.elisa \
+	src/interface/flag.elisa src/control/cancellation.elisa src/objectives/grouping.elisa \
 	$(filter-out src/cpu.elisa src/python_buffer.elisa,$(wildcard src/*.elisa)) \
 	src/matrices/system_library.elisa src/matrices/products.elisa src/matrices/matrices.elisa src/matrices/rows.elisa
 LIBRARY_OBJECTS := build/elisa_learn.o build/elisa_learn_networks.o

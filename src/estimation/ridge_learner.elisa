@@ -7,6 +7,7 @@ A failed or cancelled operation leaves the learner as it was: every change is
 worked out on private copies and written back once it has succeeded.
 """
 include "./square_root_ridge.elisa"
+include "../control/cancellation.elisa"
 
 error LearnerError:
     Shape
@@ -15,14 +16,6 @@ error LearnerError:
     # The coefficients do not include every observation. Solve first.
     Unsolved
     Cancelled
-
-# Asked between tiles of rows, so a long update can be abandoned.
-effect Cancellation:
-    def requested() -> bool
-
-handler static Uncancelled for Cancellation:
-    def requested() -> bool:
-        false
 
 struct RidgeLearner:
     # Width, outputs, observations, revision, and whether the coefficients are current.

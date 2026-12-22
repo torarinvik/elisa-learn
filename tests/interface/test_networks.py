@@ -2,52 +2,24 @@
 
 import ctypes
 import tempfile
+import threading
 import unittest
 from array import array
-from ctypes import (
-    POINTER,
-    Structure,
-    byref,
-    c_char_p,
-    c_double,
-    c_float,
-    c_int32,
-    c_size_t,
-    c_uint32,
-    c_uint64,
-)
+from collections.abc import Sequence
+from ctypes import byref, c_double, c_float, c_int32, c_uint64
 from pathlib import Path
 from random import Random
+from typing import Any
 
 from elisa_learn import MultilayerGLE
 from elisa_learn._layers import _ACTIVATIONS
 from elisa_learn._library_binding import functions
+from elisa_learn.networks import Cancellation, DenseNetwork, FitStopped, NetworkError
+from elisa_learn.networks._dense_network import _COUNTS, SIGNATURES, Rule
 
 BUILD = Path(__file__).resolve().parents[2] / "build"
-SHAPE, STORAGE, FORMAT, SETTING = 1, 6, 7, 11
+SHAPE, CANCELLED, STORAGE, FORMAT, SETTING, DIVERGED = 1, 5, 6, 7, 11, 12
 TIMING = {"dt": 0.1, "tau_m": 0.4, "tau_r": 0.3}
-
-
-class Rule(Structure):
-    _fields_ = [*((name, c_double) for name in ("dt", "tau_m", "tau_r", "eta", "weight_decay", "momentum",
-                                                "second_decay", "epsilon")),
-                *((name, c_uint32) for name in ("nesterov", "adam", "threads", "reserved"))]
-
-
-COUNTS = (POINTER(c_uint64), c_size_t)
-REALS = (POINTER(c_float), c_size_t)
-LOSS = (POINTER(c_double), c_size_t)
-SIGNATURES = {
-    "describe": (*COUNTS, c_uint64, *COUNTS, *COUNTS, c_uint64),
-    "begin": (*COUNTS, *REALS, c_uint64),
-    "rest": (*COUNTS, *REALS),
-    "train": (*COUNTS, *REALS, POINTER(Rule), *REALS, *REALS, *LOSS),
-    "evaluate": (*COUNTS, *REALS, POINTER(Rule), *REALS, *REALS, *LOSS),
-    "predict": (*COUNTS, *REALS, POINTER(Rule), *REALS, *REALS),
-    "save": (*COUNTS, *REALS, c_char_p),
-    "saved": (c_char_p, *COUNTS, *COUNTS),
-    "load": (*COUNTS, *REALS, c_char_p),
-}
 
 
 def counts_of(values: list[int]) -> tuple[ctypes.Array, int]:
@@ -68,7 +40,7 @@ class Native:
 
     def __init__(self, batch: int, widths: tuple[int, ...], activations: list[int], moments: int) -> None:
         self.call = functions("network_", SIGNATURES, c_int32)
-        sizes = functions("network_", {"counts": (c_uint64,), "cells": COUNTS}, c_uint64)
+        sizes = functions("network_", {"counts": (c_uint64,), "cells": _COUNTS}, c_uint64)
         self.counts, self.length = counts_of([0] * sizes["counts"](len(activations)))
         self.described = self.call["describe"](self.counts, self.length, batch, *counts_of(list(widths)),
                                                *counts_of(activations), moments)
@@ -82,28 +54,33 @@ class Native:
         assert status == 0, status
         return loss.value
 
-    def layers(self) -> list[dict[str, list[float]]]:
-        """Each layer's parts in the names a checkpoint of `MultilayerGLE` gives them."""
-        batch, depth, _, _, moments = self.counts[:5]
-        widths, start, found = self.counts[5:6 + depth], 0, []
-        for width, outputs in zip(widths, widths[1:]):
-            rows, weights = batch * outputs, width * outputs
-            sizes = {"weights": weights, "bias": outputs, "soma": rows, "error_state": rows, "rates": rows, "errors": rows,
-                     "feedback": batch * width, "velocity": (weights + outputs) * (moments > 0),
-                     "second_moment": (weights + outputs) * (moments > 1)}
-            parts = {}
-            for name, size in sizes.items():
-                parts[name] = self.cells[start:start + size]
-                start += size
-            found.append(parts)
-        return found
+
+def layers_of(counts: Sequence[int], cells: Sequence[float]) -> list[dict[str, list[float]]]:
+    """Each layer's parts in the names a checkpoint of `MultilayerGLE` gives them."""
+    batch, depth, _, _, moments = counts[:5]
+    widths, start, found = counts[5:6 + depth], 0, []
+    for width, outputs in zip(widths, widths[1:]):
+        rows, weights = batch * outputs, width * outputs
+        sizes = {"weights": weights, "bias": outputs, "soma": rows, "error_state": rows, "rates": rows, "errors": rows,
+                 "feedback": batch * width, "velocity": (weights + outputs) * (moments > 0),
+                 "second_moment": (weights + outputs) * (moments > 1)}
+        parts = {}
+        for name, size in sizes.items():
+            parts[name] = list(cells[start:start + size])
+            start += size
+        found.append(parts)
+    return found
+
+
+def shaped(values: array, batch: int, width: int) -> memoryview:
+    return memoryview(values).cast("B").cast("f", (len(values) // (batch * width), batch, width))
 
 
 class NetworkLibraryTest(unittest.TestCase):
-    def assert_same(self, native: Native, network: MultilayerGLE) -> None:
+    def assert_same(self, counts: Sequence[int], cells: Sequence[float], network: MultilayerGLE) -> None:
         state = network.state_dict()
-        self.assertEqual(native.counts[2], state["steps"])
-        for mine, theirs in zip(native.layers(), state["layers"], strict=True):
+        self.assertEqual(counts[2], state["steps"])
+        for mine, theirs in zip(layers_of(counts, cells), state["layers"], strict=True):
             for name, values in mine.items():
                 expected = theirs.get(name)
                 if expected is None:
@@ -131,24 +108,23 @@ class NetworkLibraryTest(unittest.TestCase):
                 native = Native(batch, widths, [_ACTIVATIONS.index(name) for name in activations], moments)
                 self.assertEqual(native.described, 0)
                 self.assertEqual(native.call["begin"](*native.lent, 7), 0)
-                self.assert_same(native, network)
+                self.assert_same(native.counts, native.cells, network)
                 rule = Rule(**TIMING, eta=0.02, **ours)
                 for chunk, steps in enumerate((3, 1, 8)):
                     inputs, targets = frames(chunk, steps * batch * widths[0]), frames(-chunk - 1, steps * batch * widths[-1])
-                    views = (memoryview(inputs).cast("B").cast("f", (steps, batch, widths[0])),
-                             memoryview(targets).cast("B").cast("f", (steps, batch, widths[-1])))
+                    views = shaped(inputs, batch, widths[0]), shaped(targets, batch, widths[-1])
                     self.assertEqual(native.measured("evaluate", rule, inputs, targets),
                                      network.evaluate(*views, **TIMING, from_rest=True))
                     self.assertEqual(native.measured("train", rule, inputs, targets),
                                      network.train(*views, **TIMING, eta=0.02, **theirs))
-                    self.assert_same(native, network)
+                    self.assert_same(native.counts, native.cells, network)
                     rates = array("f", bytes(4 * len(targets)))
                     self.assertEqual(native.call["predict"](*native.lent, byref(rule), *lent(inputs), *lent(rates)), 0)
                     predicted = network.predict(views[0], **TIMING, from_rest=True)
                     self.assertEqual(rates.tobytes(), predicted.tobytes())
                 self.assertEqual(native.call["rest"](*native.lent), 0)
                 network.reset_state()
-                self.assert_same(native, network)
+                self.assert_same(native.counts, native.cells, network)
 
     def test_a_saved_network_carries_on_as_if_it_had_not_stopped(self) -> None:
         rule = Rule(**TIMING, eta=0.02, momentum=0.9, adam=1, second_decay=0.999, epsilon=1e-8)
@@ -196,6 +172,118 @@ class NetworkLibraryTest(unittest.TestCase):
                                                      ((3, 5, 2), [1, 8], 0, SETTING), ((3, 5, 2), [1, 0], 3, SHAPE),
                                                      ((3, 5), [1, 0], 0, SHAPE), ((2**32 - 1,) * 3, [1, 0], 0, SHAPE)):
             self.assertEqual(Native(2, widths, activations, moments).described, status, (widths, activations, moments))
+
+
+class FittingTest(unittest.TestCase):
+    BATCH, WIDTHS, FRAMES = 2, (3, 6, 2), 12
+
+    def lessons(self, seed: int) -> tuple[array, array]:
+        return (frames(seed, self.FRAMES * self.BATCH * self.WIDTHS[0]),
+                frames(seed + 100, self.FRAMES * self.BATCH * self.WIDTHS[-1]))
+
+    def network(self, optimizer: str = "sgd") -> DenseNetwork:
+        return DenseNetwork(self.BATCH, self.WIDTHS, ("tanh", "linear"), seed=5, optimizer=optimizer)
+
+    def test_a_fit_takes_the_passes_python_takes(self) -> None:
+        rates = [0.05 * 0.9 ** epoch for epoch in range(8)]
+        cases: tuple[tuple[str, bool, dict[str, Any]], ...] = (
+            ("sgd", False, {}),
+            ("momentum", False, {"chunk_steps": 5, "reset_each_epoch": False}),
+            ("adam", False, {"shuffle": True, "hold": 3, "seed": 9, "chunk_steps": 7}),
+            ("sgd", False, {"repeat": 3, "chunk_steps": 8}),
+            ("sgd", True, {"repeat": 2, "shuffle": True, "hold": 2, "seed": 4}),
+            ("adam", True, {"patience": 2, "restore_best": True}),
+            ("momentum", True, {"patience": 1, "min_delta": 0.01}),
+            ("sgd", True, {"restore_best": True, "shuffle": True, "seed": 1, "chunk_steps": 1}),
+        )
+        inputs, targets = self.lessons(1)
+        held = self.lessons(2)
+        shapes = [(self.BATCH, self.WIDTHS[0]), (self.BATCH, self.WIDTHS[-1])]
+        for optimizer, validated, settings in cases:
+            with self.subTest(optimizer=optimizer, settings=settings):
+                ours = self.network(optimizer)
+                theirs = MultilayerGLE.from_widths(self.BATCH, self.WIDTHS, activation="tanh",
+                                                   output_activation="linear", seed=5)
+                fitted = ours.fit(inputs, targets, rates=rates, validation=held if validated else None, **settings,
+                                  **TIMING)
+                views = [shaped(values, *shape) for values, shape in zip((inputs, targets, *held), shapes * 2)]
+                how = {"sgd": {}, "momentum": {"momentum": 0.9}, "adam": {"optimizer": "adam"}}[optimizer]
+                history = theirs.fit(*views[:2], epochs=len(rates), eta=0.0, schedule=rates.__getitem__,
+                                     validation=tuple(views[2:]) if validated else None, **settings, **how, **TIMING)
+                self.assertEqual(list(fitted.losses), list(history))
+                self.assertEqual(list(fitted.validation), list(history.validation))
+                self.assertEqual(fitted.best_epoch, history.best_epoch)
+                self.assert_same(ours, theirs)
+
+    def assert_same(self, ours: DenseNetwork, theirs: MultilayerGLE) -> None:
+        NetworkLibraryTest.assert_same(self, ours._counts, ours._cells, theirs)
+
+    def test_the_network_is_saved_and_described(self) -> None:
+        network = self.network("adam")
+        inputs, targets = self.lessons(1)
+        network.fit(inputs, targets, rates=[0.01] * 2, **TIMING)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "network"
+            network.save(path)
+            loaded = DenseNetwork.load(path)
+        self.assertEqual((loaded.batch, loaded.widths, loaded.activations, loaded.steps),
+                         (self.BATCH, self.WIDTHS, ("tanh", "linear"), 2 * self.FRAMES))
+        self.assertEqual(loaded.train(inputs, targets, eta=0.01, **TIMING),
+                         network.train(inputs, targets, eta=0.01, **TIMING))
+        self.assertEqual(loaded.predict(inputs, **TIMING).shape, (self.FRAMES, self.BATCH, self.WIDTHS[-1]))
+
+    def test_a_fit_stops_when_cancelled_or_diverged(self) -> None:
+        inputs, targets = self.lessons(1)
+        cancelled = Cancellation()
+        cancelled.set()
+        with self.assertRaises(FitStopped) as stopped:
+            self.network().fit(inputs, targets, rates=[0.01], cancelled=cancelled, **TIMING)
+        self.assertEqual((stopped.exception.status, len(stopped.exception.fitted.losses)), (CANCELLED, 0))
+        later, network = Cancellation(), self.network()
+
+        def cancel_once_begun() -> None:
+            while network.steps < 2 * self.FRAMES:
+                pass
+            later.set()
+
+        watcher = threading.Thread(target=cancel_once_begun)
+        watcher.start()
+        with self.assertRaises(FitStopped) as stopped:
+            network.fit(inputs, targets, rates=[1e-6] * 1_000_000, cancelled=later, **TIMING)
+        watcher.join()
+        self.assertEqual(stopped.exception.status, CANCELLED)
+        self.assertGreater(len(stopped.exception.fitted.losses), 0)
+        huge = array("f", (3e38 for _ in targets))
+        with self.assertRaises(FitStopped) as stopped:
+            self.network().fit(inputs, huge, rates=[1.0] * 5, **TIMING)
+        self.assertEqual(stopped.exception.status, DIVERGED)
+        self.assertFalse(stopped.exception.fitted.losses[-1] < float("inf"))
+        network, unknown = self.network(), array("f", (float("nan") for _ in targets))
+        fitted = network.fit(inputs, targets, rates=[0.01] * 3, validation=(inputs, unknown), patience=2,
+                             restore_best=True, **TIMING)
+        self.assertEqual((len(fitted.losses), fitted.best_epoch, network.steps), (2, None, 2 * self.FRAMES))
+
+    def test_a_fit_refuses_what_does_not_fit(self) -> None:
+        inputs, targets = self.lessons(1)
+        network = self.network()
+        network.train(inputs, targets, eta=0.01, **TIMING)
+        before = bytes(network._cells)
+        wrong: tuple[tuple[int, dict[str, Any]], ...] = (
+            (SHAPE, {"hold": 5}), (SHAPE, {"hold": 0}), (SHAPE, {"repeat": 0}), (SHAPE, {"patience": 1}),
+            (SHAPE, {"restore_best": True}), (SHAPE, {"validation": (inputs[1:], targets)}),
+            (SHAPE, {"validation": (array("f"), array("f"))}), (SETTING, {"min_delta": -1.0}),
+            (SETTING, {"min_delta": float("nan")}), (SETTING, {"dt": 0.0}),
+            (SETTING, {"rates": [0.01, float("nan")]}))
+        for status, change in wrong:
+            with self.subTest(change=change), self.assertRaises(NetworkError) as refused:
+                network.fit(inputs, targets, **{"rates": [0.01], **TIMING, **change})
+            self.assertEqual(refused.exception.status, status)
+        for change in ({"seed": -1}, {"patience": -1}, {"chunk_steps": -1}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                network.fit(inputs, targets, rates=[0.01], **{**TIMING, **change})
+        self.assertEqual(bytes(network._cells), before)
+        with self.assertRaises(TypeError):
+            network.train(array("d", inputs), targets, eta=0.01, **TIMING)
 
 
 if __name__ == "__main__":

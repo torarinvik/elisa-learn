@@ -1,0 +1,204 @@
+"""
+Fits a network in many passes over the same frames, as `MultilayerGLE.fit`
+does, with the same losses bit for bit.
+"""
+include "./network.elisa"
+include "../objectives/grouping.elisa"
+include "../control/cancellation.elisa"
+
+error FitError:
+    # The frames, the plan's lengths or the arrays lent for results do not fit.
+    Shape
+    Setting
+    # A loss became infinite or not a number. Lower the rate.
+    Diverged
+    Cancelled
+
+module NetworkFitting:
+    public:
+        # Frames and what the network should answer to them.
+        struct Lessons:
+            inputs: view[f32]
+            targets: view[f32]
+
+        struct FitPlan:
+            # The learning rate of each pass, and so how many passes there are at most.
+            rates: view[f64]
+            # How many steps the network takes between checks for cancellation, or zero for all of them at once.
+            chunk: usize
+            # How many steps each frame lasts.
+            copies: usize
+            # Take the frames in a new order each pass, HOLD at a time. Pass P draws its order from SEED + P.
+            shuffled: bool
+            hold: usize
+            seed: u64
+            # Start each pass from rest.
+            rested: bool
+            # Stop after this many passes without a better validation loss, or never for zero.
+            patience: u64
+            # How far below the best validation loss a loss must lie to count as better.
+            margin: f64
+            # End with the network as it was after the best pass.
+            restored: bool
+
+        # Where a fit leaves its losses: one place per pass, and none for validation without lessons for it.
+        struct FitRecord:
+            losses: mutable view[f64]
+            validation: mutable view[f64]
+            # How many passes were taken, and how many it took to reach the best one, or zero for none.
+            passes: mutable view[u64]
+
+    private:
+        # The network as it was after the best pass so far.
+        struct Kept:
+            counts: darray[u64]
+            cells: darray[f32]
+
+        def translated(reason: NetworkError) -> FitError:
+            match reason:
+                NetworkError.Shape: FitError.Shape
+                NetworkError.Setting: FitError.Setting
+
+        def finite(value: f64) -> bool:
+            value - value == 0.0
+
+        def input_width(network: DenseNetwork) -> usize can[Abort.Panic]:
+            network.counts[0].usize() * network.counts[5].usize()
+
+        def target_width(network: DenseNetwork) -> usize can[Abort.Panic]:
+            network.counts[0].usize() * network.counts[5 + network.counts[1].usize()].usize()
+
+        # The number of frames, once it is known that inputs and targets agree on it.
+        def frames_of(network: DenseNetwork, lessons: Lessons) -> usize error[FitError] can[Abort.Panic]:
+            frames = lessons.inputs.len / input_width(network)
+            raise FitError.Shape if frames == 0 or lessons.inputs.len != frames * input_width(network) or lessons.targets.len != frames * target_width(network)
+            frames
+
+        def plan_valid(plan: FitPlan, record: FitRecord, frames: usize, validated: bool) -> bool:
+            return false if plan.copies == 0 or plan.hold == 0 or frames % plan.hold != 0 or plan.copies > 0xffffffff
+            return false if record.passes.len != 2 or record.losses.len != plan.rates.len
+            return false if not validated and (plan.patience > 0 or plan.restored)
+            record.validation.len == (plan.rates.len if validated else 0)
+
+        def order_of(plan: FitPlan, pass_number: u64, frames: usize) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
+            return [] if not plan.shuffled
+            order: mutable darray[u64] = [0 for _ in 0..<(frames / plan.hold)]
+            _ = Grouping::epoch_order_from_seed(plan.seed + pass_number, order[:])
+            order
+
+        # Write the steps FIRST up to LAST of the frames, each as often as it lasts.
+        def repeated(network: DenseNetwork, copies: usize, lessons: Lessons, first: usize, last: usize, inputs: mutable view[f32], targets: mutable view[f32]) -> bool can[Abort.Panic]:
+            Grouping::repeat_frames(lessons.inputs, first, last, copies, input_width(network), inputs) and Grouping::repeat_frames(lessons.targets, first, last, copies, target_width(network), targets)
+
+        # Write the steps FIRST up to LAST of a pass, in the plan's order and each frame as often as it lasts.
+        def gathered(network: DenseNetwork, plan: FitPlan, lessons: Lessons, order: view[u64], first: usize, last: usize, inputs: mutable view[f32], targets: mutable view[f32]) -> bool can[Abort.Panic]:
+            return Grouping::shuffled_chunk(lessons.inputs, lessons.targets, order, plan.hold, plan.copies, first, last, input_width(network), target_width(network), inputs, targets) if plan.shuffled
+            repeated(network, plan.copies, lessons, first, last, inputs, targets)
+
+        def part(lessons: Lessons, network: DenseNetwork, first: usize, last: usize) -> Lessons can[Abort.Panic]:
+            Lessons{inputs: lessons.inputs[first * input_width(network):last * input_width(network)], targets: lessons.targets[first * target_width(network):last * target_width(network)]}
+
+        def trained(network: DenseNetwork, rule: NetworkRule, lessons: Lessons) -> f64 error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            catch DenseNetworks::train(network, rule, lessons.inputs, lessons.targets):
+                loss: loss
+                error reason: raise translated(reason)
+
+        def evaluated(network: DenseNetwork, rule: NetworkRule, lessons: Lessons) -> f64 error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            catch DenseNetworks::evaluate(network, rule, lessons.inputs, lessons.targets):
+                loss: loss
+                error reason: raise translated(reason)
+
+        # Learn from the steps FIRST up to LAST of a pass.
+        def taught(network: DenseNetwork, rule: NetworkRule, plan: FitPlan, lessons: Lessons, order: view[u64], first: usize, last: usize) -> f64 error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return try trained(network, rule, part(lessons, network, first, last)) if not plan.shuffled and plan.copies == 1
+            inputs: mutable darray[f32] = [0.0 for _ in 0..<((last - first) * input_width(network))]
+            targets: mutable darray[f32] = [0.0 for _ in 0..<((last - first) * target_width(network))]
+            raise FitError.Shape if not gathered(network, plan, lessons, order, first, last, inputs[:], targets[:])
+            try trained(network, rule, Lessons{inputs: inputs[:], targets: targets[:]})
+
+        def one_pass(network: DenseNetwork, rule: NetworkRule, plan: FitPlan, lessons: Lessons, order: view[u64], steps: usize) -> f64 error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Cancellation]:
+            total = while first < steps |first: mutable usize = 0, total: mutable f64 = 0.0| -> total:
+                raise FitError.Cancelled if Cancellation.requested()
+                last = first + plan.chunk if plan.chunk > 0 and steps - first > plan.chunk else steps
+                total <-
+                    # Named, so that it is rounded before it is added, as in Python.
+                    share = (try taught(network, rule, plan, lessons, order, first, last)) * (last - first).f64()
+                    total + share
+                first <- last
+            total / steps.f64()
+
+        # The loss from rest, on lessons whose frames last as long as those trained on.
+        def validated(network: DenseNetwork, rule: NetworkRule, plan: FitPlan, lessons: Lessons) -> f64 error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return try evaluated(network, rule, lessons) if plan.copies == 1
+            inputs: mutable darray[f32] = [0.0 for _ in 0..<(lessons.inputs.len * plan.copies)]
+            targets: mutable darray[f32] = [0.0 for _ in 0..<(lessons.targets.len * plan.copies)]
+            raise FitError.Shape if not repeated(network, plan.copies, lessons, 0, inputs.count / input_width(network), inputs[:], targets[:])
+            try evaluated(network, rule, Lessons{inputs: inputs[:], targets: targets[:]})
+
+        # Room for a copy of the network, or none where the plan does not ask for the best one.
+        def room(network: DenseNetwork, plan: FitPlan) -> Kept can[Abort.Panic, Memory.Allocate]:
+            Kept{counts: [0 for _ in 0..<(network.counts.len if plan.restored else 0)], cells: [0.0 for _ in 0..<(network.cells.len if plan.restored else 0)]}
+
+        def copied(source: DenseNetwork, copy: DenseNetwork) -> void can[Abort.Panic]:
+            for index, count in source.counts.enumerate() |copy|:
+                copy.counts[index] <- count
+            for index, cell in source.cells.enumerate() |copy|:
+                copy.cells[index] <- cell
+
+        def checked(network: DenseNetwork, rule: NetworkRule) -> void error[FitError] can[Abort.Panic]:
+            catch DenseNetworks::checked(network, rule):
+                _:
+                    pass
+                error reason:
+                    raise translated(reason)
+
+        def rested(network: DenseNetwork) -> void error[FitError] can[Abort.Panic, Memory.Allocate]:
+            catch DenseNetworks::rest(network):
+                _:
+                    pass
+                error reason:
+                    raise translated(reason)
+
+        # Take one pass and note its losses.
+        def noted(network: DenseNetwork, rule: NetworkRule, plan: FitPlan, lessons: Lessons, held_out: Lessons, record: FitRecord, pass_number: usize) -> void error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Cancellation]:
+            if plan.rested:
+                try rested(network)
+            record.losses[pass_number] <-
+                frames = lessons.inputs.len / input_width(network)
+                order = order_of(plan, pass_number.u64(), frames)
+                try one_pass(network, NetworkRule{..rule, eta: plan.rates[pass_number]}, plan, lessons, order[:], frames * plan.copies)
+            record.passes[0] <- pass_number.u64() + 1
+            raise FitError.Diverged if not finite(record.losses[pass_number])
+            if record.validation.len > 0:
+                record.validation[pass_number] <- try validated(network, rule, plan, held_out)
+
+        # Whether the pass has the first finite validation loss, or beats the best by more than the margin.
+        def improves(plan: FitPlan, record: FitRecord, pass_number: usize) -> bool can[Abort.Panic]:
+            return finite(record.validation[pass_number]) if record.passes[1] == 0
+            -record.validation[pass_number] > -record.validation[record.passes[1].usize() - 1] + plan.margin
+
+    public:
+        # Take the plan's passes and leave the losses in RECORD. HELD_OUT may be empty. A cancelled or
+        # diverged fit leaves the network as its last chunk did, and RECORD with the passes it finished.
+        def fit(network: DenseNetwork, rule: NetworkRule, plan: FitPlan, lessons: Lessons, held_out: Lessons, record: FitRecord) -> void error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Cancellation]:
+            try checked(network, NetworkRule{..rule, eta: 0.0})
+            for rate in plan.rates:
+                try checked(network, NetworkRule{..rule, eta: rate})
+            raise FitError.Shape if not plan_valid(plan, record, try frames_of(network, lessons), held_out.inputs.len > 0)
+            raise FitError.Setting if not (plan.margin >= 0.0 and finite(plan.margin))
+            _ = try frames_of(network, held_out) if held_out.inputs.len > 0 else 0
+            record.passes[0] <- 0
+            record.passes[1] <- 0
+            kept: mutable Kept = room(network, plan)
+            best = DenseNetwork{counts: kept.counts[:], cells: kept.cells[:]}
+            for pass_number in 0..<plan.rates.len |record, waited: mutable u64 = 0|:
+                try noted(network, rule, plan, lessons, held_out, record, pass_number)
+                continue if record.validation.len == 0
+                if improves(plan, record, pass_number):
+                    record.passes[1] <- pass_number.u64() + 1
+                    copied(network, best) if plan.restored
+                    waited <- 0
+                else:
+                    waited <- waited + 1
+                break if plan.patience > 0 and waited >= plan.patience
+            copied(best, network) if plan.restored and record.passes[1] > 0

@@ -10,6 +10,7 @@ from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Final
 
 from .. import _library_binding
+from .._library_binding import Cancellation
 
 if TYPE_CHECKING:
     from collections.abc import Buffer
@@ -47,16 +48,6 @@ class RidgeCancelled(RidgeError):
     """The update was given up and nothing of it was kept."""
 
 
-class Cancellation:
-    """Set from any thread to make an update that was given this give up."""
-
-    def __init__(self) -> None:
-        self._flag = c_uint32(0)
-
-    def set(self) -> None:
-        self._flag.value = 1
-
-
 @lru_cache(maxsize=1)
 def _functions() -> dict[str, Any]:
     return _library_binding.functions("ridge_", SIGNATURES, c_int32)
@@ -74,16 +65,7 @@ def _call(name: str, *arguments: object) -> None:
 
 
 def _reals(values: Buffer) -> tuple[object, int]:
-    """Lend a contiguous float64 buffer without copying it, and copy one that ctypes cannot lend."""
-    view = memoryview(values)
-    if view.format != "d" or not view.c_contiguous:
-        raise TypeError("expected a contiguous float64 buffer")
-    count = view.nbytes // 8
-    if not count:
-        return None, 0
-    kind = c_double * count
-    lent = kind.from_buffer_copy(view) if view.readonly else kind.from_buffer(view)
-    return ctypes.cast(lent, POINTER(c_double)), count
+    return _library_binding.lent(values, c_double, "d")
 
 
 class RidgeLearner:
@@ -144,8 +126,7 @@ class RidgeLearner:
 
     def observe(self, features: Buffer, responses: Buffer, *, cancelled: Cancellation | None = None) -> None:
         """Add rows. A refused or cancelled call adds none of them."""
-        flag = None if cancelled is None else ctypes.byref(cancelled._flag)
-        _call("observe", *self._learner, *_reals(features), *_reals(responses), flag)
+        _call("observe", *self._learner, *_reals(features), *_reals(responses), _library_binding.flag(cancelled))
 
     def merge(self, other: RidgeLearner) -> None:
         """Add everything `other` has seen."""

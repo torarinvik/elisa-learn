@@ -69,6 +69,20 @@ int main(int count, char **values) {
     REQUIRE(isfinite(loss) && loss < first / 10);
     for (size_t row = 0; row < BATCH; row++) REQUIRE(fabsf(rates[(STEPS - 1) * BATCH + row] - answers[row]) < 0.3f);
 
+    /* One call takes the same passes. */
+    static double passed[PASSES], etas[PASSES];
+    uint64_t passes[2];
+    ElisaLearnFitPlan plan = {.copies = 1, .hold = 1, .rested = 1};
+    for (int pass = 0; pass < PASSES; pass++) etas[pass] = rule.eta;
+    Network fitted = described();
+    REQUIRE(elisa_learn_network_begin(fitted.counts, fitted.length, fitted.cells, fitted.size, 1) == 0);
+    REQUIRE(elisa_learn_network_fit(fitted.counts, fitted.length, fitted.cells, fitted.size, &rule, &plan,
+                                    etas, PASSES, inputs, STEPS * BATCH * INPUTS, targets, STEPS * BATCH, NULL, 0, NULL, 0,
+                                    passed, PASSES, NULL, 0, passes, 2, NULL) == 0);
+    REQUIRE(passes[0] == PASSES && passes[1] == 0 && passed[PASSES - 1] == loss);
+    REQUIRE(memcmp(fitted.cells, network.cells, network.size * sizeof *network.cells) == 0);
+    released(&fitted);
+
     /* A resumed network learns the same as one that never stopped. */
     REQUIRE(elisa_learn_network_save(network.counts, network.length, network.cells, network.size, values[1]) == 0);
     REQUIRE(elisa_learn_network_saved(values[1], &layers, 1, &cells, 1) == 0 && layers == LAYERS && cells == network.size);

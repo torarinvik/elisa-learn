@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import ctypes
 import sys
-from ctypes import c_char_p, c_int32, c_uint32
+from ctypes import POINTER, c_char_p, c_int32, c_uint32
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Buffer, Mapping
 
 ABI_VERSION: Final = 1
 
@@ -41,6 +41,34 @@ def functions(prefix: str, signatures: Mapping[str, tuple[type, ...]], answer: t
         function.argtypes = signatures[name]
         function.restype = answer
     return found
+
+
+class Cancellation:
+    """Set from any thread to make a long call that was given this give up."""
+
+    def __init__(self) -> None:
+        self._flag = c_uint32(0)
+
+    def set(self) -> None:
+        self._flag.value = 1
+
+
+def flag(cancelled: Cancellation | None) -> Any:
+    """What a cancellable function takes for `cancelled`."""
+    return None if cancelled is None else ctypes.byref(cancelled._flag)
+
+
+def lent(values: Buffer, kind: type, letter: str) -> tuple[Any, int]:
+    """Lend a contiguous buffer of numbers `letter` without copying it, and copy one that ctypes cannot lend."""
+    view = memoryview(values)
+    if view.format != letter or not view.c_contiguous:
+        raise TypeError(f"expected a contiguous float{8 * ctypes.sizeof(kind)} buffer")
+    count = view.nbytes // ctypes.sizeof(kind)
+    if not count:
+        return None, 0
+    array = kind * count
+    borrowed = array.from_buffer_copy(view) if view.readonly else array.from_buffer(view)
+    return ctypes.cast(borrowed, POINTER(kind)), count
 
 
 def explained(status: int) -> str:

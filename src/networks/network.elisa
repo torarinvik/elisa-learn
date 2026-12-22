@@ -148,10 +148,6 @@ module DenseNetworks:
             return not rule.nesterov if rule.momentum.f32() == 0.0
             moments > 0
 
-        def checked(network: DenseNetwork, rule: NetworkRule) -> void error[NetworkError] can[Abort.Panic]:
-            try shaped(network)
-            raise NetworkError.Setting if not timing_valid(rule) or not descent_valid(rule, network.counts[4])
-
         # How many steps the frames in INPUTS last.
         def steps_of(network: DenseNetwork, inputs: view[f32]) -> usize error[NetworkError] can[Abort.Panic]:
             frame = network.counts[0].usize() * network.counts[Fixed].usize()
@@ -228,6 +224,10 @@ module DenseNetworks:
         # Whether the network's arrays have the sizes its own counts ask for.
         def shaped(network: DenseNetwork) -> void error[NetworkError] can[Abort.Panic]:
             raise NetworkError.Shape if network.cells.len != try cells(network.counts)
+
+        def checked(network: DenseNetwork, rule: NetworkRule) -> void error[NetworkError] can[Abort.Panic]:
+            try shaped(network)
+            raise NetworkError.Setting if not timing_valid(rule) or not descent_valid(rule, network.counts[4])
 
         # Fill in the counts, before `cells` and `begin`.
         def describe(counts: mutable view[u64], batch: u64, widths: view[u64], activations: view[u64], moments: u64) -> void error[NetworkError] can[Abort.Panic]:
