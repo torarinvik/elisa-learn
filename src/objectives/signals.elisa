@@ -3,6 +3,8 @@ An objective borrows its own targets and configuration for a block. All objectiv
 see the same rates. Each writes a fresh contribution so that its size is measured
 before it is added to the caller's signals.
 """
+include "../credit/scaling.elisa"
+
 protocol SignalObjective:
     def contribute(self: Self&, index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]
 
@@ -12,7 +14,7 @@ protocol StatefulObjective:
     def prepare(self: Self&, index: usize) -> Input can[Memory.Allocate, Abort.Panic]
     def contribute(self: mutable Self&, input: Input, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]
 
-module Amounts:
+extend Amounts:
     public:
         # Adds one buffer of signals to another and returns the added signals' root mean square.
         # Keep the same RMS rounding in a batch and a single call. Inlining into a

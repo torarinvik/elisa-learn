@@ -1,0 +1,132 @@
+"""
+The C interface of networks of experts, from which `make library` also generates
+`elisa_learn_mixtures.h`. It is part of the same library as `elisa_learn.elisa`,
+whose rules on ownership, buffers, errors, threads and compatibility hold here
+too.
+
+A router scores experts for each row of inputs, and only the best `kept` of them
+answer it, mixed by the softmax of their scores. Both are the caller's networks
+from `elisa_learn_networks.h` and stay usable as such. The router reads the rows
+of its batch and has one output for each expert. The experts are a population:
+their cells lie one after another behind one set of counts. No layer has time
+constants, feedback or marks of its own.
+
+A mixture is three arrays, whose lengths `elisa_learn_mixture_sizes` writes: its
+state, choices and cells. The state alone is what `save` keeps; it holds, from
+ELISA_LEARN_MIXTURE_USAGE = 9 on, how many rows each expert has answered. The
+first ELISA_LEARN_MIXTURE_CHOSEN = 7 numbers for each expert and 1 more come
+before the choices themselves: `kept` experts for each row, best first.
+
+`answer` answers a batch of rows, and with `exploring` draws the experts at
+random by their scores. `learn` then teaches the experts that answered, and how
+they were mixed, from `signals` at the answers: how fast the aim grows with each.
+`rewards`, one for each row or none, also teach the router which experts to
+choose, less what these cost. It moves the networks once, as the rule says, whose
+time constants are not read. What the rule carries from step to step has to be
+among the moments both networks were described with.
+
+Status 20 says that there is no answer to learn from, and 50 that fewer experts
+are awake than answer a row.
+"""
+include "../experts/mixture_checkpoint.elisa"
+
+# What a mixture aims for.
+struct ElisaLearnMixtureRule layout(c):
+    # What running an expert takes off a row's reward, times its cost: 1, or as `begin` is told.
+    price: f64
+    # How much an undecided router counts for.
+    entropy: f64
+    seed: u32
+    reserved: u32
+
+# How the networks learn, as `ElisaLearnNetworkRule` describes.
+struct ElisaLearnMixtureStep layout(c):
+    eta: f64
+    weight_decay: f64
+    # Under Adam, what the first moments decay by.
+    momentum: f64
+    second_decay: f64
+    epsilon: f64
+    nesterov: u32
+    adam: u32
+    # The most threads to use, and 0 for one.
+    threads: u32
+    reserved: u32
+
+module MixtureInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Storage: i32 = 6
+        const Format: i32 = 7
+        const Setting: i32 = 11
+        const Unanswered: i32 = 20
+        const Asleep: i32 = 50
+
+        def refused(reason: MixtureError) -> i32:
+            match reason:
+                MixtureError.Shape: Shape
+                MixtureError.Setting: Setting
+                MixtureError.Unanswered: Unanswered
+                MixtureError.Asleep: Asleep
+
+        def keeping(reason: CheckpointError) -> i32:
+            match reason:
+                CheckpointError.Storage: Storage
+                CheckpointError.Format: Format
+
+        def mixed(router_counts: mutable view[u64], router_cells: mutable view[f32], expert_counts: mutable view[u64], expert_cells: mutable view[f32], state: mutable view[f64], choices: mutable view[u32], cells: mutable view[f32]) -> ExpertMixture:
+            ExpertMixture{router: DenseNetwork{counts: router_counts, cells: router_cells}, experts: DenseNetwork{counts: expert_counts, cells: expert_cells}, state: state, choices: choices, cells: cells}
+
+        def rule_of(rule: ElisaLearnMixtureStep&) -> NetworkRule:
+            NetworkRule{dt: 1.0, tau_m: 1.0, tau_r: 1.0, eta: rule.eta, weight_decay: rule.weight_decay, momentum: rule.momentum, nesterov: rule.nesterov != 0, adam: rule.adam != 0, second_decay: rule.second_decay, epsilon: rule.epsilon, feedback: FeedbackRule{eta: 0.0, noise: 0.0, noise_rate: 0.0, noise_decay: 0.0, noise_seed: 0}, time_rate: 0.0, threads: rule.threads if rule.threads > 0 else 1}
+
+    public:
+        def sizes(router_counts: view[u64], expert_counts: view[u64], kept: u64, lengths: mutable view[u64]) -> i32 can[Abort.Panic]:
+            return Shape if lengths.len != 3
+            catch ExpertMixtures::sizes(router_counts, expert_counts, kept):
+                sizes:
+                    lengths[0] <- sizes.state.u64()
+                    lengths[1] <- sizes.choices.u64()
+                    lengths[2] <- sizes.cells.u64()
+                    Success
+                error reason:
+                    refused(reason)
+
+        def begin(router_counts: mutable view[u64], router_cells: mutable view[f32], expert_counts: mutable view[u64], expert_cells: mutable view[f32], state: mutable view[f64], choices: mutable view[u32], cells: mutable view[f32], kept: u64, rule: ElisaLearnMixtureRule&, costs: view[f64]) -> i32 can[Abort.Panic]:
+            catch ExpertMixtures::begin(mixed(router_counts, router_cells, expert_counts, expert_cells, state, choices, cells), kept, MixtureRule{price: rule.price, entropy: rule.entropy, seed: rule.seed}, costs):
+                _: Success
+                error reason: refused(reason)
+
+        def wake(router_counts: mutable view[u64], router_cells: mutable view[f32], expert_counts: mutable view[u64], expert_cells: mutable view[f32], state: mutable view[f64], choices: mutable view[u32], cells: mutable view[f32], expert: u64, awake: u32) -> i32 can[Abort.Panic]:
+            catch ExpertMixtures::wake(mixed(router_counts, router_cells, expert_counts, expert_cells, state, choices, cells), expert, awake != 0):
+                _: Success
+                error reason: refused(reason)
+
+        def answer(router_counts: mutable view[u64], router_cells: mutable view[f32], expert_counts: mutable view[u64], expert_cells: mutable view[f32], state: mutable view[f64], choices: mutable view[u32], cells: mutable view[f32], threads: u32, inputs: view[f32], exploring: u32, answers: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch ExpertMixtures::answer(mixed(router_counts, router_cells, expert_counts, expert_cells, state, choices, cells), threads if threads > 0 else 1, inputs, exploring != 0, answers):
+                _: Success
+                error reason: refused(reason)
+
+        def learn(router_counts: mutable view[u64], router_cells: mutable view[f32], expert_counts: mutable view[u64], expert_cells: mutable view[f32], state: mutable view[f64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnMixtureStep&, signals: view[f32], rewards: view[f32]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch ExpertMixtures::learn(mixed(router_counts, router_cells, expert_counts, expert_cells, state, choices, cells), rule_of(rule), signals, rewards):
+                _: Success
+                error reason: refused(reason)
+
+        def save(router_counts: mutable view[u64], router_cells: mutable view[f32], expert_counts: mutable view[u64], expert_cells: mutable view[f32], state: mutable view[f64], choices: mutable view[u32], cells: mutable view[f32], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch MixtureCheckpoints::save(mixed(router_counts, router_cells, expert_counts, expert_cells, state, choices, cells), path):
+                _: Success
+                error reason: keeping(reason)
+
+        def resume(router_counts: mutable view[u64], router_cells: mutable view[f32], expert_counts: mutable view[u64], expert_cells: mutable view[f32], state: mutable view[f64], choices: mutable view[u32], cells: mutable view[f32], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch MixtureCheckpoints::resume(mixed(router_counts, router_cells, expert_counts, expert_cells, state, choices, cells), path):
+                _: Success
+                error reason: keeping(reason)
+
+export fn elisa_learn_mixture_sizes(router_counts: view[u64], expert_counts: view[u64], kept: u64, lengths: mutable view[u64]) -> i32 = MixtureInterface::sizes
+export fn elisa_learn_mixture_begin(router_counts: mutable view[u64], router_cells: mutable view[f32], expert_counts: mutable view[u64], expert_cells: mutable view[f32], state: mutable view[f64], choices: mutable view[u32], cells: mutable view[f32], kept: u64, rule: ElisaLearnMixtureRule&, costs: view[f64]) -> i32 = MixtureInterface::begin
+export fn elisa_learn_mixture_wake(router_counts: mutable view[u64], router_cells: mutable view[f32], expert_counts: mutable view[u64], expert_cells: mutable view[f32], state: mutable view[f64], choices: mutable view[u32], cells: mutable view[f32], expert: u64, awake: u32) -> i32 = MixtureInterface::wake
+export fn elisa_learn_mixture_answer(router_counts: mutable view[u64], router_cells: mutable view[f32], expert_counts: mutable view[u64], expert_cells: mutable view[f32], state: mutable view[f64], choices: mutable view[u32], cells: mutable view[f32], threads: u32, inputs: view[f32], exploring: u32, answers: mutable view[f32]) -> i32 = MixtureInterface::answer
+export fn elisa_learn_mixture_learn(router_counts: mutable view[u64], router_cells: mutable view[f32], expert_counts: mutable view[u64], expert_cells: mutable view[f32], state: mutable view[f64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnMixtureStep&, signals: view[f32], rewards: view[f32]) -> i32 = MixtureInterface::learn
+export fn elisa_learn_mixture_save(router_counts: mutable view[u64], router_cells: mutable view[f32], expert_counts: mutable view[u64], expert_cells: mutable view[f32], state: mutable view[f64], choices: mutable view[u32], cells: mutable view[f32], path: cstr) -> i32 = MixtureInterface::save
+export fn elisa_learn_mixture_load(router_counts: mutable view[u64], router_cells: mutable view[f32], expert_counts: mutable view[u64], expert_cells: mutable view[f32], state: mutable view[f64], choices: mutable view[u32], cells: mutable view[f32], path: cstr) -> i32 = MixtureInterface::resume

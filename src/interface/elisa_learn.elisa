@@ -77,13 +77,14 @@ module LearnInterface:
                 11: "a network cannot have or use these settings"
                 12: "the loss became infinite or not a number: lower the learning rate"
                 13: "another process with networks of this population ended the fit"
-                20: "nothing has been acted on yet, so there are no rewards to learn from"
+                20: "nothing has been acted on or answered yet, so there is nothing to learn from"
                 21: "the policy no longer gives finite probabilities: lower the learning rates"
                 22: "the record of the rollout is full: learn from it, or move it to a larger one"
                 40: "a bandit cannot have these settings, or was not made to choose"
                 41: "an estimator cannot have these settings"
                 42: "no solution was found: a value is infinite or not a number"
                 43: "nothing allows what was observed, or a covariance is not one"
+                50: "fewer experts are awake than answer a row"
                 _: "unknown status"
 
         # Nought where no learner can have these dimensions.

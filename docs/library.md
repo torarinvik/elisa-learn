@@ -25,7 +25,8 @@ make test-library           # the same, and the Python binding against both
 
 `make library` writes `build/elisa_learn.h`, `build/elisa_learn_networks.h`,
 `build/elisa_learn_policies.h`, `build/elisa_learn_exploration.h`,
-`build/elisa_learn_estimation.h`, `build/libelisa_learn.a` and the shared library that the Python bindings load.
+`build/elisa_learn_estimation.h`, `build/elisa_learn_mixtures.h`,
+`build/libelisa_learn.a` and the shared library that the Python bindings load.
 The compiler generates the headers from the interface's own source, so the two
 cannot disagree. The library needs only the system's C library, and on a
 Mac also Accelerate, which the networks use for large matrix products: link
@@ -198,6 +199,41 @@ A call that is refused leaves the belief as it was. The contracts are
 [`watching.elisa`](../src/interface/watching.elisa), and
 [`estimation_consumer.c`](../tests/interface/estimation_consumer.c) is a complete
 program.
+
+## Experts from C
+
+A mixture sends each row to a few of many networks, chosen by a router. Both
+the router and the experts are networks of `elisa_learn_networks.h`:
+
+```c
+#include "elisa_learn_mixtures.h"
+
+#define MIXTURE router_counts, router_count, router_cells, router_size, expert_counts, expert_count, \
+                expert_cells, experts * expert_size, state, lengths[0], choices, lengths[1], cells, lengths[2]
+
+elisa_learn_mixture_sizes(router_counts, router_count, expert_counts, expert_count, 2, lengths, 3);
+/* ... allocate double state[], uint32_t choices[] and float cells[] ... */
+elisa_learn_mixture_begin(MIXTURE, 2, &rule, NULL, 0);                /* two experts answer each row */
+
+elisa_learn_mixture_answer(MIXTURE, threads, inputs, input_count, 0, answers, answer_count);
+elisa_learn_mixture_learn(MIXTURE, &step, signals, answer_count, NULL, 0);
+```
+
+The contract is [`elisa_learn_mixtures.elisa`](../src/interface/elisa_learn_mixtures.elisa),
+and [`mixture_consumer.c`](../tests/interface/mixture_consumer.c) is a complete
+program. From Python, `elisa_learn.networks.MixtureLearner` does the same with
+the same results as `ExpertNetwork`, which also takes experts of different
+shapes and mixtures as experts:
+
+```python
+from elisa_learn.networks import DenseNetwork, DensePopulation, MixtureLearner
+
+router = DenseNetwork(64, (8, 4), ("linear",), seed=1)
+experts = DensePopulation(4, 1, (8, 32, 2), ("tanh", "linear"), seed=2)
+mixture = MixtureLearner(router, experts, keep=2)
+answers = mixture.rows(inputs)
+mixture.learn(0.05, signals)
+```
 
 ## Learning from whole rollouts
 

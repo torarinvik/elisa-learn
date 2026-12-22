@@ -231,8 +231,11 @@ EXPLORATION_SOURCES := src/interface/elisa_learn_exploration.elisa src/interface
 	$(patsubst %,src/estimation/%.elisa,bandits beliefs kalman linear progress)
 ESTIMATION_SOURCES := src/interface/elisa_learn_estimation.elisa src/interface/watching.elisa src/interface/following.elisa \
 	$(patsubst %,src/estimation/%.elisa,averages beliefs calibration kalman least_squares linear pooling)
-LIBRARY_OBJECTS := build/elisa_learn.o build/elisa_learn_networks.o build/elisa_learn_policies.o build/elisa_learn_exploration.o build/elisa_learn_estimation.o
-LIBRARY_HEADERS := build/elisa_learn.h build/elisa_learn_networks.h build/elisa_learn_policies.h build/elisa_learn_exploration.h build/elisa_learn_estimation.h
+MIXTURE_SOURCES := src/interface/elisa_learn_mixtures.elisa $(wildcard src/experts/*.elisa) $(wildcard src/checkpoints/*.elisa) \
+	$(wildcard src/credit/*.elisa) src/objectives/outcomes.elisa $(NETWORK_SOURCES)
+LIBRARY_OBJECTS := build/elisa_learn.o build/elisa_learn_networks.o build/elisa_learn_policies.o build/elisa_learn_exploration.o build/elisa_learn_estimation.o build/elisa_learn_mixtures.o
+LIBRARY_HEADERS := build/elisa_learn.h build/elisa_learn_networks.h build/elisa_learn_policies.h build/elisa_learn_exploration.h build/elisa_learn_estimation.h \
+	build/elisa_learn_mixtures.h
 # What a program that holds the library links besides it: a Mac's own library takes the large matrix products.
 SYSTEM_LIBRARIES := -lm -lpthread $(if $(filter Darwin,$(shell uname -s 2>/dev/null)),-framework Accelerate)
 LIBRARY := src/elisa_learn/_library$(if $(filter Windows_NT,$(OS)),.dll,$(if $(filter Darwin,$(shell uname -s 2>/dev/null)),.dylib,.so))
@@ -268,6 +271,14 @@ build/elisa_learn_estimation.o: $(ESTIMATION_SOURCES)
 	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
 
 build/elisa_learn_estimation.h: $(ESTIMATION_SOURCES)
+	mkdir -p build
+	"$(ELISAC)" -emit header -o "$@" "$<"
+
+build/elisa_learn_mixtures.o: $(MIXTURE_SOURCES)
+	mkdir -p build
+	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
+
+build/elisa_learn_mixtures.h: $(MIXTURE_SOURCES)
 	mkdir -p build
 	"$(ELISAC)" -emit header -o "$@" "$<"
 
@@ -310,6 +321,9 @@ build/exploration_consumer: tests/interface/exploration_consumer.c build/libelis
 build/estimation_consumer: tests/interface/estimation_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
 	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
 
+build/mixture_consumer: tests/interface/mixture_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
+	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
+
 build/rollout_consumer: tests/interface/rollout_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
 	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
 
@@ -318,7 +332,7 @@ build/ridge_direct: tests/interface/ridge_direct.elisa $(LIBRARY_SOURCES)
 
 # The Elisa and C callers need no Python: `make test-library PYTHON=` tests them alone. The last line compares
 # the Python binding with both.
-test-library: library build/ridge_direct build/ridge_consumer build/schedule_consumer build/evaluation_consumer build/network_consumer build/policy_consumer build/rollout_consumer build/exploration_consumer build/estimation_consumer
+test-library: library build/ridge_direct build/ridge_consumer build/schedule_consumer build/evaluation_consumer build/network_consumer build/policy_consumer build/rollout_consumer build/exploration_consumer build/estimation_consumer build/mixture_consumer
 	rm -rf build/library_test && mkdir -p build/library_test
 	./build/ridge_direct build/library_test/direct_half build/library_test/direct
 	./build/ridge_consumer build/library_test/consumer_half build/library_test/consumer
@@ -329,9 +343,10 @@ test-library: library build/ridge_direct build/ridge_consumer build/schedule_con
 	./build/rollout_consumer build/library_test/acting build/library_test/rollout
 	./build/exploration_consumer build/library_test/exploration
 	./build/estimation_consumer
+	./build/mixture_consumer build/library_test/mixture
 	cmp build/library_test/direct_half build/library_test/consumer_half
 	cmp build/library_test/direct build/library_test/consumer
-	for file in "$(LIBRARY)" build/ridge_direct build/ridge_consumer build/schedule_consumer build/evaluation_consumer build/network_consumer build/policy_consumer build/rollout_consumer build/exploration_consumer build/estimation_consumer; do \
+	for file in "$(LIBRARY)" build/ridge_direct build/ridge_consumer build/schedule_consumer build/evaluation_consumer build/network_consumer build/policy_consumer build/rollout_consumer build/exploration_consumer build/estimation_consumer build/mixture_consumer; do \
 		$(LINKED) "$$file" > build/library_test/linked || exit 1; \
 		if grep -i 'libpython\|Python\.framework' build/library_test/linked; then echo "$$file needs Python" >&2; exit 1; fi; \
 	done
