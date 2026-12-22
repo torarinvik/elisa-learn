@@ -1,0 +1,89 @@
+"""
+Learning-rate schedules: the rate of each pass over the training data, from
+the pass's number. Passes are counted from zero. `floor` is the rate a
+falling schedule ends at.
+"""
+include "std:elisacore_math.elisa"
+
+error ScheduleError:
+    # A factor, floor or threshold that no plateau schedule can have.
+    Setting
+
+# A rate that falls once the loss has stopped improving, and what it has seen so far.
+struct Plateau:
+    rate: f64
+    factor: f64
+    floor: f64
+    # How far below the best loss a loss must lie to count as better.
+    margin: f64
+    # How many passes without improvement are waited out.
+    patience: u64
+    # Passes since the best loss.
+    waited: u64
+    # The best loss, once there is one.
+    best: f64
+    observed: bool
+
+module Schedules:
+    private:
+        const Pi: f64 = 3.141592653589793
+        const Largest: u64 = 0xffffffffffffffff
+
+        def power(factor: f64, exponent: u64) -> f64:
+            pow(factor, exponent.f64())
+
+        def half_cosine(rate: f64, floor: f64, done: u64, length: u64) -> f64:
+            requires length > 0
+            floor + (rate - floor) * (1.0 + cos(Pi * done.f64() / length.f64())) / 2.0
+
+        def smaller(first: u64, second: u64) -> u64:
+            first if first < second else second
+
+    public:
+        # RATE, multiplied by FACTOR after every EVERY passes.
+        def step(rate: f64, factor: f64, every: u64, pass_number: u64) -> f64:
+            requires every > 0
+            rate * power(factor, pass_number / every)
+
+        # RATE, multiplied by FACTOR after each pass.
+        def exponential(rate: f64, factor: f64, pass_number: u64) -> f64:
+            rate * power(factor, pass_number)
+
+        # Falls along half a cosine until pass PASSES, and stays at the floor.
+        def cosine(rate: f64, passes: u64, floor: f64, pass_number: u64) -> f64:
+            requires passes > 0
+            half_cosine(rate, floor, smaller(pass_number, passes), passes)
+
+        # Falls in a straight line until pass PASSES, and stays at the floor.
+        def linear(rate: f64, passes: u64, floor: f64, pass_number: u64) -> f64:
+            requires passes > 0
+            floor + (rate - floor) * (1.0 - smaller(pass_number, passes).f64() / passes.f64())
+
+        # `cosine` over PERIOD passes, again and again, each cycle GROWTH times as long as the one before.
+        def restarts(rate: f64, period: u64, floor: f64, growth: u64, pass_number: u64) -> f64:
+            requires period > 0 and growth > 0
+            if growth == 1:
+                half_cosine(rate, floor, pass_number % period, period)
+            else:
+                done, length = while done >= length |done: mutable u64 = pass_number, length: mutable u64 = period| -> (done, length):
+                    done <- done - length
+                    # A cycle too long to count lasts as long as the count can.
+                    length <- length * growth if length <= Largest / growth else Largest
+                half_cosine(rate, floor, done, length)
+
+        # What part of its rate a pass gets while the rate is raised over the first PASSES passes.
+        def warmup(passes: u64, pass_number: u64) -> f64:
+            requires passes > 0
+            1.0 if pass_number >= passes else (pass_number.f64() + 1.0) / passes.f64()
+
+        def plateau(rate: f64, factor: f64, patience: u64, floor: f64, margin: f64) -> Plateau error[ScheduleError]:
+            raise ScheduleError.Setting if patience == 0 or not (factor > 0.0 and factor < 1.0)
+            raise ScheduleError.Setting if not (floor >= 0.0) or not (margin >= 0.0 and margin < 1.0 / 0.0)
+            Plateau{rate: rate, factor: factor, floor: floor, margin: margin, patience: patience, waited: 0, best: 0.0, observed: false}
+
+        # The schedule after a pass that ended with LOSS.
+        def after(schedule: Plateau, loss: f64) -> Plateau:
+            return Plateau{..schedule, best: loss, waited: 0, observed: true} if not schedule.observed or loss < schedule.best - schedule.margin
+            return Plateau{..schedule, waited: schedule.waited + 1} if schedule.waited + 1 < schedule.patience
+            lowered = schedule.rate * schedule.factor
+            Plateau{..schedule, rate: lowered if lowered > schedule.floor else schedule.floor, waited: 0}

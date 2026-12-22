@@ -13,6 +13,9 @@ _ARTIFACTS = {
     "metal": ("_metal.dylib", "_metal_sources/training_kernels.metal", "_metal_sources/block_kernels.metal"),
 }
 
+# The library that takes long fits and learning-rate schedules on the CPU.
+_LIBRARY = "_library.*"
+
 
 def build_fingerprint(device):
     """Return a SHA-256 pin for the Python package and the built artifacts for device."""
@@ -22,6 +25,8 @@ def build_fingerprint(device):
     groups = [sorted(root.glob(pattern)) for pattern in _ARTIFACTS[kind]]
     if not (any(groups) if kind == "cpu" else all(groups)):
         raise ValueError(f"cannot fingerprint an unbuilt {device} backend")
+    if kind == "cpu":
+        groups.append(sorted(root.glob(_LIBRARY)))
     digest = sha256()
     for path in sorted([*root.rglob("*.py"), *(path for group in groups for path in group)]):
         digest.update(str(path.relative_to(root).as_posix()).encode("utf-8") + b"\0")

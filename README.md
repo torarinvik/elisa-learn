@@ -202,7 +202,9 @@ and `warmup(schedule, epochs)` build common schedules. `reduce_on_plateau(eta, f
 multiplies `eta` by `factor` once the loss has not improved for `patience`
 passes; it hears the validation loss when `fit` has validation data, and
 the training loss otherwise. Wrapping it in `warmup` preserves this feedback
-from the first pass. Use a fresh adaptive schedule for each fit.
+from the first pass. Use a fresh adaptive schedule for each fit. The
+schedules and long fits run in [the native library](docs/library.md). An
+installed package has it; in a checkout, run `make library` once.
 
 `validation=(inputs, targets)` evaluates the network from rest after each
 pass. `patience=` stops training once the validation loss has not improved

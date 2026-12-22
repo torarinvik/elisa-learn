@@ -1,5 +1,7 @@
 """Least squares of least norm, by a singular value decomposition in Elisa."""
 
+from __future__ import annotations
+
 from array import array
 from collections.abc import Sequence
 

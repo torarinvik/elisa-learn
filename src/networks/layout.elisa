@@ -1,0 +1,112 @@
+"""
+Where a network keeps what. The counts say which parts each layer has, and the
+cells hold the parts of one layer after another, each part in one piece.
+"""
+include "../dense.elisa"
+
+# The parts of a layer, in the order its cells hold them. A layer without a part has none of its cells.
+const module NetworkPart:
+    Weights: usize = 0
+    Bias: usize = 1
+    # From here on what a new trajectory starts from zero.
+    Soma: usize = 2
+    ErrorState: usize = 3
+    Rates: usize = 4
+    Errors: usize = 5
+    Feedback: usize = 6
+    ErrorSlope: usize = 7
+    TimeState: usize = 8
+    # From here on what a layer keeps across trajectories besides its weights.
+    LearningScale: usize = 9
+    MembraneTimes: usize = 10
+    ProspectiveTimes: usize = 11
+    BackwardWeights: usize = 12
+    AlignedWeights: usize = 13
+    Plasticity: usize = 14
+    TimeMoments: usize = 15
+    # From here on what descent carries from step to step.
+    Velocity: usize = 16
+    SecondMoment: usize = 17
+    Count: usize = 18
+
+# What a layer may have besides its weights, added up in its count.
+const module NetworkExtra:
+    MembraneTimes: u64 = 1
+    ProspectiveTimes: u64 = 2
+    LearnedFeedback: u64 = 4
+    Plasticity: u64 = 8
+    # Needs both kinds of time constants.
+    LearnedTimes: u64 = 16
+    All: u64 = 31
+
+# A layer's dimensions, as numbers whose products cannot overflow.
+struct LayerShape:
+    inputs: f64
+    outputs: f64
+    batch: f64
+    extras: u64
+    moments: u64
+
+# Where each part of a layer begins, and last where the layer ends.
+struct LayerPlace:
+    starts: usize[NetworkPart::Count + 1]
+
+module NetworkLayout:
+    public:
+        const Fixed: usize = 5
+        const MostLayers: u64 = 65535
+
+        def count(layers: usize) -> usize:
+            Fixed + 3 * layers + 1
+
+        def layers(counts: view[u64]) -> usize can[Abort.Panic]:
+            counts[1].usize()
+
+        def width(counts: view[u64], layer: usize) -> u64 can[Abort.Panic]:
+            counts[Fixed + layer]
+
+        def activation(counts: view[u64], layer: usize) -> u64 can[Abort.Panic]:
+            counts[Fixed + layers(counts) + 1 + layer]
+
+        def extras(counts: view[u64], layer: usize) -> u64 can[Abort.Panic]:
+            counts[Fixed + 2 * layers(counts) + 1 + layer]
+
+        def shape(counts: view[u64], layer: usize) -> LayerShape can[Abort.Panic]:
+            LayerShape{inputs: width(counts, layer).f64(), outputs: width(counts, layer + 1).f64(), batch: counts[0].f64(), extras: extras(counts, layer), moments: counts[4]}
+
+        # How many cells each part takes.
+        def lengths(layer: LayerShape) -> f64[NetworkPart::Count]:
+            weights = layer.inputs * layer.outputs
+            rows = layer.batch * layer.outputs
+            none = 0.0
+            backward = layer.extras & NetworkExtra::LearnedFeedback != 0
+            learned = layer.extras & NetworkExtra::LearnedTimes != 0
+            [
+                weights, layer.outputs,
+                rows, rows, rows, rows, layer.batch * layer.inputs, rows if backward else none, DenseLayer::TIME_STATE_PARTS.f64() * rows if learned else none,
+                1.0,
+                layer.outputs if layer.extras & NetworkExtra::MembraneTimes != 0 else none,
+                layer.outputs if layer.extras & NetworkExtra::ProspectiveTimes != 0 else none,
+                weights if backward else none, weights if backward else none,
+                weights + layer.outputs if layer.extras & NetworkExtra::Plasticity != 0 else none,
+                DenseLayer::TIME_MOMENT_PARTS.f64() * layer.outputs if learned else none,
+                weights + layer.outputs if layer.moments > 0 else none,
+                weights + layer.outputs if layer.moments > 1 else none
+            ]
+
+        def total(layer: LayerShape) -> f64:
+            sizes = lengths(layer)
+            (sum + size for size in sizes[:] with sum: f64 = 0.0)
+
+        def places(counts: view[u64]) -> darray[LayerPlace] can[Abort.Panic, Memory.Allocate]:
+            for layer in 0..<layers(counts) |first: mutable usize = 0, found: mutable darray[LayerPlace] = []| -> found:
+                place = placed(shape(counts, layer), first)
+                first <- place.starts[NetworkPart::Count]
+                found <- found.push(place)
+
+        def placed(layer: LayerShape, first: usize) -> LayerPlace can[Abort.Panic]:
+            sizes = lengths(layer)
+            starts = for part, size in sizes[:].enumerate() |starts: mutable usize[NetworkPart::Count + 1] = []| -> starts:
+                starts[0] <- first if part == 0
+                starts[part + 1] <- starts[part] + size.usize()
+            LayerPlace{starts: starts}

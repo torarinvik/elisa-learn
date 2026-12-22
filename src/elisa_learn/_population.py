@@ -16,7 +16,8 @@ from ._descent import _descent, _start_entry_moments, _wanted_moments
 from ._devices import _check_device
 from ._population_fit import PopulationFitting
 from ._gpu_training._sequences import train_sequences
-from ._workflow import _chunk, _repeat, _shuffled_population
+from ._schedules import foreseeable
+from ._workflow import _chunk, _fit_history, _fitting_threads, _repeat, _shuffled_population
 
 
 def _owned(values):
@@ -352,6 +353,54 @@ class GLEPopulation(PopulationFitting):
                 len(target) != steps * batch * outputs for target in wanted):
             raise ValueError("every network's inputs and targets must hold the same number of frames")
         return sources, wanted, steps
+
+    def _native_fit(self, *fit, **plan):
+        """The history of every pass, taken in one call to the library, or None where Python has to take them."""
+        take = self._prepared_fit(*fit, **plan)
+        return None if take is None else _fit_history(take())
+
+    def _prepared_fit(self, lessons, sequences, steps, epochs, schedule, timing, validation, settings, **plan):
+        """A function that has the library take every pass, or None where Python has to take them.
+
+        `take(companions=...)` takes them together with networks elsewhere.
+        """
+        overridden = type(self) is not GLEPopulation or not {"train", "evaluate"}.isdisjoint(vars(self))
+        if overridden or self._gpu is not None or not (schedule is None or foreseeable(schedule)) or "eta_tau" in settings:
+            return None
+        from .networks._native_fit import native_fit
+        chunk = 4 * self._count * plan["chunk_steps"] * self._shape[0][0] * (self._shape[0][1] + self._shape[-1][2])
+        threads = _fitting_threads(settings, lambda given: _population_thread_count(given, chunk, self._count))
+        native = threads and native_fit(self._members, (self._steps, self._adam_steps), epochs, schedule, plan["seed"],
+                                        steps, plan["chunk_steps"], threads, timing, settings, population=True)
+        if not native:
+            return None
+        if validation is not None:
+            *held, count = self._sequences(*validation)
+            if count == 0:
+                raise ValueError("targets must contain at least one frame")
+            validation = self._joined(validation, held)
+        frames = self._joined(lessons, sequences)
+
+        def take(**company):
+            try:
+                return native.run(*frames, validation, **plan, **company)
+            finally:
+                self._steps, self._adam_steps = self._members[0]._steps, self._members[0]._adam_steps
+
+        return take
+
+    def _joined(self, lessons, sequences):
+        """Inputs and targets as two flat buffers, copied only where they are not one buffer each already."""
+        joined = []
+        for values, chunks, width, name in zip(lessons, sequences, (self._shape[0][1], self._shape[-1][2]),
+                                               ("inputs", "targets")):
+            flat = self._packed_view(values, width, name)
+            if flat is None:
+                flat = array("f")
+                for chunk in chunks:
+                    flat.frombytes(memoryview(chunk).cast("B"))
+            joined.append(flat)
+        return tuple(joined)
 
     def _chunks(self, values, width, name):
         """One packed FP32 sequence per network."""

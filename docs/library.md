@@ -1,13 +1,16 @@
 # The native library
 
-Elisa Learn's ridge learner can be used without Python: from an Elisa
-program, or from any language that can call C. It fits a linear map to rows
-of features and responses, a few rows at a time. It can stop, save what it
-has learned, and carry on later in another process or another language.
+Parts of Elisa Learn can be used without Python: from an Elisa program, or
+from any language that can call C. The library holds the ridge learner,
+dense networks on the CPU, the learning-rate schedules and the evaluation
+measures.
 
-This library holds the ridge learner only. The networks, policies and
-estimators described elsewhere in this documentation are still called from
-Python.
+The ridge learner fits a linear map to rows of features and responses, a few
+rows at a time. Learners and networks can stop, save what they have learned,
+and carry on later in another process or another language.
+
+Everything else this documentation describes is still called from Python:
+networks on a GPU, other ways to train a network, policies and estimators.
 
 ## Build and test
 
@@ -19,10 +22,12 @@ make test-library PYTHON=   # Elisa and C callers, with no Python at all
 make test-library           # the same, and the Python binding against both
 ```
 
-`make library` writes `build/elisa_learn.h`, `build/libelisa_learn.a` and the
-shared library that the Python binding loads. The compiler generates the
-header from [`elisa_learn.elisa`](../src/interface/elisa_learn.elisa), so the
-two cannot disagree. The library needs only the system's C library.
+`make library` writes `build/elisa_learn.h`, `build/elisa_learn_networks.h`,
+`build/libelisa_learn.a` and the shared library that the Python bindings load.
+The compiler generates the headers from the interface's own source, so the two
+cannot disagree. The library needs only the system's C library, and on a
+Mac also Accelerate, which the networks use for large matrix products: link
+with `-framework Accelerate` there.
 
 ## From C
 
@@ -50,11 +55,64 @@ same time, how to cancel an update, and what a new version may change.
 [`ridge_consumer.c`](../tests/interface/ridge_consumer.c) is a complete
 program.
 
+## Networks from C
+
+A network is also two arrays that you own. This one has 2 inputs, 16 tanh
+neurons and 1 linear output, takes batches of 4 rows and learns with Adam:
+
+```c
+#include "elisa_learn_networks.h"
+
+uint64_t widths[] = {2, 16, 1}, activations[] = {1, 0}, extras[] = {0, 0};
+uint64_t counts[12];                                    /* 12 for two layers */
+elisa_learn_network_describe(counts, 12, 4, widths, 3, activations, 2, extras, 2, 2);
+size_t size = elisa_learn_network_cells(counts, 12);
+float *cells = malloc(size * sizeof *cells);
+elisa_learn_network_begin(counts, 12, cells, size, 1);  /* weights drawn from seed 1 */
+
+ElisaLearnNetworkRule rule = {.dt = 0.1, .tau_m = 0.4, .tau_r = 0.4, .eta = 0.01, .adam = 1,
+                              .momentum = 0.9, .second_decay = 0.999, .epsilon = 1e-8};
+double loss;
+elisa_learn_network_train(counts, 12, cells, size, &rule, inputs, 8, targets, 4, &loss, 1);
+elisa_learn_network_predict(counts, 12, cells, size, &rule, inputs, 8, rates, 4);
+elisa_learn_network_save(counts, 12, cells, size, "network.dense");
+```
+
+`inputs` and `targets` hold one step after another, each a batch of rows.
+A call may hold any number of steps, and the network carries on where the last
+one ended; `elisa_learn_network_rest` starts it from rest again.
+
+`elisa_learn_network_fit` takes many passes over the same frames in one call,
+each with its own learning rate. It can shuffle the frames, hold each for
+several steps, stop when the loss on held-out frames no longer falls and end
+with the best network, and another thread can cancel it.
+
+[`elisa_learn_networks.elisa`](../src/interface/elisa_learn_networks.elisa)
+is the contract, and
+[`network_consumer.c`](../tests/interface/network_consumer.c) a complete
+program.
+
+With the same seed, settings and frames, these networks have the same
+weights, state and losses as Python's `MultilayerGLE` on the CPU, bit for bit,
+and so has a whole fit.
+`extras` gives a layer time constants of its own, fixed or learned, learned
+feedback or plasticity, and `elisa_learn_network_place` finds the cells to write
+them to. The networks do not yet train over blocks or on a GPU. Their
+checkpoints are files of their own: Python's `MultilayerGLE.load` does not read
+them.
+
+Cells for several networks, one after another, are a population: every call
+takes one in place of a network, shares its networks out among threads and
+answers one loss for each. The first network's frames come first, then the
+second's.
+
 ## From Elisa
 
 Include `src/estimation/ridge_checkpoint.elisa` and lend `RidgeLearner` two
 arrays. [`ridge_direct.elisa`](../tests/interface/ridge_direct.elisa) trains,
-saves, resumes and evaluates one.
+saves, resumes and evaluates one. For networks, include
+`src/networks/network_checkpoint.elisa` and lend `DenseNetwork` its arrays;
+`src/networks/fitting.elisa` holds `NetworkFitting::fit`.
 
 ## From Python
 
@@ -74,6 +132,70 @@ copied unless it is read-only. The library releases the interpreter while it
 works. Each call costs a few microseconds of Python, so pass many rows at a
 time: on an Apple laptop, updates of 16 rows took 0.4% of their CPU time in
 Python with 384 features, but 13% with 64 features.
+
+`DenseNetwork` is the same kind of binding, over `float32` buffers:
+
+```python
+from elisa_learn.networks import DenseNetwork
+
+network = DenseNetwork(4, (2, 16, 1), ("tanh", "linear"), seed=1, optimizer="adam")
+fitted = network.fit(inputs, targets, rates=[0.01] * 100, dt=0.1, tau_m=0.4, tau_r=0.4)
+print(fitted.losses[-1])
+network.save("network.dense")
+```
+
+A fit is one call, so its cost in Python does not grow with the passes. On the
+same laptop that was 6 microseconds: 0.06% of the CPU time of 200 passes over
+100 frames of a network with 16 hidden neurons, but 10% of a single such pass.
+
+`extras=` and `part()` do the same for layers with more than weights.
+
+`DensePopulation` binds a population: `DensePopulation(8, 4, (2, 16, 1), ...)` has
+eight such networks.
+
+`MultilayerGLE.fit` and `GLEPopulation.fit` make the same call where they can: on
+the CPU, for at least ten chunks in all. A `callback`, `score`, `checkpoint`, `verbose=True` or a schedule that is not one of Elisa Learn's
+fixed ones needs Python between the passes, so Python then runs the loop. The
+results are the same either way.
+
+## Learning-rate schedules
+
+A schedule gives each pass over the training data its rate. Passes are
+counted from zero. `elisa_learn_rate_cosine(0.05, 100, 0, pass)`, for
+example, falls from 0.05 to 0 over 100 passes. The others are `step`,
+`exponential`, `linear`, `restarts` and `warmup`.
+
+A plateau schedule lowers its rate when the loss stops improving. It is an
+array of 8 doubles that you own, and its first is always the next rate:
+
+```c
+double schedule[8];
+elisa_learn_plateau_begin(schedule, 8, 0.05, 0.5, 3, 0, 0);  /* halve after 3 passes */
+elisa_learn_plateau_observe(schedule, 8, loss);              /* after each pass */
+```
+
+[`schedules.elisa`](../src/interface/schedules.elisa) describes every
+argument. Elisa programs include `src/training/schedules.elisa`. In Python,
+`cosine_decay`, `reduce_on_plateau` and the other schedules for `fit` call
+these functions, so a checkout needs `make library`.
+
+## Evaluation measures
+
+These score predictions held in dense rows, one rate per class:
+
+```c
+int64_t classes[3];
+double share;
+elisa_learn_predict_f64(rates, 9, 3, classes, 3);          /* 3 rows of 3 classes */
+elisa_learn_top_f64(rates, 9, 3, labels, 3, 1, &share, 1); /* how often the best guess is right */
+```
+
+The others are `confusion`, `cross_entropy`, `roc_area`, `class_scores`,
+`balanced_accuracy` and `one_hot` for classes, and `squared_error`,
+`absolute_error` and `determination` for real values. Those that read
+predictions end in `_f32` or `_f64`. All of them compute in `double`.
+[`src/evaluation`](../src/evaluation) defines each. The measures in the
+Python package do not call these functions yet.
 
 ## Checkpoints
 

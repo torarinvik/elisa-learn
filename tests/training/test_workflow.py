@@ -1,10 +1,12 @@
 """Initialization, saving, copying, inference, epoch loops and learning-rate schedules."""
 from array import array
 import contextlib
+import copy
 import io
 from math import isfinite, sqrt
 import os
 from pathlib import Path
+import pickle
 from random import Random
 import tempfile
 import unittest
@@ -574,6 +576,15 @@ class ScheduleTests(unittest.TestCase):
                       lambda: cosine_restarts(1., 2, growth=0)):
             with self.assertRaises(ValueError):
                 wrong()
+
+    def test_a_copied_plateau_schedule_goes_its_own_way(self):
+        schedule = reduce_on_plateau(1., patience=1)
+        self.assertIsNone(schedule.best)
+        schedule.observe(.5)
+        for copied in (copy.deepcopy(schedule), pickle.loads(pickle.dumps(schedule))):
+            copied.observe(.6)
+            self.assertEqual((copied.eta, copied.best), (.5, .5))
+        self.assertEqual((schedule.eta, schedule.waited), (1., 0))
 
     def test_plateau_requires_a_finite_improvement_threshold(self):
         for delta in (float("nan"), float("inf"), -float("inf")):

@@ -29,11 +29,13 @@ and its time constant would grow without end.
 """
 
 extend DenseLayer:
-    private:
+    public:
         # How many parts a layer's time-constant state has, each one value per sample and neuron.
         const TIME_STATE_PARTS: usize = 5
         # How many parts a layer's time-constant moments have, each one value per neuron.
         const TIME_MOMENT_PARTS: usize = 6
+
+    private:
         # Adam's decay of its averages of the gradients and of their squares, and what it adds to the root of the second.
         const TIME_FIRST_DECAY: f32 = 0.9
         const TIME_SECOND_DECAY: f32 = 0.999

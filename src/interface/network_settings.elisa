@@ -1,0 +1,67 @@
+"""
+How a C interface takes the settings of networks and names the errors of a fit.
+A library that trains networks in several places shares them.
+"""
+include "../networks/fitting.elisa"
+
+# How a network integrates and learns, as `NetworkRule` describes.
+struct ElisaLearnNetworkRule layout(c):
+    dt: f64
+    tau_m: f64
+    tau_r: f64
+    eta: f64
+    weight_decay: f64
+    momentum: f64
+    second_decay: f64
+    epsilon: f64
+    # The learning rate of backward weights.
+    eta_backward: f64
+    # Above zero, Phaseless Alignment Learning trains them: its noise's deviation, and how the aligned weights learn and decay.
+    noise: f64
+    noise_rate: f64
+    noise_decay: f64
+    # How far a step moves time constants that learn.
+    time_rate: f64
+    # Nonzero to look one step ahead along the velocity.
+    nesterov: u32
+    # Nonzero to train with Adam, whose first moments decay by `momentum`.
+    adam: u32
+    # The most threads to use, and 0 for one.
+    threads: u32
+    noise_seed: u32
+
+# How `fit` takes its passes, as `FitPlan` describes.
+struct ElisaLearnFitPlan layout(c):
+    margin: f64
+    chunk: u64
+    copies: u64
+    hold: u64
+    seed: u64
+    patience: u64
+    shuffled: u32
+    rested: u32
+    restored: u32
+    reserved: u32
+
+module NetworkSettings:
+    private:
+        const Shape: i32 = 1
+        const Cancelled: i32 = 5
+        const Setting: i32 = 11
+        const Diverged: i32 = 12
+        const Parted: i32 = 13
+
+    public:
+        def status(reason: FitError) -> i32:
+            match reason:
+                FitError.Shape: Shape
+                FitError.Setting: Setting
+                FitError.Diverged: Diverged
+                FitError.Cancelled: Cancelled
+                FitError.Parted: Parted
+
+        def plan_of(plan: ElisaLearnFitPlan&, rates: view[f64]) -> NetworkFitting::FitPlan:
+            NetworkFitting::FitPlan{rates: rates, chunk: plan.chunk.usize(), copies: plan.copies.usize(), shuffled: plan.shuffled != 0, hold: plan.hold.usize(), seed: plan.seed, rested: plan.rested != 0, patience: plan.patience, margin: plan.margin, restored: plan.restored != 0}
+
+        def rule_of(rule: ElisaLearnNetworkRule&) -> NetworkRule:
+            NetworkRule{dt: rule.dt, tau_m: rule.tau_m, tau_r: rule.tau_r, eta: rule.eta, weight_decay: rule.weight_decay, momentum: rule.momentum, nesterov: rule.nesterov != 0, adam: rule.adam != 0, second_decay: rule.second_decay, epsilon: rule.epsilon, feedback: FeedbackRule{eta: rule.eta_backward, noise: rule.noise, noise_rate: rule.noise_rate, noise_decay: rule.noise_decay, noise_seed: rule.noise_seed}, time_rate: rule.time_rate, threads: rule.threads if rule.threads > 0 else 1}

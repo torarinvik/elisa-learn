@@ -1,0 +1,9 @@
+"""How a long operation learns that it is no longer wanted."""
+
+# Asked between pieces of work, so a long operation can be abandoned.
+effect Cancellation:
+    def requested() -> bool
+
+handler static Uncancelled for Cancellation:
+    def requested() -> bool:
+        false

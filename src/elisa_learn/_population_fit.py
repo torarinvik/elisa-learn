@@ -37,7 +37,8 @@ class PopulationFitting:
       targets and the number of frames they hold.
 
     It may override `_scores(score)`, which turns what `score(self)` returns
-    into one number per network. elisa-distributed's
+    into one number per network, `_report(line)`, which prints a line of
+    `verbose`, and `_native_fit`, which may take every pass at once. elisa-distributed's
     DistributedPopulation, whose networks are shared out among processes,
     is one such class.
     """
@@ -85,6 +86,14 @@ class PopulationFitting:
         length = given * repeat if chunk_steps is None else index(chunk_steps)
         if length < 1:
             raise ValueError("chunk_steps must be at least 1")
+        if callback is None and score is None and checkpoint is None and not verbose:
+            history = self._native_fit((inputs, targets), (sources, wanted), given * repeat, epochs, schedule,
+                                       (dt, tau_m, tau_r, eta), validation, settings, patience=index(patience or 0),
+                                       restore_best=bool(restore_best), min_delta=min_delta,
+                                       chunk_steps=min(length, given * repeat), repeat=repeat, shuffle=bool(shuffle),
+                                       hold=hold, seed=index(seed), reset_each_epoch=bool(reset_each_epoch))
+            if history is not None:
+                return history
         history, best_state, waited = FitHistory(), None, 0
         observe = getattr(schedule, "observe", None)
         for epoch in range(epochs):
@@ -114,7 +123,7 @@ class PopulationFitting:
             if checkpoint is not None and (history.best_epoch == epoch or (validation is None and score is None)):
                 self.save(checkpoint)
             if verbose:
-                print(_spread(epoch, epochs, history))
+                self._report(_spread(epoch, epochs, history))
             if callback is not None and callback(epoch, history[-1]) is False:
                 break
             if patience is not None and waited >= patience:
@@ -122,6 +131,14 @@ class PopulationFitting:
         if best_state is not None:
             self.load_state_dicts(best_state)
         return history
+
+    def _native_fit(self, lessons, sequences, steps, epochs, schedule, timing, validation, settings, **plan):
+        """The history of every pass, taken in one call to the library, or None where Python has to take them."""
+        return None
+
+    def _report(self, line):
+        """Show one line of what `verbose` asks for."""
+        print(line)
 
     def _scores(self, score):
         """The scores `score` gives this population, one number per network."""

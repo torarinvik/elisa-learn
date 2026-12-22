@@ -1,0 +1,130 @@
+/* Trains, saves, resumes and uses a network through the generated headers alone. */
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "elisa_learn.h"
+#include "elisa_learn_networks.h"
+
+enum { BATCH = 4, INPUTS = 2, HIDDEN = 16, OUTPUTS = 1, LAYERS = 2, STEPS = 40, PASSES = 400, NETWORKS = 3 };
+
+#define REQUIRE(condition)                                            \
+    do {                                                              \
+        if (!(condition)) {                                           \
+            fprintf(stderr, "line %d: %s\n", __LINE__, #condition);   \
+            exit(1);                                                  \
+        }                                                             \
+    } while (0)
+
+typedef struct {
+    uint64_t *counts;
+    float *cells;
+    size_t length, size;
+} Network;
+
+static Network described(void) {
+    const uint64_t widths[LAYERS + 1] = {INPUTS, HIDDEN, OUTPUTS}, activations[LAYERS] = {1, 0}, extras[LAYERS] = {8, 0};
+    Network network = {NULL, NULL, (size_t)elisa_learn_network_counts(LAYERS), 0};
+    network.counts = calloc(network.length, sizeof *network.counts);
+    REQUIRE(network.counts != NULL);
+    REQUIRE(elisa_learn_network_describe(network.counts, network.length, BATCH, widths, LAYERS + 1, activations, LAYERS, extras,
+                                         LAYERS, 2) == 0);
+    network.size = (size_t)elisa_learn_network_cells(network.counts, network.length);
+    network.cells = calloc(network.size, sizeof *network.cells);
+    REQUIRE(network.size > 0 && network.cells != NULL);
+    return network;
+}
+
+static void released(Network *network) {
+    free(network->counts);
+    free(network->cells);
+}
+
+int main(int count, char **values) {
+    /* Whether exactly one of two inputs is on, held for STEPS steps. */
+    static const float rows[BATCH][INPUTS] = {{0, 0}, {0, 1}, {1, 0}, {1, 1}}, answers[BATCH] = {0, 1, 1, 0};
+    static float inputs[STEPS * BATCH * INPUTS], targets[STEPS * BATCH], rates[STEPS * BATCH];
+    ElisaLearnNetworkRule rule = {.dt = 0.1, .tau_m = 0.4, .tau_r = 0.4, .eta = 0.01, .momentum = 0.9,
+                                  .second_decay = 0.999, .epsilon = 1e-8, .adam = 1};
+    double first, loss, again;
+    uint64_t layers, cells;
+    REQUIRE(count == 2 && elisa_learn_abi_version() == 1);
+    for (size_t step = 0; step < STEPS; step++) {
+        memcpy(inputs + step * BATCH * INPUTS, rows, sizeof rows);
+        memcpy(targets + step * BATCH, answers, sizeof answers);
+    }
+
+    Network network = described();
+    REQUIRE(elisa_learn_network_begin(network.counts, network.length, network.cells, network.size, 1) == 0);
+    REQUIRE(elisa_learn_network_evaluate(network.counts, network.length, network.cells, network.size, &rule, inputs,
+                                         STEPS * BATCH * INPUTS, targets, STEPS * BATCH, &first, 1) == 0);
+    for (int pass = 0; pass < PASSES; pass++) {
+        REQUIRE(elisa_learn_network_rest(network.counts, network.length, network.cells, network.size) == 0);
+        REQUIRE(elisa_learn_network_train(network.counts, network.length, network.cells, network.size, &rule, inputs,
+                                          STEPS * BATCH * INPUTS, targets, STEPS * BATCH, &loss, 1) == 0);
+    }
+    REQUIRE(network.counts[2] == (uint64_t)STEPS * PASSES);
+    REQUIRE(elisa_learn_network_predict(network.counts, network.length, network.cells, network.size, &rule, inputs,
+                                        STEPS * BATCH * INPUTS, rates, STEPS * BATCH) == 0);
+    REQUIRE(isfinite(loss) && loss < first / 10);
+    for (size_t row = 0; row < BATCH; row++) REQUIRE(fabsf(rates[(STEPS - 1) * BATCH + row] - answers[row]) < 0.3f);
+
+    /* The library says where each part of a layer lies. */
+    uint64_t weights[2], plasticity[2];
+    REQUIRE(elisa_learn_network_place(network.counts, network.length, 0, 0, weights, 2) == 0 && weights[1] == INPUTS * HIDDEN);
+    REQUIRE(elisa_learn_network_place(network.counts, network.length, 0, 14, plasticity, 2) == 0);
+    REQUIRE(plasticity[1] == weights[1] + HIDDEN && network.cells[plasticity[0]] == 1.0f);
+    REQUIRE(elisa_learn_network_place(network.counts, network.length, 1, 14, weights, 2) == 0 && weights[1] == 0);
+    REQUIRE(elisa_learn_network_place(network.counts, network.length, LAYERS, 0, weights, 2) == 1);
+
+    /* One call takes the same passes. */
+    static double passed[PASSES], etas[PASSES], seconds[PASSES];
+    uint64_t passes[2];
+    ElisaLearnFitPlan plan = {.copies = 1, .hold = 1, .rested = 1};
+    for (int pass = 0; pass < PASSES; pass++) etas[pass] = rule.eta;
+    Network fitted = described();
+    REQUIRE(elisa_learn_network_begin(fitted.counts, fitted.length, fitted.cells, fitted.size, 1) == 0);
+    REQUIRE(elisa_learn_network_fit(fitted.counts, fitted.length, fitted.cells, fitted.size, &rule, &plan,
+                                    etas, PASSES, inputs, STEPS * BATCH * INPUTS, targets, STEPS * BATCH, NULL, 0, NULL, 0,
+                                    passed, PASSES, NULL, 0, seconds, PASSES, passes, 2, NULL) == 0);
+    REQUIRE(passes[0] == PASSES && passes[1] == 0 && passed[PASSES - 1] == loss);
+    REQUIRE(memcmp(fitted.cells, network.cells, network.size * sizeof *network.cells) == 0);
+
+    /* Cells for more networks make a population, and the first of these starts from the same seed. */
+    static float all_inputs[NETWORKS * STEPS * BATCH * INPUTS], all_targets[NETWORKS * STEPS * BATCH];
+    float *cells_of_all = calloc(NETWORKS * network.size, sizeof *cells_of_all);
+    double losses[NETWORKS], alone;
+    REQUIRE(cells_of_all != NULL);
+    for (int one = 0; one < NETWORKS; one++) {
+        memcpy(all_inputs + one * STEPS * BATCH * INPUTS, inputs, sizeof inputs);
+        memcpy(all_targets + one * STEPS * BATCH, targets, sizeof targets);
+    }
+    REQUIRE(elisa_learn_network_begin(fitted.counts, fitted.length, cells_of_all, NETWORKS * network.size, 1) == 0);
+    REQUIRE(elisa_learn_network_train(fitted.counts, fitted.length, cells_of_all, NETWORKS * network.size, &rule, all_inputs,
+                                      NETWORKS * STEPS * BATCH * INPUTS, all_targets, NETWORKS * STEPS * BATCH, losses,
+                                      NETWORKS) == 0);
+    REQUIRE(elisa_learn_network_begin(fitted.counts, fitted.length, fitted.cells, fitted.size, 1) == 0);
+    REQUIRE(elisa_learn_network_train(fitted.counts, fitted.length, fitted.cells, fitted.size, &rule, inputs,
+                                      STEPS * BATCH * INPUTS, targets, STEPS * BATCH, &alone, 1) == 0);
+    REQUIRE(losses[0] == alone && losses[1] != alone);
+    REQUIRE(memcmp(cells_of_all, fitted.cells, fitted.size * sizeof *fitted.cells) == 0);
+    free(cells_of_all);
+    released(&fitted);
+
+    /* A resumed network learns the same as one that never stopped. */
+    REQUIRE(elisa_learn_network_save(network.counts, network.length, network.cells, network.size, values[1]) == 0);
+    REQUIRE(elisa_learn_network_saved(values[1], &layers, 1, &cells, 1) == 0 && layers == LAYERS && cells == network.size);
+    Network resumed = described();
+    REQUIRE(elisa_learn_network_load(resumed.counts, resumed.length, resumed.cells, resumed.size, values[1]) == 0);
+    REQUIRE(elisa_learn_network_train(network.counts, network.length, network.cells, network.size, &rule, inputs,
+                                      STEPS * BATCH * INPUTS, targets, STEPS * BATCH, &loss, 1) == 0);
+    REQUIRE(elisa_learn_network_train(resumed.counts, resumed.length, resumed.cells, resumed.size, &rule, inputs,
+                                      STEPS * BATCH * INPUTS, targets, STEPS * BATCH, &again, 1) == 0);
+    REQUIRE(loss == again && memcmp(network.cells, resumed.cells, network.size * sizeof *network.cells) == 0);
+    REQUIRE(elisa_learn_network_train(network.counts, network.length, network.cells, network.size - 1, &rule, inputs,
+                                      STEPS * BATCH * INPUTS, targets, STEPS * BATCH, &loss, 1) == 1);
+    released(&network);
+    released(&resumed);
+    return 0;
+}
