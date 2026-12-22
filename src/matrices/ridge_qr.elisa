@@ -4,8 +4,16 @@ include "../estimation/square_root_ridge.elisa"
 @link_name("dgeqrf_")
 extern panel_qr(rows: i32&, columns: i32&, panel: mutable f64&, stride: i32&, reflectors: mutable f64&, workspace: mutable f64&, capacity: i32&, status: mutable i32&) -> void
 
+include "std:elisacore_runtime_clock.elisa"
+
 module RidgeQR:
     private:
+        def thread_time(clock: i32) -> u64 error[RidgeError]:
+            can Time.Read:
+                stamp: mutable MonotonicClockTime = MonotonicClockTime{seconds: 0, nanoseconds: 0}
+                raise RidgeError.Shape if monotonic_clock_read(clock, &stamp) != 0
+                (stamp.seconds * 1000000000 + stamp.nanoseconds).u64()
+
         handler static Lapack(reflectors: mutable view[f64], workspace: mutable view[f64]) for SquareRootRidge::PanelQR:
             def factor(panel: mutable view[f64], rows: usize, columns: usize) -> bool:
                 return false if:
@@ -24,6 +32,13 @@ module RidgeQR:
             can SquareRootRidge::PanelQR with Lapack(reflectors, workspace):
                 try SquareRootRidge::update_panel(upper, targets, width, features, responses, panel)
 
+        def measured_update(upper: mutable view[f64], targets: mutable view[f64], width: usize, features: view[f64], responses: view[f64], panel: mutable view[f64], reflectors: mutable view[f64], workspace: mutable view[f64], clock: i32, elapsed: mutable view[u64]) -> void error[RidgeError]:
+            raise RidgeError.Shape if elapsed.len != 1
+            start = try thread_time(clock)
+            try update(upper, targets, width, features, responses, panel, reflectors, workspace)
+            elapsed[0] <- (try thread_time(clock)) - start
+
 export pymodule ridge_qr:
     fn update = RidgeQR::update
     fn coefficients = SquareRootRidge::coefficients
+    fn measured_update = RidgeQR::measured_update

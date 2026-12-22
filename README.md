@@ -625,7 +625,10 @@ using unpivoted LP64 LAPACK QR. Compile with `-fstrict-fp` and link
 Accelerate on macOS or an LP64 library exporting `dgeqrf_` elsewhere.
 Build the optional Python module with `make ridge-qr PYTHON=python3`
 and import `ridge_qr` from `elisa_learn`. Run `make test-ridge-qr` to
-compare against incremental updates.
+compare against incremental updates. For profiling, `ridge_qr.measured_update`
+takes two additional arguments, `time.CLOCK_THREAD_CPUTIME_ID` and a
+writable one-element `array("Q")` for elapsed nanoseconds. This counts
+the calling thread only. Use single-threaded LAPACK for CPU comparisons.
 
 For width W, O outputs and N observations, pass the packed upper
 triangle, transformed targets, W, row-major N×W features and N×O

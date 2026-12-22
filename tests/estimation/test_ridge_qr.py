@@ -1,6 +1,7 @@
 """Blocked QR against incremental updates on the same independent rows."""
 
 import importlib.util
+import time
 import unittest
 from array import array
 from random import Random
@@ -31,6 +32,22 @@ class RidgePanelTest(unittest.TestCase):
             for actual, expected in zip((upper, targets), reference):
                 for x, y in zip(actual, expected):
                     self.assertAlmostEqual(x, y, delta=1e-10)
+
+    @unittest.skipUnless(hasattr(time, "CLOCK_THREAD_CPUTIME_ID"), "requires thread clock")
+    def test_measured_update_matches_update_and_checks_clock_storage(self):
+        from elisa_learn import ridge_qr
+
+        buffers = [array("d", [1.0]) * 1024, zeros(1024), zeros(2050), zeros(2), zeros(128)]
+        upper, targets = array("d", [1]), zeros(1)
+        expected = upper[:], targets[:]
+        ridge_qr.update(*expected, 1, *buffers)
+        clock = time.CLOCK_THREAD_CPUTIME_ID
+        with self.assertRaises(ridge_qr.RidgeError):
+            ridge_qr.measured_update(upper, targets, 1, *buffers, clock, array("Q"))
+        elapsed = array("Q", [0])
+        ridge_qr.measured_update(upper, targets, 1, *buffers, clock, elapsed)
+        self.assertEqual((upper, targets), expected)
+        self.assertGreater(elapsed[0], 0)
 
     def test_invalid_storage_and_nonfinite_inputs_leave_prior_intact(self):
         from elisa_learn import ridge_qr
