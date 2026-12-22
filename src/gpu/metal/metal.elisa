@@ -219,6 +219,13 @@ module Session:
             passes_taken[0] <- settled.passes
             Objc::drained[i32](pool, BlockRun::run(trainer, layers, shape, settled, inputs, signals, losses, trajectory, message))
 
+        # The seconds the device has spent on the trainer's command buffers so far, those of a chunk's timed dispatches aside.
+        def device_seconds(handle: uintptr) -> f64 can[Unsafe.PointerCast]:
+            seconds: f64& =
+                trainer: Host::Trainer& = handle.cast[Host::Trainer&] can Unsafe.PointerCast
+                trainer.seconds.cast[f64&] can Unsafe.PointerCast
+            seconds[0]
+
         """
         Zeroes runs of the packed state. `ranges` holds each run's first
         value and its length, in turn. Returns one, or zero where a run
@@ -338,6 +345,7 @@ module Session:
             trainer.state <- Objc::send_three(trainer.device, Objc::selector("newBufferWithBytes:length:options:"), Views::address(initial), initial.len * size_of(f32), MetalNames::STORAGE_SHARED)
             trainer.state_count <- initial.len.u32()
             trainer.selectors <- Commands::selectors()
+            trainer.seconds <- calloc(1, size_of(f64))
             1 if is_complete(trainer) else Message::fail_with(message, failure, "unable to allocate Metal training resources")
 
         def compiled_in(handle: uintptr, ordinal: u32, source: cstr, message: mutable view[u8]) -> uintptr can[Unsafe.PointerCast, Unsafe.IndirectCall]:
@@ -368,9 +376,10 @@ module Session:
             Objc::release(compiled.device)
 
         def is_complete(trainer: Host::Trainer&) -> bool:
-            trainer.queue != 0 and trainer.state != 0 and Kernels::are_built(trainer.pipelines)
+            trainer.queue != 0 and trainer.state != 0 and trainer.seconds != 0 and Kernels::are_built(trainer.pipelines)
 
         def close(trainer: Host::Trainer&) -> void:
+            free(trainer.seconds)
             Objc::release(trainer.newton.table)
             Objc::release(trainer.sequences.batches)
             Objc::release(trainer.sequences.losses)
@@ -403,7 +412,7 @@ module Chunk:
                             Commands::commit(move recording)
                         Commands::wait(move committed)
                     status: i32 = finish(trainer, shape, &completed, table.slots != 0, &timed, losses, trajectory, gpu_seconds, memory_bytes, phase_seconds, message)
-                    Commands::finished(move completed, status)
+                    Commands::finished(trainer, move completed, status)
                 Schedule::discard(move table, outcome)
             Profile::close(move timed, status)
 
@@ -502,6 +511,7 @@ module Chunk:
 export fn elisa_gpu_create(source: cstr, initial: view[f32], message: mutable view[u8]) -> uintptr = Session::create
 export fn elisa_gpu_destroy(handle: uintptr) -> void = Session::destroy
 export fn elisa_gpu_held_bytes(handle: uintptr) -> u64 = Session::held_bytes
+export fn elisa_gpu_device_seconds(handle: uintptr) -> f64 = Session::device_seconds
 export fn elisa_gpu_compile(source: cstr, message: mutable view[u8]) -> uintptr = Session::compile
 export fn elisa_gpu_compile_on(ordinal: u32, source: cstr, message: mutable view[u8]) -> uintptr = Session::compile_on
 export fn elisa_gpu_device_count(count: mutable u32&, message: mutable view[u8]) -> i32 = Session::device_count
@@ -527,3 +537,5 @@ export fn elisa_gpu_read(handle: uintptr, destination: mutable view[f32], messag
 export fn elisa_gpu_zero(handle: uintptr, ranges: view[u32], message: mutable view[u8]) -> i32 = Session::zero
 export fn elisa_gpu_run(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, inputs: uintptr, signals: uintptr, batch: u32, steps: u32, record_layer: u32, supervised: u32, dt: f32, tau_m: f32, tau_r: f32, eta: f32, eta_backward: f32, weight_keep: f32, deviation: f32, alignment_rate: f32, decay: f32, seed: u32, first_step: u32, loss: mutable f32&, trajectory: uintptr, gpu_seconds: mutable f64&, memory_bytes: mutable u64&, phase_seconds: uintptr, message: mutable view[u8]) -> i32 = Session::run_one
 export fn elisa_gpu_run_networks(handle: uintptr, layers: Layout::LayerLayout&, layer_count: u32, network_count: u32, inputs: uintptr, signals: uintptr, batch: u32, steps: u32, record_layer: u32, supervised: u32, dt: f32, tau_m: f32, tau_r: f32, eta: f32, eta_backward: f32, weight_keep: f32, deviation: f32, alignment_rate: f32, decay: f32, seed: u32, first_step: u32, losses: mutable f32&, trajectory: uintptr, gpu_seconds: mutable f64&, memory_bytes: mutable u64&, phase_seconds: uintptr, message: mutable view[u8]) -> i32 = Session::run
+export fn elisa_gpu_supports_masked_targets() -> i32 = BlockHost::supports_masked_targets
+export fn elisa_gpu_supports_composed_targets() -> i32 = BlockHost::supports_composed_targets

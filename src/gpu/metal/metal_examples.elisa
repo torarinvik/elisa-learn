@@ -37,7 +37,7 @@ module SequenceExamples:
                     Commands::commit(move recording)
                 Commands::wait(move committed)
             status: i32 = NewtonLaunch::outcome(&completed, "the Metal gather of kept examples failed", message)
-            Commands::finished(move completed, status)
+            Commands::finished(trainer, move completed, status)
 
     private:
         # Where the gather kernel's argument table holds the kept frames, the kept targets, the numbers of the samples' examples, the chunk buffer and the gather's shape.

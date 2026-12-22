@@ -110,7 +110,7 @@ module NewtonLaunch:
                     Commands::commit(move narrowed)
                 Commands::wait(move committed)
             trainer.newton.steps.current <- Commands::recorded(&completed) and Commands::completed(&completed)
-            Commands::finished(move completed, trainer.newton.steps.current)
+            Commands::finished(trainer, move completed, trainer.newton.steps.current)
 
         # The buffer a Gauss-Newton kernel finds at argument `index`, as NewtonArguments places them, from its start; none at the call's, which it is handed as bytes, or past the block buffer.
         def argument(trainer: Host::Trainer&, index: u32) -> Commands::Place:
@@ -151,7 +151,7 @@ module Newton:
                     Commands::commit(taken(trainer, move recording, shared, action))
                 Commands::wait(move committed)
             status: i32 = NewtonLaunch::outcome(&completed, "the Metal Gauss-Newton step failed", message)
-            Commands::finished(move completed, status)
+            Commands::finished(trainer, move completed, status)
 
         # Encodes the move `action` on the gradients of the networks `shared` describes, whose matrices the curvature buffer holds.
         def taken(trainer: Host::Trainer&, recording: Commands::Buffer[Recording], shared: NewtonLayout::Call, action: Move) -> Commands::Buffer[Recording] can[Unsafe.PointerCast, Unsafe.IndirectCall]:

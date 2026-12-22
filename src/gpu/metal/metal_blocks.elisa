@@ -170,7 +170,7 @@ module BlockRun:
                     Commands::commit(Blocks::encode(trainer, move recording, layers, shape, plan))
                 Commands::wait(move committed)
             status: i32 = finish(trainer, shape, BlockBuffer::sizes(layers, Blocks::plan_of(shape), plan), &completed, losses, trajectory, message)
-            Commands::finished(move completed, status)
+            Commands::finished(trainer, move completed, status)
 
         """
         `plan` with its passes settled for the trainer and the chunk

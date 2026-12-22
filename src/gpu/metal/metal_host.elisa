@@ -258,6 +258,8 @@ module Host:
             sequences: mutable SequenceBuffers
             pipelines: mutable Pipelines
             selectors: mutable EncoderSelectors
+            # The host address of one double: the seconds the device has spent on the trainer's command buffers.
+            seconds: mutable uintptr
 
 module SharedBuffers:
     public:

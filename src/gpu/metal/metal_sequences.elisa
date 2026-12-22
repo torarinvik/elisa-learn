@@ -251,7 +251,7 @@ module SequenceSegments:
                     Commands::commit(encoded(trainer, move recording, turn, given, schedule, reach, inversion))
                 Commands::wait(move committed)
             status: i32 = NewtonLaunch::outcome(&completed, "Metal sequence training failed", message)
-            Commands::finished(move completed, status)
+            Commands::finished(trainer, move completed, status)
 
         # Encodes the work `reach` names, each block in an autorelease pool of its own, so that what Metal and Metal Performance Shaders hand out for one block is let go of before the next.
         def encoded(trainer: Host::Trainer&, recording: Commands::Buffer[Recording], turn: Sequences::Turn, given: Sequences::Given, schedule: Sequences::Schedule, reach: Reach, inversion: SequenceTurns::Inversion) -> Commands::Buffer[Recording] can[Unsafe.PointerCast, Unsafe.IndirectCall]:

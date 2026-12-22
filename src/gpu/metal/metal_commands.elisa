@@ -220,8 +220,11 @@ module Commands:
         def seconds_on_device(buffer: Buffer[Completed]&) -> f64 can[Unsafe.PointerCast, Unsafe.IndirectCall]:
             seconds_between(buffer.commands)
 
-        # Lets go of the completed buffer and passes `result` on.
-        def finished[Result](buffer: Buffer[Completed], result: Result) -> Result:
+        # Lets go of the completed buffer, once its time on the device has joined the trainer's, and passes `result` on.
+        def finished[Result](trainer: Host::Trainer&, buffer: Buffer[Completed], result: Result) -> Result can[Unsafe.PointerCast, Unsafe.IndirectCall]:
+            if buffer.commands != 0:
+                spent: mutable f64& = trainer.seconds.cast[mutable f64&] can Unsafe.PointerCast
+                spent[0] <- spent[0] + seconds_on_device(&buffer)
             _ = move buffer
             result
 
