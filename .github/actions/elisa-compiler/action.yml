@@ -1,0 +1,121 @@
+name: Elisa compiler
+description: >-
+  Puts a pinned `elisac-stage1` on PATH, built from source the first time and cached afterwards. Elisa Agent and
+  Elisa Distributed use this action too, from their checkout of Elisa Learn, so the pins below serve all three.
+
+runs:
+  using: composite
+  steps:
+    # Stage1 is the compiler the libraries are built with. Stage0, written in Go, builds it.
+    - name: Name the pinned versions
+      shell: bash
+      run: |
+        {
+          echo "STAGE1_COMMIT=40cc551d4343cb5f56dddecd9ee7273128919466"
+          echo "STAGE0_COMMIT=e9ffcd9cb5c48455b378980811f8ce586c35c6c0"
+          echo "LLVM_SERIES=23"
+          echo "ELISAC_PREFIX=$HOME/.elisac"
+        } >> "$GITHUB_ENV"
+
+    - name: Install LLVM (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o "$RUNNER_TEMP/llvm.asc"
+        echo "8b2a587ffd672c4687e7581dad4b2f6c1bb2ad6b480cd9771ba2ff48e0b8c75d  $RUNNER_TEMP/llvm.asc" | sha256sum --check
+        sudo install -m 644 "$RUNNER_TEMP/llvm.asc" /etc/apt/trusted.gpg.d/apt.llvm.org.asc
+        release=$(. /etc/os-release && echo "$VERSION_CODENAME")
+        echo "deb https://apt.llvm.org/$release/ llvm-toolchain-$release-$LLVM_SERIES main" |
+          sudo tee /etc/apt/sources.list.d/llvm.list
+        sudo apt-get update
+        sudo apt-get install -y "llvm-$LLVM_SERIES-dev" "clang-$LLVM_SERIES" "lld-$LLVM_SERIES"
+        echo "LLVM_CONFIG=/usr/lib/llvm-$LLVM_SERIES/bin/llvm-config" >> "$GITHUB_ENV"
+        echo "/usr/lib/llvm-$LLVM_SERIES/bin" >> "$GITHUB_PATH"
+
+    # Homebrew offers only its current LLVM, so a new series there stops the job until the pin moves.
+    - name: Install LLVM (macOS)
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        brew install llvm
+        config="$(brew --prefix llvm)/bin/llvm-config"
+        case "$("$config" --version)" in
+          "$LLVM_SERIES".*) echo "LLVM_CONFIG=$config" >> "$GITHUB_ENV" ;;
+          *) echo "::error::Homebrew has LLVM $("$config" --version), and the compiler is pinned to $LLVM_SERIES"; exit 1 ;;
+        esac
+
+    # The compiler proves contracts with Z3, and older versions give wrong answers.
+    - name: Install Z3
+      shell: bash
+      run: |
+        case "$RUNNER_OS-$RUNNER_ARCH" in
+          Linux-X64) build=x64-glibc-2.43 digest=fad139a681b8cbf5bb3a26e910238235b4a7a6e4dff592e76dc15321f128740e ;;
+          macOS-ARM64) build=arm64-osx-13.3 digest=ee0afc8a316653cf3b81a6aeb715d69fe910b761465d2e9f0d8d42de2e6bc44b ;;
+          *) echo "::error::no pinned Z3 for $RUNNER_OS on $RUNNER_ARCH"; exit 1 ;;
+        esac
+        archive="$RUNNER_TEMP/z3.zip"
+        curl -fsSL -o "$archive" "https://github.com/Z3Prover/z3/releases/download/z3-5.5.0/z3-5.5.0-$build.zip"
+        echo "$digest  $archive" | shasum -a 256 --check
+        unzip -q "$archive" -d "$RUNNER_TEMP"
+        echo "$RUNNER_TEMP/z3-5.5.0-$build/bin" >> "$GITHUB_PATH"
+        "$RUNNER_TEMP/z3-5.5.0-$build/bin/z3" --version
+
+    # The compiler recurses deeply. Later steps inherit the limit from the runner's own process.
+    - name: Lift the stack limit (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      run: sudo prlimit --pid "$PPID" --stack=unlimited:unlimited
+
+    - name: Restore the compiler
+      id: cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: ${{ env.ELISAC_PREFIX }}
+        key: elisac-${{ runner.os }}-${{ runner.arch }}-llvm${{ env.LLVM_SERIES }}-${{ env.STAGE1_COMMIT }}-${{ env.STAGE0_COMMIT }}
+
+    - name: Check out Stage0
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      with:
+        repository: torarinvik/Elisa-core
+        ref: ${{ env.STAGE0_COMMIT }}
+        path: .toolchain/Elisa-core
+        persist-credentials: false
+
+    - name: Check out Stage1
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      with:
+        repository: torarinvik/Elisa-compiler
+        ref: ${{ env.STAGE1_COMMIT }}
+        path: .toolchain/Elisa-compiler
+        persist-credentials: false
+
+    - name: Install Go
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+      with:
+        go-version: '1.27'
+        cache: false
+
+    - name: Build the compiler
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: .toolchain
+      env:
+        ELISA_CORE: ${{ github.workspace }}/.toolchain/Elisa-core
+        ELISACORE_BIN: ${{ github.workspace }}/.toolchain/Elisa-core/compiler/bin/elisac
+      run: |
+        make -C Elisa-core/compiler build
+        Elisa-compiler/scripts/elisac_stage1.sh --seed
+        Elisa-compiler/scripts/install_stage1.sh
+
+    # The launcher's freshness check compares the dates of installed files, which a restored cache does not keep.
+    - name: Put the compiler on PATH
+      shell: bash
+      run: |
+        echo "$ELISAC_PREFIX" >> "$GITHUB_PATH"
+        echo "ELISA_ALLOW_STALE_STAGE1=1" >> "$GITHUB_ENV"
+        printf 'def main() -> i32:\n    return 0\n' > "$RUNNER_TEMP/trivial.elisa"
+        ELISA_ALLOW_STALE_STAGE1=1 "$ELISAC_PREFIX/elisac-stage1" -emit exe -o "$RUNNER_TEMP/trivial" "$RUNNER_TEMP/trivial.elisa"
+        "$RUNNER_TEMP/trivial"

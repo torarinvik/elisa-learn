@@ -19,7 +19,8 @@ You need a C compiler and `elisac-stage1`.
 ```sh
 make library                # the library, a static archive and a C header
 make test-library PYTHON=   # Elisa and C callers, with no Python at all
-make test-library           # the same, and the Python binding against both
+make test-without-python    # builds it and tests those callers where Python can neither start nor load
+make test-library           # the Elisa and C callers, and the Python binding against both
 ```
 
 `make library` writes `build/elisa_learn.h`, `build/elisa_learn_networks.h`,

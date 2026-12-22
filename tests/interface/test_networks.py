@@ -1,6 +1,7 @@
 """The library's networks against `MultilayerGLE`, bit for bit. Run it with `make test-library`."""
 
 import ctypes
+import os
 import tempfile
 import threading
 import unittest
@@ -229,6 +230,7 @@ class FittingTest(unittest.TestCase):
     def assert_same(self, ours: DenseNetwork, theirs: MultilayerGLE) -> None:
         NetworkLibraryTest.assert_same(self, ours._counts, ours._cells, theirs)
 
+    @unittest.skipIf(os.environ.get("CI"), "measures CPU time, which a shared machine does not do evenly")
     def test_a_long_fit_spends_under_one_percent_of_its_time_in_python(self) -> None:
         batch, widths, passes = 8, (32, 64, 10), 100
         inputs, targets = (shaped(frames(seed, 100 * batch * width), batch, width) for seed, width in ((1, 32), (2, 10)))
