@@ -32,6 +32,10 @@ module RidgeQR:
             can SquareRootRidge::PanelQR with Lapack(reflectors, workspace):
                 try SquareRootRidge::update_panel(upper, targets, width, features, responses, panel)
 
+        def merge(upper: mutable view[f64], targets: mutable view[f64], width: usize, right: view[f64], responses: view[f64], panel: mutable view[f64], reflectors: mutable view[f64], workspace: mutable view[f64]) -> void error[RidgeError]:
+            can SquareRootRidge::PanelQR with Lapack(reflectors, workspace):
+                try SquareRootRidge::merge_panel(upper, targets, width, right, responses, panel)
+
         def measured_update(upper: mutable view[f64], targets: mutable view[f64], width: usize, features: view[f64], responses: view[f64], panel: mutable view[f64], reflectors: mutable view[f64], workspace: mutable view[f64], clock: i32, elapsed: mutable view[u64]) -> void error[RidgeError]:
             raise RidgeError.Shape if elapsed.len != 1
             start = try thread_time(clock)
@@ -42,3 +46,4 @@ export pymodule ridge_qr:
     fn update = RidgeQR::update
     fn coefficients = SquareRootRidge::coefficients
     fn measured_update = RidgeQR::measured_update
+    fn merge = RidgeQR::merge

@@ -223,3 +223,22 @@ $(QR_MODULE): src/matrices/ridge_qr.elisa src/estimation/square_root_ridge.elisa
 
 test-ridge-qr: ridge-qr $(CPU_MODULE)
 	PYTHONPATH=src "$(PYTHON)" -m unittest discover -s tests/estimation -p test_ridge_qr.py
+
+# CUDA panel QR is independent of the neural training PTX modules.
+CUDA_RIDGE_SOURCES := src/matrices/ridge_cuda.elisa src/gpu/cuda_driver.elisa src/estimation/square_root_ridge.elisa src/estimation/linear.elisa
+.PHONY: ridge-cuda cross-ridge-cuda test-ridge-cuda
+ridge-cuda: src/elisa_learn/ridge_cuda.so
+
+src/elisa_learn/ridge_cuda.so: $(CUDA_RIDGE_SOURCES)
+	mkdir -p build
+	PYTHON_BIN="$(PYTHON)" "$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit pymodule-so -link "-L$(CUDA_LIBRARIES)" -l cusolver -l cublas -l cuda -o "build/$(@F)" "$<"
+	cp "build/$(@F)" "$@"
+
+cross-ridge-cuda: $(foreach triple,$(CROSS_TRIPLES),build/cross/$(triple)/ridge_cuda.o)
+
+build/cross/%/ridge_cuda.o: $(CUDA_RIDGE_SOURCES)
+	mkdir -p "$(@D)"
+	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -target-triple $* -emit obj -o "$@" "$<"
+
+test-ridge-cuda: ridge-cuda $(CPU_MODULE)
+	PYTHONPATH=src ELISA_TEST_DEVICE=cuda "$(PYTHON)" -m unittest discover -s tests/estimation -p test_ridge_qr.py

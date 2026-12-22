@@ -640,6 +640,38 @@ place with a positive diagonal. Discard scratch after a failed call.
 The panel method changes rounding and needs more memory. Check the
 result against the incremental path for the intended workload.
 
+To merge two existing square-root states, `ridge_qr.merge` accepts the
+same arguments as `update` with the right packed triangle and its
+transformed targets in place of the features and responses. Use N = W
+for the scratch layout. Both states must share the same feature and
+output ordering. Divide any common prior across shards before fitting.
+
+#### Optional CUDA ridge panels
+
+On a Linux CUDA host with the driver, cuSOLVER and cuBLAS available,
+build `make ridge-cuda PYTHON=python3 CUDA_LIBRARIES=/usr/local/cuda/lib64`.
+Use `make test-ridge-cuda` with the same settings for numerical checks.
+The dynamic loader must find the toolkit libraries. The separate
+`make cross-ridge-cuda` target only compiles Linux host objects for
+x86-64 and ARM64. It does not link vendor libraries or validate a GPU.
+
+`elisa_learn.ridge_cuda.update` and `.merge` take the same first six
+arguments as the CPU panel functions through the host panel. Follow
+them with a CUDA device ordinal, a writable FP64 solution scratch
+buffer, writable row-major weights and three writable FP64 metrics.
+For a final solve, supply W×O entries each for solution and weights.
+Use two empty buffers for an intermediate factor. The metrics report
+QR milliseconds, solve milliseconds (zero if omitted) and explicitly
+allocated device bytes. Pass disjoint buffers and discard working
+copies on any error. A backend failure raises `RidgeError.Backend`.
+
+Elisa packs the panel on the host. cuSOLVER factors it on the device,
+then cuBLAS optionally solves against the same resident factor. Only
+the leading W rows, solver status and requested solution return to
+the host. The call releases its buffers and handles before returning.
+Separate merges therefore still cross the host boundary. There is no
+implicit CPU fallback or multi-device scheduling in this interface.
+
 For one group of row-major FP64 observations, include
 `estimation/prototypes.elisa` and compile with `-fstrict-fp`.
 `Prototypes::fit` writes at most the smaller of the requested limit and

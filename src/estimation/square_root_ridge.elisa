@@ -12,6 +12,7 @@ error RidgeError:
     Shape
     Nonfinite
     Diagonal
+    Backend
 
 module SquareRootRidge:
     private:
@@ -127,37 +128,15 @@ module SquareRootRidge:
             raise RidgeError.Nonfinite if not finite(features) or not finite(responses) or not finite(targets)
             outputs = targets.len / width
             rows = width + features.len / width
-            _ = |panel|
-                columns = width + outputs
-                raise RidgeError.Shape if:
-                    responses.len % outputs != 0 or responses.len / outputs != rows - width
-                    panel.len % rows != 0 or panel.len / rows != columns
-                # [R Z] above [X Y]. Later reflections on the response columns
-                # leave the first width rows unchanged.
-                for column in 0..<columns |panel|:
-                    for row in 0..<rows |panel|:
-                        panel[column * rows + row] <-
-                            if column >= width:
-                                output = column - width
-                                targets[row * outputs + output] if row < width else responses[(row - width) * outputs + output]
-                            elif row >= width:
-                                features[(row - width) * width + column]
-                            elif row > column:
-                                0.0
-                            else:
-                                upper[row * width - row * (row + 1) / 2 + column]
-                raise RidgeError.Shape if not PanelQR.factor(panel, rows, columns)
-            raise RidgeError.Nonfinite if not finite(panel)
-            for row in 0..<width:
-                raise RidgeError.Diagonal if panel[row * rows + row] == 0.0
-            for row in 0..<width |upper, targets, offset: mutable usize = 0|:
-                _ = |upper, targets|
-                    sign: f64 = -1.0 if panel[row * rows + row] < 0.0 else 1.0
-                    for column in row..<width |upper|:
-                        upper[offset + (column - row)] <- sign * panel[column * rows + row]
-                    for output in 0..<outputs |targets|:
-                        targets[row * outputs + output] <- sign * panel[(width + output) * rows + row]
-                offset <- offset + (width - row)
+            try factor_panel(upper, targets, width, features, responses, panel, rows, outputs, false)
+
+        # Stack two packed states directly without materializing a dense right factor.
+        def merge_panel(upper: mutable view[f64], targets: mutable view[f64], width: usize, right: view[f64], responses: view[f64], panel: mutable view[f64]) -> void error[RidgeError] can[PanelQR]:
+            try validate(upper, width)
+            try validate(right, width)
+            raise RidgeError.Shape if targets.len == 0 or targets.len % width != 0 or responses.len != targets.len
+            raise RidgeError.Nonfinite if not finite(targets) or not finite(responses)
+            try factor_panel(upper, targets, width, right, responses, panel, width * 2, targets.len / width, true)
 
         # Copy this scaled state to each independent shard. Summing their
         # objectives then counts the original observations and penalty once.
@@ -287,6 +266,42 @@ module SquareRootRidge:
                 try score_heads(upper, rows, solved, slots, precision, point, actions, rates.len, design, work, means, variances)
 
     private:
+        def factor_panel(upper: mutable view[f64], targets: mutable view[f64], width: usize, features: view[f64], responses: view[f64], panel: mutable view[f64], rows: usize, outputs: usize, triangular: bool) -> void error[RidgeError] can[PanelQR]:
+            _ = |panel|
+                columns = width + outputs
+                raise RidgeError.Shape if:
+                    responses.len % outputs != 0 or responses.len / outputs != rows - width
+                    panel.len % rows != 0 or panel.len / rows != columns
+                # [R Z] above [X Y]. Later reflections on the response columns
+                # leave the first width rows unchanged.
+                for column in 0..<columns |panel|:
+                    for row in 0..<rows |panel|:
+                        panel[column * rows + row] <-
+                            if column >= width:
+                                output = column - width
+                                targets[row * outputs + output] if row < width else responses[(row - width) * outputs + output]
+                            elif triangular and row >= width:
+                                index = row - width
+                                0.0 if index > column else features[index * width - index * (index + 1) / 2 + column]
+                            elif row >= width:
+                                features[(row - width) * width + column]
+                            elif row > column:
+                                0.0
+                            else:
+                                upper[row * width - row * (row + 1) / 2 + column]
+                raise RidgeError.Backend if not PanelQR.factor(panel, rows, columns)
+            raise RidgeError.Nonfinite if not finite(panel)
+            for row in 0..<width:
+                raise RidgeError.Diagonal if panel[row * rows + row] == 0.0
+            for row in 0..<width |upper, targets, offset: mutable usize = 0|:
+                _ = |upper, targets|
+                    sign: f64 = -1.0 if panel[row * rows + row] < 0.0 else 1.0
+                    for column in row..<width |upper|:
+                        upper[offset + (column - row)] <- sign * panel[column * rows + row]
+                    for output in 0..<outputs |targets|:
+                        targets[row * outputs + output] <- sign * panel[(width + output) * rows + row]
+                offset <- offset + (width - row)
+
         effect Readout:
             def rate(index: usize) -> f64
 

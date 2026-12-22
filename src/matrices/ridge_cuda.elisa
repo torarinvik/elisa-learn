@@ -1,0 +1,122 @@
+"""FP64 square-root ridge on a CUDA primary context. No CPU fallback."""
+include "../estimation/square_root_ridge.elisa"
+include "../gpu/cuda_driver.elisa"
+
+extern cuCtxPushCurrent_v2(context: uintptr) -> i32
+extern cuCtxPopCurrent_v2(context: mutable uintptr&) -> i32
+extern cusolverDnDgeqrf_bufferSize(handle: uintptr, rows: i32, columns: i32, matrix: uintptr, stride: i32, count: mutable i32&) -> i32
+extern cusolverDnDgeqrf(handle: uintptr, rows: i32, columns: i32, matrix: uintptr, stride: i32, reflectors: uintptr, work: uintptr, count: i32, info: uintptr) -> i32
+extern cublasDtrsm_v2(handle: uintptr, side: i32, fill: i32, operation: i32, diagonal: i32, rows: i32, columns: i32, alpha: f64&, matrix: uintptr, stride: i32, targets: uintptr, leading: i32) -> i32
+extern cublasSetMatrix(rows: i32, columns: i32, bytes: i32, source: f64&, stride: i32, destination: uintptr, leading: i32) -> i32
+extern cublasGetMatrix(rows: i32, columns: i32, bytes: i32, source: uintptr, stride: i32, destination: mutable f64&, leading: i32) -> i32
+
+module CudaRidge:
+    private:
+        struct Session:
+            solver: mutable uintptr
+            matrices: mutable uintptr
+            panel: mutable uintptr
+            work: mutable uintptr
+            start: mutable uintptr
+            finish: mutable uintptr
+
+        def close(session: Session&) -> bool:
+            clean: mutable bool = true
+            clean <- Driver::destroy_event(session.finish) == 0 and clean if session.finish != 0
+            clean <- Driver::destroy_event(session.start) == 0 and clean if session.start != 0
+            clean <- Driver::release(session.work) == 0 and clean if session.work != 0
+            clean <- Driver::release(session.panel) == 0 and clean if session.panel != 0
+            clean <- Driver::destroy_matrices(session.matrices) == 0 and clean if session.matrices != 0
+            clean <- Driver::destroy_solver(session.solver) == 0 and clean if session.solver != 0
+            clean
+
+        # Keep the QR result on device through the triangular solve. The
+        # leading rows downloaded before TRSM preserve Z for later updates.
+        def compute(session: mutable Session&, panel: mutable view[f64], rows: i32, columns: i32, width: i32, solution: mutable view[f64], metrics: mutable view[f64]) -> bool:
+            return false if:
+                Driver::create_solver(&session.solver) != 0
+                Driver::create_matrices(&session.matrices) != 0
+                Driver::create_event(&session.start) != 0
+                Driver::create_event(&session.finish) != 0
+                Driver::allocate(&session.panel, panel.len * size_of(f64)) != 0
+            duration: mutable f32 = 0.0
+            _ = |duration, panel, metrics, session|
+                count: mutable i32 = 0
+                return false if cusolverDnDgeqrf_bufferSize(session.solver, rows, columns, session.panel, rows, &count) != 0 or count <= 0
+                _ = |session, metrics|
+                    workspace = (count.usize() + columns.usize()) * size_of(f64) + size_of(i32)
+                    return false if Driver::allocate(&session.work, workspace) != 0
+                    metrics[2] <- (workspace + panel.len * size_of(f64)).f64()
+                reflectors = session.work + count.usize() * size_of(f64)
+                report = reflectors + columns.usize() * size_of(f64)
+                status: mutable i32 = -1
+                return false if:
+                    cublasSetMatrix(rows, columns, 8, &panel[0], rows, session.panel, rows) != 0
+                    Driver::record_event(session.start, 0) != 0
+                    cusolverDnDgeqrf(session.solver, rows, columns, session.panel, rows, reflectors, session.work, count, report) != 0
+                    Driver::record_event(session.finish, 0) != 0 or Driver::synchronize_event(session.finish) != 0
+                    Driver::elapsed_milliseconds(&duration, session.start, session.finish) != 0
+                    Driver::copy_to_host((&status).cast[uintptr], report, size_of(i32)) != 0 or status != 0
+                    cublasGetMatrix(width, columns, 8, session.panel, rows, &panel[0], rows) != 0
+            metrics[0] <- duration.f64()
+            metrics[1] <- 0.0
+            if solution.len > 0:
+                for row in 0..<width.usize():
+                    return false if panel[row * rows.usize() + row] == 0.0
+                _ = |duration, solution|
+                    targets = session.panel + width.usize() * rows.usize() * size_of(f64)
+                    one: f64 = 1.0
+                    # Left, upper triangular, no transpose, non-unit diagonal.
+                    return false if:
+                        Driver::record_event(session.start, 0) != 0
+                        cublasDtrsm_v2(session.matrices, 0, 1, 0, 0, width, columns - width, &one, session.panel, rows, targets, rows) != 0
+                        Driver::record_event(session.finish, 0) != 0 or Driver::synchronize_event(session.finish) != 0
+                        Driver::elapsed_milliseconds(&duration, session.start, session.finish) != 0
+                        cublasGetMatrix(width, columns - width, 8, targets, rows, &solution[0], width) != 0
+                metrics[1] <- duration.f64()
+            true
+
+        handler static Device(ordinal: i32, width: usize, solution: mutable view[f64], metrics: mutable view[f64]) for SquareRootRidge::PanelQR:
+            def factor(panel: mutable view[f64], rows: usize, columns: usize) -> bool:
+                device: mutable i32 = 0
+                success = |device, panel, solution, metrics|
+                    context: mutable uintptr = 0
+                    return false if:
+                        rows > 2147483647 or columns > 2147483647
+                        cuInit(0) != 0 or cuDeviceGet(&device, ordinal) != 0
+                        cuDevicePrimaryCtxRetain(&context, device) != 0
+                    if cuCtxPushCurrent_v2(context) == 0:
+                        session: mutable Session = Session{solver: 0, matrices: 0, panel: 0, work: 0, start: 0, finish: 0}
+                        computed = compute(&session, panel, rows.i32(), columns.i32(), width.i32(), solution, metrics)
+                        closed = close(&session)
+                        popped: mutable uintptr = 0
+                        cuCtxPopCurrent_v2(&popped) == 0 and popped == context and closed and computed
+                    else:
+                        false
+                cuDevicePrimaryCtxRelease_v2(device) == 0 and success
+
+        def run(upper: mutable view[f64], targets: mutable view[f64], width: usize, features: view[f64], responses: view[f64], panel: mutable view[f64], ordinal: i32, solution: mutable view[f64], weights: mutable view[f64], metrics: mutable view[f64], triangular: bool) -> void error[RidgeError]:
+            raise RidgeError.Shape if:
+                ordinal < 0 or metrics.len != 3
+                solution.len != weights.len or (weights.len != 0 and weights.len != targets.len)
+            can SquareRootRidge::PanelQR with Device(ordinal, width, solution, metrics):
+                if triangular:
+                    try SquareRootRidge::merge_panel(upper, targets, width, features, responses, panel)
+                else:
+                    try SquareRootRidge::update_panel(upper, targets, width, features, responses, panel)
+            if weights.len > 0:
+                outputs = weights.len / width
+                for index, value in solution.enumerate() |weights|:
+                    raise RidgeError.Nonfinite if not (value > -1.0 / 0.0 and value < 1.0 / 0.0)
+                    weights[(index % width) * outputs + index / width] <- value
+
+    public:
+        def update(upper: mutable view[f64], targets: mutable view[f64], width: usize, features: view[f64], responses: view[f64], panel: mutable view[f64], ordinal: i32, solution: mutable view[f64], weights: mutable view[f64], metrics: mutable view[f64]) -> void error[RidgeError]:
+            try run(upper, targets, width, features, responses, panel, ordinal, solution, weights, metrics, false)
+
+        def merge(upper: mutable view[f64], targets: mutable view[f64], width: usize, right: view[f64], responses: view[f64], panel: mutable view[f64], ordinal: i32, solution: mutable view[f64], weights: mutable view[f64], metrics: mutable view[f64]) -> void error[RidgeError]:
+            try run(upper, targets, width, right, responses, panel, ordinal, solution, weights, metrics, true)
+
+export pymodule ridge_cuda:
+    fn update = CudaRidge::update
+    fn merge = CudaRidge::merge
