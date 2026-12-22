@@ -4,11 +4,12 @@ import signal
 import threading
 import unittest
 from array import array
+from collections.abc import Callable
 from random import Random
 from typing import Any
 from unittest import mock
 
-from elisa_learn import MultilayerGLE, cosine_decay, warmup
+from elisa_learn import DenseGLE, MultilayerGLE, cosine_decay, warmup
 from elisa_learn.networks._dense_network import _functions
 from elisa_learn.networks._native_fit import NativeFit
 
@@ -65,11 +66,45 @@ class NativeFitTest(unittest.TestCase):
                     self.assertEqual(*(model.train(self.inputs, self.targets, eta=0.01, momentum=0.5, **TIMING)
                                        for model in (ours, theirs)))
 
+    def test_layers_with_extras_agree(self) -> None:
+        def taught(**options: Any) -> MultilayerGLE:
+            return MultilayerGLE.from_widths(BATCH, WIDTHS, seed=5, **options)
+
+        def timed(learns: bool) -> MultilayerGLE:
+            source = network()
+            return MultilayerGLE([DenseGLE(BATCH, layer.inputs, layer.outputs, layer.weights, activation=layer.activation,
+                                           tau_m=[0.3 + 0.1 * place for place in range(layer.outputs)],
+                                           tau_r=[0.2 + 0.05 * place for place in range(layer.outputs)] if learns else None,
+                                           learns_time_constants=learns) for layer in source.layers])
+
+        def scaled() -> MultilayerGLE:
+            model = network()
+            model.set_eta_scale(0, 0.5)
+            model.set_plasticity(1, [0.0, 0.7])
+            return model
+
+        adam = {"optimizer": "adam", "eta": 0.01}
+        cases: tuple[tuple[str, Callable[[], MultilayerGLE], dict[str, Any]], ...] = (
+            ("scales", scaled, {"weight_decay": 0.1}), ("scales, Adam", scaled, adam), ("own times", lambda: timed(False), {}),
+            ("learned times", lambda: timed(True), {"eta_tau": 0.01, "momentum": 0.5}),
+            ("learned times at rest", lambda: timed(True), {"reset_each_epoch": False}),
+            ("feedback", lambda: taught(backward_initialization="glorot"), {"eta_backward": 0.02}),
+            ("alignment", lambda: taught(backward_initialization="glorot"),
+             {"eta_backward": 0.02, "pal_noise": 0.05, "pal_rate": 0.1, "pal_seed": 3, "chunk_steps": 5}),
+        )
+        for name, build, settings in cases:
+            with self.subTest(name):
+                ours, theirs = build(), build()
+                for _ in range(2):
+                    plan = {"validation": self.held, "restore_best": True, **settings}
+                    native, calls = self.fits(ours, self.inputs, self.targets, **plan)
+                    python, none = self.fits(theirs, self.inputs, self.targets, callback=carry_on, **plan)
+                    self.assertEqual((calls, none), (1, 0))
+                    self.assertEqual((list(native), native.validation), (list(python), python.validation))
+                    self.assertEqual(ours.state_dict(), theirs.state_dict())
+
     def test_python_takes_what_the_library_lacks(self) -> None:
-        frozen, timed = network(), network()
-        frozen.set_eta_scale(0, 0.5)
-        timed.layers[0].tau_m = array("f", [0.4] * WIDTHS[1])
-        for model, settings in ((frozen, {}), (timed, {}), (network(), {"schedule": lambda epoch: 0.05}),
+        for model, settings in ((network(), {"schedule": lambda epoch: 0.05}),
                                 (network(), {"score": lambda _: 1.0}), (network(), {"seed": -3}),
                                 (network(), {"vectorized": True}), (network(), {"epochs": 2})):
             history, calls = self.fits(model, self.inputs, self.targets, **settings)

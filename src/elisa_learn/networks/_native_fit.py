@@ -6,11 +6,19 @@ import threading
 from array import array
 from typing import TYPE_CHECKING, Any, Final
 
-from .._arguments import _step_parameters, _thread_count, _weight_keep
+from .._arguments import (
+    _alignment,
+    _check_time_constants,
+    _eta_scale,
+    _finite_fp32,
+    _step_parameters,
+    _thread_count,
+    _weight_keep,
+)
 from .._descent import _ADAM_STEP_LIMIT, _VELOCITY, _descent, _wanted_moments
 from .._layers import DenseGLE
 from .._library_binding import Cancellation
-from ._dense_network import _DIVERGED, DenseNetwork, FitStopped, NetworkError
+from ._dense_network import _DIVERGED, PARTS, DenseNetwork, FitStopped, NetworkError
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
@@ -19,8 +27,8 @@ if TYPE_CHECKING:
     from ._dense_network import Fitted
 
 # The settings of `train` the library has. A fit with any other one is taken in Python.
-_SETTINGS: Final = frozenset({"weight_decay", "momentum", "nesterov", "optimizer", "betas", "epsilon", "threads"})
-_STATE: Final = ("weights", "bias", "soma", "error_state", "rates", "errors", "feedback")
+_SETTINGS: Final = frozenset({"weight_decay", "momentum", "nesterov", "optimizer", "betas", "epsilon", "threads",
+                              "eta_backward", "pal_noise", "pal_rate", "pal_decay", "pal_seed", "eta_tau"})
 _LARGEST_SEED: Final = 2**64 - 1
 # Copying the state and starting a thread cost about as much as the loop in Python does over this many calls.
 _FEWEST_CALLS: Final = 10
@@ -34,22 +42,20 @@ class NativeFit:
         self._network, self._native, self._moments = network, native, moments
         self._rates, self._rule = rates, rule
 
-    def _parts(self) -> Iterator[tuple[memoryview, DenseGLE, str]]:
-        """Each buffer of each layer, with its place among the library's cells."""
-        cells, start = memoryview(self._native._cells), 0
-        for layer in self._network._layers:
-            parameters = layer.inputs * layer.outputs + layer.outputs
-            sizes = (*layer._state_sizes(), *(parameters for _ in self._moments))
-            for name, size in zip((*_STATE, *self._moments), sizes, strict=True):
-                yield cells[start:start + size], layer, name
-                start += size
+    def _parts(self) -> Iterator[tuple[memoryview, Any]]:
+        """Each buffer the network keeps, after its place among the library's cells."""
+        for position, layer in enumerate(self._network._layers):
+            for name in PARTS:
+                place = self._native.part(position, name)
+                # The scale is a number, which training leaves alone. A layer has no moments before its first step with them.
+                if len(place) and name != "eta_scale" and len(getattr(layer, name)):
+                    yield place, getattr(layer, name)
 
     def _lend(self) -> None:
-        for place, layer, name in self._parts():
-            values = getattr(layer, name)
-            # A layer has no moments before its first step with them.
-            if len(values):
-                place[:] = memoryview(values)
+        for place, values in self._parts():
+            place[:] = memoryview(values)
+        for position, layer in enumerate(self._network._layers):
+            self._native.part(position, "eta_scale")[0] = layer.eta_scale
         self._native._counts[2:4] = array("Q", (self._network._steps, self._network._adam_steps))
 
     def _give_back(self) -> None:
@@ -60,10 +66,8 @@ class NativeFit:
             first, second = (name in missing and not len(getattr(layer, name)) for name in ("velocity", "second_moment"))
             if first or second:
                 layer._allocate_moments(len(layer.weights) + len(layer.bias), first, second)
-        for place, layer, name in self._parts():
-            values = getattr(layer, name)
-            if len(values):
-                memoryview(values)[:] = place
+        for place, values in self._parts():
+            memoryview(values)[:] = place
         network._steps, network._adam_steps = native._counts[2], native._counts[3]
         network._block_learner.continues = False
 
@@ -111,6 +115,12 @@ def _interruptible(work: Callable[[Cancellation | None], Fitted]) -> Fitted:
     return results[0]
 
 
+def _extras(layer: DenseGLE) -> list[str]:
+    """What the layer has besides its weights, by the library's names."""
+    extras = [name for name in ("tau_m", "tau_r", "backward_weights") if getattr(layer, name) is not None]
+    return extras + ["plasticity"] * (len(layer.plasticity) > 0) + ["learns_time_constants"] * layer.learns_time_constants
+
+
 def native_fit(network: MultilayerGLE, epochs: int, schedule: Callable[[int], float] | None, seed: int, steps: int,
                chunk_steps: int, timing: tuple[float, float, float, float], settings: dict[str, Any]) -> NativeFit | None:
     """How the library would take these passes of `steps` steps, or None where Python has to or is as fast.
@@ -122,8 +132,7 @@ def native_fit(network: MultilayerGLE, epochs: int, schedule: Callable[[int], fl
         return None
     if epochs * -(-steps // chunk_steps) < _FEWEST_CALLS:
         return None
-    if any(type(layer) is not DenseGLE or layer.tau_m is not None or layer.tau_r is not None or len(layer.plasticity)
-           or layer.backward_weights is not None or layer.eta_scale != 1.0 for layer in layers):
+    if any(type(layer) is not DenseGLE for layer in layers):
         return None
     if seed < 0 or seed + epochs > _LARGEST_SEED or network._adam_steps + epochs * steps > _ADAM_STEP_LIMIT:
         return None
@@ -132,12 +141,20 @@ def native_fit(network: MultilayerGLE, epochs: int, schedule: Callable[[int], fl
         network._validated_state()
         rates = [eta] * epochs if schedule is None else [schedule(epoch) for epoch in range(epochs)]
         for rate in set(rates):
-            _weight_keep(_step_parameters(1, dt, tau_m, tau_r, rate)[4], settings.get("weight_decay", 0.0))
+            _, step, _, _, fine = _step_parameters(1, dt, tau_m, tau_r, rate)
+            _weight_keep(fine, settings.get("weight_decay", 0.0))
+        for layer in layers:
+            _check_time_constants(layer, step)
         momentum, nesterov, adam = _descent(*(settings.get(name, default) for name, default in (
             ("optimizer", "sgd"), ("momentum", 0.0), ("nesterov", False), ("betas", None), ("epsilon", None))),
             network._adam_steps)
         rule = {"dt": dt, "tau_m": tau_m, "tau_r": tau_r, "weight_decay": settings.get("weight_decay", 0.0),
                 "momentum": momentum, "nesterov": nesterov, "threads": _thread_count(settings.get("threads"))}
+        alignment = _alignment(*(settings.get(name, default) for name, default in (
+            ("pal_noise", 0.0), ("pal_rate", 0.0), ("pal_decay", None), ("pal_seed", 0))), network._steps)
+        rule |= {"eta_backward": _finite_fp32(settings.get("eta_backward", 0.0), "eta_backward"),
+                 "eta_tau": _eta_scale(settings.get("eta_tau", 0.0), "eta_tau"), "pal_noise": alignment["deviation"],
+                 "pal_rate": alignment["rate"], "pal_decay": alignment["decay"], "pal_seed": alignment["seed"]}
         moments = _wanted_moments(momentum, adam)
         velocities = [len(layer.velocity) > 0 for layer in layers]
         if not moments and any(velocities):
@@ -148,7 +165,8 @@ def native_fit(network: MultilayerGLE, epochs: int, schedule: Callable[[int], fl
         if adam["stepping"]:
             rule |= {"second_decay": adam["second_decay"], "epsilon": adam["epsilon"]}
         native = DenseNetwork._described(layers[0].batch, [layers[0].inputs, *(layer.outputs for layer in layers)],
-                                         [layer.activation for layer in layers], len(moments))
+                                         [layer.activation for layer in layers], [_extras(layer) for layer in layers],
+                                         len(moments))
     except (TypeError, ValueError, OverflowError):
         return None
     return NativeFit(network, native, moments, rates, rule)

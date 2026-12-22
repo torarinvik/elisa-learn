@@ -62,18 +62,19 @@ neurons and 1 linear output, takes batches of 4 rows and learns with Adam:
 ```c
 #include "elisa_learn_networks.h"
 
-uint64_t widths[] = {2, 16, 1}, activations[] = {1, 0}, counts[10];  /* 10 for two layers */
-elisa_learn_network_describe(counts, 10, 4, widths, 3, activations, 2, 2);
-size_t size = elisa_learn_network_cells(counts, 10);
+uint64_t widths[] = {2, 16, 1}, activations[] = {1, 0}, extras[] = {0, 0};
+uint64_t counts[12];                                    /* 12 for two layers */
+elisa_learn_network_describe(counts, 12, 4, widths, 3, activations, 2, extras, 2, 2);
+size_t size = elisa_learn_network_cells(counts, 12);
 float *cells = malloc(size * sizeof *cells);
-elisa_learn_network_begin(counts, 10, cells, size, 1);  /* weights drawn from seed 1 */
+elisa_learn_network_begin(counts, 12, cells, size, 1);  /* weights drawn from seed 1 */
 
 ElisaLearnNetworkRule rule = {.dt = 0.1, .tau_m = 0.4, .tau_r = 0.4, .eta = 0.01, .adam = 1,
                               .momentum = 0.9, .second_decay = 0.999, .epsilon = 1e-8};
 double loss;
-elisa_learn_network_train(counts, 10, cells, size, &rule, inputs, 8, targets, 4, &loss, 1);
-elisa_learn_network_predict(counts, 10, cells, size, &rule, inputs, 8, rates, 4);
-elisa_learn_network_save(counts, 10, cells, size, "network.dense");
+elisa_learn_network_train(counts, 12, cells, size, &rule, inputs, 8, targets, 4, &loss, 1);
+elisa_learn_network_predict(counts, 12, cells, size, &rule, inputs, 8, rates, 4);
+elisa_learn_network_save(counts, 12, cells, size, "network.dense");
 ```
 
 `inputs` and `targets` hold one step after another, each a batch of rows.
@@ -93,8 +94,9 @@ program.
 With the same seed, settings and frames, these networks have the same
 weights, state and losses as Python's `MultilayerGLE` on the CPU, bit for bit,
 and so has a whole fit.
-They do not yet have learned feedback, learned time constants, plasticity or
-training over blocks. Their checkpoints are files of their own: Python's
+`extras` gives a layer time constants of its own, fixed or learned, learned
+feedback or plasticity, and `elisa_learn_network_place` finds the cells to write
+them to. The networks do not yet train over blocks or on a GPU. Their checkpoints are files of their own: Python's
 `MultilayerGLE.load` does not read them.
 
 ## From Elisa
@@ -139,9 +141,10 @@ A fit is one call, so its cost in Python does not grow with the passes. On the
 same laptop that was 6 microseconds: 0.06% of the CPU time of 200 passes over
 100 frames of a network with 16 hidden neurons, but 10% of a single such pass.
 
-`MultilayerGLE.fit` makes the same call where it can: on the CPU, for layers
-that share the call's time constants, have no backward weights, gates or rate
-scales of their own, and at least ten chunks in all. A `callback`, `score`,
+`extras=` and `part()` do the same for layers with more than weights.
+
+`MultilayerGLE.fit` makes the same call where it can: on the CPU, for at least
+ten chunks in all. A `callback`, `score`,
 `checkpoint`, `verbose=True` or a schedule that is not one of Elisa Learn's
 fixed ones needs Python between the passes, so Python then runs the loop. The
 results are the same either way.

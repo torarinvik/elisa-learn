@@ -24,11 +24,12 @@ typedef struct {
 } Network;
 
 static Network described(void) {
-    const uint64_t widths[LAYERS + 1] = {INPUTS, HIDDEN, OUTPUTS}, activations[LAYERS] = {1, 0};
+    const uint64_t widths[LAYERS + 1] = {INPUTS, HIDDEN, OUTPUTS}, activations[LAYERS] = {1, 0}, extras[LAYERS] = {8, 0};
     Network network = {NULL, NULL, (size_t)elisa_learn_network_counts(LAYERS), 0};
     network.counts = calloc(network.length, sizeof *network.counts);
     REQUIRE(network.counts != NULL);
-    REQUIRE(elisa_learn_network_describe(network.counts, network.length, BATCH, widths, LAYERS + 1, activations, LAYERS, 2) == 0);
+    REQUIRE(elisa_learn_network_describe(network.counts, network.length, BATCH, widths, LAYERS + 1, activations, LAYERS, extras,
+                                         LAYERS, 2) == 0);
     network.size = (size_t)elisa_learn_network_cells(network.counts, network.length);
     network.cells = calloc(network.size, sizeof *network.cells);
     REQUIRE(network.size > 0 && network.cells != NULL);
@@ -68,6 +69,14 @@ int main(int count, char **values) {
                                         STEPS * BATCH * INPUTS, rates, STEPS * BATCH) == 0);
     REQUIRE(isfinite(loss) && loss < first / 10);
     for (size_t row = 0; row < BATCH; row++) REQUIRE(fabsf(rates[(STEPS - 1) * BATCH + row] - answers[row]) < 0.3f);
+
+    /* The library says where each part of a layer lies. */
+    uint64_t weights[2], plasticity[2];
+    REQUIRE(elisa_learn_network_place(network.counts, network.length, 0, 0, weights, 2) == 0 && weights[1] == INPUTS * HIDDEN);
+    REQUIRE(elisa_learn_network_place(network.counts, network.length, 0, 14, plasticity, 2) == 0);
+    REQUIRE(plasticity[1] == weights[1] + HIDDEN && network.cells[plasticity[0]] == 1.0f);
+    REQUIRE(elisa_learn_network_place(network.counts, network.length, 1, 14, weights, 2) == 0 && weights[1] == 0);
+    REQUIRE(elisa_learn_network_place(network.counts, network.length, LAYERS, 0, weights, 2) == 1);
 
     /* One call takes the same passes. */
     static double passed[PASSES], etas[PASSES], seconds[PASSES];

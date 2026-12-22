@@ -66,10 +66,10 @@ module NetworkFitting:
             value - value == 0.0
 
         def input_width(network: DenseNetwork) -> usize can[Abort.Panic]:
-            network.counts[0].usize() * network.counts[5].usize()
+            network.counts[0].usize() * NetworkLayout::width(network.counts, 0).usize()
 
         def target_width(network: DenseNetwork) -> usize can[Abort.Panic]:
-            network.counts[0].usize() * network.counts[5 + network.counts[1].usize()].usize()
+            network.counts[0].usize() * NetworkLayout::width(network.counts, NetworkLayout::layers(network.counts)).usize()
 
         # The number of frames, once it is known that inputs and targets agree on it.
         def frames_of(network: DenseNetwork, lessons: Lessons) -> usize error[FitError] can[Abort.Panic]:
@@ -148,7 +148,7 @@ module NetworkFitting:
             for index, cell in source.cells.enumerate() |copy|:
                 copy.cells[index] <- cell
 
-        def checked(network: DenseNetwork, rule: NetworkRule) -> void error[FitError] can[Abort.Panic]:
+        def checked(network: DenseNetwork, rule: NetworkRule) -> void error[FitError] can[Abort.Panic, Memory.Allocate]:
             catch DenseNetworks::checked(network, rule):
                 _:
                     pass
@@ -185,8 +185,7 @@ module NetworkFitting:
         # diverged fit leaves the network as its last chunk did, and RECORD with the passes it finished.
         def fit(network: DenseNetwork, rule: NetworkRule, plan: FitPlan, lessons: Lessons, held_out: Lessons, record: FitRecord) -> void error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Cancellation]:
             try checked(network, NetworkRule{..rule, eta: 0.0})
-            for rate in plan.rates:
-                try checked(network, NetworkRule{..rule, eta: rate})
+            raise FitError.Setting if any rate in plan.rates where not DenseNetworks::rule_valid(network, NetworkRule{..rule, eta: rate})
             raise FitError.Shape if not plan_valid(plan, record, try frames_of(network, lessons), held_out.inputs.len > 0)
             raise FitError.Setting if not (plan.margin >= 0.0 and finite(plan.margin))
             _ = try frames_of(network, held_out) if held_out.inputs.len > 0 else 0

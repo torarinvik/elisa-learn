@@ -13,11 +13,17 @@ from time import process_time_ns, thread_time_ns
 from typing import Any
 from unittest import mock
 
-from elisa_learn import MultilayerGLE
+from elisa_learn import DenseGLE, MultilayerGLE
 from elisa_learn._layers import _ACTIVATIONS
 from elisa_learn._library_binding import functions
 from elisa_learn.networks import Cancellation, DenseNetwork, FitStopped, NetworkError
-from elisa_learn.networks._dense_network import _COUNTS, SIGNATURES, Rule, _functions
+from elisa_learn.networks._dense_network import (
+    _COUNTS,
+    PARTS,
+    SIGNATURES,
+    Rule,
+    _functions,
+)
 
 BUILD = Path(__file__).resolve().parents[2] / "build"
 SHAPE, CANCELLED, STORAGE, FORMAT, SETTING, DIVERGED = 1, 5, 6, 7, 11, 12
@@ -45,7 +51,7 @@ class Native:
         sizes = functions("network_", {"counts": (c_uint64,), "cells": _COUNTS}, c_uint64)
         self.counts, self.length = counts_of([0] * sizes["counts"](len(activations)))
         self.described = self.call["describe"](self.counts, self.length, batch, *counts_of(list(widths)),
-                                               *counts_of(activations), moments)
+                                               *counts_of(activations), *counts_of([0] * len(activations)), moments)
         self.size = sizes["cells"](self.counts, self.length)
         self.cells = (c_float * self.size)()
         self.lent = (self.counts, self.length, self.cells, self.size)
@@ -58,20 +64,17 @@ class Native:
 
 
 def layers_of(counts: Sequence[int], cells: Sequence[float]) -> list[dict[str, list[float]]]:
-    """Each layer's parts in the names a checkpoint of `MultilayerGLE` gives them."""
-    batch, depth, _, _, moments = counts[:5]
-    widths, start, found = counts[5:6 + depth], 0, []
-    for width, outputs in zip(widths, widths[1:]):
-        rows, weights = batch * outputs, width * outputs
-        sizes = {"weights": weights, "bias": outputs, "soma": rows, "error_state": rows, "rates": rows, "errors": rows,
-                 "feedback": batch * width, "velocity": (weights + outputs) * (moments > 0),
-                 "second_moment": (weights + outputs) * (moments > 1)}
+    """Each layer's parts in the names a checkpoint of `MultilayerGLE` gives them, but for its learning-rate scale."""
+    place, lent_counts, found = _functions()["place"], counts_of(list(counts)), (c_uint64 * 2)()
+    layers = []
+    for layer in range(counts[1]):
         parts = {}
-        for name, size in sizes.items():
-            parts[name] = list(cells[start:start + size])
-            start += size
-        found.append(parts)
-    return found
+        for number, name in enumerate(PARTS):
+            assert place(*lent_counts, layer, number, found, 2) == 0
+            parts[name] = list(cells[found[0]:found[0] + found[1]])
+        assert parts.pop("eta_scale") == [1.0]
+        layers.append(parts)
+    return layers
 
 
 def shaped(values: array, batch: int, width: int) -> memoryview:
@@ -257,6 +260,47 @@ class FittingTest(unittest.TestCase):
         self.assertEqual(loaded.train(inputs, targets, eta=0.01, **TIMING),
                          network.train(inputs, targets, eta=0.01, **TIMING))
         self.assertEqual(loaded.predict(inputs, **TIMING).shape, (self.FRAMES, self.BATCH, self.WIDTHS[-1]))
+
+    def test_layers_have_the_extras_they_are_given(self) -> None:
+        extras = (("backward_weights",), ("tau_m", "tau_r", "learns_time_constants", "plasticity"))
+        ours = DenseNetwork(self.BATCH, self.WIDTHS, ("tanh", "linear"), seed=5, extras=extras)
+        feedback = DenseGLE.initialized(self.BATCH, 3, 6, activation="tanh", seed=5, backward_initialization="glorot")
+        for name in ("weights", "backward_weights", "aligned_weights"):
+            self.assertEqual(list(ours.part(0, name)), list(getattr(feedback, name)))
+        inputs, targets = self.lessons(1)
+        # Time constants have to be given first.
+        with self.assertRaises(NetworkError) as refused:
+            ours.train(inputs, targets, eta=0.05, **TIMING)
+        self.assertEqual(refused.exception.status, SETTING)
+        last = DenseGLE.initialized(self.BATCH, 6, 2, seed=6, tau_m=[0.5, 0.3], tau_r=[0.2, 0.4], learns_time_constants=True,
+                                    plasticity=0.5, eta_scale=0.25)
+        for name in ("tau_m", "tau_r", "plasticity"):
+            ours.part(1, name)[:] = memoryview(getattr(last, name))
+        ours.part(-1, "eta_scale")[0] = 0.25
+        theirs = MultilayerGLE([feedback, last])
+        rule = {"eta": 0.05, "eta_backward": 0.02, "pal_noise": 0.05, "pal_rate": 0.1, "pal_seed": 9, "eta_tau": 0.01, **TIMING}
+        views = shaped(inputs, self.BATCH, 3), shaped(targets, self.BATCH, 2)
+        for _ in range(2):
+            self.assertEqual(ours.train(inputs, targets, **rule), theirs.train(*views, **rule))
+        self.assertEqual(ours.evaluate(inputs, targets, **TIMING), theirs.evaluate(*views, from_rest=True, **TIMING))
+        self.assertEqual(bytes(ours.predict(inputs, **TIMING)), bytes(theirs.predict(views[0], from_rest=True, **TIMING)))
+        with tempfile.TemporaryDirectory() as folder:
+            ours.save(Path(folder) / "network")
+            resumed = DenseNetwork.load(Path(folder) / "network")
+        for position, layer in enumerate(theirs.layers):
+            for name in PARTS:
+                expected = getattr(layer, name)
+                expected = [] if expected is None else [expected] if name == "eta_scale" else list(expected)
+                self.assertEqual((list(ours.part(position, name)), list(resumed.part(position, name))), (expected,) * 2, name)
+        for name, value in (("tau_m", 0.05), ("eta_scale", -1.0), ("plasticity", float("nan"))):
+            before = ours.part(1, name)[0]
+            ours.part(1, name)[0] = value
+            with self.subTest(name), self.assertRaises(NetworkError):
+                ours.train(inputs, targets, **rule)
+            ours.part(1, name)[0] = before
+        for wrong in ({"extras": (("tau",), ())}, {"extras": (("learns_time_constants",), ())}, {"extras": ((),)}):
+            with self.subTest(wrong), self.assertRaises(ValueError):
+                DenseNetwork(self.BATCH, self.WIDTHS, ("tanh", "linear"), **wrong)
 
     def test_a_fit_stops_when_cancelled_or_diverged(self) -> None:
         inputs, targets = self.lessons(1)
