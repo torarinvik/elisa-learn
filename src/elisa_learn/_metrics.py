@@ -1,17 +1,16 @@
 """Targets for classification and measures of how well rates match them."""
-from itertools import groupby
-from math import log
+from ctypes import c_double, c_int64, c_uint64
 from operator import index
 
+from ._scored_values import call, integers, one_score, packed, row_labels, score
 
-def _rows(values, name):
-    """A matrix of rates as a list of rows, taking the last step of a (steps, batch, width) view."""
-    rows = values.tolist() if isinstance(values, memoryview) else [list(row) for row in values]
-    if rows and rows[0] and isinstance(rows[0][0], list):
-        rows = rows[-1]
-    if not rows:
-        raise ValueError(f"{name} must hold at least one row")
-    return rows
+
+def _rates(rates):
+    """Rows of one rate per class, from the last step where there are several."""
+    values = packed(rates, "rates")
+    if values.dimensions < 2:
+        raise ValueError("rates must hold rows of one rate per class")
+    return values.last_frame()
 
 
 def one_hot(labels, classes):
@@ -19,13 +18,12 @@ def one_hot(labels, classes):
     classes = index(classes)
     if classes < 1:
         raise ValueError("classes must be positive")
-    rows = []
-    for position, label in enumerate(labels):
-        label = index(label)
-        if not 0 <= label < classes:
-            raise ValueError(f"labels[{position}] is {label}, outside 0 to {classes - 1}")
-        rows.append([1.0 if column == label else 0.0 for column in range(classes)])
-    return rows
+    labels = integers(labels)
+    if not len(labels):
+        return []
+    cells = (c_double * (len(labels) * classes))()
+    call("one_hot", labels, len(labels), classes, cells, len(cells), labels=labels, classes=classes)
+    return [cells[start:start + classes] for start in range(0, len(cells), classes)]
 
 
 def predicted_labels(rates):
@@ -33,7 +31,10 @@ def predicted_labels(rates):
 
     Takes the same shapes as `accuracy`.
     """
-    return [max(range(len(row)), key=row.__getitem__) for row in _rows(rates, "rates")]
+    values = _rates(rates)
+    labels = (c_int64 * values.rows)()
+    score("predict", values, values.width, labels, values.rows)
+    return labels[:]
 
 
 def accuracy(rates, labels):
@@ -42,9 +43,7 @@ def accuracy(rates, labels):
     rates is a (batch, classes) matrix, or a (steps, batch, classes) view
     such as `predict` returns, whose last step is used.
     """
-    rows = _rows(rates, "rates")
-    predicted, labels = _predicted(rows, labels)
-    return sum(guess == label for guess, label in zip(predicted, labels)) / len(rows)
+    return top_k_accuracy(rates, labels, 1)
 
 
 def top_k_accuracy(rates, labels, k):
@@ -53,23 +52,11 @@ def top_k_accuracy(rates, labels, k):
     Takes the same shapes as `accuracy`, which is top_k_accuracy with k=1.
     Equal rates rank in class order.
     """
-    rows = _rows(rates, "rates")
-    k = index(k)
-    if not 1 <= k <= len(rows[0]):
-        raise ValueError(f"k must lie between 1 and the {len(rows[0])} classes")
-    labels = [index(label) for label in labels]
-    if len(labels) != len(rows):
-        raise ValueError(f"expected {len(rows)} labels, received {len(labels)}")
-    ranked = (sorted(range(len(row)), key=lambda column: -row[column])[:k] for row in rows)
-    return sum(label in best for best, label in zip(ranked, labels)) / len(rows)
-
-
-def _predicted(rows, labels):
-    """Each row's class with the largest rate, beside the labels as integers."""
-    labels = [index(label) for label in labels]
-    if len(labels) != len(rows):
-        raise ValueError(f"expected {len(rows)} labels, received {len(labels)}")
-    return [max(range(len(row)), key=row.__getitem__) for row in rows], labels
+    values, k = _rates(rates), index(k)
+    if not 1 <= k <= values.width:
+        raise ValueError(f"k must lie between 1 and the {values.width} classes")
+    labels = row_labels(values, labels)
+    return one_score("top", values, values.width, labels, len(labels), k)
 
 
 def confusion_matrix(rates, labels):
@@ -78,15 +65,17 @@ def confusion_matrix(rates, labels):
     Takes the same shapes as `accuracy`; the prediction is the class with
     the largest rate.
     """
-    rows = _rows(rates, "rates")
-    predicted, labels = _predicted(rows, labels)
-    classes = len(rows[0])
-    counts = [[0] * classes for _ in range(classes)]
-    for position, (label, guess) in enumerate(zip(labels, predicted)):
-        if not 0 <= label < classes:
-            raise ValueError(f"labels[{position}] is {label}, outside 0 to {classes - 1}")
-        counts[label][guess] += 1
-    return counts
+    counts, classes = _confusion(rates, labels)
+    return [counts[start:start + classes] for start in range(0, len(counts), classes)]
+
+
+def _confusion(rates, labels):
+    """The counts row after row, and how many classes there are."""
+    values = _rates(rates)
+    labels, classes = row_labels(values, labels), values.width
+    counts = (c_uint64 * (classes * classes))()
+    score("confusion", values, classes, labels, len(labels), counts, len(counts), labels=labels)
+    return counts, classes
 
 
 def class_scores(matrix):
@@ -97,17 +86,16 @@ def class_scores(matrix):
     how many samples carry the class. A share of nothing counts as 0.
     """
     rows = [[index(count) for count in row] for row in matrix]
-    if not rows or any(len(row) != len(rows) for row in rows):
+    classes = len(rows)
+    if not rows or any(len(row) != classes for row in rows):
         raise ValueError("matrix must be a square confusion matrix with at least one class")
-    scores = []
-    for label, row in enumerate(rows):
-        hits, predicted, support = row[label], sum(other[label] for other in rows), sum(row)
-        precision = hits / predicted if predicted else 0.0
-        recall = hits / support if support else 0.0
-        both = precision + recall
-        scores.append({"precision": precision, "recall": recall,
-                       "f1": 2 * precision * recall / both if both else 0.0, "support": support})
-    return scores
+    if any(count < 0 for row in rows for count in row):
+        raise ValueError("matrix must hold counts, which are not negative")
+    counts = (c_uint64 * (classes * classes))(*[count for row in rows for count in row])
+    scores, support = (c_double * (3 * classes))(), (c_uint64 * classes)()
+    call("class_scores", counts, len(counts), scores, len(scores), support, classes)
+    return [{"precision": scores[3 * label], "recall": scores[3 * label + 1], "f1": scores[3 * label + 2],
+             "support": support[label]} for label in range(classes)]
 
 
 def cross_entropy(rates, labels, *, floor=1e-12):
@@ -116,11 +104,9 @@ def cross_entropy(rates, labels, *, floor=1e-12):
     Takes the same shapes as `accuracy`. Rates below floor count as floor,
     so a confident mistake costs a large but finite amount.
     """
-    rows = _rows(rates, "rates")
-    labels = [index(label) for label in labels]
-    if len(labels) != len(rows):
-        raise ValueError(f"expected {len(rows)} labels, received {len(labels)}")
-    return -sum(log(max(row[label], floor)) for row, label in zip(rows, labels)) / len(rows)
+    values = _rates(rates)
+    labels = row_labels(values, labels)
+    return one_score("cross_entropy", values, values.width, labels, len(labels), floor, labels=labels)
 
 
 def balanced_accuracy(rates, labels):
@@ -130,22 +116,10 @@ def balanced_accuracy(rates, labels):
     same however many rows carry it, so always guessing a common class
     scores no better than chance.
     """
-    scores = class_scores(confusion_matrix(rates, labels))
-    recalls = [score["recall"] for score in scores if score["support"]]
-    return sum(recalls) / len(recalls)
-
-
-def _area(scored):
-    """The share of (inside, outside) pairs of (score, inside) entries where inside scores higher, ties half."""
-    inside = sum(member for _, member in scored)
-    outside = len(scored) - inside
-    rank_sum, first = 0.0, 1
-    for _, group in groupby(sorted(scored), key=lambda entry: entry[0]):
-        members = [member for _, member in group]
-        # Equal scores share the mean of the ranks they span.
-        rank_sum += sum(members) * (first + (len(members) - 1) / 2)
-        first += len(members)
-    return (rank_sum - inside * (inside + 1) / 2) / (inside * outside)
+    counts, classes = _confusion(rates, labels)
+    share = c_double()
+    call("balanced_accuracy", counts, len(counts), classes, share, 1)
+    return share.value
 
 
 def roc_auc(rates, labels):
@@ -156,19 +130,8 @@ def roc_auc(rates, labels):
     the rest, over the classes with rows both in and outside them. Equal
     rates count half.
     """
-    rows = _rows(rates, "rates")
-    labels = [index(label) for label in labels]
-    if len(labels) != len(rows):
-        raise ValueError(f"expected {len(rows)} labels, received {len(labels)}")
-    classes = len(rows[0])
-    if classes < 2:
+    values = _rates(rates)
+    labels = row_labels(values, labels)
+    if values.width < 2:
         raise ValueError("roc_auc needs at least two classes")
-    for position, label in enumerate(labels):
-        if not 0 <= label < classes:
-            raise ValueError(f"labels[{position}] is {label}, outside 0 to {classes - 1}")
-    columns = (1,) if classes == 2 else range(classes)
-    areas = [_area([(row[column], int(label == column)) for row, label in zip(rows, labels)])
-             for column in columns if 0 < labels.count(column) < len(labels)]
-    if not areas:
-        raise ValueError("roc_auc needs rows both inside and outside a class")
-    return sum(areas) / len(areas)
+    return one_score("roc_area", values, values.width, labels, len(labels), labels=labels)

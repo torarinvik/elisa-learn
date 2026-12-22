@@ -1,4 +1,5 @@
 """Classification targets and scores, and regression scores."""
+from array import array
 from math import log
 import unittest
 
@@ -113,6 +114,33 @@ class MetricTests(unittest.TestCase):
         expected = [value for frame in targets for row in frame for value in row]
         self.assertAlmostEqual(mean_squared_error(predicted, targets),
                                sum((guess - truth) ** 2 for guess, truth in zip(flat, expected)) / len(flat))
+
+    def test_buffers_and_lists_score_alike(self):
+        frame, labels = [[0.1, 0.7, 0.2], [0.5, 0.3, 0.2], [0.2, 0.2, 0.6]], [1, 2, 2]
+        steps = [[[1., 0., 0.]] * 3, frame]
+        flat = [value for step in steps for row in step for value in row]
+        for letter in "fd":
+            view = memoryview(array(letter, flat)).cast("B").cast(letter, [2, 3, 3])
+            for held in (labels, array("q", labels), memoryview(array("q", labels)).toreadonly(), array("i", labels)):
+                self.assertEqual(accuracy(view, held), 2 / 3)
+                self.assertEqual(confusion_matrix(view, held), confusion_matrix(steps, labels))
+                self.assertAlmostEqual(cross_entropy(view, held), cross_entropy(frame, labels), places=6)
+                self.assertAlmostEqual(roc_auc(view, held), roc_auc(frame, labels))
+
+    def test_refusals_name_the_label_and_the_shape(self):
+        rates = [[0.4, 0.6], [0.5, 0.5]]
+        for score in (confusion_matrix, cross_entropy, balanced_accuracy, roc_auc):
+            for label in (2, -1):
+                with self.assertRaisesRegex(ValueError, rf"labels\[1\] is {label}, outside 0 to 1"):
+                    score(rates, [0, label])
+        with self.assertRaisesRegex(ValueError, "labels.0. is 5"):
+            one_hot([5], 3)
+        self.assertEqual(one_hot([], 3), [])
+        # A label that names no class is only a miss.
+        self.assertEqual(accuracy(rates, [1, 7]), 0.5)
+        for wrong in ([], [[]], [[0.1, 0.9], [1.0]], [0.1, 0.9]):
+            with self.assertRaises(ValueError):
+                predicted_labels(wrong)
 
 
 if __name__ == "__main__":

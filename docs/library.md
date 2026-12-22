@@ -194,8 +194,10 @@ The others are `confusion`, `cross_entropy`, `roc_area`, `class_scores`,
 `balanced_accuracy` and `one_hot` for classes, and `squared_error`,
 `absolute_error` and `determination` for real values. Those that read
 predictions end in `_f32` or `_f64`. All of them compute in `double`.
-[`src/evaluation`](../src/evaluation) defines each. The measures in the
-Python package do not call these functions yet.
+[`src/evaluation`](../src/evaluation) defines each. `accuracy`, `roc_auc`,
+`r2_score` and the package's other measures call these functions, so a
+checkout needs `make library`. A buffer of floats, and labels in a buffer
+of 64-bit integers, are read in place; lists are copied first.
 
 ## Checkpoints
 
