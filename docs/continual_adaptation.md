@@ -89,6 +89,15 @@ buffers for observations and responses and must discard partial updates
 on error. The adapter updates a copy, preserving its factor and cached
 prediction if a numerical error occurs.
 
+For independent batches with identical feature and response coordinates,
+native callers can apply `SquareRootRidge::share_prior` once to a copy
+of the initial state and duplicate the result across the specified number
+of shards. Scaling both R and Z by the inverse square root of that count
+preserves the total prior contribution. Update each copy separately.
+`SquareRootRidge::merge` combines disjoint summaries into its left input
+and consumes the right target buffer as scratch. Solve once after all
+merges. Use a fixed tree when floating-point reproducibility matters.
+
 The variance measures uncertainty about the fitted correction under the
 specified prior and noise scale. It excludes observation noise and
 depends on the chosen features. Repeated observations of one feature

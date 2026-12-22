@@ -79,6 +79,41 @@ module SquareRootRidge:
                     try append_row(upper, targets, features[sample * width:(sample + 1) * width], responses[sample * outputs:(sample + 1) * outputs])
             raise RidgeError.Nonfinite if not finite(upper) or not finite(targets)
 
+        # Copy this scaled state to each independent shard. Summing their
+        # objectives then counts the original observations and penalty once.
+        def share_prior(upper: mutable view[f64], targets: mutable view[f64], width: usize, shares: usize) -> void error[RidgeError]:
+            try validate(upper, width)
+            raise RidgeError.Shape if shares == 0 or targets.len == 0 or targets.len % width != 0
+            raise RidgeError.Nonfinite if not finite(targets)
+            _ = |upper, targets|
+                scale = 1.0 / sqrt(shares.f64())
+                for index, value in upper.enumerate() |upper|:
+                    upper[index] <- value * scale
+                for index, value in targets.enumerate() |targets|:
+                    targets[index] <- value * scale
+            try validate(upper, width)
+
+        # Triangularize stacked factors in place. The right targets are
+        # disposable workspace. No intermediate coefficients are needed.
+        def merge(upper: mutable view[f64], targets: mutable view[f64], width: usize, right: view[f64], responses: mutable view[f64]) -> void error[RidgeError] can[Memory.Allocate, Abort.Panic]:
+            try validate(upper, width)
+            try validate(right, width)
+            raise RidgeError.Shape if:
+                targets.len == 0 or targets.len % width != 0
+                responses.len != targets.len
+            raise RidgeError.Nonfinite if not finite(targets) or not finite(responses)
+            _ = |upper, targets, responses|
+                outputs = targets.len / width
+                features: mutable darray[f64] = [0.0 for _ in 0..<width]
+                for row in 0..<width |offset: mutable usize = 0, upper, targets, responses, features|:
+                    if row > 0:
+                        features[row - 1] <- 0.0
+                    for column in row..<width:
+                        features[column] <- right[offset + (column - row)]
+                    try append_row(upper, targets, features[:], responses[row * outputs:(row + 1) * outputs])
+                    offset <- offset + (width - row)
+            raise RidgeError.Nonfinite if not finite(upper) or not finite(targets)
+
         # Solve R W = Z for all output columns.
         def coefficients(upper: view[f64], targets: view[f64], width: usize, weights: mutable view[f64]) -> void error[RidgeError]:
             try validate(upper, width)
