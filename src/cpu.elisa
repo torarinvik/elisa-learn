@@ -23,6 +23,9 @@ include "./interface/corrections.elisa"
 include "./interface/searches.elisa"
 include "./interface/contexts.elisa"
 include "./interface/successors.elisa"
+include "./prediction/world_frames.elisa"
+include "./prediction/plan_search.elisa"
+include "./prediction/goal_routes.elisa"
 include "./estimation/kalman.elisa"
 include "./estimation/calibration.elisa"
 include "./estimation/pooling.elisa"
@@ -373,6 +376,21 @@ export pymodule _cpu:
     fn yes_no_signals = Outcomes::yes_no
     fn choice_probabilities = Outcomes::probabilities
     fn plan_scores = Planning::scores
+    fn plan_search_cells = PlanSearches::cells
+    fn plan_search_begin = PlanSearches::begin
+    fn plan_search_draw = PlanSearches::draw_kept
+    fn plan_search_learn = PlanSearches::learn
+    fn world_fill = WorldFrames::fill
+    fn world_teach = WorldFrames::teach
+    fn world_likelihood = WorldFrames::likelihood
+    fn world_expect = WorldFrames::expect
+    fn goal_distances = GoalRoutes::distances
+    fn goal_choices = GoalRoutes::choices
+    fn goal_vectors = GoalRoutes::vectors
+    fn goal_pairs = GoalRoutes::paired
+    fn goal_pair_choices = GoalRoutes::pair_choices
+    fn goal_pair_vectors = GoalRoutes::pair_vectors
+    fn hand_back_signals = GoalRoutes::hand_back
     fn bandit_begin = BanditCalls::begin
     fn bandit_choose = BanditCalls::choose
     fn bandit_choose_any = BanditCalls::choose_any

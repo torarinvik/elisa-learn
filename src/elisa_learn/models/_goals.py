@@ -7,8 +7,10 @@ from typing import NamedTuple
 
 from .._credit import RowTrainer
 from .._credit._buffers import Workspace, copied, frames_view
-from ..objectives import ChoiceLikelihood, MixtureLikelihood, probabilities
-from ._buffers import Actions, beside, rows_of
+from .._layers import _cpu_backend
+from .._planning._search import _BranchSearch
+from ..objectives import ChoiceLikelihood, MixtureLikelihood
+from ._buffers import Actions, beside, leading, rows_of
 
 
 class Route(NamedTuple):
@@ -37,38 +39,57 @@ class GoalController:
         """The best route of at most `steps` actions, or the first to end within `close` of the goal."""
         size = self.encoder.width
         code, goal = (tuple(rows_of(values, size, "a code")) for values in (code, goal))
-        best = Route([], [], _distance(code, goal))
-        reached = [(best.distance, code, best)]
-        for _ in range(steps):
-            if best.distance <= close:
-                break
-            tried = []
-            proposed = self.encoder.infer([value for _, own, _ in reached for value in own], list(goal) * len(reached))
-            for (_, own, route), answers in zip(reached, proposed):
-                tried.extend((own, route, action) for action in self._likely(answers))
-            actions = [action for _, _, action in tried]
-            if not self.encoder.actions.discrete:
-                actions = [value for action in actions for value in action]
-            led = self.encoder.predict([value for own, _, _ in tried for value in own], actions)
-            reached = []
-            for place, (_, route, action) in enumerate(tried):
-                after = tuple(led[place * size:(place + 1) * size])
-                far = _distance(after, goal)
-                reached.append((far, after, Route([*route.actions, action], [*route.codes, after], far)))
-            reached = sorted(reached, key=lambda way: way[0])[:self._width]
-            if reached[0][0] < best.distance:
-                best = reached[0][2]
-        return best
+        near = _distances(array("f", code), array("f", goal))[0]
+        if near <= close or steps < 1:
+            return Route([], [], near)
+        search = _BranchSearch(queueing=False, width=self._width, horizon=steps,
+                               budget=steps * self._width * self._proposals)
+        # What was done to reach each code so far, by its number in the search.
+        tried, best, following = [(None, None, code)], 0, [0]
+        while following:
+            branches = self._continued(tried, following, goal)
+            parents = [parent for parent, _ in branches]
+            led = self.encoder.predict(_codes(tried, parents), self._flat([action for _, action in branches]))
+            far = _distances(led, array("f", goal))
+            for place, (parent, action) in enumerate(branches):
+                tried.append((parent, action, tuple(led[place * size:(place + 1) * size])))
+            following = search.offer(parents, [-distance for distance in far],
+                                     [distance <= close for distance in far], ())
+            reached = far[search.best - len(tried)]
+            if reached < near:
+                near, best = reached, search.best
+        return _retraced(tried, best, near)
 
-    def _likely(self, answers):
-        if self.encoder.actions.discrete:
-            ranked = sorted(range(len(answers)), key=lambda action: -answers[action])
-            return ranked[:self._proposals]
-        return [vector for _, vector, _ in answers[:self._proposals]]
+    def _continued(self, tried, following, goal):
+        """The most likely actions toward the goal from each of the codes that are followed, beside its number."""
+        proposed = self.encoder.propose(_codes(tried, following), array("f", goal) * len(following), self._proposals)
+        return [(number, action) for number, actions in zip(following, proposed) for action in actions]
+
+    def _flat(self, actions):
+        return actions if self.encoder.actions.discrete else [value for action in actions for value in action]
 
 
-def _distance(left, right):
-    return sum((a - b) ** 2 for a, b in zip(left, right)) ** 0.5
+def _codes(tried, numbers):
+    """The codes reached so far that have these numbers, one after the other."""
+    return array("f", [value for number in numbers for value in tried[number][2]])
+
+
+def _retraced(tried, number, distance):
+    """The route to a code, from the start on."""
+    actions, codes = [], []
+    while number:
+        number, action, code = tried[number]
+        actions.append(action)
+        codes.append(code)
+    return Route(actions[::-1], codes[::-1], distance)
+
+
+def _distances(codes, goal):
+    """How far each row of codes is from the goal."""
+    found = array("d", bytes(8 * (len(codes) // len(goal))))
+    if not _cpu_backend().goal_distances(codes, goal, found):
+        raise ValueError("codes and goals must be equally wide")
+    return found
 
 
 class GoalPolicy:
@@ -97,14 +118,13 @@ class GoalPolicy:
         count = len(done) // each
         if len(codes) != (count + 1) * width:
             raise ValueError("a way has one code more than it has actions")
-        # Every code, what was done there, and each one that it led to so many actions later.
-        own, goals, taken = array("f"), array("f"), array(done.typecode)
-        for later in range(1, min(self.horizon, count) + 1):
-            own.extend(codes[:(count + 1 - later) * width])
-            goals.extend(codes[later * width:])
-            taken.extend(done[:(count + 1 - later) * each])
-        rows = len(own) // width
-        answers = self.network.rows(beside(self._kept, "pairs", (own, width), (goals, width)))
+        # Every code beside each one that it led to at most `horizon` actions later, and what was done there.
+        backend, horizon = _cpu_backend(), min(max(self.horizon, 0), count)
+        rows = backend.goal_pairs(count, horizon)
+        pairs, taken = self._kept.take("pairs", 2 * rows * width), array(done.typecode, bytes(4 * rows * each))
+        pair = backend.goal_pair_choices if self.actions.discrete else backend.goal_pair_vectors
+        pair(codes, width, done, each, horizon, pairs, taken)
+        answers = self.network.rows(pairs)
         taken = memoryview(taken)
         wanted = self.actions.inputs(taken, self.actions.known(taken, rows))
         name = "answers" if self.actions.discrete else "targets"
@@ -117,7 +137,4 @@ class GoalPolicy:
         """The action that most likely leads from a code toward a goal."""
         answers = self.network.rows(beside(self._kept, "pairs", (rows_of(code, self.width, "a code"), self.width),
                                            (rows_of(goal, self.width, "a goal"), self.width)))
-        if self.actions.discrete:
-            chances = probabilities(answers)
-            return max(range(len(chances)), key=chances.__getitem__)
-        return self._error.read(answers)[0][1]
+        return leading(self.actions, self._error, answers, 1)[0][0]

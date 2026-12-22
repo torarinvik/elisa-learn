@@ -62,11 +62,11 @@
 3 9 src/elisa_learn/exploration/_horizons.py
 7 16 src/elisa_learn/exploration/_information.py
 15 46 src/elisa_learn/hierarchy/_predictive_coding.py
-5 20 src/elisa_learn/models/_buffers.py
-15 52 src/elisa_learn/models/_goals.py
-16 54 src/elisa_learn/models/_planning.py
-5 50 src/elisa_learn/models/_predictive_encoder.py
-22 117 src/elisa_learn/models/_world_model.py
+7 31 src/elisa_learn/models/_buffers.py
+14 34 src/elisa_learn/models/_goals.py
+11 53 src/elisa_learn/models/_planning.py
+4 35 src/elisa_learn/models/_predictive_encoder.py
+15 83 src/elisa_learn/models/_world_model.py
 3 21 src/elisa_learn/networks/_between_passes.py
 9 28 src/elisa_learn/networks/_dense_network.py
 4 20 src/elisa_learn/networks/_mixture_learner.py

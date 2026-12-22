@@ -1,0 +1,59 @@
+"""
+The part of the C interface for getting to goals: what it takes, besides a network
+for each, to look for a way with one that says where actions lead and one that
+says what led from one code to another, and to make a habit of the ways that
+worked. `elisa_learn_predictions.elisa` includes it and has the rules for all of
+it; `elisa_learn_search_offer` decides which ways to follow.
+
+`distances` answers how far each row of codes is from the goal. `choices` writes
+the likeliest actions of each row of `options` scores, counted from 0, and
+`vectors` those of each row of outputs for `parts` guesses of `width` numbers:
+the likeliest first, and as many as there is room for.
+
+`pairs` answers how many pairs a way of so many actions teaches: every code
+beside each one that it led to at most `horizon` actions later. `pair_choices` and
+`pair_vectors` write them, both codes in one row, and what was done at the first
+of the two. `codes` has one more than there are actions, and `each` is 1 for
+choices and else how many numbers an action has.
+
+`hand_back` adds what a network asks of some of its inputs, those from the column
+`first` on, to the signals of the network they came from, after it multiplied
+all of `asked` by `factor`.
+"""
+include "../prediction/goal_routes.elisa"
+
+module GoalInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Largest: u64 = 0xffffff
+
+    public:
+        def distances(codes: view[f32], goal: view[f32], found: mutable view[f64]) -> i32 can[Abort.Panic]:
+            Success if GoalRoutes::distances(codes, goal, found) else Shape
+
+        def choices(scores: view[f32], options: u64, leaders: mutable view[u32]) -> i32 can[Abort.Panic]:
+            Success if GoalRoutes::choices(scores, options.usize(), leaders) else Shape
+
+        def vectors(outputs: view[f32], parts: u64, width: u64, leaders: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            Success if parts <= Largest and width <= Largest and GoalRoutes::vectors(outputs, parts.usize(), width.usize(), leaders) else Shape
+
+        def pairs(actions: u64, horizon: u64) -> u64:
+            GoalRoutes::paired(actions.usize(), horizon.usize()).u64() if actions <= Largest else 0
+
+        def pair_choices(codes: view[f32], width: u64, actions: view[u32], horizon: u64, pairs: mutable view[f32], taken: mutable view[u32]) -> i32 can[Abort.Panic]:
+            Success if width <= Largest and GoalRoutes::pair_choices(codes, width.usize(), actions, 1, horizon.usize(), pairs, taken) else Shape
+
+        def pair_vectors(codes: view[f32], width: u64, actions: view[f32], each: u64, horizon: u64, pairs: mutable view[f32], taken: mutable view[f32]) -> i32 can[Abort.Panic]:
+            Success if width <= Largest and each <= Largest and GoalRoutes::pair_vectors(codes, width.usize(), actions, each.usize(), horizon.usize(), pairs, taken) else Shape
+
+        def hand_back(asked: mutable view[f32], stride: u64, first: u64, width: u64, factor: f32, signals: mutable view[f32]) -> i32 can[Abort.Panic]:
+            Success if stride <= Largest and width <= Largest and GoalRoutes::hand_back(asked, stride.usize(), first.usize(), width.usize(), factor, signals) else Shape
+
+export fn elisa_learn_goal_distances(codes: view[f32], goal: view[f32], found: mutable view[f64]) -> i32 = GoalInterface::distances
+export fn elisa_learn_goal_choices(scores: view[f32], options: u64, leaders: mutable view[u32]) -> i32 = GoalInterface::choices
+export fn elisa_learn_goal_vectors(outputs: view[f32], parts: u64, width: u64, leaders: mutable view[f32]) -> i32 = GoalInterface::vectors
+export fn elisa_learn_goal_pairs(actions: u64, horizon: u64) -> u64 = GoalInterface::pairs
+export fn elisa_learn_goal_pair_choices(codes: view[f32], width: u64, actions: view[u32], horizon: u64, pairs: mutable view[f32], taken: mutable view[u32]) -> i32 = GoalInterface::pair_choices
+export fn elisa_learn_goal_pair_vectors(codes: view[f32], width: u64, actions: view[f32], each: u64, horizon: u64, pairs: mutable view[f32], taken: mutable view[f32]) -> i32 = GoalInterface::pair_vectors
+export fn elisa_learn_goal_hand_back(asked: mutable view[f32], stride: u64, first: u64, width: u64, factor: f32, signals: mutable view[f32]) -> i32 = GoalInterface::hand_back

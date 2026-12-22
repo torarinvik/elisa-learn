@@ -360,14 +360,41 @@ context an agent may be in, `elisa_learn_context_observe` works out which holds,
 and `elisa_learn_context_spread` which action would tell, as
 [`SuccessorContextFilter`](context_recognition.md) does.
 
+A [`WorldModel`](world_models.md) learns how a world goes on that is seen in
+part and now and then. From C it is a network and one array of doubles.
+`elisa_learn_world_learn` takes a block of experience, `_predict`, `_correct` and
+`_belief` follow one world, and `_imagine` says where several plans would lead.
+The results are the same as in Python, bit for bit unless the model has several
+`parts`, its possible outcomes of a step:
+
+```c
+ElisaLearnWorldShape shape = {.features = 1, .state = 4, .actions = 2, .floor = 1e-3, .withhold = 0.2};
+elisa_learn_world_widths(&shape, widths, 2);             /* the inputs and outputs its network needs */
+size_t kept = elisa_learn_world_memory(counts, count, &shape);
+elisa_learn_world_begin(counts, count, cells, size, memory, kept, &shape);
+elisa_learn_world_predict(counts, count, cells, size, memory, kept, &rule, &choice, 1, NULL, 0, 1.0);
+elisa_learn_world_belief(counts, count, cells, size, memory, kept, means, 1, variances, 1);
+```
+
+`elisa_learn_plans_draw` and `elisa_learn_plans_learn` search for the best plan
+round by round, as `BeliefPlanner` does. Score the plans yourself, or let
+`elisa_learn_plans_score` weigh what one or several models expect of them.
+`elisa_learn_world_plan` does it all with one model. The `elisa_learn_goal_`
+functions propose actions toward a goal, measure how far codes are from it, and
+turn a way that worked into examples.
+
 [`successors.elisa`](../src/interface/successors.elisa),
 [`searches.elisa`](../src/interface/searches.elisa),
-[`corrections.elisa`](../src/interface/corrections.elisa) and
-[`contexts.elisa`](../src/interface/contexts.elisa) are the contracts,
+[`corrections.elisa`](../src/interface/corrections.elisa),
+[`contexts.elisa`](../src/interface/contexts.elisa),
+[`worlds.elisa`](../src/interface/worlds.elisa),
+[`plans.elisa`](../src/interface/plans.elisa) and
+[`goals.elisa`](../src/interface/goals.elisa) are the contracts,
 and [`prediction_consumer.c`](../tests/interface/prediction_consumer.c),
 [`search_consumer.c`](../tests/interface/search_consumer.c),
-[`correction_consumer.c`](../tests/interface/correction_consumer.c) and
-[`context_consumer.c`](../tests/interface/context_consumer.c) complete
+[`correction_consumer.c`](../tests/interface/correction_consumer.c),
+[`context_consumer.c`](../tests/interface/context_consumer.c) and
+[`world_consumer.c`](../tests/interface/world_consumer.c) complete
 programs. Python calls the same code through its CPU module, where a call
 costs less than one through the shared library.
 

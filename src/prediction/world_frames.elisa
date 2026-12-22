@@ -1,0 +1,242 @@
+"""
+What a model of a world reads and says, one row for each step of each
+environment. A row that it reads holds its own state, the features of an
+observation and for each a one if it was seen, what was done and, where it is
+told, how long the step lasts. A row that it says holds the next state, where
+several outcomes are possible also what carries on for a feature that nobody
+sees, then the head: what will be observed, as `Outcomes::normal` or
+`Outcomes::mixture` read it. The reward comes next, and last a score for the
+episode's end. A feature that is not a number was not observed.
+"""
+include "../credit/rows.elisa"
+include "../reward/actor_credit.elisa"
+include "../reward/actor_batch.elisa"
+include "../reward/hidden_credit.elisa"
+include "../credit/columns.elisa"
+include "../estimation/linear.elisa"
+include "std:elisacore_math.elisa"
+
+struct WorldShape:
+    features: usize
+    # How wide the state it keeps is, and what was done: a column for every choice, or the numbers of a vector.
+    state: usize
+    actions: usize
+    # How many outcomes a step can have, or 0 where one normal distribution says it all.
+    parts: usize
+    # What every variance is above.
+    floor: f64
+    # Whether it is told how long steps last.
+    timed: bool
+
+# What was done, a row each: one more than the choice, or 0 where it is not known, or else the numbers of a vector.
+struct WorldActions:
+    choices: view[u32]
+    vectors: view[f32]
+
+# What a block brought: the observation after each step and, unless they are empty, the rewards and whether episodes ended.
+struct WorldTargets:
+    observations: view[f32]
+    rewards: view[f32]
+    ended: view[f32]
+
+# Which observations a lesson withholds from its model: about SHARE of the rows after the first SPARED, as SEED and LESSON draw them.
+struct WorldWithholding:
+    share: f64
+    spared: usize
+    seed: usize
+    lesson: usize
+
+const module WorldLoss:
+    Observation: usize = 0
+    Reward: usize = 1
+    Ended: usize = 2
+    Count: usize = 3
+
+module WorldFrames:
+    public:
+        # How many numbers a row that the model reads has, and one that it says.
+        def reads(shape: WorldShape) -> usize:
+            shape.state + 2 * shape.features + shape.actions + (1 if shape.timed else 0)
+
+        def says(shape: WorldShape) -> usize:
+            head_at(shape) + head(shape) + 2
+
+        # Where the head starts, and how wide it is.
+        def head_at(shape: WorldShape) -> usize:
+            shape.state if shape.parts == 0 else shape.state + shape.features
+
+        def head(shape: WorldShape) -> usize:
+            2 * shape.features if shape.parts == 0 else shape.parts * (1 + 2 * shape.features)
+
+        # Fill in what the model reads. Its state is left missing, for the network to fill in with its own. LENGTHS, or
+        # none for steps of one, says how long each step lasts. False where the rows do not match, and nothing is written.
+        def fill(shape: WorldShape, observations: view[f32], actions: WorldActions, lengths: view[f32], withheld: WorldWithholding, frames: mutable view[f32]) -> bool can[Abort.Panic]:
+            return false if not matched(shape, observations, actions, lengths, frames)
+            for row in 0..<observations.len / shape.features |frames, width: usize = reads(shape)| -> true:
+                _ =
+                    frame: mutable view[f32] = frames[row * width:(row + 1) * width]
+                    Matrices::fill(frame, 0.0)
+                    Matrices::fill(frame[0:shape.state], missing())
+                    seen(shape, observations[row * shape.features:(row + 1) * shape.features], hidden(withheld, row), frame)
+                    done(shape, actions, row, frame)
+                    frame[width - 1] <- length_of(lengths, row, observations.len / shape.features) if shape.timed
+
+        # Add to SIGNALS what the TARGETS of a block of STEPS ask of the rates, and put the loss of each kind in LOSSES. A
+        # loss that is not a number says that its target does not fit.
+        def teach(shape: WorldShape, steps: usize, rates: view[f32], targets: WorldTargets, signals: mutable view[f32], losses: mutable view[f64]) -> bool can[Abort.Panic, Memory.Allocate]:
+            return false if steps == 0 or losses.len != WorldLoss::Count or rates.len == 0 or rates.len % says(shape) != 0 or signals.len != rates.len
+            _ = |signals, losses|
+                weight = (1.0 / steps.f64()).f32()
+                last = says(shape) - 2
+                losses[WorldLoss::Observation] <- asked(shape, WorldAim.Outcome, head_at(shape), head(shape), rates, targets.observations, weight, signals)
+                _ = asked(shape, WorldAim.Distance, shape.state, shape.features, rates, targets.observations, weight, signals) if shape.parts != 0 else 0.0
+                losses[WorldLoss::Reward] <- asked(shape, WorldAim.Distance, last, 1, rates, targets.rewards, weight, signals) if targets.rewards.len != 0 else 0.0
+                losses[WorldLoss::Ended] <- asked(shape, WorldAim.Chance, last + 1, 1, rates, targets.ended, weight, signals) if targets.ended.len != 0 else 0.0
+            true
+
+        # The logarithm of how likely the model held what was then OBSERVED, by the row it had said. What is missing does not
+        # count, and where all of it is the answer is zero.
+        def likelihood(shape: WorldShape, said: view[f32], observed: view[f32]) -> f64 can[Abort.Panic, Memory.Allocate]:
+            requires said.len == says(shape) and observed.len == shape.features
+            return 0.0 if not (any value in observed where value == value)
+            chances: darray[f64] =
+                guesses = guessed(shape, said)
+                [log(larger(guesses.shares[part].f64(), 1e-30)) + surprise(shape, guesses, part, observed) for part in guesses.order]
+            highest = for chance in chances |highest: f64 = chances[0]| -> highest:
+                highest <- larger(chance, highest)
+            together = for chance in chances |sum: (high: f64, low: f64) = (high: 0.0, low: 0.0)| -> Linear::settled(sum):
+                sum <- Linear::accumulate(sum, exp(chance - highest))
+            highest + log(together)
+
+        # What the model expects to observe by the row it said, or nothing where that is empty. OBSERVED, unless it is empty,
+        # has since been seen: those of its features that are numbers are certain but for the floor.
+        def expect(shape: WorldShape, said: view[f32], observed: view[f32], means: mutable view[f64], variances: mutable view[f64]) -> void can[Abort.Panic, Memory.Allocate]:
+            requires means.len == shape.features and variances.len == shape.features and (observed.len == 0 or observed.len == shape.features) and (said.len == 0 or said.len == says(shape))
+            if said.len != 0:
+                foresee(shape, guessed(shape, said), means, variances)
+            else:
+                for feature in 0..<shape.features |means, variances|:
+                    means[feature] <- 0.0
+                    variances[feature] <- 1.0 / 0.0
+            for feature, value in observed.enumerate() |means, variances|:
+                if value == value:
+                    means[feature] <- value.f64()
+                    variances[feature] <- shape.floor
+
+        # The outcomes that one row says are possible: the probability of each, the most probable first, and where their means and
+        # their spreads begin.
+        struct WorldGuesses:
+            shares: darray[f32]
+            order: darray[usize]
+            values: view[f32]
+
+        def guessed(shape: WorldShape, said: view[f32]) -> WorldGuesses can[Abort.Panic, Memory.Allocate]:
+            requires said.len == says(shape)
+            values = said[head_at(shape) + shape.parts:head_at(shape) + head(shape)]
+            return WorldGuesses{shares: [1.0.f32()], order: [0.usize()], values: values} if shape.parts == 0
+            shares: mutable darray[f32] = [0.0.f32() for _ in 0..<shape.parts]
+            _ = Outcomes::probabilities(said[head_at(shape):head_at(shape) + shape.parts], shape.parts, shares[:])
+            WorldGuesses{shares: shares, order: ranked(shares[:]), values: values}
+
+        # The places of the values, the largest first and equals in order.
+        def ranked(values: view[f32]) -> darray[usize] can[Abort.Panic, Memory.Allocate]:
+            for place in 0..<values.len |order: mutable darray[usize] = [0.usize() for _ in values]| -> order:
+                order[before(values, place)] <- place
+
+    private:
+        # What stands for a value that was not observed.
+        @inline(always)
+        def missing() -> f32:
+            0.0 / 0.0
+
+        # What a part of the rates should be like.
+        enum WorldAim:
+            Outcome
+            Distance
+            Chance
+
+        def matched(shape: WorldShape, observations: view[f32], actions: WorldActions, lengths: view[f32], frames: view[f32]) -> bool can[Abort.Panic]:
+            return false if shape.features == 0 or observations.len == 0 or observations.len % shape.features != 0
+            rows = observations.len / shape.features
+            return false if frames.len != rows * reads(shape) or (lengths.len != 0 and rows % lengths.len != 0)
+            return actions.vectors.len == rows * shape.actions if actions.vectors.len != 0
+            actions.choices.len == rows and not (any choice in actions.choices where choice.usize() > shape.actions)
+
+        # How long the step of a row lasts, of ROWS that share LENGTHS out in turn.
+        def length_of(lengths: view[f32], row: usize, rows: usize) -> f32 can[Abort.Panic]:
+            1.0 if lengths.len == 0 else lengths[row / (rows / lengths.len)]
+
+        # How many values come before the one at PLACE.
+        def before(values: view[f32], place: usize) -> usize can[Abort.Panic]:
+            (count + (1 if value > values[place] or (value == values[place] and other < place) else 0) for other, value in values.enumerate() with count: usize = 0)
+
+        def larger(left: f64, right: f64) -> f64:
+            left if left > right else right
+
+        # A product that is rounded before it is added, whatever the compiler may fuse.
+        @inline(never)
+        def product(left: f64, right: f64) -> f64:
+            left * right
+
+        # The system's pow(), as in Python's `**`: it rounds one square in a thousand unlike a product does.
+        def squared(value: f64) -> f64:
+            pow(value, 2.0)
+
+        # Whether the lesson withholds a row from the model.
+        def hidden(withheld: WorldWithholding, row: usize) -> bool:
+            row >= withheld.spared and DenseLayer::actor_draw(withheld.seed, withheld.lesson, row).f32() < withheld.share.f32()
+
+        def seen(shape: WorldShape, features: view[f32], hidden: bool, frame: mutable view[f32]) -> void can[Abort.Panic]:
+            for place, value in features.enumerate() |frame|:
+                frame[shape.state + place] <- missing() if hidden else value
+                frame[shape.state + shape.features + place] <- 1.0 if value == value and not hidden else 0.0
+
+        def done(shape: WorldShape, actions: WorldActions, row: usize, frame: mutable view[f32]) -> void can[Abort.Panic]:
+            first = shape.state + 2 * shape.features
+            if actions.vectors.len != 0:
+                for place, value in actions.vectors[row * shape.actions:(row + 1) * shape.actions].enumerate() |frame|:
+                    frame[first + place] <- value if value == value else 0.0
+            elif actions.choices[row] != 0:
+                frame[first + actions.choices[row].usize() - 1] <- 1.0
+
+        # Let some columns of the rates aim at the targets, and answer their loss.
+        def asked(shape: WorldShape, aim: WorldAim, first: usize, width: usize, rates: view[f32], targets: view[f32], weight: f32, signals: mutable view[f32]) -> f64 can[Abort.Panic, Memory.Allocate]:
+            wanted: mutable darray[f32] = [0.0.f32() for _ in 0..<rates.len / says(shape) * width]
+            loss =
+                guess: mutable darray[f32] = [0.0.f32() for _ in wanted]
+                _ = Amounts::take_columns(rates, says(shape), first, guess[:], width)
+                aimed(shape, aim, width, guess[:], targets, weight, wanted[:])
+            _ = Amounts::add_columns(wanted[:], width, signals, says(shape), first)
+            loss
+
+        def aimed(shape: WorldShape, aim: WorldAim, width: usize, guess: view[f32], targets: view[f32], weight: f32, wanted: mutable view[f32]) -> f64 can[Abort.Panic, Memory.Allocate]:
+            match aim:
+                WorldAim.Outcome: outcome(shape, guess, targets, weight, wanted)
+                WorldAim.Distance: Outcomes::squared(guess, targets, guess[0:0], width, weight, wanted)
+                WorldAim.Chance: Outcomes::yes_no(guess, targets, width, weight, wanted)
+
+        def outcome(shape: WorldShape, guess: view[f32], targets: view[f32], weight: f32, wanted: mutable view[f32]) -> f64 can[Abort.Panic, Memory.Allocate]:
+            return Outcomes::normal(guess, targets, shape.features, shape.floor.f32(), 0.0, weight, wanted) if shape.parts == 0
+            Outcomes::mixture(guess, targets, shape.features, shape.parts, shape.floor.f32(), weight, wanted)
+
+        def mean_of(shape: WorldShape, guesses: WorldGuesses&, part: usize, feature: usize) -> f64 can[Abort.Panic]:
+            guesses.values[part * shape.features + feature].f64()
+
+        def variance_of(shape: WorldShape, guesses: WorldGuesses&, part: usize, feature: usize) -> f64 can[Abort.Panic]:
+            Outcomes::variance_of(guesses.values[(guesses.shares.count + part) * shape.features + feature], shape.floor.f32()).f64()
+
+        # The logarithm of how likely one outcome makes what was observed.
+        def surprise(shape: WorldShape, guesses: WorldGuesses&, part: usize, observed: view[f32]) -> f64 can[Abort.Panic]:
+            for feature, value in observed.enumerate() |sum: (high: f64, low: f64) = (high: 0.0, low: 0.0)| -> Linear::settled(sum):
+                sum <- Linear::accumulate(sum, unlikely(value.f64() - mean_of(shape, guesses, part, feature), variance_of(shape, guesses, part, feature))) if value == value
+
+        def unlikely(miss: f64, variance: f64) -> f64:
+            -0.5 * (squared(miss) / variance + log(6.283185307179586 * variance))
+
+        # The mean and the variance of every feature over all outcomes.
+        def foresee(shape: WorldShape, guesses: WorldGuesses, means: mutable view[f64], variances: mutable view[f64]) -> void can[Abort.Panic]:
+            for feature in 0..<shape.features |means, variances|:
+                means[feature] <- for part in guesses.order |sum: (high: f64, low: f64) = (high: 0.0, low: 0.0)| -> Linear::settled(sum):
+                    sum <- Linear::accumulate(sum, product(guesses.shares[part].f64(), mean_of(shape, guesses, part, feature)))
+                variances[feature] <- for part in guesses.order |sum: (high: f64, low: f64) = (high: 0.0, low: 0.0)| -> Linear::settled(sum):
+                    sum <- Linear::accumulate(sum, product(guesses.shares[part].f64(), variance_of(shape, guesses, part, feature) + squared(mean_of(shape, guesses, part, feature) - means[feature])))

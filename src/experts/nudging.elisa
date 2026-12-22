@@ -19,13 +19,6 @@ module Nudges:
             sqrt(squares / weights.len.f64())
 
     public:
-        # How many doubles the state of the random numbers takes.
-        const RandomCells: usize = 627
-
-        def random(cells: mutable view[f64]) -> KeptRandom::KeptState can[Abort.Panic]:
-            requires cells.len == RandomCells
-            KeptRandom::KeptState{words: cells[0:624], next: cells[624:625], normal: cells[625:627]}
-
         # Add to every weight a draw from a normal distribution, SHARE of the weights' own size wide.
         def nudge(weights: mutable view[f32], share: f64, state: KeptRandom::KeptState) -> void can[Abort.Panic]:
             return if weights.len == 0

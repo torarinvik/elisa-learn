@@ -56,7 +56,8 @@ would lead, without moving the belief. Pass `futures=3` where the same
 step may turn out in different ways, and `timed=True` where steps take
 different lengths of time.
 
-Elisa decodes the whole batch of forecasts in one call. For multiple
+Elisa lays out what the network reads, compares what it says with what came,
+and decodes the whole batch of forecasts, each in one call. For multiple
 futures, each predicted variance includes uncertainty within each outcome
 and the spread between their means. Each call returns its own observations,
 variances, rewards and termination probabilities, so later plans can be
@@ -75,7 +76,12 @@ print(plan.actions)               # [1, 1, 1]: on to the right
 `BeliefPlanner` tries many plans in the model and returns the one that
 should bring the most reward. `caution=` avoids what the model is unsure
 of. Give it several models, trained apart, and `curiosity=` seeks out what
-they disagree about, where there is something to learn.
+they disagree about, where there is something to learn. Elisa draws the plans
+and scores them. A model of your own, or a `score=`, is called from Python
+once in each round.
+
+[Programs without Python](library.md#predictions-from-c) can train such a model,
+follow a world with it and plan.
 
 Use `planner.scores(plans)` to compare a fixed set of candidates. For
 repeated scoring, `planner.scores_into(plans, totals)` fills an
