@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 
 _EMPTY: Final = array("d")
 # Where the library counts what `corrections.elisa` describes, and the statuses it answers.
-_ROOM, _REVISION, _LISTS = 5, 7, 8
+_ROOM, _HEADS, _REVISION, _LISTS = 5, 6, 7, 8
 _NONFINITE, _FULL, _NO_ACTION = 2, 23, 24
 _CORRECTION: Final = (POINTER(c_uint64), c_size_t, POINTER(c_double), c_size_t)
 # The calls that take a path go through the library. The others are also in the module, which costs less for each call.
@@ -77,7 +77,7 @@ class _Shape(NamedTuple):
 class _Correction:
     """The two arrays of a native correction, which `corrections.elisa` describes."""
 
-    __slots__ = ("counts", "shape", "values")
+    __slots__ = ("_heads", "counts", "shape", "values")
 
     def __init__(self, shape: _Shape, room: int = 1) -> None:
         backend = _cpu_backend()
@@ -86,6 +86,7 @@ class _Correction:
         self.counts = array("Q", bytes(8 * backend.correction_counts(len(shape.selected), owners, room)))
         _checked(backend.correction_describe(self.counts, *shape, room))
         self.values = array("d", bytes(8 * backend.correction_values(self.counts)))
+        self._heads: tuple[int, int, int, Any] | None = None
 
     def begin(self, precision: float, noise: float, catalog: array[float]) -> _Correction:
         _checked(_cpu_backend().correction_begin(self.counts, self.values, precision, noise, catalog))
@@ -121,24 +122,28 @@ class _Correction:
         """Move to arrays with room for twice as many heads, at most one for each action."""
         larger = _Correction(self.shape, min(2 * self.counts[_ROOM], self.shape.actions))
         _checked(_cpu_backend().correction_move(self.counts, self.values, larger.counts, larger.values))
-        self.counts, self.values = larger.counts, larger.values
+        self.counts, self.values, self._heads = larger.counts, larger.values, None
 
-    def factors(self) -> Iterator[tuple[int, tuple[float, ...], tuple[float, ...]]]:
+    def factors(self) -> tuple[tuple[int, tuple[float, ...], tuple[float, ...]], ...]:
         """Each group that has learned, with its packed factor and its targets."""
+        counts, values = self.counts, self.values
+        if not counts[_HEADS]:
+            return ()
         first = _LISTS + len(self.shape.selected)
-        learned = [(group, slot) for group, slot in enumerate(self.counts[first:len(self.counts) - self.counts[_ROOM]]) if slot]
-        if not learned:
-            return
-        # Heads lie one after another, each a factor, its targets and as many coefficients.
-        found, (group, slot) = array("Q", bytes(32)), learned[0]
+        learned = [(group, slot) for group, slot in enumerate(counts[first:len(counts) - counts[_ROOM]]) if slot]
+        if self._heads is None:
+            self._heads = self._laid_out(*learned[0])
+        start, size, factor, whole = self._heads
+        heads = [(group, whole(values, start + size * slot)) for group, slot in learned]
+        return tuple([(group, head[:factor], head[factor:]) for group, head in heads])
+
+    def _laid_out(self, group: int, slot: int) -> tuple[int, int, int, Any]:
+        """Where heads lie, one after another, each a factor, its targets and as many coefficients: in bytes, from before the first."""
+        found = array("Q", bytes(32))
         _checked(_cpu_backend().correction_place(self.counts, group, found))
         upper, factor, _, block = found
-        size = factor + 2 * block
-        first = upper - (slot - 1) * size
-        for group, slot in learned:
-            start = first + (slot - 1) * size
-            middle = start + factor
-            yield group, tuple(self.values[start:middle]), tuple(self.values[middle:middle + block])
+        size = 8 * (factor + 2 * block)
+        return 8 * upper - slot * size, size, factor, Struct(f"={factor + block}d").unpack_from
 
     def restore(self, group: int, upper: array[float], targets: array[float]) -> None:
         _checked(_cpu_backend().correction_restore(self.counts, self.values, group, upper, targets))
@@ -344,7 +349,7 @@ class SuccessorAdapter:
             return self._saved(self._correction)
 
     def _saved(self, correction: _Correction) -> dict[str, Any]:
-        return {"version": 1, "identity": self._identity, "factors": tuple(correction.factors())}
+        return {"version": 1, "identity": self._identity, "factors": correction.factors()}
 
     def load_state_dict(self, state: Mapping[str, Any]) -> None:
         """Atomically replace the correction with a compatible stored context."""
