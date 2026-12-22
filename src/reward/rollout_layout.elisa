@@ -33,6 +33,8 @@ const module RolloutAim:
     Guess: usize = 3
     Limit: usize = 4
     Count: usize = 5
+    # How many cells the aims take. The rest are zero, so that the record behind them starts on a cache line where the cells do.
+    Room: usize = 16
 
 struct RolloutLearner:
     # `RolloutCount`.
@@ -58,7 +60,7 @@ module RolloutLayout:
         def lengths(counts: view[u64]) -> (choices: f64, cells: f64) can[Abort.Panic]:
             requires counts.len >= RolloutCount::Fixed
             rows = counts[RolloutCount::Room].f64() * counts[RolloutCount::Rows].f64()
-            (2.0 * rows, RolloutAim::Count.f64() + rows * (counts[RolloutCount::Inputs].f64() + counts[RolloutCount::Neurons].f64() + 3.0) + counts[RolloutCount::Parameters].f64())
+            (2.0 * rows, RolloutAim::Room.f64() + rows * (counts[RolloutCount::Inputs].f64() + counts[RolloutCount::Neurons].f64() + 3.0) + counts[RolloutCount::Parameters].f64())
 
         def actions(learner: RolloutLearner) -> mutable view[u32] can[Abort.Panic]:
             learner.choices[0:rows(learner)]
@@ -67,16 +69,16 @@ module RolloutLayout:
             learner.choices[rows(learner):]
 
         def observations(learner: RolloutLearner) -> mutable view[f32] can[Abort.Panic]:
-            learner.cells[RolloutAim::Count:RolloutAim::Count + rows(learner) * number(learner, RolloutCount::Inputs)]
+            learner.cells[RolloutAim::Room:RolloutAim::Room + rows(learner) * number(learner, RolloutCount::Inputs)]
 
         def rates(learner: RolloutLearner) -> mutable view[f32] can[Abort.Panic]:
-            first = RolloutAim::Count + rows(learner) * number(learner, RolloutCount::Inputs)
+            first = RolloutAim::Room + rows(learner) * number(learner, RolloutCount::Inputs)
             learner.cells[first:first + rows(learner) * number(learner, RolloutCount::Neurons)]
 
         # The record's columns of one number for each row: 0 log probabilities, 1 rewards, 2 spans of time.
         def column(learner: RolloutLearner, place: usize) -> mutable view[f32] can[Abort.Panic]:
             requires place < 3
-            first = RolloutAim::Count + rows(learner) * (number(learner, RolloutCount::Inputs) + number(learner, RolloutCount::Neurons) + place)
+            first = RolloutAim::Room + rows(learner) * (number(learner, RolloutCount::Inputs) + number(learner, RolloutCount::Neurons) + place)
             learner.cells[first:first + rows(learner)]
 
         def weights(learner: RolloutLearner) -> mutable view[f32] can[Abort.Panic]:

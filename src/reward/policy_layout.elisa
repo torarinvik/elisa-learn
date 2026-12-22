@@ -61,6 +61,10 @@ struct PolicyLearner:
     # The parts `PolicyPart` lists.
     values: mutable view[f64]
 
+# Where each part of the values begins, and last where they end.
+struct PolicyPlaces:
+    starts: usize[PolicyPart::Count + 1]
+
 module PolicyLayout:
     private:
         # Whether a layer can learn from rewards: its neurons share their time constants and answer alone.
@@ -118,8 +122,8 @@ module PolicyLayout:
             sizes = lengths(counts)
             (sum + size for size in sizes[:] with sum: f64 = 0.0)
 
-        # Which values hold a part: the first of them, and how many.
-        def place(counts: view[u64], part: usize) -> (first: usize, count: usize) can[Abort.Panic]:
-            requires part < PolicyPart::Count
-            sizes = lengths(counts)
-            ((sum + size for size in sizes[0:part] with sum: f64 = 0.0).usize(), sizes[part].usize())
+        # Which values hold each part.
+        def places(counts: view[u64]) -> PolicyPlaces can[Abort.Panic]:
+            starts = for part, size in sizes[:].enumerate() |starts: usize[PolicyPart::Count + 1] = [], sizes: f64[PolicyPart::Count] = lengths(counts)| -> starts:
+                starts[part + 1] <- starts[part] + size.usize()
+            PolicyPlaces{starts: starts}

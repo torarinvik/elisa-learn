@@ -72,7 +72,8 @@ module RolloutLearners:
         def acted(network: DenseNetwork, learner: RolloutLearner, rule: NetworkRule, outcome: RolloutOutcome, observations: view[f32], frame: usize) -> bool can[Abort.Panic, Memory.Allocate]:
             ended: darray[u8] = [1.u8() if end != 0 else 0.u8() for end in outcome.ended]
             record = Rollouts::Record{observations: RolloutLayout::observations(learner), rates: RolloutLayout::rates(learner), actions: RolloutLayout::actions(learner), chances: RolloutLayout::column(learner, 0), rewards: RolloutLayout::column(learner, 1), ended: RolloutLayout::ended(learner), elapsed: RolloutLayout::column(learner, 2), seed: RolloutLayout::number(learner, RolloutCount::Seed)}
-            Rollouts::act(DenseNetworks::lent_layers(network), DenseNetworks::lent_models(network), record, observations, outcome.rewards, ended[:], outcome.elapsed, frame, RolloutLayout::number(learner, RolloutCount::Drawn), timing(learner, rule, 1, frame == 0))
+            lent = DenseNetworks::lent(network)
+            Rollouts::act(lent.layers, lent.models, record, observations, outcome.rewards, ended[:], outcome.elapsed, frame, RolloutLayout::number(learner, RolloutCount::Drawn), timing(learner, rule, 1, frame == 0))
 
         # Show the environments one frame, record what came of the choices before, and choose again.
         def shown(network: DenseNetwork, learner: RolloutLearner, rule: NetworkRule, outcome: RolloutOutcome, observations: view[f32], chosen: mutable view[u32]) -> void error[RolloutError] can[Abort.Panic, Memory.Allocate]:
@@ -103,6 +104,7 @@ module RolloutLearners:
 
         # Close the gaps that a rollout of FRAMES frames leaves between the layers where there is room for ROOM.
         def closed_up(network: view[u64], rates: mutable view[f32], room: usize, frames: usize) -> void can[Abort.Panic]:
+            return if room == frames
             for layer in 0..<NetworkLayout::layers(network) |below: mutable usize = 0, rates|:
                 size = network[0].usize() * NetworkLayout::width(network, layer + 1).usize()
                 for index in 0..<frames * size |rates|:
@@ -125,7 +127,8 @@ module RolloutLearners:
             frames = RolloutLayout::number(learner, RolloutCount::Frames)
             _ =
                 rows = frames * RolloutLayout::number(learner, RolloutCount::Rows)
-                raise RolloutError.Shape if not DenseLayer::run_block(DenseNetworks::lent_layers(network), DenseNetworks::lent_models(network), RolloutLayout::observations(learner)[0:rows * RolloutLayout::number(learner, RolloutCount::Inputs)], RolloutLayout::rates(learner)[0:rows * RolloutLayout::number(learner, RolloutCount::Neurons)], timing(learner, rule, frames, remembers(network, rule)))
+                lent = DenseNetworks::lent(network)
+                raise RolloutError.Shape if not DenseLayer::run_block(lent.layers, lent.models, RolloutLayout::observations(learner)[0:rows * RolloutLayout::number(learner, RolloutCount::Inputs)], RolloutLayout::rates(learner)[0:rows * RolloutLayout::number(learner, RolloutCount::Neurons)], timing(learner, rule, frames, remembers(network, rule)))
             network.counts[2] <- network.counts[2] + frames.u64()
 
         # Turn the signals at the last layer into gradients, and descend.
@@ -135,7 +138,8 @@ module RolloutLearners:
             rows = RolloutLayout::number(learner, RolloutCount::Rows)
             _ = |signals, gradients, nothing, no_gates|
                 frames = RolloutLayout::number(learner, RolloutCount::Frames)
-                raise RolloutError.Shape if not DenseLayer::reverse_block(DenseNetworks::lent_layers(network), DenseNetworks::lent_models(network), RolloutLayout::observations(learner)[0:frames * rows * RolloutLayout::number(learner, RolloutCount::Inputs)], RolloutLayout::rates(learner)[0:frames * rows * RolloutLayout::number(learner, RolloutCount::Neurons)], signals, gradients, nothing[:], no_gates[:], timing(learner, rule, frames, false))
+                lent = DenseNetworks::lent(network)
+                raise RolloutError.Shape if not DenseLayer::reverse_block(lent.layers, lent.models, RolloutLayout::observations(learner)[0:frames * rows * RolloutLayout::number(learner, RolloutCount::Inputs)], RolloutLayout::rates(learner)[0:frames * rows * RolloutLayout::number(learner, RolloutCount::Neurons)], signals, gradients, nothing[:], no_gates[:], timing(learner, rule, frames, false))
             catch DenseNetworks::descend(network, rule, gradients, rows):
                 _:
                     pass
@@ -236,22 +240,24 @@ module RolloutLearners:
             learner.counts[RolloutCount::Alone] <- 0 if network.counts[2] != learner.counts[RolloutCount::Ran]
             try shown(network, learner, rule, outcome, observations, chosen)
 
-        # Copy a rollout, wherever it has got to, into a learner with as much room or more.
+        # Copy a rollout, wherever it has got to, into a learner with room for its frames, at least two.
         def move(network: view[u64], source: RolloutLearner, target: RolloutLearner) -> void error[RolloutError] can[Abort.Panic]:
             try checked(source)
-            room = source.counts[RolloutCount::Room]
+            frames = RolloutLayout::number(source, RolloutCount::Frames)
             wanted = target.choices.len / 2 / RolloutLayout::number(source, RolloutCount::Rows)
-            raise RolloutError.Shape if wanted.u64() < room
+            raise RolloutError.Shape if wanted < frames
             try begin(target, network, wanted.u64(), RolloutPlan{aims: aims(source), seed: source.counts[RolloutCount::Seed].u32()})
             for place in [RolloutCount::Frames, RolloutCount::Ran, RolloutCount::Alone, RolloutCount::Drawn]:
                 target.counts[place] <- source.counts[place]
-            repeated(RolloutLayout::actions(source), RolloutLayout::actions(target))
-            repeated(RolloutLayout::ended(source), RolloutLayout::ended(target))
-            copied(RolloutLayout::observations(source), RolloutLayout::observations(target))
-            for place in 0..<3:
-                copied(RolloutLayout::column(source, place), RolloutLayout::column(target, place))
+            _ =
+                used = frames * RolloutLayout::number(source, RolloutCount::Rows)
+                repeated(RolloutLayout::actions(source)[0:used], RolloutLayout::actions(target))
+                repeated(RolloutLayout::ended(source)[0:used], RolloutLayout::ended(target))
+                copied(RolloutLayout::observations(source)[0:used * RolloutLayout::number(source, RolloutCount::Inputs)], RolloutLayout::observations(target))
+                for place in 0..<3:
+                    copied(RolloutLayout::column(source, place)[0:used], RolloutLayout::column(target, place))
             copied(RolloutLayout::weights(source), RolloutLayout::weights(target))
-            moved(network, RolloutLayout::rates(source), RolloutLayout::rates(target), room.usize(), wanted, RolloutLayout::number(source, RolloutCount::Frames))
+            moved(network, RolloutLayout::rates(source), RolloutLayout::rates(target), RolloutLayout::number(source, RolloutCount::Room), wanted, frames)
 
         """
         Teach every layer from the rollout, which is over then, PASSES times. REPORT

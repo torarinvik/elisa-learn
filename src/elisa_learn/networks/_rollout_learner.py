@@ -16,11 +16,12 @@ from ctypes import (
     c_uint32,
     c_uint64,
 )
-from functools import lru_cache
+from functools import lru_cache, partial
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from .. import _library_binding
 from .._arguments import _thread_count
+from .._library_calls import lend, quick
 from ._dense_network import NetworkError
 
 if TYPE_CHECKING:
@@ -36,6 +37,7 @@ _NETWORK: Final = (*_COUNTS, *_CELLS)
 # How long the counts are, and which of them holds the frames so far.
 _COUNT, _FRAMES = 13, 6
 _FIRST_ROOM: Final = 16
+_NONE: Final = lend(array("f"))
 _KINDS: Final = {"f": c_float, "I": c_uint32, "Q": c_uint64}
 
 
@@ -90,6 +92,16 @@ def _frames(values: Buffer) -> tuple[Any, int]:
     return _library_binding.lent(values, c_float, "f")
 
 
+def _seen(values: Buffer) -> tuple[Any, Any]:
+    """The same for `step`."""
+    if type(values) is array and values.typecode == "f":
+        return lend(values)
+    view = memoryview(values)
+    if view.format != "f" or not view.c_contiguous:
+        raise TypeError("expected a contiguous float32 buffer")
+    return lend(view.cast("B").cast("f")) if view.nbytes else _NONE
+
+
 class RolloutReport(NamedTuple):
     """How one `learn` went: the reward per counted step, how undecided the choices were, the mean squared miss of the
     guesses of reward to come, and the share of choices that `clip` held back."""
@@ -126,8 +138,9 @@ class RolloutLearner:
         self._aims = Aims(gamma, lambda_, entropy, value_weight, 0.0 if clip is None else clip, normalize, continuing, seed)
         # What every call copies to have room for its actions.
         self._idle = array("I", bytes(4 * network.batch))
-        self._step = _functions()["step"]
         self._make_room(_FIRST_ROOM)
+        # How many frames the rollout before had.
+        self._before = 0
 
     def _make_room(self, room: int) -> None:
         choices, cells = c_uint64(), c_uint64()
@@ -136,10 +149,23 @@ class RolloutLearner:
         _call("begin", *self._record, *self.network._lent_counts(), room, byref(self._aims))
         self._room = room
 
+    def _move(self, room: int) -> None:
+        """Carry on in a record with room for so many frames."""
+        before = self._record
+        self._make_room(room)
+        _call("move", *self.network._lent_counts(), *before, *self._record)
+
     def _hold(self, choices: int, cells: int) -> None:
         self._counts, self._choices = array("Q", bytes(8 * _COUNT)), array("I", bytes(4 * choices))
         self._cells = array("f", bytes(4 * cells))
         self._record = (*_held(self._counts), *_held(self._choices), *_held(self._cells))
+        self._bind()
+
+    def _bind(self) -> None:
+        """Lend the network and the record to every step from now on."""
+        self._bound = self.network
+        self._step = partial(quick("rollout_step"), *lend(self._bound._counts), *lend(self._bound._cells),
+                             *lend(self._counts), *lend(self._choices), *lend(self._cells), self._shown)
 
     @property
     def steps(self) -> int:
@@ -160,14 +186,13 @@ class RolloutLearner:
         discounted steps each reward took.
         """
         if self._counts[_FRAMES] == self._room:
-            before = self._record
-            self._make_room(2 * self._room)
-            _call("move", *self.network._lent_counts(), *before, *self._record)
+            self._move(2 * self._room)
+        if self.network is not self._bound:
+            self._bind()
         actions = self._idle[:]
-        over = (None, 0) if ended is None else _held(array("I", map(bool, ended)))
-        spans = (None, 0) if elapsed is None else _frames(elapsed)
-        status = self._step(*self.network._network, *self._record, self._shown, *_frames(rewards), *spans, *over,
-                            *_frames(observations), *_held(actions))
+        over = _NONE if ended is None else lend(array("I", map(bool, ended)))
+        spans = _NONE if elapsed is None else _seen(elapsed)
+        status = self._step(*_seen(rewards), *spans, *over, *_seen(observations), *lend(actions))
         if status:
             raise NetworkError(status, _library_binding.explained(status))
         return actions
@@ -184,8 +209,12 @@ class RolloutLearner:
         moments = self.network._counts[4]
         carried = (0.9 if moments else 0.0) if momentum is None else momentum
         rule = Rule(*self._timing, eta, weight_decay, carried, second_decay, epsilon, nesterov, moments == 2, self._threads)
-        report = (c_double * 4)()
+        report, frames = (c_double * 4)(), self._counts[_FRAMES]
         _call("learn", *self.network._network, *self._record, byref(rule), passes, report, 4)
+        # Rollouts of one length learn without moving the rates together first where the record has room for no more.
+        if frames == self._before != self._room:
+            self._move(frames)
+        self._before = frames
         return RolloutReport(*report)
 
     def save(self, path: str | os.PathLike[str]) -> None:
@@ -204,5 +233,6 @@ class RolloutLearner:
                 raise ValueError("the checkpoint holds a rollout of a network of another shape")
         except ValueError:
             self._counts, self._choices, self._cells, self._record = before
+            self._bind()
             raise
         self._room = self._counts[5]

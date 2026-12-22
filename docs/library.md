@@ -156,7 +156,8 @@ network to act from everything that happened over some steps, as
 [`PolicyTrainer`](rollouts.md) does, with the same results. The network stays
 yours and stays a network: predict with it or save it as before. The record of
 the rollout is three more arrays, which can be saved in the middle of a rollout
-and moved to larger ones when they are full.
+and moved to arrays with more room when they are full, or with less when they
+are not.
 
 [`rollouts.elisa`](../src/interface/rollouts.elisa) is the contract, and
 [`rollout_consumer.c`](../tests/interface/rollout_consumer.c) a complete

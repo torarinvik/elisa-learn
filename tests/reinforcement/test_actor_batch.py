@@ -1,16 +1,21 @@
 """Stepping many environments in one call matches stepping them one at a time."""
+import pickle
+import tempfile
+import unittest
 from array import array
 from copy import deepcopy
 from ctypes import addressof
 from pathlib import Path
-import pickle
 from random import Random
-import tempfile
-import unittest
 from unittest import mock
 
-from elisa_learn import ActorCritic, BatchActorCritic, Critic, MultilayerGLE, _cpu_backend
-from elisa_learn._reward import _actor_batch
+from elisa_learn import (
+    ActorCritic,
+    BatchActorCritic,
+    Critic,
+    MultilayerGLE,
+    _cpu_backend,
+)
 
 ROWS, ACTIONS, WIDTH, SEED = 5, 3, 2, 11
 OPTIONS = dict(dt=0.125, tau_m=0.25, tau_r=0.125, gamma=0.9, actor_learning_rate=0.3,
@@ -44,24 +49,27 @@ class BatchActorCriticChecks(unittest.TestCase):
         rewards = array("d", [0.25] * ROWS)
         ended = array("I", [0] * ROWS)
         elapsed = array("d", [0.125] * ROWS)
-        native = _actor_batch._functions()
+        native = self.batch._steps
+        seen = []
 
         def observing(name):
             def observe(*arguments):
-                # The library reads the caller's own frames, which follow the agent's arrays and what came of its actions.
-                frames = arguments[6 if name == "act" else 12]
-                self.assertEqual(addressof(frames), raw.buffer_info()[0])
+                # The library reads the caller's own frames, which follow what came of the agent's actions.
+                frames = arguments[0 if name == "act" else 6]
+                self.assertEqual(addressof(frames._obj), raw.buffer_info()[0])
+                seen.append(name)
                 return native[name](*arguments)
             return observe
 
         watched = {name: observing(name) for name in ("act", "learn")}
         with (memoryview(raw).cast("B").cast("f", (1, ROWS, WIDTH)) as frames,
-              mock.patch.object(_actor_batch, "_functions", return_value=watched)):
+              mock.patch.object(self.batch, "_steps", watched)):
             self.batch.start(frames)
             raw[0] = 0.75
             self.batch.step(memoryview(rewards), frames, memoryview(ended), elapsed=memoryview(elapsed))
             with self.assertRaises(ValueError):
                 self.batch.step(memoryview(rewards), frames, [True], elapsed=memoryview(elapsed))
+        self.assertEqual(seen, ["act", "learn", "learn"])
         for values in (raw, rewards, ended, elapsed):
             values.append(0)
 

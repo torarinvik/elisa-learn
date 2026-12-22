@@ -16,13 +16,14 @@ from ctypes import (
     c_uint32,
     c_uint64,
 )
-from functools import lru_cache
+from functools import lru_cache, partial
 from operator import index
 from typing import TYPE_CHECKING, Any, Final
 
 from .. import _library_binding
 from .._arguments import _step_parameters, _thread_count
 from .._layers import _sequence_buffer
+from .._library_calls import choice, lend, quick
 from .._network import MultilayerGLE
 from ..networks._dense_network import PARTS, DenseNetwork
 from ..networks._native_fit import _extras
@@ -46,6 +47,7 @@ _KINDS: Final = {"d": c_double, "f": c_float, "I": c_uint32, "Q": c_uint64}
 # Where the library keeps the network's counts, its steps among them, and the parts of the values that Python shows.
 _NETWORK, _STEPS = 7, 9
 _CRITIC_WEIGHTS, _ACTOR, _CRITIC, _PROBABILITIES, _ERRORS, _CRITIC_ERRORS = 4, 5, 6, 11, 12, 13
+_NONE: Final = lend(array("d"))
 # The parts of a layer that hold numbers and stay at one address.
 _SHOWN: Final = tuple(name for name in PARTS if name != "eta_scale")
 
@@ -185,8 +187,11 @@ class BatchActorCritic:
         """Own these arrays, and show `model`'s layers and the live views from them."""
         self._counts, self._cells, self._values = counts, cells, values
         self._policy = (*_borrowed(counts), *_borrowed(cells), *_borrowed(values))
+        self._steps = {name: partial(quick(f"policy_{name}"), *lend(counts), *lend(cells), *lend(values))
+                       for name in ("act", "learn")}
         self._rows, self._inputs = counts[_NETWORK], model._layers[0].inputs
         self._pending = array("I", counts[-self._rows:])
+        self._answer = choice(self._threads), *lend(self._pending)
         self._own = {id(owned) for owned in (counts, cells, values, self._pending)}
         self._chosen = memoryview(self._pending).toreadonly()
         self._errors = self._part(_ERRORS).toreadonly()
@@ -319,9 +324,9 @@ class BatchActorCritic:
             gained = _lent(rewards, "d") or array("d", rewards)
         else:
             gained = self._critics.packed_rewards(rewards, streams, self._rows)
-        spans = array("d") if elapsed is None else _lent(elapsed, "d") or array("d", elapsed)
-        ended = array("I") if terminated is None else _lent(terminated, "I") or array("I", map(bool, terminated))
-        self._run("learn", observations, *_borrowed(gained), *_borrowed(spans), *_borrowed(ended))
+        spans = _NONE if elapsed is None else lend(_lent(elapsed, "d") or array("d", elapsed))
+        ended = _NONE if terminated is None else lend(_lent(terminated, "I") or array("I", map(bool, terminated)))
+        self._run("learn", observations, *lend(gained), *spans, *ended)
         return self._errors
 
     def _run(self, name: str, observations: Iterable[_Matrix] | Buffer, *outcome: object) -> None:
@@ -331,11 +336,11 @@ class BatchActorCritic:
             values = _sequence_buffer(observations, self._rows, self._inputs, "observations", borrow=True)
             if type(values) is memoryview and id(values.obj) in self._own:
                 raise ValueError("observations must not share the agent's own state")
-            frames = _borrowed(values)
+            frames = lend(values)
             # A view of immutable bytes holds the same frames whenever the same object returns.
             if type(values) is memoryview and type(values.obj) is bytes:
                 self._seen, self._frames = observations, frames
-        status = _functions()[name](*self._policy, *outcome, *frames, self._threads, *_borrowed(self._pending))
+        status = self._steps[name](*outcome, *frames, *self._answer)
         if status:
             raise ValueError("observations, rewards and terminated must match the environments, with finite rewards "
                              f"and action probabilities: {_library_binding.explained(status)}")

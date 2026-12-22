@@ -113,9 +113,9 @@ module PolicyInterface:
             catch PolicyLearners::sizes(counts):
                 _:
                     _ = |found_at|
-                        found = PolicyLayout::place(counts, number.usize())
-                        found_at[0] <- found.first.u64()
-                        found_at[1] <- found.count.u64()
+                        places = PolicyLayout::places(counts)
+                        found_at[0] <- places.starts[number.usize()].u64()
+                        found_at[1] <- (places.starts[number.usize() + 1] - places.starts[number.usize()]).u64()
                     Success
                 error reason:
                     refused(reason)

@@ -10,10 +10,12 @@ extend DenseNetworks:
         def lent_layers(network: DenseNetwork) -> darray[DenseLayer::LayerBuffers] can[Abort.Panic, Memory.Allocate]:
             [buffers(network, place) for place in NetworkLayout::places(network.counts)]
 
-        # What sets the layers apart from plain ones, or none where all of them are plain. No time constant learns.
-        def lent_models(network: DenseNetwork) -> darray[DenseLayer::LayerModel] can[Abort.Panic, Memory.Allocate]:
-            return [] if all layer in 0..<NetworkLayout::layers(network.counts) where plain(network.counts, layer)
-            [model(network, place, NetworkLayout::activation(network.counts, layer), 0.0) for layer, place in NetworkLayout::places(network.counts).enumerate()]
+        # The layers with what sets them apart from plain ones, or no models where all of them are plain. No time constant learns.
+        def lent(network: DenseNetwork) -> (layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel]) can[Abort.Panic, Memory.Allocate]:
+            places = NetworkLayout::places(network.counts)
+            layers: darray[DenseLayer::LayerBuffers] = [buffers(network, place) for place in places]
+            return (layers, []) if all layer in 0..<places.count where plain(network.counts, layer)
+            (layers, [model(network, place, NetworkLayout::activation(network.counts, layer), 0.0) for layer, place in places.enumerate()])
 
         # Whether a network can run at these time constants without learning.
         def runs_at(network: DenseNetwork, dt: f64, tau_m: f64, tau_r: f64) -> bool can[Abort.Panic, Memory.Allocate]:

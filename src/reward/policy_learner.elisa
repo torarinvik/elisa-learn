@@ -86,11 +86,15 @@ module PolicyLearners:
                 any weight in part(learner, PolicyPart::CriticWeights) where not finite(weight)
             true
 
-        def heads(learner: PolicyLearner) -> DenseLayer::ActorHeads can[Abort.Panic]:
-            DenseLayer::ActorHeads{actor: part(learner, PolicyPart::Actor), critic: part(learner, PolicyPart::Critic), actor_trace: part(learner, PolicyPart::ActorTraces), critic_trace: part(learner, PolicyPart::CriticTraces)}
+        # The values of a part, for a caller that has found the places of them all.
+        def placed(learner: PolicyLearner, places: PolicyPlaces, number: usize) -> mutable view[f64] can[Abort.Panic]:
+            learner.values[places.starts[number]:places.starts[number + 1]]
 
-        def rates(learner: PolicyLearner) -> DenseLayer::ActorRates can[Abort.Panic]:
-            DenseLayer::ActorRates{actor_rate: setting(learner, PolicySetting::ActorRate), actor_lambda: setting(learner, PolicySetting::ActorDecay), gamma: part(learner, PolicyPart::Discounts), critic_lambda: part(learner, PolicyPart::TraceDecays), critic_rate: part(learner, PolicyPart::CriticRates), critic_weight: part(learner, PolicyPart::CriticWeights)}
+        def heads(learner: PolicyLearner, places: PolicyPlaces) -> DenseLayer::ActorHeads can[Abort.Panic]:
+            DenseLayer::ActorHeads{actor: placed(learner, places, PolicyPart::Actor), critic: placed(learner, places, PolicyPart::Critic), actor_trace: placed(learner, places, PolicyPart::ActorTraces), critic_trace: placed(learner, places, PolicyPart::CriticTraces)}
+
+        def rates(learner: PolicyLearner, places: PolicyPlaces) -> DenseLayer::ActorRates can[Abort.Panic]:
+            DenseLayer::ActorRates{actor_rate: setting(learner, PolicySetting::ActorRate), actor_lambda: setting(learner, PolicySetting::ActorDecay), gamma: placed(learner, places, PolicyPart::Discounts), critic_lambda: placed(learner, places, PolicyPart::TraceDecays), critic_rate: placed(learner, places, PolicyPart::CriticRates), critic_weight: placed(learner, places, PolicyPart::CriticWeights)}
 
         def observation(learner: PolicyLearner, threads: u32) -> DenseLayer::ActorObservation can[Abort.Panic]:
             DenseLayer::ActorObservation{layer: learner.counts[PolicyCount::Layer].usize(), dt: setting(learner, PolicySetting::Step).f32(), tau_m: setting(learner, PolicySetting::MembraneTime).f32(), tau_r: setting(learner, PolicySetting::ProspectiveTime).f32(), threads: threads.usize() if threads > 0 else 1}
@@ -118,14 +122,14 @@ module PolicyLearners:
 
         # Run the kernel, which credits CHOSEN where actions are pending and replaces it. False says the policy has diverged.
         def stepped(learner: PolicyLearner, outcome: PolicyOutcome, observations: view[f32], threads: u32, chosen: mutable view[u32]) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            places = PolicyLayout::places(learner.counts)
             menu: darray[u32] = [action.u32() for action in 0..<learner.counts[PolicyCount::Actions].usize()]
-            batch = DenseLayer::ActorBatch{features: part(learner, PolicyPart::Features), next_features: part(learner, PolicyPart::NextFeatures), probabilities: part(learner, PolicyPart::Probabilities), actions: chosen, errors: part(learner, PolicyPart::Errors), menu: menu[:]}
-            feedback = DenseLayer::ActorFeedback{rewards: outcome.rewards, elapsed: outcome.elapsed, critic_errors: part(learner, PolicyPart::CriticErrors), terminated: outcome.ended, pending: learner.counts[PolicyCount::Pending] == 1, seed: learner.counts[PolicyCount::Seed].usize(), step: learner.counts[PolicyCount::Draws].usize()}
+            batch = DenseLayer::ActorBatch{features: placed(learner, places, PolicyPart::Features), next_features: placed(learner, places, PolicyPart::NextFeatures), probabilities: placed(learner, places, PolicyPart::Probabilities), actions: chosen, errors: placed(learner, places, PolicyPart::Errors), menu: menu[:]}
+            feedback = DenseLayer::ActorFeedback{rewards: outcome.rewards, elapsed: outcome.elapsed, critic_errors: placed(learner, places, PolicyPart::CriticErrors), terminated: outcome.ended, pending: learner.counts[PolicyCount::Pending] == 1, seed: learner.counts[PolicyCount::Seed].usize(), step: learner.counts[PolicyCount::Draws].usize()}
             network = network(learner)
-            layers = DenseNetworks::lent_layers(network)
-            models = DenseNetworks::lent_models(network)
-            return DenseLayer::step_actor_batch(layers, models, observations, observation(learner, threads), heads(learner), batch, feedback, rates(learner)) if learner.counts[PolicyCount::Taught] == 0
-            DenseLayer::step_hidden_actor_batch(layers, models, observations, observation(learner, threads), heads(learner), batch, feedback, rates(learner), hidden(learner, network.cells.len))
+            lent = DenseNetworks::lent(network)
+            return DenseLayer::step_actor_batch(lent.layers, lent.models, observations, observation(learner, threads), heads(learner, places), batch, feedback, rates(learner, places)) if learner.counts[PolicyCount::Taught] == 0
+            DenseLayer::step_hidden_actor_batch(lent.layers, lent.models, observations, observation(learner, threads), heads(learner, places), batch, feedback, rates(learner, places), hidden(learner, network.cells.len))
 
         # How many steps the observations last.
         def steps_of(learner: PolicyLearner, observations: view[f32]) -> usize error[PolicyError] can[Abort.Panic]:
@@ -207,8 +211,7 @@ module PolicyLearners:
 
         # The values of one of the parts `PolicyPart` lists.
         def part(learner: PolicyLearner, number: usize) -> mutable view[f64] can[Abort.Panic]:
-            place = PolicyLayout::place(learner.counts, number)
-            learner.values[place.first:place.first + place.count]
+            placed(learner, PolicyLayout::places(learner.counts), number)
 
         """
         Start with what NETWORK has learned and heads of zero. CRITICS holds each

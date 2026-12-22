@@ -121,7 +121,9 @@ int main(int count, char **values) {
     lent(&smaller);
     REQUIRE(elisa_learn_rollout_load(WHOLE(smaller), values[2]) == 0);
     REQUIRE(elisa_learn_rollout_move(network.counts, network.length, WHOLE(smaller), WHOLE(larger)) == 0);
-    REQUIRE(elisa_learn_rollout_move(network.counts, network.length, WHOLE(larger), WHOLE(smaller)) == SHAPE);
+    /* A record may shrink to the frames it has, and no further. */
+    REQUIRE(elisa_learn_rollout_move(network.counts, network.length, WHOLE(larger), WHOLE(smaller)) == 0);
+    REQUIRE(elisa_learn_rollout_move(network.counts, network.length, WHOLE(smaller), WHOLE(larger)) == 0);
     for (int step = 2; step < ROOM; step++) {
         uint32_t others[ROWS];
         REQUIRE(stepped(&network, &record, nothing, NULL, dark, actions) == 0);
@@ -129,6 +131,9 @@ int main(int count, char **values) {
         REQUIRE(memcmp(actions, others, sizeof actions) == 0);
     }
     REQUIRE(stepped(&network, &record, nothing, NULL, dark, actions) == FULL);
+    Record tight = recorded(&network, 2);
+    REQUIRE(elisa_learn_rollout_move(network.counts, network.length, WHOLE(larger), WHOLE(tight)) == SHAPE);
+    released(&tight);
     double again[4];
     REQUIRE(learned(&network, &record, report) == 0 && learned(&resumed, &larger, again) == 0);
     REQUIRE(memcmp(report, again, sizeof report) == 0);

@@ -19,9 +19,10 @@ undecided the choices were, the mean squared miss of the guesses, and the share
 of the choices that `limit` held back.
 
 Status 20 says that `start` has to come first, and 22 that the record is full:
-`move` copies it, wherever it has got to, into a larger one. `start` and `step`
-read the rule's time constants and threads only. What the rule carries from
-step to step has to be among the moments the network was described with.
+`move` copies it, wherever it has got to, into one with room for its frames.
+`start` and `step` read the rule's time constants and threads only. What the
+rule carries from step to step has to be among the moments the network was
+described with.
 """
 include "../reward/rollout_checkpoint.elisa"
 
