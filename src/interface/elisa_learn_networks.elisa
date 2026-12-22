@@ -12,6 +12,14 @@ counts, `begin` the cells. The counts hold the batch, the layers, the steps
 taken, the Adam steps taken and the moments kept, then the widths, the
 activations and the extras. Copying both arrays copies the network.
 
+Cells for several networks with the same counts, one after another, are a
+population. Its networks learn side by side, each from frames of its own, and
+share only the counts of steps. Every call takes a population in place of a
+network. The first network's frames come first, then the second's, and losses
+hold one number for each. `begin` draws every network from seeds of its own.
+In `fit`, each pass has one loss for each network, and their mean picks the
+best pass. `place` says where the parts of the first network lie.
+
 A layer's extras are a sum of 1 for a membrane time constant and 2 for a
 prospective one of each neuron's own, 4 for learned feedback, 8 for plasticity
 and 16 for time constants that learn, which needs 1 and 2 too. `place` says
@@ -153,14 +161,10 @@ module NetworkInterface:
                 _: Success
                 error reason: refused(reason)
 
-        def train(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, inputs: view[f32], targets: view[f32], loss: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            return Shape if loss.len != 1
-            catch DenseNetworks::train(DenseNetwork{counts: counts, cells: cells}, rule_of(rule), inputs, targets):
-                result:
-                    loss[0] <- result
-                    Success
-                error reason:
-                    refused(reason)
+        def train(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, inputs: view[f32], targets: view[f32], losses: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            catch DenseNetworks::train(DenseNetwork{counts: counts, cells: cells}, rule_of(rule), inputs, targets, losses):
+                _: Success
+                error reason: refused(reason)
 
         def fit(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, plan: ElisaLearnFitPlan&, rates: view[f64], inputs: view[f32], targets: view[f32], held_inputs: view[f32], held_targets: view[f32], losses: mutable view[f64], validation: mutable view[f64], seconds: mutable view[f64], passes: mutable view[u64], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             can Cancellation with Flagged(cancelled):
@@ -168,14 +172,10 @@ module NetworkInterface:
                     _: Success
                     error reason: fitting(reason)
 
-        def evaluate(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, inputs: view[f32], targets: view[f32], loss: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            return Shape if loss.len != 1
-            catch DenseNetworks::evaluate(DenseNetwork{counts: counts, cells: cells}, rule_of(rule), inputs, targets):
-                result:
-                    loss[0] <- result
-                    Success
-                error reason:
-                    refused(reason)
+        def evaluate(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, inputs: view[f32], targets: view[f32], losses: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            catch DenseNetworks::evaluate(DenseNetwork{counts: counts, cells: cells}, rule_of(rule), inputs, targets, losses):
+                _: Success
+                error reason: refused(reason)
 
         def predict(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, inputs: view[f32], rates: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             catch DenseNetworks::predict(DenseNetwork{counts: counts, cells: cells}, rule_of(rule), inputs, rates):
@@ -187,14 +187,14 @@ module NetworkInterface:
                 _: Success
                 error reason: keeping(reason)
 
-        # The number of layers and of cells the network saved at PATH has.
+        # The number of layers and of cells the network or population saved at PATH has.
         def saved(path: cstr, layers: mutable view[u64], cells: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             return Shape if layers.len != 1 or cells.len != 1
-            catch NetworkCheckpoints::counts(path):
-                counts:
-                    layers[0] <- counts[1]
-                    cells[0] <- NetworkInterface::cells(counts[:])
-                    Success if cells[0] > 0 else Format
+            catch NetworkCheckpoints::sizes(path):
+                sizes:
+                    layers[0] <- sizes.layers
+                    cells[0] <- sizes.cells
+                    Success
                 error reason:
                     keeping(reason)
 
@@ -209,9 +209,9 @@ export fn elisa_learn_network_cells(counts: view[u64]) -> u64 = NetworkInterface
 export fn elisa_learn_network_place(counts: view[u64], layer: u64, number: u64, found_at: mutable view[u64]) -> i32 = NetworkInterface::place
 export fn elisa_learn_network_begin(counts: mutable view[u64], cells: mutable view[f32], seed: u64) -> i32 = NetworkInterface::begin
 export fn elisa_learn_network_rest(counts: mutable view[u64], cells: mutable view[f32]) -> i32 = NetworkInterface::rest
-export fn elisa_learn_network_train(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, inputs: view[f32], targets: view[f32], loss: mutable view[f64]) -> i32 = NetworkInterface::train
+export fn elisa_learn_network_train(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, inputs: view[f32], targets: view[f32], losses: mutable view[f64]) -> i32 = NetworkInterface::train
 export fn elisa_learn_network_fit(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, plan: ElisaLearnFitPlan&, rates: view[f64], inputs: view[f32], targets: view[f32], held_inputs: view[f32], held_targets: view[f32], losses: mutable view[f64], validation: mutable view[f64], seconds: mutable view[f64], passes: mutable view[u64], cancelled: u32&?) -> i32 = NetworkInterface::fit
-export fn elisa_learn_network_evaluate(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, inputs: view[f32], targets: view[f32], loss: mutable view[f64]) -> i32 = NetworkInterface::evaluate
+export fn elisa_learn_network_evaluate(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, inputs: view[f32], targets: view[f32], losses: mutable view[f64]) -> i32 = NetworkInterface::evaluate
 export fn elisa_learn_network_predict(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, inputs: view[f32], rates: mutable view[f32]) -> i32 = NetworkInterface::predict
 export fn elisa_learn_network_save(counts: mutable view[u64], cells: mutable view[f32], path: cstr) -> i32 = NetworkInterface::save
 export fn elisa_learn_network_saved(path: cstr, layers: mutable view[u64], cells: mutable view[u64]) -> i32 = NetworkInterface::saved

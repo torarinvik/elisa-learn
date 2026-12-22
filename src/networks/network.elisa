@@ -4,7 +4,11 @@ counts and one of cells, so the same operations serve arrays of a native
 program and the block behind a foreign handle. `dense.elisa` does the
 arithmetic and explains it.
 
-Frames are dense and row major: one step after another, each a batch of rows.
+The cells may hold several networks with the same counts, one after another:
+a population, whose networks learn side by side and share nothing but the step.
+
+Frames are dense and row major: one network after another, for each one step
+after another, each a batch of rows.
 """
 include "./layout.elisa"
 include "std:elisacore_rng.elisa"
@@ -73,6 +77,14 @@ module DenseNetworks:
 
         def part(network: DenseNetwork, place: LayerPlace, number: usize) -> mutable view[f32] can[Abort.Panic]:
             span(network, place, number, number + 1)
+
+        # The network at INDEX of a population whose networks take SIZE cells each.
+        def member(network: DenseNetwork, size: usize, index: usize) -> DenseNetwork can[Abort.Panic]:
+            DenseNetwork{counts: network.counts, cells: network.cells[index * size:(index + 1) * size]}
+
+        def members(network: DenseNetwork) -> darray[DenseNetwork] error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            size = try cells(network.counts)
+            [member(network, size, index) for index in 0..<network.cells.len / size]
 
         def buffers(network: DenseNetwork, place: LayerPlace) -> DenseLayer::LayerBuffers can[Abort.Panic]:
             DenseLayer::LayerBuffers{
@@ -153,10 +165,10 @@ module DenseNetworks:
                     not at_least(part(network, place, NetworkPart::Plasticity), 0.0)
             true
 
-        # How many steps the frames in INPUTS last.
-        def steps_of(network: DenseNetwork, inputs: view[f32]) -> usize error[NetworkError] can[Abort.Panic]:
-            frame = network.counts[0].usize() * NetworkLayout::width(network.counts, 0).usize()
-            raise NetworkError.Shape if inputs.len == 0 or inputs.len % frame != 0
+        # How many steps the frames in INPUTS last, for each of COUNT networks.
+        def steps_of(network: DenseNetwork, count: usize, inputs: view[f32]) -> usize error[NetworkError] can[Abort.Panic]:
+            frame = count * network.counts[0].usize() * NetworkLayout::width(network.counts, 0).usize()
+            raise NetworkError.Shape if inputs.len == 0 or frame == 0 or inputs.len % frame != 0
             inputs.len / frame
 
         def output_frame(network: DenseNetwork) -> usize can[Abort.Panic]:
@@ -171,15 +183,26 @@ module DenseNetworks:
         def alignment(network: DenseNetwork, rule: FeedbackRule) -> DenseLayer::Alignment can[Abort.Panic]:
             DenseLayer::Alignment{deviation: rule.noise.f32(), rate: rule.noise_rate.f32(), decay: rule.noise_decay.f32(), seed: rule.noise_seed, first_step: (network.counts[2] & 0xffffffff).u32()}
 
-        # Learn from one chunk of STEPS frames, and count them.
-        def stepped(network: DenseNetwork, rule: NetworkRule, inputs: view[f32], targets: view[f32], steps: usize) -> f64 error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            raise NetworkError.Shape if targets.len / steps != output_frame(network) or targets.len % steps != 0
-            layers: darray[DenseLayer::LayerBuffers] = [buffers(network, place) for place in NetworkLayout::places(network.counts)]
-            loss = DenseLayer::train_sequence(layers, models(network, rule), inputs, targets, network.cells[0:0], layers.count, network.counts[0].usize(), steps, rule.dt.f32(), rule.tau_m.f32(), rule.tau_r.f32(), rule.eta.f32(), rule.feedback.eta.f32(), weight_keep(rule), rule.momentum.f32(), rule.nesterov, adam_of(network, rule), alignment(network, rule.feedback), false, rule.threads.usize())
-            raise NetworkError.Shape if loss == -1.0
+        # Run the kernel for STEPS steps of each network. A loss of -1 or an answer of false says that a buffer does not fit.
+        def learned(network: DenseNetwork, population: view[DenseNetwork], rule: NetworkRule, steps: usize, inputs: view[f32], targets: view[f32], losses: mutable view[f64]) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            layers: darray[DenseLayer::LayerBuffers] =
+                places = NetworkLayout::places(network.counts)
+                [buffers(one, place) for one in population for place in places]
+            kinds: darray[DenseLayer::LayerModel] = [kind for one in population for kind in models(one, rule)]
+            return DenseLayer::train_population(layers, kinds, inputs, targets, losses, population.len, network.counts[0].usize(), steps, rule.dt.f32(), rule.tau_m.f32(), rule.tau_r.f32(), rule.eta.f32(), rule.feedback.eta.f32(), weight_keep(rule), rule.momentum.f32(), rule.nesterov, adam_of(network, rule), alignment(network, rule.feedback), false, rule.threads.usize()) if population.len > 1
+            losses[0] <- DenseLayer::train_sequence(layers, kinds, inputs, targets, network.cells[0:0], layers.count, network.counts[0].usize(), steps, rule.dt.f32(), rule.tau_m.f32(), rule.tau_r.f32(), rule.eta.f32(), rule.feedback.eta.f32(), weight_keep(rule), rule.momentum.f32(), rule.nesterov, adam_of(network, rule), alignment(network, rule.feedback), false, rule.threads.usize())
+            true
+
+        # Learn from one chunk of frames for each network, and count its steps.
+        def stepped(network: DenseNetwork, rule: NetworkRule, inputs: view[f32], targets: view[f32], losses: mutable view[f64]) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            steps = try steps_of(network, losses.len, inputs)
+            _ = |losses|
+                population = try members(network)
+                raise NetworkError.Shape if losses.len != population.count or targets.len != population.count * steps * output_frame(network)
+                raise NetworkError.Shape if not learned(network, population[:], rule, steps, inputs, targets, losses)
+            raise NetworkError.Shape if any loss in losses where loss == -1.0
             network.counts[2] <- network.counts[2] + steps.u64()
             network.counts[3] <- network.counts[3] + steps.u64() if rule.adam
-            loss
 
         # A copy that starts from rest and keeps no moments, for running without learning.
         def rested_counts(network: DenseNetwork) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
@@ -187,12 +210,14 @@ module DenseNetworks:
             counts[4] <- 0
             counts
 
-        def rested_cells(network: DenseNetwork, counts: view[u64], total: usize) -> darray[f32] can[Abort.Panic, Memory.Allocate]:
-            sources = NetworkLayout::places(network.counts)
-            for layer, place in NetworkLayout::places(counts).enumerate() |cells: mutable darray[f32] = [0.0 for _ in 0..<total]| -> cells:
-                copy = DenseNetwork{counts: network.counts, cells: cells[:]}
-                copied(span(network, sources[layer], NetworkPart::Weights, NetworkPart::Soma), span(copy, place, NetworkPart::Weights, NetworkPart::Soma))
-                copied(span(network, sources[layer], NetworkPart::LearningScale, NetworkPart::Velocity), span(copy, place, NetworkPart::LearningScale, NetworkPart::Velocity))
+        def rested_cells(population: view[DenseNetwork], counts: mutable view[u64], size: usize) -> darray[f32] can[Abort.Panic, Memory.Allocate]:
+            sources = NetworkLayout::places(population[0].counts)
+            places = NetworkLayout::places(counts)
+            for index, one in population.enumerate() |cells: mutable darray[f32] = [0.0 for _ in 0..<(size * population.len)]| -> cells:
+                copy = member(DenseNetwork{counts: counts, cells: cells[:]}, size, index)
+                for layer, place in places.enumerate():
+                    copied(span(one, sources[layer], NetworkPart::Weights, NetworkPart::Soma), span(copy, place, NetworkPart::Weights, NetworkPart::Soma))
+                    copied(span(one, sources[layer], NetworkPart::LearningScale, NetworkPart::Velocity), span(copy, place, NetworkPart::LearningScale, NetworkPart::Velocity))
 
         def copied(source: view[f32], copy: mutable view[f32]) -> void can[Abort.Panic]:
             for index, value in source.enumerate() |copy|:
@@ -225,6 +250,12 @@ module DenseNetworks:
             filled(part(network, place, NetworkPart::LearningScale), 1.0)
             filled(part(network, place, NetworkPart::Plasticity), 1.0)
 
+        # Run one network without errors or learning, and record its last layer.
+        def followed(network: DenseNetwork, rule: NetworkRule, inputs: view[f32], rates: mutable view[f32]) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            layers: darray[DenseLayer::LayerBuffers] = [buffers(network, place) for place in NetworkLayout::places(network.counts)]
+            silence: darray[f32] = [0.0 for _ in 0..<rates.len]
+            raise NetworkError.Shape if not DenseLayer::advance_sequence(layers, models(network, rule), inputs, silence[:], rates, layers.count - 1, network.counts[0].usize(), try steps_of(network, 1, inputs), rule.dt.f32(), rule.tau_m.f32(), rule.tau_r.f32(), 0.0, 0.0, 1.0, 0.0, false, adam_of(network, rule), alignment(network, rule.feedback), rule.threads.usize())
+
         def extras_valid(extras: u64) -> bool:
             both = NetworkExtra::MembraneTimes | NetworkExtra::ProspectiveTimes
             extras <= NetworkExtra::All and (extras & NetworkExtra::LearnedTimes == 0 or extras & both == both)
@@ -255,9 +286,14 @@ module DenseNetworks:
             starts = NetworkLayout::places(counts)[layer].starts
             (starts[number], starts[number + 1] - starts[number])
 
-        # Whether the network's arrays have the sizes its own counts ask for.
+        # Whether the cells hold whole networks of the sizes the counts ask for.
         def shaped(network: DenseNetwork) -> void error[NetworkError] can[Abort.Panic]:
-            raise NetworkError.Shape if network.cells.len != try cells(network.counts)
+            raise NetworkError.Shape if network.cells.len == 0 or network.cells.len % (try cells(network.counts)) != 0
+
+        # How many networks the cells hold.
+        def networks(network: DenseNetwork) -> usize error[NetworkError] can[Abort.Panic]:
+            try shaped(network)
+            network.cells.len / (try cells(network.counts))
 
         # Whether a network of these dimensions can follow the rule, whatever its layers' own settings.
         def rule_valid(network: DenseNetwork, rule: NetworkRule) -> bool can[Abort.Panic]:
@@ -265,7 +301,9 @@ module DenseNetworks:
 
         def checked(network: DenseNetwork, rule: NetworkRule) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate]:
             try shaped(network)
-            raise NetworkError.Setting if not rule_valid(network, rule) or not settings_valid(network, rule.dt.f32())
+            raise NetworkError.Setting if not rule_valid(network, rule)
+            size = try cells(network.counts)
+            raise NetworkError.Setting if any index in 0..<network.cells.len / size where not settings_valid(member(network, size, index), rule.dt.f32())
 
         # Fill in the counts, before `cells` and `begin`. EXTRAS holds one sum of `NetworkExtra` for each layer.
         def describe(counts: mutable view[u64], batch: u64, widths: view[u64], activations: view[u64], extras: view[u64], moments: u64) -> void error[NetworkError] can[Abort.Panic]:
@@ -280,44 +318,48 @@ module DenseNetworks:
                 counts[NetworkLayout::Fixed + widths.len + activations.len + index] <- extra
             _ = try cells(counts)
 
-        # Start at rest with weights drawn from SEED, those `MultilayerGLE.from_widths` draws, and no bias. Time
+        # Start at rest with weights drawn from SEED, those `MultilayerGLE.from_widths` draws, and no bias. Each
+        # network after the first draws from the seeds that follow, as `GLEPopulation.from_widths` does. Time
         # constants of a layer's own are zero, which no training takes, until the caller writes them.
         def begin(network: DenseNetwork, seed: u64) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate]:
             try shaped(network)
             network.counts[2] <- 0
             network.counts[3] <- 0
             filled(network.cells, 0.0)
-            for layer, place in NetworkLayout::places(network.counts).enumerate() |network|:
-                widths = NetworkLayout::width(network.counts, layer) + NetworkLayout::width(network.counts, layer + 1)
-                begun(network, place, sqrt(6.0 / widths.f64()), seed + layer.u64())
+            for index, one in (try members(network)).enumerate():
+                for layer, place in NetworkLayout::places(network.counts).enumerate():
+                    widths = NetworkLayout::width(network.counts, layer) + NetworkLayout::width(network.counts, layer + 1)
+                    begun(one, place, sqrt(6.0 / widths.f64()), seed + index.u64() * network.counts[1] + layer.u64())
 
         # Start a new trajectory with the weights and moments as they are.
         def rest(network: DenseNetwork) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate]:
             try shaped(network)
-            for place in NetworkLayout::places(network.counts) |network|:
-                filled(span(network, place, NetworkPart::Soma, NetworkPart::LearningScale), 0.0)
+            for one in (try members(network)):
+                for place in NetworkLayout::places(network.counts):
+                    filled(span(one, place, NetworkPart::Soma, NetworkPart::LearningScale), 0.0)
 
-        # Learn from frames and their targets, and answer the mean squared error before each step's update.
-        def train(network: DenseNetwork, rule: NetworkRule, inputs: view[f32], targets: view[f32]) -> f64 error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        # Learn from frames and their targets. LOSSES receives each network's mean squared error before each step's update.
+        def train(network: DenseNetwork, rule: NetworkRule, inputs: view[f32], targets: view[f32], losses: mutable view[f64]) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             try checked(network, rule)
-            try stepped(network, rule, inputs, targets, try steps_of(network, inputs))
+            try stepped(network, rule, inputs, targets, losses)
 
-        # The mean squared error from rest. The network stays as it is.
-        def evaluate(network: DenseNetwork, rule: NetworkRule, inputs: view[f32], targets: view[f32]) -> f64 error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        # Each network's mean squared error from rest. The networks stay as they are.
+        def evaluate(network: DenseNetwork, rule: NetworkRule, inputs: view[f32], targets: view[f32], losses: mutable view[f64]) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             try checked(network, without_learning(rule))
             counts: mutable darray[u64] = rested_counts(network)
-            copied: mutable darray[f32] = rested_cells(network, counts[:], try cells(counts[:]))
-            try train(DenseNetwork{counts: counts[:], cells: copied[:]}, without_learning(rule), inputs, targets)
+            copied: mutable darray[f32] = rested_cells((try members(network))[:], counts[:], try cells(counts[:]))
+            try train(DenseNetwork{counts: counts[:], cells: copied[:]}, without_learning(rule), inputs, targets, losses)
 
-        # The last layer's rates at every step, from rest. The network stays as it is.
+        # The last layer's rates at every step, from rest. The networks stay as they are.
         def predict(network: DenseNetwork, rule: NetworkRule, inputs: view[f32], rates: mutable view[f32]) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             try checked(network, without_learning(rule))
-            steps = try steps_of(network, inputs)
-            raise NetworkError.Shape if rates.len / steps != output_frame(network) or rates.len % steps != 0
             counts: mutable darray[u64] = rested_counts(network)
-            copied: mutable darray[f32] = rested_cells(network, counts[:], try cells(counts[:]))
-            layers: darray[DenseLayer::LayerBuffers] =
-                rested = DenseNetwork{counts: counts[:], cells: copied[:]}
-                [buffers(rested, place) for place in NetworkLayout::places(rested.counts)]
-            silence: darray[f32] = [0.0 for _ in 0..<rates.len]
-            raise NetworkError.Shape if not DenseLayer::advance_sequence(layers, models(DenseNetwork{counts: counts[:], cells: copied[:]}, without_learning(rule)), inputs, silence[:], rates, layers.count - 1, network.counts[0].usize(), steps, rule.dt.f32(), rule.tau_m.f32(), rule.tau_r.f32(), 0.0, 0.0, 1.0, 0.0, false, adam_of(network, without_learning(rule)), alignment(network, without_learning(rule).feedback), rule.threads.usize())
+            size = try cells(counts[:])
+            copied: mutable darray[f32] = rested_cells((try members(network))[:], counts[:], size)
+            count = copied.count / size
+            raise NetworkError.Shape if rates.len != count * (try steps_of(network, count, inputs)) * output_frame(network)
+            for index in 0..<count |rates|:
+                one = member(DenseNetwork{counts: counts[:], cells: copied[:]}, size, index)
+                given = inputs.len / count
+                answered = rates.len / count
+                try followed(one, without_learning(rule), inputs[index * given:(index + 1) * given], rates[index * answered:(index + 1) * answered])

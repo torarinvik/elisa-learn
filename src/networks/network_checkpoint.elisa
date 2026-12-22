@@ -1,5 +1,5 @@
 """
-A network's checkpoint: its counts and its cells, in the format of
+A network's checkpoint, or a population's: its counts and its cells, in the format of
 `checkpoints/files.elisa`. It holds the state and moments too, so training
 carries on as if it had never stopped.
 """
@@ -24,11 +24,22 @@ module NetworkCheckpoints:
             raise CheckpointError.Format if (bytes.len - CheckpointFiles::MagicBytes - CheckpointFiles::DigestBytes) / 8 < count
             count
 
+        # The number of cells in BYTES bytes, once it is known that they hold whole networks.
+        def whole(bytes: usize, counts: view[u64]) -> u64 error[CheckpointError] can[Abort.Panic]:
+            catch DenseNetworks::cells(counts):
+                size:
+                    raise CheckpointError.Format if bytes == 0 or bytes % (4 * size) != 0
+                    (bytes / 4).u64()
+                error _:
+                    raise CheckpointError.Format
+
     public:
-        # The counts a checkpoint holds, which say how many cells its network needs.
-        def counts(path: cstr) -> darray[u64] error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        # How many layers a checkpoint's network has, and how many cells it holds.
+        def sizes(path: cstr) -> (layers: u64, cells: u64) error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             bytes = try CheckpointFiles::read(path)
-            [CheckpointFiles::word(bytes[:], CheckpointFiles::MagicBytes + 8 * index) for index in 0..<(try count_of(bytes[:]))]
+            count = try count_of(bytes[:])
+            counts: darray[u64] = [CheckpointFiles::word(bytes[:], CheckpointFiles::MagicBytes + 8 * index) for index in 0..<count]
+            (counts[1], try whole(bytes.count - CheckpointFiles::MagicBytes - 8 * count - CheckpointFiles::DigestBytes, counts[:]))
 
         # Fill a network whose arrays have the checkpoint's sizes. On failure its contents are not a network.
         def resume(network: DenseNetwork, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

@@ -16,7 +16,13 @@ from unittest import mock
 from elisa_learn import DenseGLE, MultilayerGLE
 from elisa_learn._layers import _ACTIVATIONS
 from elisa_learn._library_binding import functions
-from elisa_learn.networks import Cancellation, DenseNetwork, FitStopped, NetworkError
+from elisa_learn.networks import (
+    Cancellation,
+    DenseNetwork,
+    DensePopulation,
+    FitStopped,
+    NetworkError,
+)
 from elisa_learn.networks._dense_network import (
     _COUNTS,
     PARTS,
@@ -301,6 +307,46 @@ class FittingTest(unittest.TestCase):
         for wrong in ({"extras": (("tau",), ())}, {"extras": (("learns_time_constants",), ())}, {"extras": ((),)}):
             with self.subTest(wrong), self.assertRaises(ValueError):
                 DenseNetwork(self.BATCH, self.WIDTHS, ("tanh", "linear"), **wrong)
+
+    def test_a_population_learns_as_its_networks_do_alone(self) -> None:
+        count, kinds = 3, ("tanh", "linear")
+        inputs, targets = (array("f") for _ in range(2))
+        lessons = [self.lessons(place) for place in range(count)]
+        for given, wanted in lessons:
+            inputs.extend(given)
+            targets.extend(wanted)
+        rule = {"optimizer": "momentum", "extras": (("plasticity",), ())}
+        together = DensePopulation(count, self.BATCH, self.WIDTHS, kinds, seed=5, **rule)
+        alone = [DenseNetwork(self.BATCH, self.WIDTHS, kinds, seed=5 + 2 * place, **rule) for place in range(count)]
+        self.assertEqual(len(together), count)
+        for threads in (1, 4):
+            settings = {**TIMING, "eta": 0.05, "momentum": 0.5, "threads": threads}
+            for name in ("evaluate", "train"):
+                self.assertEqual(getattr(together, name)(inputs, targets, **settings),
+                                 tuple(getattr(one, name)(*own, **settings) for one, own in zip(alone, lessons)))
+            self.assertEqual(together.predict(inputs, **TIMING).tobytes(),
+                             b"".join(bytes(one.predict(own[0], **TIMING)) for one, own in zip(alone, lessons)))
+        fitted = together.fit(inputs, targets, rates=[0.05] * 4, chunk_steps=3, shuffle=True, **TIMING)
+        each = [one.fit(*own, rates=[0.05] * 4, chunk_steps=3, shuffle=True, **TIMING) for one, own in zip(alone, lessons)]
+        self.assertEqual(fitted.losses, list(zip(*(one.losses for one in each))))
+        with tempfile.TemporaryDirectory() as folder:
+            together.save(Path(folder) / "population")
+            resumed = DensePopulation.load(Path(folder) / "population")
+            with self.assertRaises(ValueError):
+                DenseNetwork.load(Path(folder) / "population")
+        self.assertEqual((len(resumed), resumed.steps), (count, together.steps))
+        for place, one in enumerate(alone):
+            for layer in range(2):
+                for name in PARTS:
+                    self.assertEqual(resumed.part(place, layer, name), one.part(layer, name), name)
+        # Every network's own settings are checked, and every one needs frames.
+        with self.assertRaises(NetworkError):
+            together.train(inputs[:-self.BATCH * self.WIDTHS[0]], targets, eta=0.05, **TIMING)
+        together.part(2, 0, "plasticity")[0] = -1.0
+        with self.assertRaises(NetworkError):
+            together.train(inputs, targets, eta=0.05, **TIMING)
+        with self.assertRaises(ValueError):
+            DensePopulation(0, self.BATCH, self.WIDTHS, kinds)
 
     def test_a_fit_stops_when_cancelled_or_diverged(self) -> None:
         inputs, targets = self.lessons(1)

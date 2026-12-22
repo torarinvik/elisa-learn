@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 from time import perf_counter
 
-from ._arguments import _eta_scale, _plasticity
+from ._arguments import _eta_scale, _plasticity, _thread_count
 from ._layers import _cpu_backend, _shuffle_words
 
 
@@ -94,6 +94,23 @@ def _shuffled_population(inputs, targets, order, first, last, batch, widths, hol
                 raise ValueError("shuffle order must match the packed blocks")
     return (memoryview(frames.getvalue()).cast("f", (networks, count, batch, input_width)),
             memoryview(wanted.getvalue()).cast("f", (networks, count, batch, output_width)))
+
+
+def _fitting_threads(settings, count):
+    """The threads `count` gives a fit's `threads` setting, or None for one it refuses, which `train` then reports."""
+    try:
+        return count(settings.get("threads"))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _fit_history(fitted):
+    """The FitHistory of the passes the library took."""
+    history = FitHistory()
+    history.extend(fitted.losses)
+    history.validation, history.seconds = list(fitted.validation), list(fitted.seconds)
+    history.best_epoch = fitted.best_epoch
+    return history
 
 
 def _edges(network):
@@ -463,8 +480,10 @@ class NetworkWorkflow:
         overridden = type(self) is not MultilayerGLE or not {"train", "evaluate"}.isdisjoint(vars(self))
         if overridden or not (schedule is None or foreseeable(schedule)):
             return None
-        native = native_fit(self, epochs, schedule, plan["seed"], steps, plan["chunk_steps"], timing, settings)
-        if native is None:
+        threads = _fitting_threads(settings, _thread_count)
+        native = threads and native_fit([self], (self._steps, self._adam_steps), epochs, schedule, plan["seed"], steps,
+                                        plan["chunk_steps"], threads, timing, settings)
+        if not native:
             return None
         if validation is not None:
             batch, input_width, output_width = _edges(self)
@@ -476,12 +495,7 @@ class NetworkWorkflow:
             if count == 0:
                 raise ValueError("targets must contain at least one frame")
             validation = given, wanted
-        fitted = native.run(inputs, targets, validation, **plan)
-        history = FitHistory()
-        history.extend(fitted.losses)
-        history.validation, history.seconds = list(fitted.validation), list(fitted.seconds)
-        history.best_epoch = fitted.best_epoch
-        return history
+        return _fit_history(native.run(inputs, targets, validation, **plan))
 
     def _train_pass(self, inputs, targets, steps, length, repeat, settings, *, order=None, hold=1):
         """Train on a flat sequence in chunks of `length` steps and return the mean loss over its steps."""

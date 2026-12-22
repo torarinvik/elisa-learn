@@ -85,6 +85,14 @@ class PopulationFitting:
         length = given * repeat if chunk_steps is None else index(chunk_steps)
         if length < 1:
             raise ValueError("chunk_steps must be at least 1")
+        if callback is None and score is None and checkpoint is None and not verbose:
+            history = self._native_fit((inputs, targets), (sources, wanted), given * repeat, epochs, schedule,
+                                       (dt, tau_m, tau_r, eta), validation, settings, patience=index(patience or 0),
+                                       restore_best=bool(restore_best), min_delta=min_delta,
+                                       chunk_steps=min(length, given * repeat), repeat=repeat, shuffle=bool(shuffle),
+                                       hold=hold, seed=index(seed), reset_each_epoch=bool(reset_each_epoch))
+            if history is not None:
+                return history
         history, best_state, waited = FitHistory(), None, 0
         observe = getattr(schedule, "observe", None)
         for epoch in range(epochs):
@@ -122,6 +130,10 @@ class PopulationFitting:
         if best_state is not None:
             self.load_state_dicts(best_state)
         return history
+
+    def _native_fit(self, lessons, sequences, steps, epochs, schedule, timing, validation, settings, **plan):
+        """The history of every pass, taken in one call to the library, or None where Python has to take them."""
+        return None
 
     def _scores(self, score):
         """The scores `score` gives this population, one number per network."""

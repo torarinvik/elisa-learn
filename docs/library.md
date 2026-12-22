@@ -96,7 +96,12 @@ weights, state and losses as Python's `MultilayerGLE` on the CPU, bit for bit,
 and so has a whole fit.
 `extras` gives a layer time constants of its own, fixed or learned, learned
 feedback or plasticity, and `elisa_learn_network_place` finds the cells to write
-them to. The networks do not yet train over blocks or on a GPU. Their checkpoints are files of their own: Python's
+them to. The networks do not yet train over blocks or on a GPU.
+
+Cells for several networks, one after another, are a population: every call
+takes one in place of a network, shares its networks out among threads and
+answers one loss for each. The first network's frames come first, then the
+second's. Their checkpoints are files of their own: Python's
 `MultilayerGLE.load` does not read them.
 
 ## From Elisa
@@ -143,8 +148,11 @@ same laptop that was 6 microseconds: 0.06% of the CPU time of 200 passes over
 
 `extras=` and `part()` do the same for layers with more than weights.
 
-`MultilayerGLE.fit` makes the same call where it can: on the CPU, for at least
-ten chunks in all. A `callback`, `score`,
+`DensePopulation` binds a population: `DensePopulation(8, 4, (2, 16, 1), ...)` has
+eight such networks.
+
+`MultilayerGLE.fit` and `GLEPopulation.fit` make the same call where they can: on
+the CPU, for at least ten chunks in all. A `callback`, `score`,
 `checkpoint`, `verbose=True` or a schedule that is not one of Elisa Learn's
 fixed ones needs Python between the passes, so Python then runs the loop. The
 results are the same either way.

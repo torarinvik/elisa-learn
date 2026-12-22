@@ -7,7 +7,7 @@
 #include "elisa_learn.h"
 #include "elisa_learn_networks.h"
 
-enum { BATCH = 4, INPUTS = 2, HIDDEN = 16, OUTPUTS = 1, LAYERS = 2, STEPS = 40, PASSES = 400 };
+enum { BATCH = 4, INPUTS = 2, HIDDEN = 16, OUTPUTS = 1, LAYERS = 2, STEPS = 40, PASSES = 400, NETWORKS = 3 };
 
 #define REQUIRE(condition)                                            \
     do {                                                              \
@@ -90,6 +90,26 @@ int main(int count, char **values) {
                                     passed, PASSES, NULL, 0, seconds, PASSES, passes, 2, NULL) == 0);
     REQUIRE(passes[0] == PASSES && passes[1] == 0 && passed[PASSES - 1] == loss);
     REQUIRE(memcmp(fitted.cells, network.cells, network.size * sizeof *network.cells) == 0);
+
+    /* Cells for more networks make a population, and the first of these starts from the same seed. */
+    static float all_inputs[NETWORKS * STEPS * BATCH * INPUTS], all_targets[NETWORKS * STEPS * BATCH];
+    float *cells_of_all = calloc(NETWORKS * network.size, sizeof *cells_of_all);
+    double losses[NETWORKS], alone;
+    REQUIRE(cells_of_all != NULL);
+    for (int one = 0; one < NETWORKS; one++) {
+        memcpy(all_inputs + one * STEPS * BATCH * INPUTS, inputs, sizeof inputs);
+        memcpy(all_targets + one * STEPS * BATCH, targets, sizeof targets);
+    }
+    REQUIRE(elisa_learn_network_begin(fitted.counts, fitted.length, cells_of_all, NETWORKS * network.size, 1) == 0);
+    REQUIRE(elisa_learn_network_train(fitted.counts, fitted.length, cells_of_all, NETWORKS * network.size, &rule, all_inputs,
+                                      NETWORKS * STEPS * BATCH * INPUTS, all_targets, NETWORKS * STEPS * BATCH, losses,
+                                      NETWORKS) == 0);
+    REQUIRE(elisa_learn_network_begin(fitted.counts, fitted.length, fitted.cells, fitted.size, 1) == 0);
+    REQUIRE(elisa_learn_network_train(fitted.counts, fitted.length, fitted.cells, fitted.size, &rule, inputs,
+                                      STEPS * BATCH * INPUTS, targets, STEPS * BATCH, &alone, 1) == 0);
+    REQUIRE(losses[0] == alone && losses[1] != alone);
+    REQUIRE(memcmp(cells_of_all, fitted.cells, fitted.size * sizeof *fitted.cells) == 0);
+    free(cells_of_all);
     released(&fitted);
 
     /* A resumed network learns the same as one that never stopped. */
