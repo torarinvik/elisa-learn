@@ -3,12 +3,14 @@ from math import sqrt
 from operator import index
 from random import Random
 
+from ._data._library_samples import call, generator_state, zeros
+
 # How each scheme scales its draws from the layer's widths.
 _SCHEMES = ("glorot", "he", "uniform")
 
 
 def initial_weights(rows, columns, *, scheme, scale, seed):
-    """A rows-by-columns matrix of starting weights as nested lists.
+    """A rows-by-columns matrix of starting weights as one FP32 array per row.
 
     "glorot" draws uniformly within sqrt(6 / (rows + columns)), which keeps
     a tanh or logistic layer's rates in their sensitive range. "he" draws
@@ -27,12 +29,13 @@ def initial_weights(rows, columns, *, scheme, scale, seed):
     factor = 1.0 if scale is None else float(scale)
     if not factor > 0:
         raise ValueError("scale must be positive")
-    generator = Random(seed)
+    weights = zeros("f", rows * columns)
     if scheme == "he":
-        deviation = factor * sqrt(2.0 / columns)
-        return [[generator.gauss(0.0, deviation) for _ in range(columns)] for _ in range(rows)]
-    limit = factor if scheme == "uniform" else factor * sqrt(6.0 / (rows + columns))
-    return [[generator.uniform(-limit, limit) for _ in range(columns)] for _ in range(rows)]
+        call("draw_normals", generator_state(seed), factor * sqrt(2.0 / columns), weights)
+    else:
+        call("draw_uniforms", generator_state(seed), factor if scheme == "uniform" else factor * sqrt(6.0 / (rows + columns)),
+             weights)
+    return [weights[first:first + columns] for first in range(0, len(weights), columns)]
 
 
 class InitializedLayer:

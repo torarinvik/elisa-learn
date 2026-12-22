@@ -32,6 +32,7 @@ include "./flag.elisa"
 include "../estimation/ridge_checkpoint.elisa"
 include "./evaluation.elisa"
 include "./schedules.elisa"
+include "./samples.elisa"
 
 module LearnInterface:
     private:

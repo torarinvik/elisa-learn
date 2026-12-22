@@ -1,6 +1,6 @@
 """Turning samples into frames, holding samples out, scaling features and the toy point sets."""
 from collections import Counter
-from math import sqrt
+from math import cos, fsum, pi, sin, sqrt
 from random import Random
 import unittest
 
@@ -49,6 +49,20 @@ class DatasetTests(unittest.TestCase):
         self.assertEqual(len(mean_rates(network_rates)), BATCH)
         with self.assertRaises(ValueError):
             mean_rates([])
+
+    def test_the_library_adds_and_draws_as_python_does(self):
+        random = Random(3)
+        column = [random.uniform(-1., 1.) * 10. ** random.randint(-20, 20) for _ in range(500)]
+        self.assertEqual(mean_rates([[[value]] for value in column]), [[fsum(column) / 500]])
+        for seed in (0, -7, 2 ** 80, "text"):
+            order = list(range(50))
+            Random(seed).shuffle(order)
+            _, kept, _, held = split([[0.]] * 50, range(50), .2, seed=seed)
+            self.assertEqual(held + kept, order)
+        generator = Random(9)
+        points, _ = two_moons(2, noise=.1, seed=9)
+        angle = generator.uniform(0., pi)
+        self.assertEqual(points[0], [cos(angle) + generator.gauss(0., .1), sin(angle) + generator.gauss(0., .1)])
 
     def test_split_holds_out_a_seeded_fraction(self):
         samples, labels = [[float(value)] for value in range(10)], list(range(10))

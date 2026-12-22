@@ -1,0 +1,82 @@
+"""
+The C interface that makes samples ready for training, part of
+`elisa_learn.elisa`. Samples are dense rows of features. Every call answers 0,
+or 1 where the arrays do not fit.
+
+`elisa_learn_samples_moments` finds the mean and the standard deviation of each
+column, and `..._ranges` its least value and its span. `..._scale` takes the
+first from every sample and divides by the second, and `..._unscale` undoes it.
+The moments' `exponent` is 2.
+
+`..._present` holds each batch of samples for `steps` frames, and
+`..._side_by_side` puts one sequence in each row of the frames. Both start over
+past the last sample to fill the frames they are given. `..._averages` averages
+frames.
+
+`elisa_learn_draw_*` draw what Python's `random.Random` would from the same
+state, which is 625 words as its `getstate()` lists them. `state` is not changed.
+`..._uniforms` draws within plus or minus `limit`, `..._order` shuffles the
+places from zero on, and `..._moons` and `..._spirals` fill in points, x before y.
+`elisa_learn_stratify` spreads each group evenly through an order.
+"""
+include "../samples/preparation.elisa"
+include "../samples/drawing.elisa"
+
+module SampleInterface:
+    private:
+        def told(fitted: bool) -> i32:
+            0 if fitted else 1
+
+    public:
+        def moments(samples: view[f64], exponent: f64, means: mutable view[f64], deviations: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            told(Samples::moments(samples, exponent, means, deviations))
+
+        def ranges(samples: view[f64], lowest: mutable view[f64], spans: mutable view[f64]) -> i32 can[Abort.Panic]:
+            told(Samples::ranges(samples, lowest, spans))
+
+        def scale(samples: mutable view[f64], centres: view[f64], scales: view[f64]) -> i32 can[Abort.Panic]:
+            told(Samples::scale(samples, centres, scales))
+
+        def unscale(samples: mutable view[f64], centres: view[f64], scales: view[f64]) -> i32 can[Abort.Panic]:
+            told(Samples::unscale(samples, centres, scales))
+
+        def present(samples: view[f32], width: u64, batch: u64, steps: u64, frames: mutable view[f32]) -> i32 can[Abort.Panic]:
+            told(Samples::present(samples, width.usize(), batch.usize(), steps.usize(), frames))
+
+        def side_by_side(sequences: view[f32], steps: u64, width: u64, batch: u64, frames: mutable view[f32]) -> i32 can[Abort.Panic]:
+            told(Samples::side_by_side(sequences, steps.usize(), width.usize(), batch.usize(), frames))
+
+        def averages(frames: view[f64], means: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            told(Samples::averages(frames, means))
+
+        def uniforms(state: view[u32], limit: f64, values: mutable view[f32]) -> i32 can[Abort.Panic]:
+            told(Drawing::uniforms(state, limit, values))
+
+        def normals(state: view[u32], deviation: f64, values: mutable view[f32]) -> i32 can[Abort.Panic]:
+            told(Drawing::normals(state, deviation, values))
+
+        def order(state: view[u32], places: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            told(Drawing::order(state, places))
+
+        def stratify(order: mutable view[u64], groups: view[u64], count: u64) -> i32 can[Abort.Panic, Memory.Allocate]:
+            told(Drawing::stratify(order, groups, count.usize()))
+
+        def moons(state: view[u32], noise: f64, points: mutable view[f64]) -> i32 can[Abort.Panic]:
+            told(Drawing::moons(state, noise, points))
+
+        def spirals(state: view[u32], arms: u64, turns: f64, noise: f64, points: mutable view[f64]) -> i32 can[Abort.Panic]:
+            told(Drawing::spirals(state, arms, turns, noise, points))
+
+export fn elisa_learn_samples_moments(samples: view[f64], exponent: f64, means: mutable view[f64], deviations: mutable view[f64]) -> i32 = SampleInterface::moments
+export fn elisa_learn_samples_ranges(samples: view[f64], lowest: mutable view[f64], spans: mutable view[f64]) -> i32 = SampleInterface::ranges
+export fn elisa_learn_samples_scale(samples: mutable view[f64], centres: view[f64], scales: view[f64]) -> i32 = SampleInterface::scale
+export fn elisa_learn_samples_unscale(samples: mutable view[f64], centres: view[f64], scales: view[f64]) -> i32 = SampleInterface::unscale
+export fn elisa_learn_samples_present(samples: view[f32], width: u64, batch: u64, steps: u64, frames: mutable view[f32]) -> i32 = SampleInterface::present
+export fn elisa_learn_samples_side_by_side(sequences: view[f32], steps: u64, width: u64, batch: u64, frames: mutable view[f32]) -> i32 = SampleInterface::side_by_side
+export fn elisa_learn_samples_averages(frames: view[f64], means: mutable view[f64]) -> i32 = SampleInterface::averages
+export fn elisa_learn_draw_uniforms(state: view[u32], limit: f64, values: mutable view[f32]) -> i32 = SampleInterface::uniforms
+export fn elisa_learn_draw_normals(state: view[u32], deviation: f64, values: mutable view[f32]) -> i32 = SampleInterface::normals
+export fn elisa_learn_draw_order(state: view[u32], places: mutable view[u64]) -> i32 = SampleInterface::order
+export fn elisa_learn_stratify(order: mutable view[u64], groups: view[u64], count: u64) -> i32 = SampleInterface::stratify
+export fn elisa_learn_draw_moons(state: view[u32], noise: f64, points: mutable view[f64]) -> i32 = SampleInterface::moons
+export fn elisa_learn_draw_spirals(state: view[u32], arms: u64, turns: f64, noise: f64, points: mutable view[f64]) -> i32 = SampleInterface::spirals

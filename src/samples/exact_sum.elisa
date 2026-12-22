@@ -1,0 +1,58 @@
+"""
+Sums without rounding on the way, as Python's `math.fsum` makes them: the
+partial sums overlap nowhere, so only the answer is rounded. Compile it so that
+no product and sum are fused and no sum is reordered.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "std:elisacore_math.elisa"
+
+module ExactSum:
+    private:
+        # More partial sums than doubles of every size can need.
+        const Places: usize = 64
+
+        def finite(value: f64) -> bool:
+            value - value == 0.0
+
+        # The rounded sum of two numbers and what the rounding dropped.
+        def exactly(first: f64, second: f64) -> (sum: f64, dropped: f64):
+            larger = first if fabs(first) >= fabs(second) else second
+            smaller = second if fabs(first) >= fabs(second) else first
+            sum = larger + smaller
+            (sum, smaller - (sum - larger))
+
+        # Add a value to COUNT partial sums, smallest first, and answer how many there are now.
+        def added(partials: mutable view[f64], count: usize, value: f64) -> usize can[Abort.Panic]:
+            carried, kept = for index in 0..<count |partials, carried: mutable f64 = value, kept: mutable usize = 0| -> (carried, kept):
+                next = exactly(carried, partials[index])
+                if next.dropped != 0.0:
+                    partials[kept] <- next.dropped
+                    kept <- kept + 1
+                carried <- next.sum
+            # A sum of nothing but zeros is a positive one, as Python's.
+            return kept if carried == 0.0
+            partials[kept] <- carried
+            kept + 1
+
+        # Whether what is left below a dropped half pushes the sum to the neighbour away from it.
+        def tips(dropped: f64, below: f64) -> bool:
+            (dropped < 0.0 and below < 0.0) or (dropped > 0.0 and below > 0.0)
+
+        def rounded(partials: view[f64]) -> f64 can[Abort.Panic]:
+            return 0.0 if partials.len == 0
+            sum, dropped, left = while dropped == 0.0 and left > 0 |sum: mutable f64 = partials[partials.len - 1], dropped: mutable f64 = 0.0, left: mutable usize = partials.len - 1| -> (sum, dropped, left):
+                sum, dropped, left <-
+                    next = exactly(sum, partials[left - 1])
+                    (next.sum, next.dropped, left - 1)
+            return sum if left == 0 or not tips(dropped, partials[left - 1])
+            neighbour = sum + dropped * 2.0
+            neighbour if neighbour - sum == dropped * 2.0 else sum
+
+    public:
+        # The exact sum of VALUES, rounded once. Infinities and what is not a number decide it alone.
+        def of(values: view[f64]) -> f64 can[Abort.Panic]:
+            return (sum + value for value in values if not finite(value) with sum: f64 = 0.0) if any value in values where not finite(value)
+            partials: mutable f64[Places] = []
+            count = for value in values |partials, count: mutable usize = 0| -> count:
+                count <- added(partials[:], count, value)
+            rounded(partials[0:count])

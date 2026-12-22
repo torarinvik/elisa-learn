@@ -1,0 +1,81 @@
+"""
+Samples made ready for training: rows of features scaled by their columns, held
+as frames for a network, and results averaged over steps. Everything is dense
+and row major.
+"""
+include "./exact_sum.elisa"
+
+module Samples:
+    private:
+        def whole(values: usize, width: usize) -> bool:
+            width > 0 and values > 0 and values % width == 0
+
+        def column(samples: view[f64], width: usize, place: usize) -> darray[f64] can[Abort.Panic, Memory.Allocate]:
+            [samples[row * width + place] for row in 0..<samples.len / width]
+
+        # The mean of some values and their standard deviation around it, or one where they do not vary. EXPONENT is
+        # two, and given so that the power is the system's own, whose last digit can differ from a product's.
+        def moments_of(values: view[f64], exponent: f64) -> (mean: f64, deviation: f64) can[Abort.Panic, Memory.Allocate]:
+            mean = ExactSum::of(values) / values.len.f64()
+            deviation =
+                squares: darray[f64] = [pow(value - mean, exponent) for value in values]
+                sqrt(ExactSum::of(squares[:]) / values.len.f64())
+            (mean, deviation if deviation > 0.0 else 1.0)
+
+    public:
+        # The mean and the deviation of every column.
+        def moments(samples: view[f64], exponent: f64, means: mutable view[f64], deviations: mutable view[f64]) -> bool can[Abort.Panic, Memory.Allocate]:
+            return false if not whole(samples.len, means.len) or deviations.len != means.len
+            for place in 0..<means.len |means, deviations| -> true:
+                found = moments_of(column(samples, means.len, place)[:], exponent)
+                means[place] <- found.mean
+                deviations[place] <- found.deviation
+
+        # The least value of every column, and how far the greatest lies above it.
+        def ranges(samples: view[f64], lowest: mutable view[f64], spans: mutable view[f64]) -> bool can[Abort.Panic]:
+            return false if not whole(samples.len, lowest.len) or spans.len != lowest.len
+            width = lowest.len
+            for place in 0..<width |lowest, spans| -> true:
+                least, most = for row in 0..<samples.len / width |least: mutable f64 = samples[place], most: mutable f64 = samples[place]| -> (least, most):
+                    value = samples[row * width + place]
+                    least <- value if value < least else least
+                    most <- value if value > most else most
+                lowest[place] <- least
+                spans[place] <- most - least
+
+        # Every column less its centre, divided by its scale.
+        def scale(samples: mutable view[f64], centres: view[f64], scales: view[f64]) -> bool can[Abort.Panic]:
+            return false if not whole(samples.len, centres.len) or scales.len != centres.len
+            for index in 0..<samples.len |samples| -> true:
+                samples[index] <- (samples[index] - centres[index % centres.len]) / scales[index % centres.len]
+
+        # Every column times its scale, plus its centre.
+        def unscale(samples: mutable view[f64], centres: view[f64], scales: view[f64]) -> bool can[Abort.Panic]:
+            return false if not whole(samples.len, centres.len) or scales.len != centres.len
+            for index in 0..<samples.len |samples| -> true:
+                samples[index] <- samples[index] * scales[index % centres.len] + centres[index % centres.len]
+
+        # Fill frames of BATCH rows with the samples in turn, each batch for STEPS frames, starting over past the last.
+        def present(samples: view[f32], width: usize, batch: usize, steps: usize, frames: mutable view[f32]) -> bool can[Abort.Panic]:
+            return false if not whole(samples.len, width) or batch == 0 or steps == 0 or frames.len % (steps * batch * width) != 0
+            for index in 0..<frames.len |frames| -> true:
+                frame = batch * width
+                frames[index] <- samples[(index / (frame * steps) * frame + index % frame) % samples.len]
+
+        # Turn sequences, each its steps one after another, into frames of BATCH rows with one sequence in each row, one
+        # batch of sequences after another, starting over past the last.
+        def side_by_side(sequences: view[f32], steps: usize, width: usize, batch: usize, frames: mutable view[f32]) -> bool can[Abort.Panic]:
+            return false if steps == 0 or not whole(sequences.len, steps * width) or batch == 0 or frames.len % (steps * batch * width) != 0
+            count = sequences.len / (steps * width)
+            for index in 0..<frames.len / width |frames| -> true:
+                first =
+                    row = index / (steps * batch) * batch + index % batch
+                    row % count * steps * width + index / batch % steps * width
+                for place in 0..<width |frames|:
+                    frames[index * width + place] <- sequences[first + place]
+
+        # Each number of a frame averaged over all frames.
+        def averages(frames: view[f64], means: mutable view[f64]) -> bool can[Abort.Panic, Memory.Allocate]:
+            return false if not whole(frames.len, means.len)
+            for place in 0..<means.len |means| -> true:
+                means[place] <- ExactSum::of(column(frames, means.len, place)[:]) / (frames.len / means.len).f64()

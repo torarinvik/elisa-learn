@@ -1,0 +1,102 @@
+"""
+Draws from the generator that Python's `random` uses, continuing from any state
+of it: MT_N words and the place of the next one. The draws are Python's own, bit
+for bit: `uniform`, `gauss` and `shuffle`.
+"""
+include "std:collections.elisa"
+include "std:elisacore_math.elisa"
+include "../objectives/grouping.elisa"
+
+# A sample's place in a stratified order: how far through its group it comes, and its place among the samples.
+struct Placed:
+    share: f64
+    sample: u64
+
+def placed_lower(left: Placed, right: Placed) -> bool:
+    left.share < right.share or (left.share == right.share and left.sample < right.sample)
+
+module Drawing:
+    private:
+        const Pi: f64 = 3.141592653589793
+
+        # A generator and the normal draw it has left over from the last pair, if any.
+        struct Source:
+            generator: mutable MT19937
+            spare: mutable f64
+            spared: mutable bool
+
+        def usable(state: view[u32]) -> bool can[Abort.Panic]:
+            state.len == MT_N + 1 and state[MT_N] <= MT_N.u32()
+
+        def source_of(state: view[u32]) -> Source can[Abort.Panic]:
+            generator = for index in 0..<MT_N |generator: mutable MT19937 = MT19937{mt: [], mti: state[MT_N].usize()}| -> generator:
+                generator.mt[index] <- state[index]
+            Source{generator: generator, spare: 0.0, spared: false}
+
+        def uniform(source: mutable Source&, low: f64, high: f64) -> f64:
+            low + (high - low) * mt_random_res53(&source.generator)
+
+        # Normal draws come in pairs, of which the second waits for the next call.
+        def normal(source: mutable Source&, deviation: f64) -> f64:
+            if source.spared:
+                source.spared <- false
+                return 0.0 + source.spare * deviation
+            angle = mt_random_res53(&source.generator) * (2.0 * Pi)
+            radius = sqrt(-2.0 * log(1.0 - mt_random_res53(&source.generator)))
+            source.spare <- sin(angle) * radius
+            source.spared <- true
+            0.0 + cos(angle) * radius * deviation
+
+        # Note a point moved by noise.
+        def noted(points: mutable view[f64], index: usize, source: mutable Source&, x: f64, y: f64, noise: f64) -> void can[Abort.Panic]:
+            points[2 * index] <- x + normal(source, noise)
+            points[2 * index + 1] <- y + normal(source, noise)
+
+    public:
+        def uniforms(state: view[u32], limit: f64, values: mutable view[f32]) -> bool can[Abort.Panic]:
+            return false if not usable(state)
+            for index in 0..<values.len |values, source: mutable Source = source_of(state)| -> true:
+                values[index] <- uniform(&source, -limit, limit).f32()
+
+        def normals(state: view[u32], deviation: f64, values: mutable view[f32]) -> bool can[Abort.Panic]:
+            return false if not usable(state)
+            for index in 0..<values.len |values, source: mutable Source = source_of(state)| -> true:
+                values[index] <- normal(&source, deviation).f32()
+
+        # The places from zero on in a shuffled order.
+        def order(state: view[u32], places: mutable view[u64]) -> bool can[Abort.Panic, Memory.Allocate]:
+            return false if not usable(state)
+            words: mutable darray[u32] = state.clone()
+            Grouping::epoch_order(words[:], places)
+
+        # Reorder ORDER so that any stretch of it holds every group in proportion. GROUPS numbers each sample's group
+        # below COUNT.
+        def stratify(order: mutable view[u64], groups: view[u64], count: usize) -> bool can[Abort.Panic, Memory.Allocate]:
+            return false if order.len != groups.len or any group in groups where group >= count.u64()
+            return false if any sample in order where sample >= groups.len.u64()
+            entries: mutable darray[Placed] =
+                sizes = for group in groups |sizes: mutable darray[u64] = [0 for _ in 0..<count]| -> sizes:
+                    sizes[group.usize()] <- sizes[group.usize()] + 1
+                for sample in order |entries: mutable darray[Placed] = [], ranks: mutable darray[u64] = [0 for _ in 0..<count]| -> entries:
+                    group = groups[sample.usize()].usize()
+                    entries.push(Placed{share: (ranks[group].f64() + 0.5) / sizes[group].f64(), sample: sample})
+                    ranks[group] <- ranks[group] + 1
+            sort[Placed](&entries, placed_lower)
+            for index, entry in entries.enumerate() |order| -> true:
+                order[index] <- entry.sample
+
+        # Points on two half circles in turn, the second one lower and shifted, as x and y after each other.
+        def moons(state: view[u32], noise: f64, points: mutable view[f64]) -> bool can[Abort.Panic]:
+            return false if not usable(state) or points.len % 2 != 0
+            for index in 0..<points.len / 2 |points, source: mutable Source = source_of(state)| -> true:
+                angle = uniform(&source, 0.0, Pi)
+                upper = index % 2 == 0
+                noted(points, index, &source, cos(angle) if upper else 1.0 - cos(angle), sin(angle) if upper else 0.5 - sin(angle), noise)
+
+        # Points on ARMS arms in turn that wind TURNS times out from the origin.
+        def spirals(state: view[u32], arms: u64, turns: f64, noise: f64, points: mutable view[f64]) -> bool can[Abort.Panic]:
+            return false if not usable(state) or points.len % 2 != 0 or arms == 0
+            for index in 0..<points.len / 2 |points, source: mutable Source = source_of(state)| -> true:
+                radius = uniform(&source, 0.0, 1.0)
+                angle = 2.0 * Pi * ((index.u64() % arms).f64() / arms.f64() + turns * radius)
+                noted(points, index, &source, radius * cos(angle), radius * sin(angle), noise)

@@ -1,8 +1,11 @@
-"""Turning a dataset of separate samples into the frames a network trains on, and reading results back."""
+"""Turning a dataset of separate samples into the frames a network trains on, and reading results back.
+
+The library does the arithmetic, in `src/samples`.
+"""
 from array import array
-from math import fsum, sqrt
 from operator import index
-from random import Random
+
+from ._library_samples import call, flattened, generator_state, rows_of, zeros
 
 
 def _rows(samples, name):
@@ -35,11 +38,8 @@ def present(samples, batch, steps, *, drop_last=False):
     if rounds == 0:
         raise ValueError("drop_last leaves no batch: there are fewer samples than rows in a batch")
     width = len(rows[0])
-    values = array("f")
-    for round_number in range(rounds):
-        frame = array("f", (value for row in range(batch)
-                            for value in rows[(round_number * batch + row) % len(rows)]))
-        values.extend(frame * steps)
+    values = zeros("f", rounds * steps * batch * width)
+    call("samples_present", flattened("f", rows), width, batch, steps, values)
     return memoryview(values).cast("B").cast("f", (rounds * steps, batch, width))
 
 
@@ -62,21 +62,32 @@ def sequence_batches(sequences, batch, *, drop_last=False):
     rounds = len(tracks) // batch if drop_last else -(-len(tracks) // batch)
     if rounds == 0:
         raise ValueError("drop_last leaves no batch: there are fewer sequences than rows in a batch")
-    batches = []
-    for round_number in range(rounds):
-        rows = [tracks[(round_number * batch + row) % len(tracks)] for row in range(batch)]
-        values = array("f", (value for step in range(steps) for row in rows for value in row[step]))
-        batches.append(memoryview(values).cast("B").cast("f", (steps, batch, width)))
-    return batches
+    values = zeros("f", rounds * steps * batch * width)
+    call("samples_side_by_side", flattened("f", (step for track in tracks for step in track)), steps, width, batch, values)
+    size = 4 * steps * batch * width
+    packed = memoryview(values).cast("B")
+    return [packed[first:first + size].cast("f", (steps, batch, width)) for first in range(0, len(packed), size)]
 
 
 def mean_rates(rates):
     """Each row's rates averaged over every step of a (steps, batch, width) result such as `predict` returns."""
-    frames = rates.tolist() if isinstance(rates, memoryview) else [[list(row) for row in frame] for frame in rates]
-    if not frames or not frames[0]:
+    if not isinstance(rates, memoryview):
+        frames = [[list(row) for row in frame] for frame in rates]
+        rows, width = (len(frames[0]), len(frames[0][0])) if frames and frames[0] else (0, 0)
+        if any(len(frame) != rows or any(len(row) != width for row in frame) for frame in frames):
+            raise ValueError("every step of rates must hold the same number of rows of one width")
+        given = flattened("d", (row for frame in frames for row in frame))
+    else:
+        rows, width = rates.shape[1:]
+        given = array("d", rates.cast("B").cast(rates.format) if rates.c_contiguous else memoryview(rates.tobytes()).cast(
+            rates.format))
+    if not rows or not given and width:
         raise ValueError("rates must hold at least one step of at least one row")
-    return [[fsum(frame[row][column] for frame in frames) / len(frames) for column in range(len(frames[0][row]))]
-            for row in range(len(frames[0]))]
+    if not width:
+        return [[] for _ in range(rows)]
+    means = zeros("d", rows * width)
+    call("samples_averages", given, means)
+    return rows_of(means, width)
 
 
 def final_rates(rates, steps, count=None):
@@ -93,21 +104,19 @@ def final_rates(rates, steps, count=None):
     return rows if count is None else rows[:index(count)]
 
 
-def _reference_columns(rows, reference):
-    """The features of `reference`, the rows themselves when it is None, one tuple per feature."""
+def _reference(rows, reference):
+    """The features of `reference`, the rows themselves when it is None, as one flat array."""
     basis = rows if reference is None else _rows(reference, "reference")
     if len(basis[0]) != len(rows[0]):
         raise ValueError(f"reference has {len(basis[0])} features, samples have {len(rows[0])}")
-    return list(zip(*basis))
+    return flattened("d", basis)
 
 
-def _moments(rows, reference):
-    """Each feature's mean over reference, and its standard deviation, or 1 where it does not vary."""
-    columns = _reference_columns(rows, reference)
-    means = [fsum(column) / len(column) for column in columns]
-    deviations = [sqrt(fsum((value - mean) ** 2 for value in column) / len(column))
-                  for column, mean in zip(columns, means)]
-    return means, [deviation if deviation > 0 else 1.0 for deviation in deviations]
+def _measured(name, rows, reference, *settings):
+    """What the library finds in each feature of the reference: two numbers per feature."""
+    first, second = zeros("d", len(rows[0])), zeros("d", len(rows[0]))
+    call(name, _reference(rows, reference), *settings, first, second)
+    return first, second
 
 
 def standardize(samples, reference=None):
@@ -118,8 +127,10 @@ def standardize(samples, reference=None):
     does not vary across reference is only shifted.
     """
     rows = _rows(samples, "samples")
-    means, scales = _moments(rows, reference)
-    return [[(value - mean) / scale for value, mean, scale in zip(row, means, scales)] for row in rows]
+    means, deviations = _measured("samples_moments", rows, reference, 2.0)
+    values = flattened("d", rows)
+    call("samples_scale", values, means, deviations)
+    return rows_of(values, len(means))
 
 
 def unstandardize(samples, reference):
@@ -130,8 +141,10 @@ def unstandardize(samples, reference):
     the targets' own units.
     """
     rows = _rows(samples, "samples")
-    means, scales = _moments(rows, reference)
-    return [[value * scale + mean for value, mean, scale in zip(row, means, scales)] for row in rows]
+    means, deviations = _measured("samples_moments", rows, reference, 2.0)
+    values = flattened("d", rows)
+    call("samples_unscale", values, means, deviations)
+    return rows_of(values, len(means))
 
 
 def rescale(samples, reference=None, *, low=0.0, high=1.0):
@@ -144,27 +157,24 @@ def rescale(samples, reference=None, *, low=0.0, high=1.0):
     if not low < high:
         raise ValueError("low must be less than high")
     rows = _rows(samples, "samples")
-    columns = _reference_columns(rows, reference)
-    lowest = [min(column) for column in columns]
-    spans = [(max(column) - least) / (high - low) or 1.0 for column, least in zip(columns, lowest)]
-    return [[(value - least) / span + low for value, least, span in zip(row, lowest, spans)] for row in rows]
+    lowest, spans = _measured("samples_ranges", rows, reference)
+    values, width = flattened("d", rows), len(spans)
+    call("samples_scale", values, lowest, array("d", [span / (high - low) or 1.0 for span in spans]))
+    call("samples_unscale", values, array("d", [low]) * width, array("d", [1.0]) * width)
+    return rows_of(values, width)
 
 
 def _order(labels, seed, stratify):
     """Every position in a shuffled order; with stratify, each class spread evenly through it."""
-    order = list(range(len(labels)))
-    Random(seed).shuffle(order)
-    if not stratify:
-        return order
-    members = {}
-    for position in order:
+    order = zeros("Q", len(labels))
+    call("draw_order", generator_state(seed), order)
+    if stratify:
         try:
-            members.setdefault(labels[position], []).append(position)
+            numbers = {label: number for number, label in enumerate(dict.fromkeys(labels))}
         except TypeError:
             raise TypeError("stratify needs hashable labels, such as class numbers") from None
-    # Each class's members take evenly spaced places, so any stretch of the order holds every class in proportion.
-    placed = [((rank + .5) / len(group), position) for group in members.values() for rank, position in enumerate(group)]
-    return [position for _, position in sorted(placed)]
+        call("stratify", order, array("Q", [numbers[label] for label in labels]), len(numbers))
+    return order.tolist()
 
 
 def split(samples, labels, fraction, *, seed=0, stratify=False):

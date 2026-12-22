@@ -1,7 +1,7 @@
 """Small labelled point sets for trying out a network: two interleaved moons and spiral arms."""
-from math import cos, pi, sin
 from operator import index
-from random import Random
+
+from ._library_samples import call, generator_state, rows_of, zeros
 
 
 def _count(count):
@@ -25,14 +25,10 @@ def two_moons(count, *, noise=0.1, seed=0):
     from the other by a straight line. Each coordinate gains Gaussian noise
     of standard deviation `noise`. Returns (samples, labels).
     """
-    count, noise, generator = _count(count), _noise(noise), Random(seed)
-    samples, labels = [], []
-    for position in range(count):
-        label, angle = position % 2, generator.uniform(0., pi)
-        x, y = (cos(angle), sin(angle)) if label == 0 else (1. - cos(angle), .5 - sin(angle))
-        samples.append([x + generator.gauss(0., noise), y + generator.gauss(0., noise)])
-        labels.append(label)
-    return samples, labels
+    count, noise = _count(count), _noise(noise)
+    points = zeros("d", 2 * count)
+    call("draw_moons", generator_state(seed), noise, points)
+    return rows_of(points, 2), [position % 2 for position in range(count)]
 
 
 def spirals(count, classes=3, *, turns=1.5, noise=0.05, seed=0):
@@ -42,17 +38,12 @@ def spirals(count, classes=3, *, turns=1.5, noise=0.05, seed=0):
     arms evenly spaced in angle. Each coordinate gains Gaussian noise of
     standard deviation `noise`. Returns (samples, labels).
     """
-    count, noise, generator = _count(count), _noise(noise), Random(seed)
+    count, noise = _count(count), _noise(noise)
     classes = index(classes)
     if classes < 2:
         raise ValueError("classes must be at least 2")
     if not turns > 0:
         raise ValueError("turns must be positive")
-    samples, labels = [], []
-    for position in range(count):
-        label, radius = position % classes, generator.uniform(0., 1.)
-        angle = 2 * pi * (label / classes + turns * radius)
-        samples.append([radius * cos(angle) + generator.gauss(0., noise),
-                        radius * sin(angle) + generator.gauss(0., noise)])
-        labels.append(label)
-    return samples, labels
+    points = zeros("d", 2 * count)
+    call("draw_spirals", generator_state(seed), classes, turns, noise, points)
+    return rows_of(points, 2), [position % classes for position in range(count)]

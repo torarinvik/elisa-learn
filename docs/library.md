@@ -178,6 +178,16 @@ A file for `resume` is written through to the disk after every pass, which takes
 some milliseconds on a laptop, as does one for `checkpoint`. That is most of the
 time of a fit whose passes are shorter.
 
+## Samples
+
+`elisa_learn_samples_*` scale features, hold samples as frames and average
+results, and `elisa_learn_draw_*` draw starting weights, shuffled orders and toy
+data sets just as Python's `random` would from the same state.
+[`samples.elisa`](../src/interface/samples.elisa) describes them, and
+[`sample_consumer.c`](../tests/interface/sample_consumer.c) uses them all. In
+Python, `standardize`, `present`, `split` and their neighbours call them. Reading
+CSV files and numbering labels stay in Python, whose objects they handle.
+
 ## Learning-rate schedules
 
 A schedule gives each pass over the training data its rate. Passes are
