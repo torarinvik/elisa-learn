@@ -15,7 +15,13 @@ from .._arguments import (
     _step_parameters,
     _weight_keep,
 )
-from .._descent import _ADAM_STEP_LIMIT, _VELOCITY, _descent, _wanted_moments
+from .._descent import (
+    _ADAM_STEP_LIMIT,
+    _MOMENTS,
+    _VELOCITY,
+    _descent,
+    _wanted_moments,
+)
 from .._layers import DenseGLE, _latest_change
 from .._library_binding import Cancellation
 from .._schedules import foreseeable
@@ -59,9 +65,10 @@ class NativeFit:
         self.text = 2 if isinstance(native, DensePopulation) else 1
         # Whether the networks here are up to date, so that those of the library are not to replace them.
         self._current = True
-        # The parts each layer has. The scale is a number of its own.
-        self._kept = [[name for name in PARTS if name != "eta_scale" and len(native._part(0, position, name))]
-                      for position in range(len(native.activations))]
+        # The parts each layer has, or will have once it has taken a step. The scale is a number of its own.
+        self._kept = [[name for name in PARTS if name in moments or (name not in ("eta_scale", *_MOMENTS)
+                                                                     and len(getattr(layer, name) or ()))]
+                      for layer in members()[0]._layers]
         self._structure = self.structure()
         # The change after which the buffers were last looked up, and what was found.
         self._seen: int | None = None

@@ -18,6 +18,7 @@ from ._devices import _check_device
 from ._population_fit import PopulationFitting
 from ._gpu_training._sequences import train_sequences
 from ._schedules import foreseeable
+from .networks import _native_fit
 from ._workflow import _FITTED_BY, _chunk, _fit_history, _fitting_threads, _repeat, _shuffled_population
 
 
@@ -372,11 +373,10 @@ class GLEPopulation(PopulationFitting):
             return None
         if "between" not in plan and not (schedule is None or foreseeable(schedule)):
             return None
-        from .networks._native_fit import native_fit
         chunk = 4 * self._count * plan["chunk_steps"] * self._shape[0][0] * (self._shape[0][1] + self._shape[-1][2])
         threads = _fitting_threads(settings, lambda given: _population_thread_count(given, chunk, self._count))
-        native = threads and native_fit(self, lambda: self._members, epochs, schedule, plan["seed"], steps, threads, timing,
-                                        settings, population=True)
+        native = threads and _native_fit.native_fit(self, lambda: self._members, epochs, schedule, plan["seed"], steps,
+                                                    threads, timing, settings, population=True)
         if not native:
             return None
         if validation is not None:

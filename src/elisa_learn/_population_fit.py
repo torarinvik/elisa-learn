@@ -5,6 +5,7 @@ from operator import index
 from time import perf_counter
 
 from ._held_out_score import HeldOutScore
+from .networks._between_passes import BetweenPasses
 from ._workflow import (FitHistory, _chunk, _min_delta, _repeat, _sets_best, _shuffle_order, _shuffled_chunk,
                         _waited)
 
@@ -155,7 +156,6 @@ class PopulationFitting:
 
     def _between(self, *between):
         """What a fit does between its passes, as the library's side of it takes it."""
-        from .networks._between_passes import BetweenPasses
         return BetweenPasses(*between, scores=self._scores, mean=_mean, line=_spread, report=self._report)
 
     def _native_fit(self, lessons, sequences, steps, epochs, schedule, timing, validation, settings, **plan):
