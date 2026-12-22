@@ -1,5 +1,6 @@
 """The layers of one network as block learning on the processor sees them: views into the network's own cells."""
 include "../networks/network.elisa"
+include "../gpu/layout.elisa"
 
 module HostLayers:
     public:
@@ -58,6 +59,33 @@ module HostLayers:
                 neurons <- neurons + outputs
                 parameters <- parameters + outputs * (inputs + 1)
 
+        # The same for a network of BATCH samples whose parts lie in STATE where a device is told.
+        def laid(layout: view[Layout::LayerLayout], state: mutable view[f32], batch: usize) -> darray[Layer] can[Abort.Panic, Memory.Allocate]:
+            for place in layout |found: darray[Layer] = [], neurons: usize = 0, parameters: usize = 0| -> found:
+                inputs = place.inputs.usize()
+                outputs = place.outputs.usize()
+                found <- found.push(Layer{
+                    weights: placed(state, place.weights, inputs * outputs),
+                    bias: placed(state, place.bias, outputs),
+                    soma: placed(state, place.soma, batch * outputs),
+                    error_state: placed(state, place.error_state, batch * outputs),
+                    rates: placed(state, place.rates, batch * outputs),
+                    errors: placed(state, place.errors, batch * outputs),
+                    feedback: placed(state, place.feedback, batch * inputs),
+                    velocity: placed(state, place.descent.velocity, (inputs + 1) * outputs),
+                    second_moment: placed(state, place.descent.second_moment, (inputs + 1) * outputs),
+                    tau_m: placed(state, place.time.tau_m, outputs),
+                    tau_r: placed(state, place.time.tau_r, outputs),
+                    scale: place.descent.eta_scale,
+                    kind: DenseNetworks::kind_of(place.activation.u32().u64()),
+                    inputs: inputs,
+                    outputs: outputs,
+                    first_neuron: neurons,
+                    first_parameter: parameters
+                })
+                neurons <- neurons + outputs
+                parameters <- parameters + outputs * (inputs + 1)
+
         # How many neurons all layers have.
         def neurons(counts: view[u64]) -> usize can[Abort.Panic]:
             (total + NetworkLayout::width(counts, layer + 1).usize() for layer in 0..<NetworkLayout::layers(counts) with total: usize = 0)
@@ -71,5 +99,9 @@ module HostLayers:
             times[output] if times.len > 0 else shared
 
     private:
+        # The COUNT values of a part from FIRST on, or none where the layer lacks it.
+        def placed(state: mutable view[f32], first: u32, count: usize) -> mutable view[f32] can[Abort.Panic]:
+            state[0:0] if first == Layout::ABSENT else state[first.usize():first.usize() + count]
+
         def part(network: DenseNetwork, place: LayerPlace, number: usize) -> mutable view[f32] can[Abort.Panic]:
             network.cells[place.starts[number]:place.starts[number + 1]]

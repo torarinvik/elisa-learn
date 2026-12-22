@@ -130,6 +130,20 @@ resumed from `elisa_learn_blocks_save`'s checkpoint, ends in the same bits.
 [`blocks.elisa`](../src/interface/blocks.elisa) is the contract, and
 [`block_consumer.c`](../tests/interface/block_consumer.c) a complete program.
 
+A caller that does something of its own between a block's gradient and its step,
+as Elisa Distributed does to add up the gradients of several processes, takes
+the block's phases apart. The functions named `elisa_learn_processor_` run them
+on the CPU and need no GPU library: `create` makes a trainer from a network's
+cells, `run_blocks` tapes, reverses and steps, `newton` and `invert_curvature`
+divide a gradient by its curvature, and the rest read and write what the trainer
+holds. They take what a GPU backend's `elisa_gpu_` functions take, so a program
+can use either. Taken phase by phase, blocks end in the same bits as in
+`elisa_learn_blocks_train` on the CPU. Half precision, learned time constants and
+populations are refused.
+[`processor.elisa`](../src/interface/processor.elisa) is the contract, and
+[`processor_consumer.c`](../tests/interface/processor_consumer.c) a complete
+program.
+
 The device argument is zero for the CPU. For a GPU it is a handle that
 `elisa_learn_device_open` answers, given `"metal"` and the folder where
 `make metal` put the backend. The library then owns the device, its buffers and

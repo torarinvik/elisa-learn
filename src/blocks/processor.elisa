@@ -1,0 +1,431 @@
+"""
+One network on the processor behind the entry points a GPU backend exports,
+for callers that take a block's phases one by one, such as processes that add
+up their gradients between them. The phases are those of `host_phases.elisa`
+and the curvature's moves those of `host_factors.elisa`, so a training by
+phases gives the bits of one that `block_training.elisa` runs.
+
+A handle stands for a `Trainer`. Its block buffer holds every parameter's
+gradient, every neuron's sum of products, sum of squares and gain, each
+sample's features, earlier features and adjoints, and then the tapes, which are
+the trainer's own. Its curvature is in double precision.
+"""
+include "./host_phases.elisa"
+include "./host_factors.elisa"
+include "./gpu_library.elisa"
+include "../gpu/newton/newton_layout.elisa"
+
+# Memory of a trainer's own by its address and its number of values, both zero where there is none.
+struct Room:
+    address: uintptr
+    count: usize
+
+module Processor:
+    public:
+        # What a handle stands for. Every room but the state's is empty until a call needs it.
+        struct Trainer:
+            threads: mutable usize
+            state: mutable Room
+            blocks: mutable Room
+            # What the last blocks were like, and how their layers lie in the state.
+            shape: mutable Shape
+            layout: mutable Room
+            # The factors and then their inverses, as doubles, and the gradient held for the step.
+            curvature: mutable Room
+            held: mutable Room
+
+        # What the places in the block buffer follow from.
+        struct Shape:
+            length: usize
+            batch: usize
+            neurons: usize
+            parameters: usize
+            # The neurons of the widest layer, or the inputs where they are more.
+            widest: usize
+            # How many steps the tape holds, and none where it is not to be reversed.
+            taped: usize
+
+        # What a call runs, besides the frames.
+        struct Chunk:
+            steps: usize
+            timing: HostLayers::Timing
+            eta: f32
+            weight_keep: f32
+            plan: BlockHost::Plan
+
+        # A trainer of the model state INITIAL holds, copied, or zero. Its matrix products use up to THREADS threads.
+        def create(initial: view[f32], threads: u32, message: mutable view[u8]) -> uintptr can[Unsafe.PointerCast, Memory.Release, Abort.Panic]:
+            if not Views::countable(initial):
+                _ = refused(message, "a model state holds at least one value and at most 4294967295")
+                return 0
+            made = take_room(1, size_of(Trainer))
+            state = room_for(initial.len, size_of(f32))
+            if made == 0 or state.address == 0:
+                give_back(made)
+                give_back(state.address)
+                _ = refused(message, NoRoom)
+                return 0
+            begun(made, state, initial, threads)
+
+        def destroy(handle: uintptr) -> void can[Unsafe.PointerCast, Memory.Release]:
+            return if handle == 0
+            released(trainer_of(handle))
+            give_back(handle)
+
+        # The most threads the trainer's matrix products use.
+        def threads(handle: uintptr) -> usize can[Unsafe.PointerCast]:
+            trainer_of(handle).threads
+
+        def read(handle: uintptr, destination: mutable view[f32], message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Abort.Panic]:
+            trainer = trainer_of(handle)
+            return refused(message, "the model state holds another number of values") if destination.len != trainer.state.count
+            copied(singles(trainer.state), destination)
+
+        def write(handle: uintptr, source: view[f32], first: u32, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Abort.Panic]:
+            trainer = trainer_of(handle)
+            return refused(message, "the model state holds fewer values than given") if not Views::run_fits(first, source.len, trainer.state.count)
+            copied(source, singles(trainer.state)[first.usize():first.usize() + source.len])
+
+        def read_blocks(handle: uintptr, destination: mutable view[f32], first: u32, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Abort.Panic]:
+            trainer = trainer_of(handle)
+            return refused(message, "the block buffer holds fewer values than asked for") if not Views::run_fits(first, destination.len, kept_count(trainer.shape))
+            copied(singles(trainer.blocks)[first.usize():first.usize() + destination.len], destination)
+
+        def write_blocks(handle: uintptr, source: view[f32], first: u32, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Abort.Panic]:
+            trainer = trainer_of(handle)
+            return refused(message, "the block buffer holds fewer values than given") if not Views::run_fits(first, source.len, kept_count(trainer.shape))
+            copied(source, singles(trainer.blocks)[first.usize():first.usize() + source.len])
+
+        """
+        Run the phases a plan asks of every block of a chunk, in the order a block
+        runs them, and answer the mean loss of its steps where it tapes them.
+        """
+        def run_blocks(handle: uintptr, layers: view[Layout::LayerLayout], inputs: uintptr, targets: uintptr, batch: u32, chunk: Chunk, loss: mutable f32&, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Abort.Panic, Memory{Allocate,Release}]:
+            unable = refusal(trainer_of(handle), layers, batch, chunk, inputs != 0 and targets != 0)
+            ran(trainer_of(handle), layers, inputs, targets, batch, chunk, loss, message) if unable.len == 0 else refused(message, unable)
+
+        # One move of the curvature's step on the gradient the last block left.
+        def newton(handle: uintptr, action: u32, layer_count: u32, network_count: u32, amount: f32, block: u32, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Abort.Panic, Memory{Allocate,Release}]:
+            trainer = trainer_of(handle)
+            return refused(message, NeedsBlock) if network_count != 1 or layer_count == 0 or trainer.layout.count != layer_count.usize()
+            match action:
+                0: hold(trainer, message)
+                1: fold(trainer, amount, block, message)
+                2: divide(trainer, amount, message)
+                _: refused(message, "the processor takes the curvature's products in double precision alone")
+
+        # Invert the damped factors. Two where a damped factor has no inverse, with the inverses unfit for a step.
+        def invert(handle: uintptr, layer_count: u32, network_count: u32, network: u32, damping: f32, correction: f32, block: u32, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Abort.Panic, Memory.Allocate]:
+            trainer = trainer_of(handle)
+            return refused(message, NeedsHold) if network_count != 1 or network != 0 or trainer.layout.count != layer_count.usize() or trainer.curvature.count == 0 or not (correction > 0.0)
+            layers = layers_of(trainer)
+            1 if HostFactors::invert(layers[:], factors_of(trainer), inverses_of(trainer), damping.f64(), correction.f64(), block) else 2
+
+        """
+        The curvature as every device lays it out in single precision, and after
+        all of that the doubles themselves, two values to each, bit for bit.
+        What a GPU works in between the two reads as zeroes, and what is
+        written there is lost.
+        """
+        def read_curvature(handle: uintptr, destination: mutable view[f32], first: u32, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Abort.Panic]:
+            trainer = trainer_of(handle)
+            return refused(message, "the curvature holds fewer values than asked for") if not Views::run_fits(first, destination.len, curvature_count(trainer))
+            values = doubles(trainer.curvature)
+            exact = bits_of(trainer.curvature)
+            for index in 0..<destination.len |destination| -> 1:
+                place = first.usize() + index
+                destination[index] <- values[place].f32() if place < values.len else (0.0 if place < exact_start(trainer) else exact[place - exact_start(trainer)])
+
+        def write_curvature(handle: uintptr, source: view[f32], first: u32, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Abort.Panic]:
+            trainer = trainer_of(handle)
+            return refused(message, "the curvature holds fewer values than given") if not Views::run_fits(first, source.len, curvature_count(trainer))
+            rewritten(doubles(trainer.curvature), bits_of(trainer.curvature), exact_start(trainer), source, first.usize())
+
+    private:
+        const NoRoom: sview = "there is no memory for the network's blocks"
+        const NeedsBlock: sview = "the curvature's step needs the gradient of a block of this network"
+        const NeedsHold: sview = "an inversion needs the factors that a held gradient of this network made room for"
+        # The phases that look at the chunk's frames.
+        const ReadsFrames: u32 = BlockPhases::TAPES | BlockPhases::REVERSE | BlockPhases::GRADIENT
+
+        def refused(message: mutable view[u8], text: sview) -> i32:
+            GpuLibrary::say(message, text)
+            0
+
+        def trainer_of(handle: uintptr) -> mutable Trainer& can[Unsafe.PointerCast]:
+            handle.cast[mutable Trainer&] can Unsafe.PointerCast
+
+        def copied(source: view[f32], destination: mutable view[f32]) -> i32 can[Abort.Panic]:
+            Matrices::copy_row(source, destination)
+            1
+
+        def give_back(address: uintptr) -> void can[Memory.Release, Unsafe.PointerCast]:
+            free(address.cast[heap void&]) can Unsafe.PointerCast
+
+        # Zeroed memory for COUNT values of SIZE bytes, or none where the system has none.
+        def room_for(count: usize, size: usize) -> Room:
+            address = take_room(count, size)
+            Room{address: address, count: count if address != 0 else 0}
+
+        # Fill in the trainer MADE stands for, and answer MADE.
+        def begun(made: uintptr, state: Room, initial: view[f32], threads: u32) -> uintptr can[Unsafe.PointerCast, Abort.Panic]:
+            Matrices::copy_row(initial, singles(state))
+            _ =
+                trainer = trainer_of(made)
+                trainer.state <- state
+                trainer.threads <- threads.usize() if threads > 0 else 1
+            made
+
+        def released(trainer: Trainer&) -> void can[Unsafe.PointerCast, Memory.Release]:
+            for room in [trainer.state, trainer.blocks, trainer.layout, trainer.curvature, trainer.held]:
+                give_back(room.address)
+
+        def singles(room: Room) -> mutable view[f32] can[Unsafe.PointerCast]:
+            view_from_parts[f32](room.address.cast[void&], room.count)
+
+        def doubles(room: Room) -> mutable view[f64] can[Unsafe.PointerCast]:
+            view_from_parts[f64](room.address.cast[void&], room.count)
+
+        # The bits of doubles, two values to each.
+        def bits_of(room: Room) -> mutable view[f32] can[Unsafe.PointerCast]:
+            view_from_parts[f32](room.address.cast[void&], 2 * room.count)
+
+        def places(room: Room) -> mutable view[Layout::LayerLayout] can[Unsafe.PointerCast]:
+            view_from_parts[Layout::LayerLayout](room.address.cast[void&], room.count)
+
+        def factors_of(trainer: Trainer&) -> mutable view[f64] can[Unsafe.PointerCast, Abort.Panic]:
+            doubles(trainer.curvature)[0:trainer.curvature.count / 2]
+
+        def inverses_of(trainer: Trainer&) -> mutable view[f64] can[Unsafe.PointerCast, Abort.Panic]:
+            doubles(trainer.curvature)[trainer.curvature.count / 2:trainer.curvature.count]
+
+        def gradient_of(trainer: Trainer&) -> mutable view[f32] can[Unsafe.PointerCast, Abort.Panic]:
+            singles(trainer.blocks)[0:trainer.shape.parameters]
+
+        # How many values of the block buffer callers may read and write: all before the tapes.
+        def kept_count(shape: Shape) -> usize:
+            shape.parameters + 3 * shape.neurons * (shape.batch + 1) if shape.length > 0 else 0
+
+        def tape_count(shape: Shape) -> usize:
+            shape.length * shape.batch * shape.neurons
+
+        def block_count(shape: Shape) -> usize:
+            kept_count(shape) + 2 * tape_count(shape) + (shape.length + 1) * shape.batch * shape.widest + shape.length
+
+        def shape_of(layers: view[Layout::LayerLayout], batch: u32, length: u32) -> Shape:
+            Shape{
+                length: length.usize(), batch: batch.usize(), taped: 0,
+                neurons: (total + layer.outputs.usize() for layer in layers with total: usize = 0),
+                parameters: (total + layer.outputs.usize() * (layer.inputs.usize() + 1) for layer in layers with total: usize = 0),
+                widest: (larger(most, larger(layer.inputs.usize(), layer.outputs.usize())) for layer in layers with most: usize = 0)
+            }
+
+        def larger(left: usize, right: usize) -> usize:
+            left if left > right else right
+
+        # Whether a part of COUNT values lies in the state, or the layer lacks it where OPTIONAL.
+        def within(trainer: Trainer&, first: u32, count: usize, optional: bool) -> bool:
+            (optional and first == Layout::ABSENT) or (first != Layout::ABSENT and Views::run_fits(first, count, trainer.state.count))
+
+        def layer_fits(trainer: Trainer&, layer: Layout::LayerLayout, batch: usize) -> bool:
+            inputs = layer.inputs.usize()
+            outputs = layer.outputs.usize()
+            return false if inputs == 0 or outputs == 0 or not within(trainer, layer.weights, inputs * outputs, false) or not within(trainer, layer.bias, outputs, false)
+            return false if not within(trainer, layer.feedback, batch * inputs, false) or not within(trainer, layer.time.tau_m, outputs, true) or not within(trainer, layer.time.tau_r, outputs, true)
+            return false if any first in [layer.soma, layer.error_state, layer.rates, layer.errors] where not within(trainer, first, batch * outputs, false)
+            all first in [layer.descent.velocity, layer.descent.second_moment] where within(trainer, first, (inputs + 1) * outputs, true)
+
+        # Why the processor cannot run a call, or no text where it can. FRAMED says whether the call has frames.
+        def refusal(trainer: Trainer&, layers: view[Layout::LayerLayout], batch: u32, chunk: Chunk, framed: bool) -> sview can[Unsafe.PointerCast]:
+            return "a call needs a layer, a sample, a step and blocks of at least one step" if layers.len == 0 or batch == 0 or chunk.steps == 0 or chunk.plan.length == 0
+            return "the phases asked for read frames, and none were given" if BlockPhases::asks(chunk.plan, ReadsFrames) and not framed
+            return "a layer does not lie in the model state" if any layer in layers where not layer_fits(trainer, layer, batch.usize())
+            return "each layer must take the outputs of the one below" if any index in 1..<layers.len where layers[index].inputs != layers[index - 1].outputs
+            return "block learning carries credit through the forward weights; the layers must have no backward weights" if any layer in layers where layer.backward != Layout::ABSENT
+            return "the processor's blocks do not learn time constants" if any layer in layers where layer.time.rate != 0.0
+            lacks = lacking(chunk.plan, layers.len, batch)
+            lacks if lacks.len > 0 else unprepared(trainer, layers, batch, chunk)
+
+        # What a plan asks for that the processor has not, or no text.
+        def lacking(plan: BlockHost::Plan, layers: usize, batch: u32) -> sview:
+            return "the processor takes its matrix products in single precision and keeps whole rates" if plan.products != BlockHost::Products.Single or plan.rates != ScanGroups::Rates.Single
+            return "the processor's blocks learn from targets for every output and record no rates" if plan.supervised != 1 or plan.record_layer.usize() < layers
+            return "the calibrated boundary needs error neurons that hear from the layers above" if plan.boundary == BlockLayout::Boundary.Calibrated and plan.feeds_back == 0
+            return "only the calibrated boundary has gains to fit" if BlockPhases::asks(plan, BlockPhases::CALIBRATE) and plan.boundary != BlockLayout::Boundary.Calibrated
+            "the samples do not lie in the whole batch" if plan.whole_batch != 0 and plan.first_sample.u64() + batch.u64() > plan.whole_batch.u64() else ""
+
+        # Why phases that go on from an earlier call cannot, or no text where they can.
+        def unprepared(trainer: Trainer&, layers: view[Layout::LayerLayout], batch: u32, chunk: Chunk) -> sview can[Unsafe.PointerCast]:
+            return "" if BlockPhases::asks(chunk.plan, BlockPhases::TAPES)
+            return "a step needs the gradient of a block of this network" if not alike(places(trainer.layout), layers)
+            return "" if not BlockPhases::asks(chunk.plan, ReadsFrames | BlockPhases::CALIBRATE | BlockPhases::WHITEN)
+            "" if trainer.shape.taped == chunk.steps and trainer.shape.length == chunk.plan.length.usize() and trainer.shape.batch == batch.usize() else "these phases need the tape of the same block"
+
+        def ran(trainer: mutable Trainer&, layers: view[Layout::LayerLayout], inputs: uintptr, targets: uintptr, batch: u32, chunk: Chunk, loss: mutable f32&, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Abort.Panic, Memory{Allocate,Release}]:
+            return refused(message, NoRoom) if not held_ready(trainer, layers, shape_of(layers, batch, chunk.plan.length))
+            loss[0] <- every_block(trainer, chunk, frames_at(inputs, chunk, batch, layers[0].inputs), frames_at(targets, chunk, batch, layers[layers.len - 1].outputs)).f32()
+            if BlockPhases::asks(chunk.plan, BlockPhases::TAPES):
+                # Only a single block's tape may be reversed later.
+                trainer.shape <- Shape{..trainer.shape, taped: chunk.steps if chunk.steps <= trainer.shape.length else 0}
+            1
+
+        # The chunk's frames of WIDTH values a sample, or none where its phases read none.
+        def frames_at(address: uintptr, chunk: Chunk, batch: u32, width: u32) -> view[f32] can[Unsafe.PointerCast]:
+            can Unsafe.PointerCast:
+                view_from_parts[f32](address.cast[void&], chunk.steps * batch.usize() * width.usize() if BlockPhases::asks(chunk.plan, ReadsFrames) else 0)
+
+        """
+        Make room for blocks of SHAPE, and note where their layers lie. What the
+        earlier blocks left stays while the network and the batch are the same, and
+        the tape too while the blocks are as long. False where there is no memory.
+        """
+        def held_ready(trainer: mutable Trainer&, layers: view[Layout::LayerLayout], shape: Shape) -> bool can[Unsafe.PointerCast, Abort.Panic, Memory.Release]:
+            return false if not alike(places(trainer.layout), layers) and not emptied_for(trainer, layers.len)
+            _ =
+                noted = places(trainer.layout)
+                for index, layer in layers.enumerate():
+                    noted[index] <- layer
+            return true if trainer.shape.length == shape.length and trainer.shape.batch == shape.batch
+            moved_to(trainer, room_for(block_count(shape), size_of(f32)), shape)
+
+        # Let go of what another network's blocks left, and make room to note COUNT layers.
+        def emptied_for(trainer: mutable Trainer&, count: usize) -> bool can[Unsafe.PointerCast, Memory.Release]:
+            for old in [trainer.blocks, trainer.layout, trainer.curvature, trainer.held]:
+                give_back(old.address)
+            trainer.blocks <- Room{address: 0, count: 0}
+            trainer.shape <- Shape{length: 0, batch: 0, neurons: 0, parameters: 0, widest: 0, taped: 0}
+            trainer.curvature <- Room{address: 0, count: 0}
+            trainer.held <- Room{address: 0, count: 0}
+            trainer.layout <- room_for(count, size_of(Layout::LayerLayout))
+            trainer.layout.address != 0
+
+        # Take ROOM as the block buffer for blocks of SHAPE. The gradient, the sums and the gains do not depend on the batch.
+        def moved_to(trainer: mutable Trainer&, room: Room, shape: Shape) -> bool can[Unsafe.PointerCast, Abort.Panic, Memory.Release]:
+            return false if room.address == 0
+            if trainer.shape.length > 0:
+                common = kept_count(shape) if trainer.shape.batch == shape.batch else shape.parameters + 3 * shape.neurons
+                Matrices::copy_row(singles(trainer.blocks)[0:common], singles(room)[0:common])
+            give_back(trainer.blocks.address)
+            trainer.blocks <- room
+            trainer.shape <- shape
+            true
+
+        def alike(noted: view[Layout::LayerLayout], layers: view[Layout::LayerLayout]) -> bool:
+            return false if noted.len != layers.len
+            all index, layer in layers.enumerate() where layer.inputs == noted[index].inputs and layer.outputs == noted[index].outputs
+
+        def layers_of(trainer: Trainer&) -> darray[HostLayers::Layer] can[Unsafe.PointerCast, Abort.Panic, Memory.Allocate]:
+            HostLayers::laid(places(trainer.layout), singles(trainer.state), trainer.shape.batch)
+
+        # Run every block of a chunk, and answer the mean loss of its steps.
+        def every_block(trainer: Trainer&, chunk: Chunk, inputs: view[f32], targets: view[f32]) -> f64 can[Unsafe.PointerCast, Abort.Panic, Memory.Allocate]:
+            total =
+                layers = layers_of(trainer)
+                (sum + steps_in(chunk, number).f64() * one_block(trainer, layers[:], chunk, number, block_part(inputs, chunk, number), block_part(targets, chunk, number)) for number in 0..<(chunk.steps - 1) / trainer.shape.length + 1 with sum: f64 = 0.0)
+            total / chunk.steps.f64()
+
+        # How many steps block NUMBER of a chunk has. The last may be shorter.
+        def steps_in(chunk: Chunk, number: usize) -> usize:
+            left = chunk.steps - number * chunk.plan.length.usize()
+            chunk.plan.length.usize() if left > chunk.plan.length.usize() else left
+
+        # The frames of block NUMBER, or none where the chunk has none.
+        def block_part(frames: view[f32], chunk: Chunk, number: usize) -> view[f32] can[Abort.Panic]:
+            first = number * chunk.plan.length.usize()
+            width = frames.len / chunk.steps
+            frames[first * width:(first + steps_in(chunk, number)) * width]
+
+        # The block's memory, in the order the head of this file gives.
+        def block_in(trainer: Trainer&, layers: view[HostLayers::Layer], steps: usize, timing: HostLayers::Timing) -> HostBlock can[Unsafe.PointerCast, Abort.Panic]:
+            shape = trainer.shape
+            values = singles(trainer.blocks)
+            sums = values[shape.parameters:shape.parameters + 3 * shape.neurons]
+            each = shape.batch * shape.neurons
+            samples = values[shape.parameters + 3 * shape.neurons:kept_count(shape)]
+            tapes = values[kept_count(shape):values.len]
+            taped = tape_count(shape)
+            HostBlock{
+                layers: layers, rates: tapes[0:taped], credits: tapes[taped:2 * taped],
+                shown: tapes[2 * taped:tapes.len - shape.length], smooth: tapes[tapes.len - shape.length:tapes.len],
+                gradient: values[0:shape.parameters],
+                boundary: BoundaryMemory{feature: samples[0:each], earlier_feature: samples[each:2 * each], adjoint: samples[2 * each:3 * each], products: sums[0:shape.neurons], squares: sums[shape.neurons:2 * shape.neurons], gains: sums[2 * shape.neurons:3 * shape.neurons]},
+                extent: HostForward::Extent{steps: steps, length: shape.length, batch: shape.batch}, timing: timing
+            }
+
+        # Run the phases of block NUMBER of a call, and answer its loss, or zero where it is not taped.
+        def one_block(trainer: Trainer&, layers: view[HostLayers::Layer], chunk: Chunk, number: usize, inputs: view[f32], targets: view[f32]) -> f64 can[Unsafe.PointerCast, Abort.Panic, Memory.Allocate]:
+            block = block_in(trainer, layers, steps_in(chunk, number), chunk.timing)
+            loss = HostPhases::tape(block, inputs, targets, chunk.plan.feeds_back != 0) if BlockPhases::asks(chunk.plan, BlockPhases::TAPES) else 0.0
+            credit(block, chunk.plan, number.u32(), inputs, targets)
+            if BlockPhases::asks(chunk.plan, BlockPhases::STEP):
+                for index, layer in layers.enumerate():
+                    HostDescent::step_layer(layer, block.gradient, descent_of(places(trainer.layout)[index].descent, chunk, number.u32()))
+            loss
+
+        # Run the phases between a block's tape and its step.
+        def credit(block: HostBlock, plan: BlockHost::Plan, number: u32, inputs: view[f32], targets: view[f32]) -> void can[Unsafe.PointerCast, Abort.Panic]:
+            if BlockPhases::asks(plan, BlockPhases::REVERSE):
+                HostPhases::reverse(block, shown_in(plan, targets, number, block.layers.len.u32(), block.extent.batch), plan.probing == 0 and plan.boundary == BlockLayout::Boundary.Calibrated)
+            if BlockPhases::asks(plan, BlockPhases::CALIBRATE):
+                HostPhases::calibrate(block, plan.forgetting, number > 0 or plan.continues != 0)
+            if BlockPhases::asks(plan, BlockPhases::WHITEN):
+                HostPhases::whiten(block, plan.whitening)
+            if BlockPhases::asks(plan, BlockPhases::GRADIENT):
+                HostPhases::gather(block, inputs)
+
+        def shown_in(plan: BlockHost::Plan, targets: view[f32], number: u32, layer_count: u32, batch: usize) -> HostReverse::Shown:
+            return HostReverse::Shown.Targets(targets) if plan.probing == 0
+            HostReverse::Shown.Probe(HostReverse::ProbeDraw{key: Noise::key(plan.seed, number, layer_count), first_sample: plan.first_sample.usize(), whole_batch: plan.whole_batch.usize() if plan.whole_batch != 0 else batch})
+
+        # How a layer steps after block NUMBER of a call. A layer steps by Adam only where it keeps both moments.
+        def descent_of(descent: Layout::DescentLayout, chunk: Chunk, number: u32) -> HostDescent::Descent:
+            stepping = descent.adam.stepping != 0 and descent.velocity != Layout::ABSENT and descent.second_moment != Layout::ABSENT
+            HostDescent::Descent{eta: chunk.eta, keep: chunk.weight_keep, momentum: descent.momentum, nesterov: descent.nesterov != 0, second_decay: descent.adam.second_decay, epsilon: descent.adam.epsilon, adam_steps: descent.adam.first_step + number + 1 if stepping else 0}
+
+        # Keep the gradient for the step, and make room for the factors the first time.
+        def hold(trainer: mutable Trainer&, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Abort.Panic, Memory.Release]:
+            return refused(message, NoRoom) if (trainer.curvature.count == 0 or trainer.held.count == 0) and not makes_room(trainer)
+            copied(gradient_of(trainer), singles(trainer.held))
+
+        def makes_room(trainer: mutable Trainer&) -> bool can[Unsafe.PointerCast, Abort.Panic, Memory.Release]:
+            give_back(trainer.curvature.address)
+            give_back(trainer.held.address)
+            trainer.curvature <- room_for(2 * factor_count(places(trainer.layout)), size_of(f64))
+            trainer.held <- room_for(trainer.shape.parameters, size_of(f32))
+            trainer.curvature.count > 0 and trainer.held.count > 0
+
+        def fold(trainer: Trainer&, decay: f32, block: u32, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Abort.Panic, Memory.Allocate]:
+            return refused(message, NeedsHold) if trainer.curvature.count == 0
+            _ =
+                layers = layers_of(trainer)
+                HostFactors::fold(layers[:], gradient_of(trainer), factors_of(trainer), decay.f64(), block)
+            1
+
+        # Put the step of the gradient held in place of the gradient.
+        def divide(trainer: Trainer&, bound: f32, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Abort.Panic, Memory.Allocate]:
+            return refused(message, NeedsHold) if trainer.curvature.count == 0
+            _ =
+                layers = layers_of(trainer)
+                HostFactors::divide(layers[:], singles(trainer.held), inverses_of(trainer), gradient_of(trainer), bound.f64())
+            1
+
+        # Put SOURCE in place of the curvature's values from FIRST on, whose bits begin at START.
+        def rewritten(values: mutable view[f64], bits: mutable view[f32], start: usize, source: view[f32], first: usize) -> i32 can[Abort.Panic]:
+            for index, value in source.enumerate() |values, bits| -> 1:
+                place = first + index
+                if place < values.len:
+                    values[place] <- value.f64()
+                elif place >= start:
+                    bits[place - start] <- value
+
+        # How many values the factors of all layers take.
+        def factor_count(layers: view[Layout::LayerLayout]) -> usize:
+            (total + layer.outputs.usize() * layer.outputs.usize() + (layer.inputs.usize() + 1) * (layer.inputs.usize() + 1) for layer in layers with total: usize = 0)
+
+        # Where the doubles start: after as many values as a GPU keeps of the curvature.
+        def exact_start(trainer: Trainer&) -> usize:
+            trainer.curvature.count + 1 + 2 * trainer.held.count + (2 + NewtonStatuses::A_LAYER.usize()) * trainer.layout.count
+
+        # None before a gradient was held.
+        def curvature_count(trainer: Trainer&) -> usize:
+            exact_start(trainer) + 2 * trainer.curvature.count if trainer.curvature.count > 0 else 0

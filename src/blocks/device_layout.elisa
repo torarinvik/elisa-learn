@@ -1,0 +1,42 @@
+"""Where a device finds the layers of a network whose cells it takes as its model state."""
+include "../networks/network.elisa"
+include "../gpu/layout.elisa"
+
+module DeviceLayouts:
+    public:
+        def of(network: DenseNetwork) -> darray[Layout::LayerLayout] can[Abort.Panic, Memory.Allocate]:
+            [layer_layout(network, layer, place) for layer, place in NetworkLayout::places(network.counts).enumerate()]
+
+    private:
+        # Where a layer's parts lie among the cells, which the device takes as they are.
+        def layer_layout(network: DenseNetwork, layer: usize, place: LayerPlace) -> Layout::LayerLayout can[Abort.Panic]:
+            Layout::LayerLayout{
+                inputs: NetworkLayout::width(network.counts, layer).u32(),
+                outputs: NetworkLayout::width(network.counts, layer + 1).u32(),
+                weights: offset(place, NetworkPart::Weights),
+                bias: offset(place, NetworkPart::Bias),
+                soma: offset(place, NetworkPart::Soma),
+                error_state: offset(place, NetworkPart::ErrorState),
+                rates: offset(place, NetworkPart::Rates),
+                errors: offset(place, NetworkPart::Errors),
+                feedback: offset(place, NetworkPart::Feedback),
+                activation: activation_of(NetworkLayout::activation(network.counts, layer)),
+                time: Layout::TimeLayout{tau_m: offset(place, NetworkPart::MembraneTimes), tau_r: offset(place, NetworkPart::ProspectiveTimes), traces: Layout::ABSENT, moments: Layout::ABSENT, rate: 0.0},
+                backward: Layout::ABSENT, error_slope: Layout::ABSENT, corrected_m: Layout::ABSENT, corrected_r: Layout::ABSENT, pull: Layout::ABSENT,
+                alignment: Layout::AlignmentLayout{aligned: Layout::ABSENT, rate_change: Layout::ABSENT, input_noise: Layout::ABSENT},
+                descent: Layout::DescentLayout{velocity: offset(place, NetworkPart::Velocity), second_moment: offset(place, NetworkPart::SecondMoment), momentum: 0.0, nesterov: 0, adam: Layout::AdamLayout{stepping: 0, first_step: 0, second_decay: 0.0, epsilon: 0.0}, eta_scale: network.cells[place.starts[NetworkPart::LearningScale]]}
+            }
+
+        def offset(place: LayerPlace, number: usize) -> u32 can[Abort.Panic]:
+            place.starts[number].u32() if place.starts[number + 1] > place.starts[number] else Layout::ABSENT
+
+        def activation_of(number: u64) -> Layout::Activation:
+            match number:
+                1: Layout::Activation.HyperbolicTangent
+                2: Layout::Activation.Logistic
+                3: Layout::Activation.Rectifier
+                4: Layout::Activation.Softmax
+                5: Layout::Activation.LeakyRectifier
+                6: Layout::Activation.ExponentialLinear
+                7: Layout::Activation.Softplus
+                _: Layout::Activation.Linear
