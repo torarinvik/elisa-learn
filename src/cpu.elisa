@@ -322,8 +322,6 @@ export pymodule _cpu:
     fn observe_hidden_actor = DenseLayer::observe_hidden_actor
     fn credit_hidden_choice = DenseLayer::credit_hidden_choice
     fn observe_hidden_actor_reward = DenseLayer::observe_hidden_actor_reward
-    fn step_actor_batch = DenseLayer::step_actor_batch
-    fn step_hidden_actor_batch = DenseLayer::step_hidden_actor_batch
     fn actor_draw = DenseLayer::actor_draw
     fn run_block = DenseLayer::run_block
     fn reverse_block = DenseLayer::reverse_block

@@ -1,0 +1,268 @@
+"""
+A policy that learns from rewards in many environments at once, and owns no
+memory. The caller lends its counts, cells and values, as `policy_layout.elisa`
+lays them out, so the same operations serve arrays of a native program and the
+block behind a foreign handle.
+
+One network with a row for each environment reads their observations. A policy
+and any number of critics, linear in the rates of one of its hidden layers,
+learn by TD(lambda) with traces of each environment's own, and may teach the
+layers they read. `actor_batch.elisa` does the arithmetic and explains it.
+"""
+include "./policy_layout.elisa"
+include "../networks/lending.elisa"
+include "../credit/rows.elisa"
+include "./actor_credit.elisa"
+include "./actor_batch.elisa"
+include "./hidden_credit.elisa"
+
+error PolicyError:
+    # The arrays do not have the sizes the counts or the call need.
+    Shape
+    # A setting is outside its range.
+    Setting
+    # A reward or a span of time is infinite, not a number or negative.
+    Nonfinite
+    # No environment has an action yet that rewards could be for.
+    Unstarted
+    # The policy no longer gives finite probabilities.
+    Diverged
+
+# How a policy learns. Every rate may be zero, and no decay is more than one.
+struct PolicyRule:
+    dt: f64
+    tau_m: f64
+    tau_r: f64
+    actor_rate: f64
+    # What the policy's traces keep from step to step, besides the first critic's discount.
+    actor_decay: f64
+    # How fast rewards teach the hidden layers, how their traces decay, and the longest step they take, or zero for any.
+    hidden_rate: f64
+    hidden_decay: f64
+    hidden_limit: f64
+
+# What came of the pending actions: a reward for each critic in each environment in turn.
+struct PolicyOutcome:
+    rewards: view[f64]
+    # How many discounted steps each environment's action took, or empty where all took one.
+    elapsed: view[f64]
+    # Other than zero where the episode ended, or empty where none did.
+    ended: view[u32]
+
+module PolicyLearners:
+    private:
+        def refused(reason: NetworkError) -> PolicyError:
+            match reason:
+                NetworkError.Shape: PolicyError.Shape
+                NetworkError.Setting: PolicyError.Setting
+
+        # The cells of a network, whose counts these are.
+        def network_cells(counts: view[u64]) -> usize error[PolicyError] can[Abort.Panic]:
+            catch DenseNetworks::cells(counts):
+                size:
+                    size
+                error reason:
+                    raise refused(reason)
+
+        def nonnegative(value: f64) -> bool:
+            value >= 0.0 and value < 1.0 / 0.0
+
+        def proper(share: f64) -> bool:
+            share >= 0.0 and share <= 1.0
+
+        def finite(value: f64) -> bool:
+            value - value == 0.0
+
+        def setting(learner: PolicyLearner, number: usize) -> f64 can[Abort.Panic]:
+            learner.values[number]
+
+        def settings_valid(learner: PolicyLearner) -> bool can[Abort.Panic]:
+            return false if:
+                any number in [PolicySetting::ActorRate, PolicySetting::HiddenRate, PolicySetting::HiddenLimit] where not nonnegative(setting(learner, number))
+                not proper(setting(learner, PolicySetting::ActorDecay)) or not proper(setting(learner, PolicySetting::HiddenDecay))
+                any discount in part(learner, PolicyPart::Discounts) where not proper(discount)
+                any decay in part(learner, PolicyPart::TraceDecays) where not proper(decay)
+                any rate in part(learner, PolicyPart::CriticRates) where not nonnegative(rate)
+                any weight in part(learner, PolicyPart::CriticWeights) where not finite(weight)
+            true
+
+        def heads(learner: PolicyLearner) -> DenseLayer::ActorHeads can[Abort.Panic]:
+            DenseLayer::ActorHeads{actor: part(learner, PolicyPart::Actor), critic: part(learner, PolicyPart::Critic), actor_trace: part(learner, PolicyPart::ActorTraces), critic_trace: part(learner, PolicyPart::CriticTraces)}
+
+        def rates(learner: PolicyLearner) -> DenseLayer::ActorRates can[Abort.Panic]:
+            DenseLayer::ActorRates{actor_rate: setting(learner, PolicySetting::ActorRate), actor_lambda: setting(learner, PolicySetting::ActorDecay), gamma: part(learner, PolicyPart::Discounts), critic_lambda: part(learner, PolicyPart::TraceDecays), critic_rate: part(learner, PolicyPart::CriticRates), critic_weight: part(learner, PolicyPart::CriticWeights)}
+
+        def observation(learner: PolicyLearner, threads: u32) -> DenseLayer::ActorObservation can[Abort.Panic]:
+            DenseLayer::ActorObservation{layer: learner.counts[PolicyCount::Layer].usize(), dt: setting(learner, PolicySetting::Step).f32(), tau_m: setting(learner, PolicySetting::MembraneTime).f32(), tau_r: setting(learner, PolicySetting::ProspectiveTime).f32(), threads: threads.usize() if threads > 0 else 1}
+
+        # What every environment keeps of the hidden weights, after the network's cells.
+        def hidden(learner: PolicyLearner, network: usize) -> DenseLayer::HiddenCredit can[Abort.Panic]:
+            requires network <= learner.cells.len
+            kept = learner.cells[network:]
+            inputs =
+                sizes = PolicyLayout::hidden(learner.counts)
+                PolicyLayout::environments(learner.counts) * sizes.inputs.usize()
+            DenseLayer::HiddenCredit{membrane: kept[0:inputs], prospective: kept[inputs:2 * inputs], eligibility: kept[2 * inputs:], top: learner.counts[PolicyCount::Layer].usize(), rate: setting(learner, PolicySetting::HiddenRate), limit: setting(learner, PolicySetting::HiddenLimit), gamma: part(learner, PolicyPart::Discounts)[0], trace_decay: setting(learner, PolicySetting::HiddenDecay)}
+
+        # The pending actions, after the network's counts.
+        def pending(learner: PolicyLearner) -> mutable view[u64] can[Abort.Panic]:
+            learner.counts[learner.counts.len - PolicyLayout::environments(learner.counts):]
+
+        def cleared(cells: mutable view[f32]) -> void can[Abort.Panic]:
+            for index in 0..<cells.len |cells|:
+                cells[index] <- 0.0
+
+        def forgotten(values: mutable view[f64]) -> void can[Abort.Panic]:
+            for index in 0..<values.len |values|:
+                values[index] <- 0.0
+
+        # Run the kernel, which credits CHOSEN where actions are pending and replaces it. False says the policy has diverged.
+        def stepped(learner: PolicyLearner, outcome: PolicyOutcome, observations: view[f32], threads: u32, chosen: mutable view[u32]) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            menu: darray[u32] = [action.u32() for action in 0..<learner.counts[PolicyCount::Actions].usize()]
+            batch = DenseLayer::ActorBatch{features: part(learner, PolicyPart::Features), next_features: part(learner, PolicyPart::NextFeatures), probabilities: part(learner, PolicyPart::Probabilities), actions: chosen, errors: part(learner, PolicyPart::Errors), menu: menu[:]}
+            feedback = DenseLayer::ActorFeedback{rewards: outcome.rewards, elapsed: outcome.elapsed, critic_errors: part(learner, PolicyPart::CriticErrors), terminated: outcome.ended, pending: learner.counts[PolicyCount::Pending] == 1, seed: learner.counts[PolicyCount::Seed].usize(), step: learner.counts[PolicyCount::Draws].usize()}
+            network = network(learner)
+            layers = DenseNetworks::lent_layers(network)
+            models = DenseNetworks::lent_models(network)
+            return DenseLayer::step_actor_batch(layers, models, observations, observation(learner, threads), heads(learner), batch, feedback, rates(learner)) if learner.counts[PolicyCount::Taught] == 0
+            DenseLayer::step_hidden_actor_batch(layers, models, observations, observation(learner, threads), heads(learner), batch, feedback, rates(learner), hidden(learner, network.cells.len))
+
+        # How many steps the observations last.
+        def steps_of(learner: PolicyLearner, observations: view[f32]) -> usize error[PolicyError] can[Abort.Panic]:
+            frame = PolicyLayout::environments(learner.counts) * NetworkLayout::width(PolicyLayout::network(learner.counts), 0).usize()
+            raise PolicyError.Shape if observations.len == 0 or observations.len % frame != 0
+            observations.len / frame
+
+        # Credit what came of the pending actions, if there are any, then show the environments and choose for each of them.
+        def moved(learner: PolicyLearner, outcome: PolicyOutcome, observations: view[f32], threads: u32, chosen: mutable view[u32]) -> void error[PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            steps = try steps_of(learner, observations)
+            for index, action in pending(learner).enumerate() |chosen|:
+                chosen[index] <- action.u32()
+            raise PolicyError.Diverged if not stepped(learner, outcome, observations, threads, chosen)
+            for index, action in chosen.enumerate() |waits: mutable view[u64] = pending(learner)|:
+                waits[index] <- action.u64()
+            learner.counts[PolicyCount::Pending] <- 1
+            learner.counts[PolicyCount::Draws] <- (learner.counts[PolicyCount::Draws] + 1) & 0xffffffff
+            learner.counts[PolicyCount::Fixed + 2] <- learner.counts[PolicyCount::Fixed + 2] + steps.u64()
+
+        # Keep the rule and the critics' own settings, which come four to a critic, among the values.
+        def set(values: mutable view[f64], rule: PolicyRule, critics: view[f64]) -> void can[Abort.Panic]:
+            requires critics.len % 4 == 0 and values.len >= PolicySetting::Count + critics.len
+            settings: f64[PolicySetting::Count] = [rule.dt, rule.tau_m, rule.tau_r, rule.actor_rate, rule.actor_decay, rule.hidden_rate, rule.hidden_decay, rule.hidden_limit]
+            for index, value in settings[:].enumerate() |values|:
+                values[index] <- value
+            for index, value in critics.enumerate() |values|:
+                values[PolicySetting::Count + index % 4 * (critics.len / 4) + index / 4] <- value
+
+    public:
+        # How many counts a learner has.
+        def counts(layers: u64, environments: u64) -> usize:
+            return 0 if layers == 0 or layers > NetworkLayout::MostLayers or environments == 0 or environments > 0xffffffff
+            PolicyLayout::count(layers.usize(), environments.usize())
+
+        # How many cells and values a learner needs, from its counts.
+        def sizes(counts: view[u64]) -> (cells: usize, values: usize) error[PolicyError] can[Abort.Panic]:
+            raise PolicyError.Shape if counts.len < PolicyCount::Fixed + NetworkLayout::Fixed or counts[PolicyCount::Fixed + 1] == 0 or counts[PolicyCount::Fixed + 1] > NetworkLayout::MostLayers
+            raise PolicyError.Shape if counts[PolicyCount::Fixed] > 0xffffffff or counts.len != PolicyLayout::count(counts[PolicyCount::Fixed + 1].usize(), PolicyLayout::environments(counts))
+            cells =
+                network = try network_cells(PolicyLayout::network(counts))
+                raise PolicyError.Setting if not PolicyLayout::possible(counts)
+                kept = PolicyLayout::hidden(counts)
+                network.f64() + PolicyLayout::environments(counts).f64() * (2.0 * kept.inputs + kept.parameters)
+            values = PolicyLayout::values(counts)
+            raise PolicyError.Shape if cells > PolicyLayout::Largest or values > PolicyLayout::Largest
+            (cells.usize(), values.usize())
+
+        # Fill in the counts of a learner that will have a copy of a network with the counts NETWORK.
+        def describe(counts: mutable view[u64], network: view[u64], environments: u64, actions: u64, critics: u64, layer: u64, taught: bool) -> void error[PolicyError] can[Abort.Panic]:
+            _ = try network_cells(network)
+            raise PolicyError.Shape if environments == 0 or counts.len != PolicyLearners::counts(network[1], environments)
+            for index in 0..<counts.len |counts|:
+                counts[index] <- 0
+            counts[PolicyCount::Actions] <- actions
+            counts[PolicyCount::Critics] <- critics
+            counts[PolicyCount::Layer] <- layer
+            counts[PolicyCount::Taught] <- 1 if taught else 0
+            for index, value in network.enumerate() |counts|:
+                counts[PolicyCount::Fixed + index] <- value
+            counts[PolicyCount::Fixed] <- environments
+            _ = try sizes(counts)
+
+        def checked(learner: PolicyLearner) -> void error[PolicyError] can[Abort.Panic]:
+            needed = try sizes(learner.counts)
+            raise PolicyError.Shape if learner.cells.len != needed.cells or learner.values.len != needed.values
+
+        # Whether every number a checked learner holds is one it can go on with.
+        def usable(learner: PolicyLearner) -> bool can[Abort.Panic, Memory.Allocate]:
+            return false if (any cell in learner.cells where not (cell - cell == 0.0)) or (any value in learner.values where not finite(value))
+            settings_valid(learner) and DenseNetworks::runs_at(network(learner), setting(learner, PolicySetting::Step), setting(learner, PolicySetting::MembraneTime), setting(learner, PolicySetting::ProspectiveTime))
+
+        # The learner's network, with a row for each environment.
+        def network(learner: PolicyLearner) -> DenseNetwork can[Abort.Panic]:
+            layers = PolicyLayout::network(learner.counts).len
+            kept =
+                sizes = PolicyLayout::hidden(learner.counts)
+                PolicyLayout::environments(learner.counts) * (2 * sizes.inputs.usize() + sizes.parameters.usize())
+            DenseNetwork{counts: learner.counts[PolicyCount::Fixed:PolicyCount::Fixed + layers], cells: learner.cells[0:learner.cells.len - kept]}
+
+        # The values of one of the parts `PolicyPart` lists.
+        def part(learner: PolicyLearner, number: usize) -> mutable view[f64] can[Abort.Panic]:
+            place = PolicyLayout::place(learner.counts, number)
+            learner.values[place.first:place.first + place.count]
+
+        """
+        Start with what NETWORK has learned and heads of zero. CRITICS holds each
+        critic's discount, trace decay, learning rate and say in what teaches the
+        policy. SEED picks the actions that are drawn. On failure the contents are
+        not a learner.
+        """
+        def begin(learner: PolicyLearner, network: DenseNetwork, rule: PolicyRule, critics: view[f64], seed: u32) -> void error[PolicyError] can[Abort.Panic, Memory.Allocate]:
+            try checked(learner)
+            raise PolicyError.Shape if critics.len != 4 * learner.counts[PolicyCount::Critics].usize()
+            cleared(learner.cells)
+            forgotten(learner.values)
+            catch DenseNetworks::copy_parameters(network, PolicyLearners::network(learner)):
+                _:
+                    pass
+                error reason:
+                    raise refused(reason)
+            set(learner.values, rule, critics)
+            learner.counts[PolicyCount::Seed] <- seed.u64()
+            learner.counts[PolicyCount::Draws] <- 0
+            learner.counts[PolicyCount::Pending] <- 0
+            raise PolicyError.Setting if not usable(learner)
+
+        # Begin a new episode in every environment, and choose each one's first action.
+        def act(learner: PolicyLearner, observations: view[f32], threads: u32, chosen: mutable view[u32]) -> void error[PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            try checked(learner)
+            raise PolicyError.Shape if chosen.len != PolicyLayout::environments(learner.counts)
+            _ = try steps_of(learner, observations)
+            _ =
+                network = network(learner)
+                cleared(learner.cells[network.cells.len:])
+                catch DenseNetworks::rest(network):
+                    _:
+                        pass
+                    error reason:
+                        raise refused(reason)
+            forgotten(part(learner, PolicyPart::ActorTraces))
+            forgotten(part(learner, PolicyPart::CriticTraces))
+            learner.counts[PolicyCount::Pending] <- 0
+            try moved(learner, PolicyOutcome{rewards: learner.values[0:0], elapsed: learner.values[0:0], ended: chosen[0:0]}, observations, threads, chosen)
+
+        """
+        Learn from what came of every pending action, and choose the next ones. Where
+        an episode ended, the observation is the first of the next one. Refused
+        arguments change nothing.
+        """
+        def learn(learner: PolicyLearner, outcome: PolicyOutcome, observations: view[f32], threads: u32, chosen: mutable view[u32]) -> void error[PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            try checked(learner)
+            raise PolicyError.Unstarted if learner.counts[PolicyCount::Pending] == 0
+            _ =
+                rows = PolicyLayout::environments(learner.counts)
+                raise PolicyError.Shape if:
+                    chosen.len != rows or outcome.rewards.len != rows * learner.counts[PolicyCount::Critics].usize()
+                    outcome.elapsed.len != 0 and outcome.elapsed.len != rows
+                    outcome.ended.len != 0 and outcome.ended.len != rows
+            raise PolicyError.Nonfinite if (any reward in outcome.rewards where not finite(reward)) or (any span in outcome.elapsed where not nonnegative(span))
+            try moved(learner, outcome, observations, threads, chosen)

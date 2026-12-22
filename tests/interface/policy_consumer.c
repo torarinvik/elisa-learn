@@ -1,0 +1,178 @@
+/* Teaches a policy from rewards that come late, saves it and resumes it, through the generated headers alone. */
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "elisa_learn.h"
+#include "elisa_learn_networks.h"
+#include "elisa_learn_policies.h"
+
+enum { ROWS = 16, INPUTS = 2, HIDDEN = 8, LAYERS = 2, ACTIONS = 2, CRITICS = 2, WAIT = 2, EPISODES = 600 };
+enum { NETWORK = 7, SHAPE = 1, NONFINITE = 2, FORMAT = 7, SETTING = 11, UNSTARTED = 20 };
+
+#define REQUIRE(condition)                                            \
+    do {                                                              \
+        if (!(condition)) {                                           \
+            fprintf(stderr, "line %d: %s\n", __LINE__, #condition);   \
+            exit(1);                                                  \
+        }                                                             \
+    } while (0)
+
+typedef struct {
+    uint64_t *counts;
+    float *cells;
+    double *values;
+    size_t length, cell_count, value_count;
+} Policy;
+
+/* The three arrays of a policy, as the library's functions take them. */
+#define WHOLE(policy) \
+    (policy).counts, (policy).length, (policy).cells, (policy).cell_count, (policy).values, (policy).value_count
+
+typedef struct {
+    uint32_t sides[ROWS], actions[ROWS];
+    double rewards[ROWS * CRITICS];
+    uint32_t ended[ROWS];
+    float seen[ROWS * INPUTS];
+    uint32_t draw;
+} World;
+
+static Policy lent(size_t length) {
+    Policy policy = {calloc(length, sizeof(uint64_t)), NULL, NULL, length, 0, 0};
+    REQUIRE(length > 0 && policy.counts != NULL);
+    return policy;
+}
+
+static void sized(Policy *policy, size_t cells, size_t values) {
+    policy->cell_count = cells;
+    policy->value_count = values;
+    policy->cells = calloc(cells, sizeof *policy->cells);
+    policy->values = calloc(values, sizeof *policy->values);
+    REQUIRE(policy->cells != NULL && policy->values != NULL);
+}
+
+static void released(Policy *policy) {
+    free(policy->counts);
+    free(policy->cells);
+    free(policy->values);
+}
+
+/* A policy whose hidden layer learns too, over a network of one row that the library copies for every environment. */
+static Policy begun(void) {
+    const uint64_t widths[LAYERS + 1] = {INPUTS, HIDDEN, 1}, activations[LAYERS] = {1, 0}, extras[LAYERS] = {0, 0};
+    const double critics[4 * CRITICS] = {0.9, 0.9, 0.01, 1.0, 0.5, 0.0, 0.01, 0.0};
+    ElisaLearnPolicyRule rule = {.dt = 0.125, .tau_m = 0.125, .tau_r = 0.125, .actor_rate = 0.05, .actor_decay = 0.9,
+                                 .hidden_rate = 0.01, .hidden_decay = 0.9, .hidden_limit = 0.5};
+    uint64_t network[NETWORK + 5 + 3 * LAYERS + 1], cells, values;
+    size_t length = (size_t)elisa_learn_network_counts(LAYERS);
+    REQUIRE(length <= sizeof network / sizeof *network);
+    REQUIRE(elisa_learn_network_describe(network, length, 1, widths, LAYERS + 1, activations, LAYERS, extras, LAYERS, 0) == 0);
+    size_t size = (size_t)elisa_learn_network_cells(network, length);
+    float *weights = calloc(size, sizeof *weights);
+    REQUIRE(weights != NULL && elisa_learn_network_begin(network, length, weights, size, 3) == 0);
+
+    Policy policy = lent((size_t)elisa_learn_policy_counts(LAYERS, ROWS));
+    /* The last layer cannot be the one a policy reads. */
+    REQUIRE(elisa_learn_policy_describe(policy.counts, policy.length, network, length, ROWS, ACTIONS, CRITICS, 1, 1) == SETTING);
+    REQUIRE(elisa_learn_policy_describe(policy.counts, policy.length, network, length, ROWS, ACTIONS, CRITICS, 0, 1) == 0);
+    REQUIRE(elisa_learn_policy_sizes(policy.counts, policy.length, &cells, 1, &values, 1) == 0);
+    sized(&policy, (size_t)cells, (size_t)values);
+    rule.actor_decay = 1.5;
+    REQUIRE(elisa_learn_policy_begin(WHOLE(policy), network, length, weights, size, &rule, critics, 4 * CRITICS, 11) == SETTING);
+    rule.actor_decay = 0.9;
+    REQUIRE(elisa_learn_policy_begin(WHOLE(policy), network, length, weights, size, &rule, critics, 4 * CRITICS, 11) == 0);
+    REQUIRE(memcmp(policy.cells, weights, INPUTS * HIDDEN * sizeof *weights) == 0);
+    free(weights);
+    return policy;
+}
+
+/* A light on one side of every environment, which goes out after a step. */
+static void show(World *world, int lit) {
+    memset(world->seen, 0, sizeof world->seen);
+    for (int row = 0; row < ROWS && lit; row++) {
+        world->draw = world->draw * 1664525u + 1013904223u;
+        world->sides[row] = world->draw >> 31;
+        world->seen[row * INPUTS + world->sides[row]] = 1.0f;
+    }
+}
+
+static int learned(Policy *policy, World *world) {
+    return elisa_learn_policy_learn(WHOLE(*policy), world->rewards, ROWS * CRITICS, NULL, 0, world->ended, ROWS, world->seen,
+                                    ROWS * INPUTS, 0, world->actions, ROWS);
+}
+
+/* One episode in every environment: the first action counts, and pays WAIT steps later. Answers how many chose the light's side. */
+static int episode(Policy *policy, World *world) {
+    int right = 0;
+    double pays[ROWS];
+    for (int row = 0; row < ROWS; row++) {
+        pays[row] = world->actions[row] == world->sides[row];
+        right += world->actions[row] == world->sides[row];
+    }
+    memset(world->rewards, 0, sizeof world->rewards);
+    memset(world->ended, 0, sizeof world->ended);
+    for (int step = 0; step < WAIT; step++) {
+        show(world, 0);
+        REQUIRE(learned(policy, world) == 0);
+    }
+    for (int row = 0; row < ROWS; row++) {
+        world->ended[row] = 1;
+        for (int critic = 0; critic < CRITICS; critic++) world->rewards[row * CRITICS + critic] = pays[row];
+    }
+    show(world, 1);
+    REQUIRE(learned(policy, world) == 0);
+    return right;
+}
+
+int main(int count, char **values) {
+    REQUIRE(count == 2 && elisa_learn_abi_version() == 1);
+    Policy policy = begun();
+    World world = {.draw = 5};
+    show(&world, 1);
+    REQUIRE(learned(&policy, &world) == UNSTARTED);
+    REQUIRE(elisa_learn_policy_act(WHOLE(policy), world.seen, ROWS * INPUTS, 0, world.actions, ROWS) == 0);
+    int first = 0, last = 0;
+    for (int turn = 0; turn < EPISODES; turn++) {
+        int right = episode(&policy, &world);
+        first += turn < 2 ? right : 0;
+        last += turn >= EPISODES - 20 ? right : 0;
+    }
+    REQUIRE(first < 24 && last > 19 * ROWS);
+
+    /* The probabilities of every environment's actions add up to one. */
+    uint64_t place[2];
+    REQUIRE(elisa_learn_policy_place(policy.counts, policy.length, 11, place, 2) == 0 && place[1] == ROWS * ACTIONS);
+    for (int row = 0; row < ROWS; row++)
+        REQUIRE(fabs(policy.values[place[0] + row * ACTIONS] + policy.values[place[0] + row * ACTIONS + 1] - 1) < 1e-12);
+    REQUIRE(elisa_learn_policy_place(policy.counts, policy.length, 14, place, 2) == SHAPE);
+
+    /* A policy resumed between an action and its reward learns the same as one that never stopped. */
+    uint64_t lengths[3];
+    World again = world;
+    REQUIRE(elisa_learn_policy_save(WHOLE(policy), values[1]) == 0);
+    REQUIRE(elisa_learn_policy_saved(values[1], lengths, 3) == 0);
+    REQUIRE(lengths[0] == policy.length && lengths[1] == policy.cell_count && lengths[2] == policy.value_count);
+    Policy resumed = lent((size_t)lengths[0]);
+    sized(&resumed, (size_t)lengths[1], (size_t)lengths[2]);
+    REQUIRE(elisa_learn_policy_load(WHOLE(resumed), values[1]) == 0);
+    for (int turn = 0; turn < 10; turn++) REQUIRE(episode(&policy, &world) == episode(&resumed, &again));
+    REQUIRE(memcmp(policy.counts, resumed.counts, policy.length * sizeof *policy.counts) == 0);
+    REQUIRE(memcmp(policy.cells, resumed.cells, policy.cell_count * sizeof *policy.cells) == 0);
+    REQUIRE(memcmp(policy.values, resumed.values, policy.value_count * sizeof *policy.values) == 0);
+
+    /* What is refused changes nothing. */
+    world.rewards[0] = INFINITY;
+    REQUIRE(learned(&policy, &world) == NONFINITE);
+    world.rewards[0] = 0;
+    REQUIRE(elisa_learn_policy_learn(WHOLE(policy), world.rewards, ROWS, NULL, 0, NULL, 0, world.seen, ROWS * INPUTS, 0,
+                                     world.actions, ROWS) == SHAPE);
+    resumed.cell_count -= 1;
+    REQUIRE(elisa_learn_policy_load(WHOLE(resumed), values[1]) == FORMAT);
+    resumed.cell_count += 1;
+    REQUIRE(memcmp(policy.cells, resumed.cells, policy.cell_count * sizeof *policy.cells) == 0);
+    REQUIRE(memcmp(policy.values, resumed.values, policy.value_count * sizeof *policy.values) == 0);
+    released(&policy);
+    released(&resumed);
+    return 0;
+}

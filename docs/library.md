@@ -2,15 +2,16 @@
 
 Parts of Elisa Learn can be used without Python: from an Elisa program, or
 from any language that can call C. The library holds the ridge learner,
-dense networks on the CPU, the learning-rate schedules and the evaluation
-measures.
+dense networks on the CPU, policies that learn from rewards, the
+learning-rate schedules and the evaluation measures.
 
 The ridge learner fits a linear map to rows of features and responses, a few
 rows at a time. Learners and networks can stop, save what they have learned,
 and carry on later in another process or another language.
 
 Everything else this documentation describes is still called from Python:
-networks on a GPU, other ways to train a network, policies and estimators.
+networks on a GPU, other ways to train a network, other ways to learn from
+rewards, and estimators.
 
 ## Build and test
 
@@ -23,7 +24,7 @@ make test-library           # the same, and the Python binding against both
 ```
 
 `make library` writes `build/elisa_learn.h`, `build/elisa_learn_networks.h`,
-`build/libelisa_learn.a` and the shared library that the Python bindings load.
+`build/elisa_learn_policies.h`, `build/libelisa_learn.a` and the shared library that the Python bindings load.
 The compiler generates the headers from the interface's own source, so the two
 cannot disagree. The library needs only the system's C library, and on a
 Mac also Accelerate, which the networks use for large matrix products: link
@@ -105,6 +106,48 @@ Cells for several networks, one after another, are a population: every call
 takes one in place of a network, shares its networks out among threads and
 answers one loss for each. The first network's frames come first, then the
 second's.
+
+## Policies from C
+
+A policy chooses actions in several environments at once and learns from their
+rewards, however late they come. It copies a network, which may be new or
+trained, and is three arrays that you own:
+
+```c
+#include "elisa_learn_policies.h"
+
+/* 16 environments, 2 actions and 1 critic, reading layer 0, which rewards teach too. */
+size_t length = elisa_learn_policy_counts(2, 16);        /* for a network of 2 layers */
+uint64_t *counts = calloc(length, sizeof *counts), cells, values;
+elisa_learn_policy_describe(counts, length, network_counts, 12, 16, 2, 1, 0, 1);
+elisa_learn_policy_sizes(counts, length, &cells, 1, &values, 1);
+float *state = malloc(cells * sizeof *state);
+double *heads = malloc(values * sizeof *heads);
+
+ElisaLearnPolicyRule rule = {.dt = 0.125, .tau_m = 0.125, .tau_r = 0.125, .actor_rate = 0.05,
+                             .actor_decay = 0.9, .hidden_rate = 0.01, .hidden_decay = 0.9};
+double critic[] = {0.9, 0.9, 0.01, 1};                   /* discount, trace decay, learning rate, weight */
+elisa_learn_policy_begin(counts, length, state, cells, heads, values, network_counts, 12,
+                         network_cells, network_size, &rule, critic, 4, 1);
+
+uint32_t actions[16];
+elisa_learn_policy_act(counts, length, state, cells, heads, values, seen, 32, 1, actions, 16);
+elisa_learn_policy_learn(counts, length, state, cells, heads, values, rewards, 16, NULL, 0,
+                         ended, 16, seen, 32, 1, actions, 16);
+elisa_learn_policy_save(counts, length, state, cells, heads, values, "agent.policy");
+```
+
+`learn` credits the actions chosen last and chooses the next ones. Where
+`ended` is 1, the observation is the first of a new episode. A checkpoint also
+keeps the actions that wait for a reward, so a resumed policy goes on exactly
+as if it had never stopped.
+
+[`elisa_learn_policies.elisa`](../src/interface/elisa_learn_policies.elisa) is
+the contract, and [`policy_consumer.c`](../tests/interface/policy_consumer.c)
+a complete program. Elisa programs include
+`src/reward/policy_checkpoint.elisa` and lend `PolicyLearner` its arrays.
+In Python, [`BatchActorCritic`](delayed_rewards.md#step-many-environments-in-one-call)
+is the binding, so a checkout needs `make library`.
 
 ## From Elisa
 

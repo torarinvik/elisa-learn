@@ -222,8 +222,11 @@ NETWORK_SOURCES := src/interface/elisa_learn_networks.elisa $(wildcard src/netwo
 	src/interface/flag.elisa src/interface/network_settings.elisa src/control/cancellation.elisa src/objectives/grouping.elisa \
 	$(filter-out src/cpu.elisa src/python_buffer.elisa,$(wildcard src/*.elisa)) \
 	src/matrices/system_library.elisa src/matrices/products.elisa src/matrices/matrices.elisa src/matrices/rows.elisa
-LIBRARY_OBJECTS := build/elisa_learn.o build/elisa_learn_networks.o
-LIBRARY_HEADERS := build/elisa_learn.h build/elisa_learn_networks.h
+# The policies step networks, and fuse as they do.
+POLICY_SOURCES := src/interface/elisa_learn_policies.elisa $(wildcard src/reward/*.elisa) $(wildcard src/credit/*.elisa) \
+	src/objectives/outcomes.elisa $(NETWORK_SOURCES)
+LIBRARY_OBJECTS := build/elisa_learn.o build/elisa_learn_networks.o build/elisa_learn_policies.o
+LIBRARY_HEADERS := build/elisa_learn.h build/elisa_learn_networks.h build/elisa_learn_policies.h
 # What a program that holds the library links besides it: a Mac's own library takes the large matrix products.
 SYSTEM_LIBRARIES := -lm -lpthread $(if $(filter Darwin,$(shell uname -s 2>/dev/null)),-framework Accelerate)
 LIBRARY := src/elisa_learn/_library$(if $(filter Windows_NT,$(OS)),.dll,$(if $(filter Darwin,$(shell uname -s 2>/dev/null)),.dylib,.so))
@@ -241,6 +244,14 @@ build/elisa_learn.o: $(LIBRARY_SOURCES)
 build/elisa_learn_networks.o: $(NETWORK_SOURCES)
 	mkdir -p build
 	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
+
+build/elisa_learn_policies.o: $(POLICY_SOURCES)
+	mkdir -p build
+	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
+
+build/elisa_learn_policies.h: $(POLICY_SOURCES)
+	mkdir -p build
+	"$(ELISAC)" -emit header -o "$@" "$<"
 
 build/elisa_learn.h: $(LIBRARY_SOURCES)
 	mkdir -p build
@@ -268,21 +279,25 @@ build/evaluation_consumer: tests/interface/evaluation_consumer.c build/libelisa_
 build/network_consumer: tests/interface/network_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
 	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
 
+build/policy_consumer: tests/interface/policy_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
+	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
+
 build/ridge_direct: tests/interface/ridge_direct.elisa $(LIBRARY_SOURCES)
 	"$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit exe -o "$@" "$<"
 
 # The Elisa and C callers need no Python: `make test-library PYTHON=` tests them alone. The last line compares
 # the Python binding with both.
-test-library: library build/ridge_direct build/ridge_consumer build/schedule_consumer build/evaluation_consumer build/network_consumer
+test-library: library build/ridge_direct build/ridge_consumer build/schedule_consumer build/evaluation_consumer build/network_consumer build/policy_consumer
 	rm -rf build/library_test && mkdir -p build/library_test
 	./build/ridge_direct build/library_test/direct_half build/library_test/direct
 	./build/ridge_consumer build/library_test/consumer_half build/library_test/consumer
 	./build/schedule_consumer
 	./build/evaluation_consumer
 	./build/network_consumer build/library_test/network
+	./build/policy_consumer build/library_test/policy
 	cmp build/library_test/direct_half build/library_test/consumer_half
 	cmp build/library_test/direct build/library_test/consumer
-	for file in "$(LIBRARY)" build/ridge_direct build/ridge_consumer build/schedule_consumer build/evaluation_consumer build/network_consumer; do \
+	for file in "$(LIBRARY)" build/ridge_direct build/ridge_consumer build/schedule_consumer build/evaluation_consumer build/network_consumer build/policy_consumer; do \
 		$(LINKED) "$$file" > build/library_test/linked || exit 1; \
 		if grep -i 'libpython\|Python\.framework' build/library_test/linked; then echo "$$file needs Python" >&2; exit 1; fi; \
 	done

@@ -1,0 +1,79 @@
+"""
+A policy learner's checkpoint: its counts, then its values and its cells, in the
+format of `checkpoints/files.elisa`. It holds everything the learner has, the
+actions that wait for their rewards included, so learning carries on as if it
+had never stopped.
+"""
+include "../checkpoints/files.elisa"
+include "./policy_learner.elisa"
+
+module PolicyCheckpoints:
+    private:
+        def magic() -> sview:
+            "ELPOLIC1"
+
+        # The learner's values and then its cells, byte for byte.
+        def body(learner: PolicyLearner) -> darray[u8] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            requires learner.values.len > 0 and learner.cells.len > 0
+            bytes: mutable darray[u8] = [0.u8() for _ in 0..<(8 * learner.values.len + 4 * learner.cells.len)]
+            _ = memcpy((&bytes[0]).cast[mutable void&], (&learner.values[0]).cast[void&], 8 * learner.values.len)
+            _ = memcpy((&bytes[8 * learner.values.len]).cast[mutable void&], (&learner.cells[0]).cast[void&], 4 * learner.cells.len)
+            bytes
+
+        # Where the counts end, once the bytes are known to be undamaged. They say how many there are.
+        def header(bytes: view[u8]) -> usize error[CheckpointError] can[Abort.Panic]:
+            count =
+                environments, layers =
+                    first = CheckpointFiles::MagicBytes + 8 * PolicyCount::Fixed
+                    raise CheckpointError.Format if bytes.len < first + 16 + CheckpointFiles::DigestBytes or not CheckpointFiles::intact(bytes, magic())
+                    (CheckpointFiles::word(bytes, first), CheckpointFiles::word(bytes, first + 8))
+                raise CheckpointError.Format if environments > (bytes.len / 8).u64() or layers > (bytes.len / 24).u64()
+                PolicyLearners::counts(layers, environments)
+            raise CheckpointError.Format if count == 0 or (bytes.len - CheckpointFiles::MagicBytes - CheckpointFiles::DigestBytes) / 8 < count
+            CheckpointFiles::MagicBytes + 8 * count
+
+        # The arrays' lengths, once the counts are known to account for every byte.
+        def lengths(bytes: view[u8]) -> (counts: usize, cells: usize, values: usize) error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            header = try header(bytes)
+            counts: darray[u64] = [CheckpointFiles::word(bytes, CheckpointFiles::MagicBytes + 8 * index) for index in 0..<(header - CheckpointFiles::MagicBytes) / 8]
+            catch PolicyLearners::sizes(counts[:]):
+                sizes:
+                    raise CheckpointError.Format if bytes.len - header - CheckpointFiles::DigestBytes != 8 * sizes.values + 4 * sizes.cells
+                    (counts.count, sizes.cells, sizes.values)
+                error _:
+                    raise CheckpointError.Format
+
+        def sound(learner: PolicyLearner) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            catch PolicyLearners::checked(learner):
+                _:
+                    pass
+                error _:
+                    raise CheckpointError.Format
+            raise CheckpointError.Format if not PolicyLearners::usable(learner)
+
+    public:
+        # How long the arrays of the learner saved at PATH are.
+        def sizes(path: cstr) -> (counts: usize, cells: usize, values: usize) error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            bytes = try CheckpointFiles::read(path)
+            try lengths(bytes[:])
+
+        def save(learner: PolicyLearner, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try sound(learner)
+            _ =
+                bytes =
+                    kept = body(learner)
+                    CheckpointFiles::sealed(magic(), learner.counts, (&kept[0]).cast[void&], kept.count)
+                try CheckpointFiles::replace(bytes[:], path)
+
+        # Fill a learner whose arrays have the checkpoint's sizes. A file that does not fit
+        # them changes nothing; one that holds no usable learner leaves none.
+        def resume(learner: PolicyLearner, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            _ =
+                bytes = try CheckpointFiles::read(path)
+                needed = try lengths(bytes[:])
+                raise CheckpointError.Format if learner.counts.len != needed.counts or learner.cells.len != needed.cells or learner.values.len != needed.values
+                first = CheckpointFiles::MagicBytes + 8 * needed.counts
+                _ = memcpy((&learner.counts[0]).cast[mutable void&], (&bytes[CheckpointFiles::MagicBytes]).cast[void&], 8 * needed.counts)
+                _ = memcpy((&learner.values[0]).cast[mutable void&], (&bytes[first]).cast[void&], 8 * needed.values)
+                _ = memcpy((&learner.cells[0]).cast[mutable void&], (&bytes[first + 8 * needed.values]).cast[void&], 4 * needed.cells)
+            try sound(learner)

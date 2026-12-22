@@ -1,0 +1,125 @@
+"""
+Where a policy learner keeps what. Its counts describe it, its cells hold the
+network and the traces of the hidden weights, and its values hold the settings,
+the heads and what each environment is waiting to learn from.
+"""
+include "../networks/network.elisa"
+
+# The numbers that come before the network's own counts.
+const module PolicyCount:
+    Actions: usize = 0
+    Critics: usize = 1
+    # Which layer the policy reads, counted from the first.
+    Layer: usize = 2
+    # 1 where rewards teach the hidden layers too.
+    Taught: usize = 3
+    Seed: usize = 4
+    # How often the environments have been given actions, which picks the next random draws.
+    Draws: usize = 5
+    # 1 while chosen actions wait for their rewards.
+    Pending: usize = 6
+    Fixed: usize = 7
+
+# The parts of the values, in order. Weights and traces end every row with the bias.
+const module PolicyPart:
+    Settings: usize = 0
+    # One number for each critic: its discount, trace decay, learning rate and say in what teaches the policy.
+    Discounts: usize = 1
+    TraceDecays: usize = 2
+    CriticRates: usize = 3
+    CriticWeights: usize = 4
+    # A row of weights for each action, and one for each critic.
+    Actor: usize = 5
+    Critic: usize = 6
+    # The same for each environment.
+    ActorTraces: usize = 7
+    CriticTraces: usize = 8
+    # From here on one row for each environment.
+    Features: usize = 9
+    NextFeatures: usize = 10
+    Probabilities: usize = 11
+    Errors: usize = 12
+    CriticErrors: usize = 13
+    Count: usize = 14
+
+const module PolicySetting:
+    Step: usize = 0
+    MembraneTime: usize = 1
+    ProspectiveTime: usize = 2
+    ActorRate: usize = 3
+    ActorDecay: usize = 4
+    HiddenRate: usize = 5
+    HiddenDecay: usize = 6
+    HiddenLimit: usize = 7
+    Count: usize = 8
+
+struct PolicyLearner:
+    # `PolicyCount`, then the network's counts, then the action each environment has pending.
+    counts: mutable view[u64]
+    # The network, with a row for each environment, and then the hidden weights' membranes, prospective potentials and traces.
+    cells: mutable view[f32]
+    # The parts `PolicyPart` lists.
+    values: mutable view[f64]
+
+module PolicyLayout:
+    private:
+        # Whether a layer can learn from rewards: its neurons share their time constants and answer alone.
+        def creditable(network: view[u64], layer: usize) -> bool can[Abort.Panic]:
+            NetworkLayout::activation(network, layer) != 4 and NetworkLayout::extras(network, layer) & (NetworkExtra::MembraneTimes | NetworkExtra::ProspectiveTimes) == 0
+
+        # The dimensions as numbers whose products cannot overflow.
+        def lengths(counts: view[u64]) -> f64[PolicyPart::Count] can[Abort.Panic]:
+            rows = environments(counts).f64()
+            actions = counts[PolicyCount::Actions].f64()
+            critics = counts[PolicyCount::Critics].f64()
+            width = NetworkLayout::width(network(counts), counts[PolicyCount::Layer].usize() + 1).f64() + 1.0
+            [
+                PolicySetting::Count.f64(), critics, critics, critics, critics,
+                actions * width, critics * width, rows * actions * width, rows * critics * width,
+                rows * width, rows * width, rows * actions, rows, rows * critics
+            ]
+
+    public:
+        # Larger arrays than this would not fit any machine, and their sizes are still exact.
+        const Largest: f64 = 9007199254740991.0
+
+        def count(layers: usize, environments: usize) -> usize:
+            PolicyCount::Fixed + NetworkLayout::count(layers) + environments
+
+        # The network's counts among the learner's.
+        def network(counts: view[u64]) -> view[u64] can[Abort.Panic]:
+            counts[PolicyCount::Fixed:PolicyCount::Fixed + NetworkLayout::count(counts[PolicyCount::Fixed + 1].usize())]
+
+        def environments(counts: view[u64]) -> usize can[Abort.Panic]:
+            counts[PolicyCount::Fixed].usize()
+
+        # What each environment keeps of the hidden layers: a value for each input, and one for each weight and bias.
+        def hidden(counts: view[u64]) -> (inputs: f64, parameters: f64) can[Abort.Panic]:
+            return (0.0, 0.0) if counts[PolicyCount::Taught] == 0
+            layers = network(counts)
+            for layer in 0..<counts[PolicyCount::Layer].usize() + 1 |inputs: mutable f64 = 0.0, parameters: mutable f64 = 0.0| -> (inputs, parameters):
+                width = NetworkLayout::width(layers, layer).f64() + 1.0
+                inputs <- inputs + width
+                parameters <- parameters + width * NetworkLayout::width(layers, layer + 1).f64()
+
+        # Whether the counts, whose network is known to be whole, ask for a learner there can be.
+        def possible(counts: view[u64]) -> bool can[Abort.Panic]:
+            layers = network(counts)
+            return false if:
+                counts[PolicyCount::Actions] == 0 or counts[PolicyCount::Actions] > 0xffffffff
+                counts[PolicyCount::Critics] == 0 or counts[PolicyCount::Critics] > 0xffffffff
+                counts[PolicyCount::Layer] + 1 >= layers[1] or counts[PolicyCount::Taught] > 1
+                counts[PolicyCount::Seed] > 0xffffffff or counts[PolicyCount::Pending] > 1
+            return false if any action in counts[PolicyCount::Fixed + layers.len:] where action >= counts[PolicyCount::Actions]
+            counts[PolicyCount::Taught] == 0 or (all layer in 0..<counts[PolicyCount::Layer].usize() + 1 where creditable(layers, layer))
+
+        # How many values there are, as a number that may be too large to use.
+        def values(counts: view[u64]) -> f64 can[Abort.Panic]:
+            sizes = lengths(counts)
+            (sum + size for size in sizes[:] with sum: f64 = 0.0)
+
+        # Which values hold a part: the first of them, and how many.
+        def place(counts: view[u64], part: usize) -> (first: usize, count: usize) can[Abort.Panic]:
+            requires part < PolicyPart::Count
+            sizes = lengths(counts)
+            ((sum + size for size in sizes[0:part] with sum: f64 = 0.0).usize(), sizes[part].usize())
