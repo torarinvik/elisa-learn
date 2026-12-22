@@ -1,0 +1,29 @@
+"""LP64 LAPACK backend for unpivoted double-precision ridge panels."""
+include "../estimation/square_root_ridge.elisa"
+
+@link_name("dgeqrf_")
+extern panel_qr(rows: i32&, columns: i32&, panel: mutable f64&, stride: i32&, reflectors: mutable f64&, workspace: mutable f64&, capacity: i32&, status: mutable i32&) -> void
+
+module RidgeQR:
+    private:
+        handler static Lapack(reflectors: mutable view[f64], workspace: mutable view[f64]) for SquareRootRidge::PanelQR:
+            def factor(panel: mutable view[f64], rows: usize, columns: usize) -> bool:
+                return false if:
+                    rows > 2147483647 or columns > 2147483647 or workspace.len > 2147483647
+                    workspace.len < columns or (reflectors.len < rows and reflectors.len < columns)
+                status: mutable i32 = -1
+                _ = |status, panel, reflectors, workspace|
+                    height = rows.i32()
+                    count = columns.i32()
+                    capacity = workspace.len.i32()
+                    panel_qr(&height, &count, &panel[0], &height, &reflectors[0], &workspace[0], &capacity, &status)
+                status == 0
+
+    public:
+        def update(upper: mutable view[f64], targets: mutable view[f64], width: usize, features: view[f64], responses: view[f64], panel: mutable view[f64], reflectors: mutable view[f64], workspace: mutable view[f64]) -> void error[RidgeError]:
+            can SquareRootRidge::PanelQR with Lapack(reflectors, workspace):
+                try SquareRootRidge::update_panel(upper, targets, width, features, responses, panel)
+
+export pymodule ridge_qr:
+    fn update = RidgeQR::update
+    fn coefficients = SquareRootRidge::coefficients

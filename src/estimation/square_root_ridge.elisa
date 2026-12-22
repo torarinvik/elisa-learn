@@ -114,6 +114,51 @@ module SquareRootRidge:
                 try append_rows(upper, targets, width, outputs, features, responses)
             raise RidgeError.Nonfinite if not finite(upper) or not finite(targets)
 
+        # A backend factors the column-major augmented panel in place.
+        # Its leading upper triangle must hold the unpivoted QR result.
+        effect PanelQR:
+            def factor(panel: mutable view[f64], rows: usize, columns: usize) -> bool
+
+        def update_panel(upper: mutable view[f64], targets: mutable view[f64], width: usize, features: view[f64], responses: view[f64], panel: mutable view[f64]) -> void error[RidgeError] can[PanelQR]:
+            try validate(upper, width)
+            raise RidgeError.Shape if:
+                targets.len == 0 or targets.len % width != 0
+                features.len == 0 or features.len % width != 0
+            raise RidgeError.Nonfinite if not finite(features) or not finite(responses) or not finite(targets)
+            outputs = targets.len / width
+            rows = width + features.len / width
+            _ = |panel|
+                columns = width + outputs
+                raise RidgeError.Shape if:
+                    responses.len % outputs != 0 or responses.len / outputs != rows - width
+                    panel.len % rows != 0 or panel.len / rows != columns
+                # [R Z] above [X Y]. Later reflections on the response columns
+                # leave the first width rows unchanged.
+                for column in 0..<columns |panel|:
+                    for row in 0..<rows |panel|:
+                        panel[column * rows + row] <-
+                            if column >= width:
+                                output = column - width
+                                targets[row * outputs + output] if row < width else responses[(row - width) * outputs + output]
+                            elif row >= width:
+                                features[(row - width) * width + column]
+                            elif row > column:
+                                0.0
+                            else:
+                                upper[row * width - row * (row + 1) / 2 + column]
+                raise RidgeError.Shape if not PanelQR.factor(panel, rows, columns)
+            raise RidgeError.Nonfinite if not finite(panel)
+            for row in 0..<width:
+                raise RidgeError.Diagonal if panel[row * rows + row] == 0.0
+            for row in 0..<width |upper, targets, offset: mutable usize = 0|:
+                _ = |upper, targets|
+                    sign: f64 = -1.0 if panel[row * rows + row] < 0.0 else 1.0
+                    for column in row..<width |upper|:
+                        upper[offset + (column - row)] <- sign * panel[column * rows + row]
+                    for output in 0..<outputs |targets|:
+                        targets[row * outputs + output] <- sign * panel[(width + output) * rows + row]
+                offset <- offset + (width - row)
+
         # Copy this scaled state to each independent shard. Summing their
         # objectives then counts the original observations and penalty once.
         def share_prior(upper: mutable view[f64], targets: mutable view[f64], width: usize, shares: usize) -> void error[RidgeError]:

@@ -618,6 +618,25 @@ entries, `Softmax::weights_in_place` writes unnormalized weights and returns
 their sum. It returns `null` without writing if no score is finite or if
 any score is NaN or positive infinity.
 
+For incremental FP64 ridge regression, include
+`estimation/square_root_ridge.elisa` and call `SquareRootRidge::update`.
+For larger batches, `matrices/ridge_qr.elisa` supplies `RidgeQR::update`
+using unpivoted LP64 LAPACK QR. Compile with `-fstrict-fp` and link
+Accelerate on macOS or an LP64 library exporting `dgeqrf_` elsewhere.
+Build the optional Python module with `make ridge-qr PYTHON=python3`
+and import `ridge_qr` from `elisa_learn`. Run `make test-ridge-qr` to
+compare against incremental updates.
+
+For width W, O outputs and N observations, pass the packed upper
+triangle, transformed targets, W, row-major N×W features and N×O
+responses. Supply three separate writable FP64 scratch buffers for
+the (W+N)×(W+O) panel, at least min(W+N,W+O) reflector coefficients
+and at least W+O workspace entries. Use 64×(W+O) workspace entries
+for blocked operation. Pass disjoint buffers. The prior updates in
+place with a positive diagonal. Discard scratch after a failed call.
+The panel method changes rounding and needs more memory. Check the
+result against the incremental path for the intended workload.
+
 For one group of row-major FP64 observations, include
 `estimation/prototypes.elisa` and compile with `-fstrict-fp`.
 `Prototypes::fit` writes at most the smaller of the requested limit and

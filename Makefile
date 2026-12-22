@@ -209,3 +209,17 @@ build/cross/%/_cuda.so: build/cross/%/cuda_host.o
 
 build/cross/%/_rocm.so: build/cross/%/rocm_host.o
 	$(ZIG) cc -target $(call zig_target,$*) -shared -o "$@" "$<"
+
+# Optional FP64 panel training. Override for another LP64 LAPACK provider.
+QR_LIBRARIES ?= $(if $(filter Darwin,$(shell uname -s)),-link "-framework Accelerate",-l lapack)
+QR_MODULE := src/elisa_learn/ridge_qr$(if $(filter Windows_NT,$(OS)),.pyd,.so)
+.PHONY: ridge-qr test-ridge-qr
+ridge-qr: $(QR_MODULE)
+
+$(QR_MODULE): src/matrices/ridge_qr.elisa src/estimation/square_root_ridge.elisa src/estimation/linear.elisa
+	mkdir -p build
+	PYTHON_BIN="$(PYTHON)" "$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit pymodule-so $(QR_LIBRARIES) -o "build/$(@F)" "$<"
+	cp "build/$(@F)" "$@"
+
+test-ridge-qr: ridge-qr $(CPU_MODULE)
+	PYTHONPATH=src "$(PYTHON)" -m unittest discover -s tests/estimation -p test_ridge_qr.py
