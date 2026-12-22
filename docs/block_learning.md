@@ -3,6 +3,8 @@
 `train_blocks()` on a `MultilayerGLE` or a `GLEPopulation` holds the
 weights still for `block` steps, runs the exact reverse of those steps,
 and then moves the weights once. It runs on Metal, CUDA and ROCm.
+`BlockLearner` in [the native library](library.md#learning-in-blocks-and-on-a-gpu)
+does the same on the CPU too, and keeps the whole training out of Python.
 [Backends](backends.md#block-learning) describes how the GPU kernels run a
 block.
 

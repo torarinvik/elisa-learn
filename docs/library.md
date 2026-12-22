@@ -97,14 +97,44 @@ weights, state and losses as Python's `MultilayerGLE` on the CPU, bit for bit,
 and so has a whole fit.
 `extras` gives a layer time constants of its own, fixed or learned, learned
 feedback or plasticity, and `elisa_learn_network_place` finds the cells to write
-them to. The networks do not yet train over blocks or on a GPU. Their
-checkpoints are files of their own: Python's `MultilayerGLE.load` does not read
-them.
+them to. Their checkpoints are files of their own: Python's
+`MultilayerGLE.load` does not read them.
 
 Cells for several networks, one after another, are a population: every call
 takes one in place of a network, shares its networks out among threads and
 answers one loss for each. The first network's frames come first, then the
 second's.
+
+## Learning in blocks and on a GPU
+
+`elisa_learn_blocks_train` trains such a network, or a population, over
+[blocks of steps](block_learning.md), with or without a Gauss-Newton or
+empirical Fisher curvature. A block learner adds two arrays to the network's:
+its progress, and the boundary's gains with the curvature's factors and
+damping. One call takes a whole training and can be cancelled between blocks.
+The four arrays are the complete state, so a training split over calls, or
+resumed from `elisa_learn_blocks_save`'s checkpoint, ends in the same bits.
+
+[`blocks.elisa`](../src/interface/blocks.elisa) is the contract, and
+[`block_consumer.c`](../tests/interface/block_consumer.c) a complete program.
+
+The device argument is zero for the CPU. For a GPU it is a handle that
+`elisa_learn_device_open` answers, given `"metal"` and the folder where
+`make metal` put the backend. The library then owns the device, its buffers and
+the loop, so a C or Elisa program trains there without Python. `"cuda"` and
+`"rocm"` take the same path, but no such device has tested it. Each call copies
+the learner to the GPU and back, so let one call take many passes.
+
+On Metal the weights are those of `MultilayerGLE.train_blocks`, bit for bit,
+except where a `damping_floor` below 0.001 leaves the curvature to the CPU: then
+the last bits may differ.
+The CPU takes the same steps with its own matrix products. In tests of small
+networks its weights stayed within 1e-4 and its losses within 1e-5 of Metal's
+after four passes. Rounding grows where a curvature divides a gradient that is
+almost nothing, so keep a `step_bound`.
+
+A layer may have time constants of its own, but not learned ones, plasticity or
+backward weights.
 
 ## From Elisa
 
@@ -149,6 +179,21 @@ same laptop that was 6 microseconds: 0.06% of the CPU time of 200 passes over
 100 frames of a network with 16 hidden neurons, but 10% of a single such pass.
 
 `extras=` and `part()` do the same for layers with more than weights.
+
+`BlockLearner` trains either in blocks:
+
+```python
+from elisa_learn.networks import BlockLearner
+
+learner = BlockLearner(DenseNetwork(4, (2, 16, 1), ("tanh", "linear")), block=10,
+                       curvature="gauss_newton", trust=True, device="metal")
+fitted = learner.train(inputs, targets, rates=[1.0] * 100, dt=0.1, tau_m=0.4, tau_r=0.4)
+print(fitted.losses[-1], learner.times)
+```
+
+`times` tells the seconds of the last call apart: all of them, those in calls
+to the device, those the GPU says it was working, and the CPU time. The second
+less the third is what copying and waiting cost.
 
 `DensePopulation` binds a population: `DensePopulation(8, 4, (2, 16, 1), ...)` has
 eight such networks.

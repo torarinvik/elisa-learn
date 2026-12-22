@@ -1,0 +1,75 @@
+"""The layers of one network as block learning on the processor sees them: views into the network's own cells."""
+include "../networks/network.elisa"
+
+module HostLayers:
+    public:
+        struct Layer:
+            weights: mutable view[f32]
+            bias: mutable view[f32]
+            soma: mutable view[f32]
+            error_state: mutable view[f32]
+            rates: mutable view[f32]
+            errors: mutable view[f32]
+            feedback: mutable view[f32]
+            velocity: mutable view[f32]
+            second_moment: mutable view[f32]
+            # One time constant for each neuron, or none to use the call's.
+            tau_m: view[f32]
+            tau_r: view[f32]
+            # What the learning rate and the weight decay are multiplied by.
+            scale: f32
+            kind: Activation::Kind
+            inputs: usize
+            outputs: usize
+            # How many neurons and parameters the layers below have.
+            first_neuron: usize
+            first_parameter: usize
+
+        # The step, the time constants the layers share, and the threads a matrix product may use.
+        struct Timing:
+            dt: f32
+            tau_m: f32
+            tau_r: f32
+            threads: usize
+
+        def of(network: DenseNetwork) -> darray[Layer] can[Abort.Panic, Memory.Allocate]:
+            for index, place in NetworkLayout::places(network.counts).enumerate() |found: mutable darray[Layer] = [], neurons: mutable usize = 0, parameters: mutable usize = 0| -> found:
+                inputs = NetworkLayout::width(network.counts, index).usize()
+                outputs = NetworkLayout::width(network.counts, index + 1).usize()
+                found <- found.push(Layer{
+                    weights: part(network, place, NetworkPart::Weights),
+                    bias: part(network, place, NetworkPart::Bias),
+                    soma: part(network, place, NetworkPart::Soma),
+                    error_state: part(network, place, NetworkPart::ErrorState),
+                    rates: part(network, place, NetworkPart::Rates),
+                    errors: part(network, place, NetworkPart::Errors),
+                    feedback: part(network, place, NetworkPart::Feedback),
+                    velocity: part(network, place, NetworkPart::Velocity),
+                    second_moment: part(network, place, NetworkPart::SecondMoment),
+                    tau_m: part(network, place, NetworkPart::MembraneTimes),
+                    tau_r: part(network, place, NetworkPart::ProspectiveTimes),
+                    scale: network.cells[place.starts[NetworkPart::LearningScale]],
+                    kind: DenseNetworks::kind_of(NetworkLayout::activation(network.counts, index)),
+                    inputs: inputs,
+                    outputs: outputs,
+                    first_neuron: neurons,
+                    first_parameter: parameters
+                })
+                neurons <- neurons + outputs
+                parameters <- parameters + outputs * (inputs + 1)
+
+        # How many neurons all layers have.
+        def neurons(counts: view[u64]) -> usize can[Abort.Panic]:
+            (total + NetworkLayout::width(counts, layer + 1).usize() for layer in 0..<NetworkLayout::layers(counts) with total: usize = 0)
+
+        # How many weights and biases all layers have.
+        def parameters(counts: view[u64]) -> usize can[Abort.Panic]:
+            (total + NetworkLayout::width(counts, layer + 1).usize() * (NetworkLayout::width(counts, layer).usize() + 1) for layer in 0..<NetworkLayout::layers(counts) with total: usize = 0)
+
+        # A neuron's own time constant, or the one the layers share.
+        def time_of(times: view[f32], output: usize, shared: f32) -> f32 can[Abort.Panic]:
+            times[output] if times.len > 0 else shared
+
+    private:
+        def part(network: DenseNetwork, place: LayerPlace, number: usize) -> mutable view[f32] can[Abort.Panic]:
+            network.cells[place.starts[number]:place.starts[number + 1]]

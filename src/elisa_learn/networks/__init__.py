@@ -1,6 +1,7 @@
 """Networks that live in Elisa Learn's C library, which `make library` builds."""
 
 from .._library_binding import Cancellation
+from ._block_learner import BlockLearner, BlockTimes
 from ._dense_network import (
     DenseNetwork,
     DensePopulation,
@@ -9,4 +10,5 @@ from ._dense_network import (
     NetworkError,
 )
 
-__all__ = ["Cancellation", "DenseNetwork", "DensePopulation", "FitStopped", "Fitted", "NetworkError"]
+__all__ = ["BlockLearner", "BlockTimes", "Cancellation", "DenseNetwork", "DensePopulation", "FitStopped", "Fitted",
+           "NetworkError"]

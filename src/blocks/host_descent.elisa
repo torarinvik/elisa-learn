@@ -1,0 +1,64 @@
+"""A block's gradient from its credits, and the step of every parameter along it, on the processor."""
+include "./host_forward.elisa"
+include "../adam.elisa"
+
+module HostDescent:
+    public:
+        # How a block's step moves the parameters, before each layer's own scale.
+        struct Descent:
+            eta: f32
+            weight_decay: f32
+            momentum: f32
+            nesterov: bool
+            # Adam's settings, and how many Adam steps this one makes. Zero steps for a step without Adam.
+            second_decay: f32
+            epsilon: f32
+            adam_steps: u32
+
+        # What a step multiplies a layer's weights by, worked out as the GPU backends are told it.
+        def weight_keep(descent: Descent, scale: f32) -> f32:
+            kept = (1.0 - (descent.eta.f64() * descent.weight_decay.f64()).f32().f64()).f32()
+            kept if scale == 1.0 else 1.0 - (1.0 - kept) * scale
+
+        # Each parameter's gradient, a layer's weights and then its biases: the sum over the steps of its mean over the batch.
+        def gather(layers: view[HostLayers::Layer], frames: view[f32], rates: mutable view[f32], credits: mutable view[f32], gradient: mutable view[f32], extent: HostForward::Extent, threads: usize) -> void can[Abort.Panic, Unsafe.PointerCast]:
+            Matrices::fill(gradient, 0.0)
+            for index, layer in layers.enumerate():
+                Matrices::gather_gradient(HostForward::inputs_of(layers, index, frames, rates, extent), HostForward::taped(credits, layer, extent), layer.outputs, gradient[layer.first_parameter:layer.first_parameter + layer.outputs * (layer.inputs + 1)], threads)
+            for index in 0..<gradient.len |gradient|:
+                gradient[index] <- gradient[index] / extent.batch.f32()
+
+        def step(layers: view[HostLayers::Layer], gradient: view[f32], descent: Descent) -> void can[Abort.Panic]:
+            for layer in layers:
+                rate = Rate{eta: descent.eta if layer.scale == 1.0 else descent.eta * layer.scale, corrections: corrections_of(descent)}
+                move_all(layer.weights, layer, descent, rate, weight_keep(descent, layer.scale), 0, gradient)
+                move_all(layer.bias, layer, descent, rate, 1.0, layer.weights.len, gradient)
+
+    private:
+        # What corrects Adam's two averages at this step.
+        struct Corrections:
+            first: f32
+            second: f32
+
+        struct Rate:
+            eta: f32
+            corrections: Corrections
+
+        # Move the parameters VALUES of a layer, the first of which is number FIRST among the layer's, once each has been multiplied by KEPT.
+        def move_all(values: mutable view[f32], layer: HostLayers::Layer, descent: Descent, rate: Rate, kept: f32, first: usize, gradient: view[f32]) -> void can[Abort.Panic]:
+            for index in 0..<values.len |values|:
+                values[index] <- values[index] * kept + rate.eta * direction(layer, descent, rate.corrections, first + index, gradient[layer.first_parameter + first + index])
+
+        def corrections_of(descent: Descent) -> Corrections:
+            return Corrections{first: 1.0, second: 1.0} if descent.adam_steps == 0
+            Corrections{first: Adam::correction(descent.momentum, descent.adam_steps), second: Adam::correction(descent.second_decay, descent.adam_steps)}
+
+        # Where a parameter steps, before the learning rate: by Adam, along its velocity, or along its gradient.
+        def direction(layer: HostLayers::Layer, descent: Descent, corrections: Corrections, position: usize, gradient: f32) -> f32 can[Abort.Panic]:
+            if descent.adam_steps > 0:
+                layer.velocity[position] <- descent.momentum * layer.velocity[position] + (1.0 - descent.momentum) * gradient
+                layer.second_moment[position] <- descent.second_decay * layer.second_moment[position] + (1.0 - descent.second_decay) * (gradient * gradient)
+                return layer.velocity[position] * corrections.first / (sqrtf(layer.second_moment[position] * corrections.second) + descent.epsilon)
+            return gradient if layer.velocity.len == 0
+            layer.velocity[position] <- descent.momentum * layer.velocity[position] + gradient
+            descent.momentum * layer.velocity[position] + gradient if descent.nesterov else layer.velocity[position]

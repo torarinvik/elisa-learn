@@ -1,0 +1,143 @@
+"""
+A GPU backend's library, opened while the program runs: `make metal`, `make
+cuda` and `make rocm` each build one, with its kernels beside it, and all
+export the same functions. A program thus needs no GPU toolkit to be built.
+
+An open device holds the library and its kernels. Metal compiles both sets of
+kernels once for every trainer; CUDA and ROCm load them into each.
+"""
+include "../checkpoints/files.elisa"
+include "../gpu/blocks/block_host.elisa"
+include "../gpu/blocks/sequence_plan.elisa"
+include "std:elisacore_dynamic_library.elisa"
+
+# Memory a handle stands for, by its address.
+@link_name("calloc")
+extern take_room(count: usize, size: usize) -> uintptr
+
+error GpuError:
+    # The machine, the library or its kernels are missing, or the device refused.
+    Unavailable
+
+struct GpuDevice:
+    # What `dlopen` answered.
+    library: SharedLibraryHandle
+    # The backend's compiled kernels to share, or zero where each trainer takes the sources.
+    compiled: uintptr
+    training_kernels: uintptr
+    block_kernels: uintptr
+
+module GpuLibrary:
+    public:
+        # Where a backend's library and its kernels lie within the package.
+        struct Files:
+            library: sview
+            training: sview
+            blocks: sview
+
+        # Open the backend KIND, metal, cuda or rocm, from the folder its library was built in. MESSAGE receives why not.
+        def open(kind: cstr, folder: cstr, message: mutable view[u8]) -> uintptr error[GpuError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall, SharedLibrary.Load]:
+            files = try files_of(kind, message)
+            made: GpuDevice =
+                library = try library_at(folder, files.library, message)
+                training = try kernels_at(folder, files.training, message)
+                blocks = try kernels_at(folder, files.blocks, message)
+                GpuDevice{library: library, compiled: try compile(&library, training, blocks, message), training_kernels: training, block_kernels: blocks}
+            kept(take_room(1, size_of(GpuDevice)), made)
+
+        # Let go of a device that no trainer uses.
+        def close(handle: uintptr) -> void can[Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            emptied(handle.cast[GpuDevice&] can Unsafe.PointerCast)
+            give_room(handle)
+
+        # A trainer of the model state VALUES holds, ready for blocks.
+        def trainer(device: GpuDevice&, values: view[f32], message: mutable view[u8]) -> uintptr error[GpuError] can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            if device.compiled != 0:
+                made = entry(device, "elisa_gpu_create_compiled").call_as[fn(uintptr, uintptr, usize, uintptr, usize) -> uintptr](device.compiled, Views::address(values), values.len, text_address(message), message.len)
+                raise GpuError.Unavailable if made == 0
+                return made
+            made = entry(device, "elisa_gpu_create").call_as[fn(uintptr, uintptr, usize, uintptr, usize) -> uintptr](device.training_kernels, Views::address(values), values.len, text_address(message), message.len)
+            raise GpuError.Unavailable if made == 0
+            if entry(device, "elisa_gpu_load_blocks").call_as[fn(uintptr, uintptr, uintptr, usize) -> i32](made, device.block_kernels, text_address(message), message.len) == 0:
+                released(device, made)
+                raise GpuError.Unavailable
+            made
+
+        def released(device: GpuDevice&, trainer: uintptr) -> void can[Unsafe.PointerCast, Unsafe.IndirectCall]:
+            entry(device, "elisa_gpu_destroy").call_as[fn(uintptr) -> void](trainer)
+
+        # The function NAME of the backend, whose existence `offers` tells where a backend may lack it.
+        def entry(device: GpuDevice&, name: cstr) -> void& can[Unsafe.PointerCast]:
+            shared_library_symbol_raw(device.library.handle, name).cast[void&]
+
+        def offers(device: GpuDevice&, name: cstr) -> bool:
+            shared_library_symbol_raw(device.library.handle, name) != 0
+
+        def text_address(message: mutable view[u8]) -> uintptr can[Unsafe.PointerCast]:
+            return 0 if message.len == 0
+            (&message[0]).cast[uintptr]
+
+        # Write TEXT to MESSAGE, cut to its room and ended by a zero.
+        def say(message: mutable view[u8], text: sview) -> void:
+            for index in 0..<message.len |message|:
+                message[index] <- text[index] if index < text.len and index + 1 < message.len else 0
+
+    private:
+        # Write a device to the ROOM a handle stands for.
+        def kept(room: uintptr, made: GpuDevice) -> uintptr can[Unsafe.PointerCast]:
+            can Unsafe.PointerCast:
+                fill(room.cast[mutable GpuDevice&], made)
+            room
+
+        def fill(device: mutable GpuDevice&, made: GpuDevice) -> void:
+            device[0] <- made
+
+        # The library stays open: what it registered with Objective-C or a driver cannot be taken back.
+        def emptied(device: GpuDevice&) -> void can[Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            if device.compiled != 0:
+                entry(device, "elisa_gpu_release_compiled").call_as[fn(uintptr) -> void](device.compiled)
+            give_room(device.training_kernels)
+            give_room(device.block_kernels)
+
+        def give_room(address: uintptr) -> void can[Memory.Release, Unsafe.PointerCast]:
+            free(address.cast[heap void&]) can Unsafe.PointerCast
+
+        def files_of(kind: cstr, message: mutable view[u8]) -> Files error[GpuError]:
+            return Files{library: "/_metal.dylib", training: "/_metal_sources/training_kernels.metal", blocks: "/_metal_sources/block_kernels.metal"} if strcmp(kind, "metal") == 0
+            return Files{library: "/_cuda.so", training: "/_cuda_kernels.ptx", blocks: "/_cuda_block_kernels.ptx"} if strcmp(kind, "cuda") == 0
+            return Files{library: "/_rocm.so", training: "/_rocm_kernels.hsaco", blocks: "/_rocm_block_kernels.hsaco"} if strcmp(kind, "rocm") == 0
+            say(message, "the backends are metal, cuda and rocm")
+            raise GpuError.Unavailable
+
+        # The path of a file in FOLDER, ended by a zero.
+        def path_of(folder: cstr, name: sview) -> darray[u8] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            length = strlen(folder)
+            letters: u8& = folder.cast[u8&] can Unsafe.PointerCast
+            [(letters[index] if index < length else name[index - length] if index < length + name.len else 0) for index in 0..<length + name.len + 1]
+
+        def library_at(folder: cstr, name: sview, message: mutable view[u8]) -> SharedLibraryHandle error[GpuError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, SharedLibrary.Load]:
+            path: darray[u8] = path_of(folder, name)
+            catch SharedLibraries::open((&path[0]).cast[cstr]):
+                library: library
+                error _:
+                    say(message, "the backend's library is not in the folder or does not load; build it with make metal, make cuda or make rocm")
+                    raise GpuError.Unavailable
+
+        # A copy of a kernel file, ended by a zero, that lives until the device closes.
+        def kernels_at(folder: cstr, name: sview, message: mutable view[u8]) -> uintptr error[GpuError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            path: darray[u8] = path_of(folder, name)
+            catch CheckpointFiles::read((&path[0]).cast[cstr]):
+                bytes:
+                    copy = take_room(1, bytes.count + 1)
+                    _ = memcpy(copy.cast[mutable void&], (&bytes[0]).cast[void&], bytes.count) can Unsafe.PointerCast
+                    copy
+                error _:
+                    say(message, "the backend's kernels are not beside its library")
+                    raise GpuError.Unavailable
+
+        def compile(library: SharedLibraryHandle&, training: uintptr, blocks: uintptr, message: mutable view[u8]) -> uintptr error[GpuError] can[Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return 0 if shared_library_symbol_raw(library.handle, "elisa_gpu_compile") == 0
+            compiled = shared_library_symbol_raw(library.handle, "elisa_gpu_compile").cast[void&].call_as[fn(uintptr, uintptr, usize) -> uintptr](training, text_address(message), message.len)
+            raise GpuError.Unavailable if compiled == 0
+            raise GpuError.Unavailable if shared_library_symbol_raw(library.handle, "elisa_gpu_compile_blocks").cast[void&].call_as[fn(uintptr, uintptr, uintptr, usize) -> i32](compiled, blocks, text_address(message), message.len) == 0
+            compiled

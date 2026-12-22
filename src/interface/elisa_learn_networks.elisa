@@ -52,6 +52,7 @@ none. A cancelled or diverged fit fills in the passes it finished.
 include "./flag.elisa"
 include "./network_settings.elisa"
 include "../networks/network_checkpoint.elisa"
+include "./blocks.elisa"
 
 module NetworkInterface:
     private:
