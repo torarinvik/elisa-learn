@@ -1,0 +1,103 @@
+"""
+The measures of `elisa_learn.elisa`'s C interface: how well predictions match
+labels and targets. Each has a form for `float` and one for `double`
+predictions. Both compute in `double`.
+"""
+include "../evaluation/regression.elisa"
+
+module EvaluationInterface:
+    private:
+        const Success: i32 = 0
+
+        def scoring(reason: ScoreError) -> i32:
+            match reason:
+                ScoreError.Shape: 1
+                ScoreError.Label: 8
+                ScoreError.OneSided: 9
+
+        def told(place: mutable view[f64], value: f64) -> i32 can[Abort.Panic]:
+            place[0] <- value
+            Success
+
+    public:
+        def predict[Rate](rates: view[Rate], classes: u64, labels: mutable view[i64]) -> i32 can[Abort.Panic]:
+            catch Classification::predict[Rate](rates, classes.usize(), labels):
+                _: Success
+                error reason: scoring(reason)
+
+        def top[Rate](rates: view[Rate], classes: u64, labels: view[i64], kept: u64, share: mutable view[f64]) -> i32 can[Abort.Panic]:
+            return 1 if share.len != 1
+            catch Classification::top[Rate](rates, classes.usize(), labels, kept.usize()):
+                value: told(share, value)
+                error reason: scoring(reason)
+
+        def confusion[Rate](rates: view[Rate], classes: u64, labels: view[i64], counts: mutable view[u64]) -> i32 can[Abort.Panic]:
+            catch Classification::confusion[Rate](rates, classes.usize(), labels, counts):
+                _: Success
+                error reason: scoring(reason)
+
+        def cross_entropy[Rate](rates: view[Rate], classes: u64, labels: view[i64], floor: f64, mean: mutable view[f64]) -> i32 can[Abort.Panic]:
+            return 1 if mean.len != 1
+            catch Classification::cross_entropy[Rate](rates, classes.usize(), labels, floor):
+                value: told(mean, value)
+                error reason: scoring(reason)
+
+        def roc_area[Rate](rates: view[Rate], classes: u64, labels: view[i64], area: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return 1 if area.len != 1
+            catch Classification::roc_area[Rate](rates, classes.usize(), labels):
+                value: told(area, value)
+                error reason: scoring(reason)
+
+        def per_class(counts: view[u64], scores: mutable view[f64], support: mutable view[u64]) -> i32 can[Abort.Panic]:
+            catch Classification::per_class(counts, scores, support):
+                _: Success
+                error reason: scoring(reason)
+
+        def balanced(counts: view[u64], classes: u64, share: mutable view[f64]) -> i32 can[Abort.Panic]:
+            return 1 if share.len != 1
+            catch Classification::balanced(counts, classes.usize()):
+                value: told(share, value)
+                error reason: scoring(reason)
+
+        def one_hot(labels: view[i64], classes: u64, rows: mutable view[f64]) -> i32 can[Abort.Panic]:
+            catch Classification::one_hot(labels, classes.usize(), rows):
+                _: Success
+                error reason: scoring(reason)
+
+        def squared_error[Guess](predictions: view[Guess], targets: view[f64], mean: mutable view[f64]) -> i32 can[Abort.Panic]:
+            return 1 if mean.len != 1
+            catch Regression::squared_error[Guess](predictions, targets):
+                value: told(mean, value)
+                error reason: scoring(reason)
+
+        def absolute_error[Guess](predictions: view[Guess], targets: view[f64], mean: mutable view[f64]) -> i32 can[Abort.Panic]:
+            return 1 if mean.len != 1
+            catch Regression::absolute_error[Guess](predictions, targets):
+                value: told(mean, value)
+                error reason: scoring(reason)
+
+        def determination[Guess](predictions: view[Guess], targets: view[f64], width: u64, score: mutable view[f64]) -> i32 can[Abort.Panic]:
+            return 1 if score.len != 1
+            catch Regression::determination[Guess](predictions, targets, width.usize()):
+                value: told(score, value)
+                error reason: scoring(reason)
+
+export fn elisa_learn_predict_f32(rates: view[f32], classes: u64, labels: mutable view[i64]) -> i32 = EvaluationInterface::predict[f32]
+export fn elisa_learn_top_f32(rates: view[f32], classes: u64, labels: view[i64], kept: u64, share: mutable view[f64]) -> i32 = EvaluationInterface::top[f32]
+export fn elisa_learn_confusion_f32(rates: view[f32], classes: u64, labels: view[i64], counts: mutable view[u64]) -> i32 = EvaluationInterface::confusion[f32]
+export fn elisa_learn_cross_entropy_f32(rates: view[f32], classes: u64, labels: view[i64], floor: f64, mean: mutable view[f64]) -> i32 = EvaluationInterface::cross_entropy[f32]
+export fn elisa_learn_roc_area_f32(rates: view[f32], classes: u64, labels: view[i64], area: mutable view[f64]) -> i32 = EvaluationInterface::roc_area[f32]
+export fn elisa_learn_squared_error_f32(predictions: view[f32], targets: view[f64], mean: mutable view[f64]) -> i32 = EvaluationInterface::squared_error[f32]
+export fn elisa_learn_absolute_error_f32(predictions: view[f32], targets: view[f64], mean: mutable view[f64]) -> i32 = EvaluationInterface::absolute_error[f32]
+export fn elisa_learn_determination_f32(predictions: view[f32], targets: view[f64], width: u64, score: mutable view[f64]) -> i32 = EvaluationInterface::determination[f32]
+export fn elisa_learn_predict_f64(rates: view[f64], classes: u64, labels: mutable view[i64]) -> i32 = EvaluationInterface::predict[f64]
+export fn elisa_learn_top_f64(rates: view[f64], classes: u64, labels: view[i64], kept: u64, share: mutable view[f64]) -> i32 = EvaluationInterface::top[f64]
+export fn elisa_learn_confusion_f64(rates: view[f64], classes: u64, labels: view[i64], counts: mutable view[u64]) -> i32 = EvaluationInterface::confusion[f64]
+export fn elisa_learn_cross_entropy_f64(rates: view[f64], classes: u64, labels: view[i64], floor: f64, mean: mutable view[f64]) -> i32 = EvaluationInterface::cross_entropy[f64]
+export fn elisa_learn_roc_area_f64(rates: view[f64], classes: u64, labels: view[i64], area: mutable view[f64]) -> i32 = EvaluationInterface::roc_area[f64]
+export fn elisa_learn_squared_error_f64(predictions: view[f64], targets: view[f64], mean: mutable view[f64]) -> i32 = EvaluationInterface::squared_error[f64]
+export fn elisa_learn_absolute_error_f64(predictions: view[f64], targets: view[f64], mean: mutable view[f64]) -> i32 = EvaluationInterface::absolute_error[f64]
+export fn elisa_learn_determination_f64(predictions: view[f64], targets: view[f64], width: u64, score: mutable view[f64]) -> i32 = EvaluationInterface::determination[f64]
+export fn elisa_learn_class_scores(counts: view[u64], scores: mutable view[f64], support: mutable view[u64]) -> i32 = EvaluationInterface::per_class
+export fn elisa_learn_balanced_accuracy(counts: view[u64], classes: u64, share: mutable view[f64]) -> i32 = EvaluationInterface::balanced
+export fn elisa_learn_one_hot(labels: view[i64], classes: u64, rows: mutable view[f64]) -> i32 = EvaluationInterface::one_hot

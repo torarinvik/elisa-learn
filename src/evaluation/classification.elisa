@@ -1,0 +1,149 @@
+"""
+How well rows of rates, one rate per class, name the class each row carries.
+A row predicts the class with its largest rate, the first of equal ones.
+Labels are signed, so a label outside the classes can be told from a class.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "std:elisacore_math.elisa"
+
+error ScoreError:
+    # The arrays do not fit each other, or there is nothing to score.
+    Shape
+    # A label names no class.
+    Label
+    # Every row, or none, carries the class to be told apart.
+    OneSided
+
+# One row's rate for a class and whether the row carries that class.
+struct Ranked:
+    rate: f64
+    member: bool
+
+def ranked_lower(left: Ranked, right: Ranked) -> bool:
+    left.rate < right.rate
+
+module Classification:
+    private:
+        def largest[Rate](row: view[Rate]) -> usize:
+            for column, rate in row.enumerate() |best: mutable usize = 0| -> best:
+                best <- column if rate > row[best] else best
+
+        def checked(rates: usize, classes: usize, labels: usize) -> void error[ScoreError]:
+            raise ScoreError.Shape if classes == 0 or labels == 0 or rates / classes != labels or rates % classes != 0
+
+        def class_of(label: i64, classes: usize) -> usize error[ScoreError]:
+            raise ScoreError.Label if label < 0 or label.usize() >= classes
+            label.usize()
+
+        # The chance that a row of the class outranks a row outside it, ties counting half.
+        # Equal rates share the mean of the ranks they span.
+        def area(entries: mutable darray[Ranked], inside: usize) -> f64 can[Abort.Panic]:
+            sort[Ranked](&entries, ranked_lower)
+            ranks: f64 =
+                for index, entry in entries.enumerate() |total: mutable f64 = 0.0, first: mutable usize = 0, members: mutable usize = 0| -> total:
+                    members += 1 if entry.member else 0
+                    continue if index + 1 < entries.count and entries[index + 1].rate == entry.rate
+                    total += members.f64() * (first + index + 2).f64() / 2.0
+                    first <- index + 1
+                    members <- 0
+            (ranks - inside.f64() * (inside + 1).f64() / 2.0) / (inside.f64() * (entries.count - inside).f64())
+
+        def ratio(part: u64, whole: u64) -> f64:
+            part.f64() / whole.f64() if whole > 0 else 0.0
+
+    public:
+        def predict[Rate](rates: view[Rate], classes: usize, labels: mutable view[i64]) -> void error[ScoreError] can[Abort.Panic]:
+            try checked(rates.len, classes, labels.len)
+            for row in 0..<labels.len |labels|:
+                labels[row] <- largest[Rate](rates[row * classes:(row + 1) * classes]).i64()
+
+        # The share of rows whose label is among the row's `kept` largest rates. Equal rates
+        # rank in class order. A label that names no class is a miss.
+        def top[Rate](rates: view[Rate], classes: usize, labels: view[i64], kept: usize) -> f64 error[ScoreError] can[Abort.Panic]:
+            try checked(rates.len, classes, labels.len)
+            raise ScoreError.Shape if kept == 0 or kept > classes
+            hits: usize =
+                for row, label in labels.enumerate() |hits: mutable usize = 0| -> hits:
+                    continue if label < 0 or label.usize() >= classes
+                    rank: usize =
+                        own = rates[row * classes:(row + 1) * classes]
+                        (rank + 1 if rate > own[label.usize()] or (rate == own[label.usize()] and column < label.usize()) else rank for column, rate in own.enumerate() with rank: usize = 0)
+                    hits += 1 if rank < kept else 0
+            hits.f64() / labels.len.f64()
+
+        # Counts of each label, by row, against each predicted class, by column.
+        def confusion[Rate](rates: view[Rate], classes: usize, labels: view[i64], counts: mutable view[u64]) -> void error[ScoreError] can[Abort.Panic]:
+            try checked(rates.len, classes, labels.len)
+            raise ScoreError.Shape if counts.len % classes != 0 or counts.len / classes != classes
+            for label in labels:
+                _ = try class_of(label, classes)
+            for index in 0..<counts.len |counts|:
+                counts[index] <- 0
+            for row, label in labels.enumerate() |counts|:
+                cell = label.usize() * classes + largest[Rate](rates[row * classes:(row + 1) * classes])
+                counts[cell] <- counts[cell] + 1
+
+        # The mean negative logarithm of the rate each row gives its label. A rate below
+        # `floor` counts as `floor`, so a confident mistake costs a finite amount.
+        def cross_entropy[Rate](rates: view[Rate], classes: usize, labels: view[i64], floor: f64) -> f64 error[ScoreError] can[Abort.Panic]:
+            try checked(rates.len, classes, labels.len)
+            total: f64 =
+                for row, label in labels.enumerate() |total: mutable f64 = 0.0| -> total:
+                    rate: f64 = rates[row * classes + try class_of(label, classes)].f64()
+                    total -= log(floor if rate < floor else rate)
+            total / labels.len.f64()
+
+        # The area under the ROC curve: of column 1 with two classes, and otherwise the mean
+        # over the classes that have rows both in and outside them.
+        def roc_area[Rate](rates: view[Rate], classes: usize, labels: view[i64]) -> f64 error[ScoreError] can[Abort.Panic, Memory.Allocate]:
+            try checked(rates.len, classes, labels.len)
+            raise ScoreError.Shape if classes < 2
+            for label in labels:
+                _ = try class_of(label, classes)
+            total, areas =
+                for column in (1 if classes == 2 else 0)..<classes |total: mutable f64 = 0.0, areas: mutable usize = 0| -> (total, areas):
+                    share: f64 =
+                        inside: usize = (count + 1 if label == column.i64() else count for label in labels with count: usize = 0)
+                        continue if inside == 0 or inside == labels.len
+                        entries: darray[Ranked] = [Ranked{rate: rates[row * classes + column].f64(), member: labels[row] == column.i64()} for row in 0..<labels.len]
+                        area(entries, inside)
+                    areas += 1
+                    total += share
+            raise ScoreError.OneSided if areas == 0
+            total / areas.f64()
+
+        # Each class's precision, recall and F1 score, three values a class, and how many
+        # rows carry it, from a confusion matrix. A share of nothing counts as nought.
+        def per_class(counts: view[u64], scores: mutable view[f64], support: mutable view[u64]) -> void error[ScoreError] can[Abort.Panic]:
+            classes = support.len
+            raise ScoreError.Shape if classes == 0 or counts.len % classes != 0 or counts.len / classes != classes or scores.len % 3 != 0 or scores.len / 3 != classes
+            for class in 0..<classes |scores, support|:
+                support[class] <- (sum + count for count in counts[class * classes:(class + 1) * classes] with sum: u64 = 0)
+                precision = ratio(counts[class * classes + class], (sum + counts[label * classes + class] for label in 0..<classes with sum: u64 = 0))
+                recall = ratio(counts[class * classes + class], support[class])
+                scores[3 * class] <- precision
+                scores[3 * class + 1] <- recall
+                scores[3 * class + 2] <- 2.0 * precision * recall / (precision + recall) if precision + recall > 0.0 else 0.0
+
+        # The mean recall over the classes that occur, so a common class weighs no more.
+        def balanced(counts: view[u64], classes: usize) -> f64 error[ScoreError] can[Abort.Panic]:
+            raise ScoreError.Shape if classes == 0 or counts.len % classes != 0 or counts.len / classes != classes
+            total, occurring =
+                for class in 0..<classes |total: mutable f64 = 0.0, occurring: mutable usize = 0| -> (total, occurring):
+                    recall: f64 =
+                        support: u64 = (sum + count for count in counts[class * classes:(class + 1) * classes] with sum: u64 = 0)
+                        continue if support == 0
+                        ratio(counts[class * classes + class], support)
+                    occurring += 1
+                    total += recall
+            raise ScoreError.Shape if occurring == 0
+            total / occurring.f64()
+
+        # One row per label with 1 at its class and 0 elsewhere.
+        def one_hot(labels: view[i64], classes: usize, rows: mutable view[f64]) -> void error[ScoreError] can[Abort.Panic]:
+            try checked(rows.len, classes, labels.len)
+            for label in labels:
+                _ = try class_of(label, classes)
+            for index in 0..<rows.len |rows|:
+                rows[index] <- 1.0 if labels[index / classes] == (index % classes).i64() else 0.0

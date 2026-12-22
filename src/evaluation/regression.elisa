@@ -1,0 +1,44 @@
+"""How far predicted values lie from real-valued targets, for dense rows of one width."""
+include "./classification.elisa"
+
+module Regression:
+    private:
+        def paired(predictions: usize, targets: usize) -> void error[ScoreError]:
+            raise ScoreError.Shape if predictions == 0 or predictions != targets
+
+        def squared(value: f64) -> f64:
+            value * value
+
+        # One output's coefficient of determination. A constant target scores 1 when
+        # matched and 0 otherwise.
+        def column[Guess](predictions: view[Guess], targets: view[f64], width: usize, place: usize) -> f64 can[Abort.Panic]:
+            residual, spread =
+                rows = targets.len / width
+                mean = (sum + targets[row * width + place] for row in 0..<rows with sum: f64 = 0.0) / rows.f64()
+                for row in 0..<rows |residual: mutable f64 = 0.0, spread: mutable f64 = 0.0| -> (residual, spread):
+                    residual += squared(targets[row * width + place] - predictions[row * width + place].f64())
+                    spread += squared(targets[row * width + place] - mean)
+            return (1.0 if residual == 0.0 else 0.0) if spread == 0.0
+            1.0 - residual / spread
+
+    public:
+        def squared_error[Guess](predictions: view[Guess], targets: view[f64]) -> f64 error[ScoreError] can[Abort.Panic]:
+            try paired(predictions.len, targets.len)
+            total: f64 =
+                for index, truth in targets.enumerate() |total: mutable f64 = 0.0| -> total:
+                    total += squared(predictions[index].f64() - truth)
+            total / targets.len.f64()
+
+        def absolute_error[Guess](predictions: view[Guess], targets: view[f64]) -> f64 error[ScoreError] can[Abort.Panic]:
+            try paired(predictions.len, targets.len)
+            total: f64 =
+                for index, truth in targets.enumerate() |total: mutable f64 = 0.0| -> total:
+                    miss = predictions[index].f64() - truth
+                    total += miss if miss >= 0.0 else -miss
+            total / targets.len.f64()
+
+        # The coefficient of determination, averaged over the outputs with equal weight.
+        def determination[Guess](predictions: view[Guess], targets: view[f64], width: usize) -> f64 error[ScoreError] can[Abort.Panic]:
+            try paired(predictions.len, targets.len)
+            raise ScoreError.Shape if width == 0 or targets.len % width != 0
+            (sum + column[Guess](predictions, targets, width, place) for place in 0..<width with sum: f64 = 0.0) / width.f64()
