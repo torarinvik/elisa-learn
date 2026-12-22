@@ -12,6 +12,7 @@ the processor keeps them instead and takes each step.
 include "./block_training.elisa"
 include "./host_descent.elisa"
 include "./gpu_library.elisa"
+include "./device_layout.elisa"
 include "std:elisacore_runtime_clock.elisa"
 
 # The memory of a learner at work on a GPU.
@@ -80,42 +81,6 @@ module GpuBlocks:
             work.seconds[0] <- work.seconds[0] + now() - started
             status
 
-        def layout_of(network: DenseNetwork) -> darray[Layout::LayerLayout] can[Abort.Panic, Memory.Allocate]:
-            [layer_layout(network, layer, place) for layer, place in NetworkLayout::places(network.counts).enumerate()]
-
-        # Where a layer's parts lie among the cells, which the device takes as they are.
-        def layer_layout(network: DenseNetwork, layer: usize, place: LayerPlace) -> Layout::LayerLayout can[Abort.Panic]:
-            Layout::LayerLayout{
-                inputs: NetworkLayout::width(network.counts, layer).u32(),
-                outputs: NetworkLayout::width(network.counts, layer + 1).u32(),
-                weights: offset(place, NetworkPart::Weights),
-                bias: offset(place, NetworkPart::Bias),
-                soma: offset(place, NetworkPart::Soma),
-                error_state: offset(place, NetworkPart::ErrorState),
-                rates: offset(place, NetworkPart::Rates),
-                errors: offset(place, NetworkPart::Errors),
-                feedback: offset(place, NetworkPart::Feedback),
-                activation: activation_of(NetworkLayout::activation(network.counts, layer)),
-                time: Layout::TimeLayout{tau_m: offset(place, NetworkPart::MembraneTimes), tau_r: offset(place, NetworkPart::ProspectiveTimes), traces: Layout::ABSENT, moments: Layout::ABSENT, rate: 0.0},
-                backward: Layout::ABSENT, error_slope: Layout::ABSENT, corrected_m: Layout::ABSENT, corrected_r: Layout::ABSENT, pull: Layout::ABSENT,
-                alignment: Layout::AlignmentLayout{aligned: Layout::ABSENT, rate_change: Layout::ABSENT, input_noise: Layout::ABSENT},
-                descent: Layout::DescentLayout{velocity: offset(place, NetworkPart::Velocity), second_moment: offset(place, NetworkPart::SecondMoment), momentum: 0.0, nesterov: 0, adam: Layout::AdamLayout{stepping: 0, first_step: 0, second_decay: 0.0, epsilon: 0.0}, eta_scale: network.cells[place.starts[NetworkPart::LearningScale]]}
-            }
-
-        def offset(place: LayerPlace, number: usize) -> u32 can[Abort.Panic]:
-            place.starts[number].u32() if place.starts[number + 1] > place.starts[number] else Layout::ABSENT
-
-        def activation_of(number: u64) -> Layout::Activation:
-            match number:
-                1: Layout::Activation.HyperbolicTangent
-                2: Layout::Activation.Logistic
-                3: Layout::Activation.Rectifier
-                4: Layout::Activation.Softmax
-                5: Layout::Activation.LeakyRectifier
-                6: Layout::Activation.ExponentialLinear
-                7: Layout::Activation.Softplus
-                _: Layout::Activation.Linear
-
         # What a trajectory keeps between steps, in every network: a layer's parts from its membranes to its scale.
         def ranges_of(network: DenseNetwork, networks: usize) -> darray[u32] can[Abort.Panic, Memory.Allocate]:
             size = network.cells.len / networks
@@ -170,7 +135,7 @@ module GpuBlocks:
             counts(work)[0].usize() * NetworkLayout::width(counts(work), NetworkLayout::layers(counts(work))).usize()
 
         def weight_keep(work: GpuWork, eta: f64) -> f32:
-            HostDescent::weight_keep(HostDescent::Descent{eta: eta.f32(), weight_decay: work.network_rule.weight_decay.f32(), momentum: 0.0, nesterov: false, second_decay: 0.0, epsilon: 0.0, adam_steps: 0}, 1.0)
+            HostDescent::weight_keep(eta, work.network_rule.weight_decay)
 
         # Run PLAN over a stretch. PASSES receives how the backend took it.
         def run(work: GpuWork, stretch: Stretch, plan: BlockHost::Plan, eta: f64, passes: mutable BlockHost::Passes&) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
@@ -367,7 +332,7 @@ module GpuBlocks:
             block = networks * rule.length * counts[0].usize() if networks > 1 else 0
             GpuRoom{
                 layers: [layer for index in 0..<networks for layer in HostLayers::of(DenseNetwork{counts: counts, cells: learner.network.cells[index * size:(index + 1) * size]})],
-                layout: layout_of(learner.network),
+                layout: DeviceLayouts::of(learner.network),
                 ranges: ranges_of(learner.network, networks),
                 losses: [0.0 for _ in 0..<networks],
                 inputs: [0.0 for _ in 0..<block * NetworkLayout::width(counts, 0).usize()],

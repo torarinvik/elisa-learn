@@ -231,7 +231,7 @@ NETWORK_SOURCES := src/interface/elisa_learn_networks.elisa $(wildcard src/netwo
 	src/interface/flag.elisa src/interface/network_settings.elisa src/interface/observed_fits.elisa src/control/cancellation.elisa src/objectives/grouping.elisa \
 	$(filter-out src/cpu.elisa src/python_buffer.elisa,$(wildcard src/*.elisa)) \
 	src/matrices/system_library.elisa src/matrices/products.elisa src/matrices/matrices.elisa src/matrices/rows.elisa \
-	src/interface/blocks.elisa $(wildcard src/blocks/*.elisa) src/matrices/curvature.elisa src/matrices/double_products.elisa \
+	src/interface/blocks.elisa src/interface/processor.elisa $(wildcard src/blocks/*.elisa) src/matrices/curvature.elisa src/matrices/double_products.elisa \
 	src/matrices/newton_blocks.elisa src/matrices/pivoted.elisa \
 	$(wildcard src/gpu/*.elisa src/gpu/blocks/*.elisa src/gpu/newton/*.elisa)
 # The policies step networks, and fuse as they do.
@@ -324,52 +324,7 @@ build/libelisa_learn.a: $(LIBRARY_OBJECTS)
 $(LIBRARY): $(LIBRARY_OBJECTS)
 	$(CC) -shared -o "$@" $^ $(SYSTEM_LIBRARIES)
 
-build/ridge_consumer: tests/interface/ridge_consumer.c build/libelisa_learn.a build/elisa_learn.h
-	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
-
-build/schedule_consumer: tests/interface/schedule_consumer.c build/libelisa_learn.a build/elisa_learn.h
-	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
-
-build/evaluation_consumer: tests/interface/evaluation_consumer.c build/libelisa_learn.a build/elisa_learn.h
-	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
-
-build/network_consumer: tests/interface/network_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
-	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
-
-build/observed_fit_consumer: tests/interface/observed_fit_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
-	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
-
-build/sample_consumer: tests/interface/sample_consumer.c build/libelisa_learn.a build/elisa_learn.h
-	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
-
-build/block_consumer: tests/interface/block_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
-	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
-
-build/policy_consumer: tests/interface/policy_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
-	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
-
-build/exploration_consumer: tests/interface/exploration_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
-	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
-
-build/estimation_consumer: tests/interface/estimation_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
-	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
-
-build/mixture_consumer: tests/interface/mixture_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
-	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
-
-build/rollout_consumer: tests/interface/rollout_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
-	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
-
-build/prediction_consumer: tests/interface/prediction_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
-	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
-
-build/correction_consumer: tests/interface/correction_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
-	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
-
-build/search_consumer: tests/interface/search_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
-	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
-
-build/context_consumer: tests/interface/context_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
+build/%_consumer: tests/interface/%_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
 	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
 
 build/ridge_direct: tests/interface/ridge_direct.elisa $(LIBRARY_SOURCES)
@@ -391,7 +346,8 @@ LIBRARY_TESTS := build/ridge_direct \
 	build/prediction_consumer \
 	build/correction_consumer \
 	build/search_consumer \
-	build/context_consumer
+	build/context_consumer \
+	build/processor_consumer
 # The Elisa and C callers need no Python: `make test-library PYTHON=` tests them alone. The last line compares
 # the Python binding with both.
 test-library: library $(LIBRARY_TESTS)
@@ -413,6 +369,7 @@ test-library: library $(LIBRARY_TESTS)
 	./build/correction_consumer build/library_test/correction
 	./build/search_consumer
 	./build/context_consumer
+	./build/processor_consumer
 	cmp build/library_test/direct_half build/library_test/consumer_half
 	cmp build/library_test/direct build/library_test/consumer
 	for file in "$(LIBRARY)" $(LIBRARY_TESTS); do \

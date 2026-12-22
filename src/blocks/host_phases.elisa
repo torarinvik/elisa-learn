@@ -1,0 +1,49 @@
+"""
+The phases of one network's block on the processor, each of which may run
+apart from the others: the tape of its rates, the exact reverse, the fit of the
+boundary's gains, the whitening, the gradient and the step. What one phase
+leaves for the next lies in the memory a `HostBlock` names.
+"""
+include "./host_reverse.elisa"
+include "./host_descent.elisa"
+
+struct HostBlock:
+    layers: view[HostLayers::Layer]
+    # A value for each step, sample and neuron on both tapes, and room to work in.
+    rates: mutable view[f32]
+    credits: mutable view[f32]
+    # Room for a block and one more step of the widest layer or input, and for one value a step.
+    shown: mutable view[f32]
+    smooth: mutable view[f32]
+    gradient: mutable view[f32]
+    boundary: BoundaryMemory
+    extent: HostForward::Extent
+    timing: HostLayers::Timing
+
+module HostPhases:
+    public:
+        # Tape the block and answer its loss. HEARS says whether the error neurons run through it, as the calibrated boundary needs.
+        def tape(block: HostBlock, inputs: view[f32], targets: view[f32], hears: bool) -> f64 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            HostForward::advance(block.layers, inputs, block.rates, block.extent, block.timing)
+            if hears:
+                HostForward::hear(block.layers, targets, block.rates, block.credits, block.shown, block.extent, block.timing)
+            HostForward::settle(block.layers, block.rates, block.extent)
+            HostForward::loss(block.layers[block.layers.len - 1], targets, block.rates, block.extent)
+
+        # Leave every neuron's credit of the block taped last. OWING says whether its last step is owed what the calibrated boundary estimates.
+        def reverse(block: HostBlock, shown: HostReverse::Shown, owing: bool) -> void can[Abort.Panic, Unsafe.PointerCast]:
+            Matrices::fill(block.boundary.adjoint, 0.0)
+            if owing:
+                HostReverse::owed(block.layers, block.boundary, block.extent.batch, block.timing)
+            HostReverse::credit(block.layers, shown, HostReverse::Tapes{rates: block.rates, credits: block.credits, shown: block.shown}, block.boundary.adjoint, block.extent, block.timing)
+
+        # Fit the gains where LEARNS, and keep the block's features for the next one.
+        def calibrate(block: HostBlock, forgetting: f32, learns: bool) -> void can[Abort.Panic]:
+            HostReverse::calibrate(block.boundary, block.layers, block.extent.batch, forgetting, learns)
+
+        def whiten(block: HostBlock, whitening: BlockLayout::Whitening) -> void can[Abort.Panic]:
+            HostReverse::whiten(block.layers, block.credits, block.smooth, whitening, block.extent, block.timing)
+
+        # Leave the gradient that the credits make.
+        def gather(block: HostBlock, inputs: view[f32]) -> void can[Abort.Panic, Unsafe.PointerCast]:
+            HostDescent::gather(block.layers, inputs, block.rates, block.credits, block.gradient, block.extent, block.timing.threads)

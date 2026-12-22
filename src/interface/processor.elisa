@@ -1,0 +1,115 @@
+"""
+Block learning on the processor by the entry points of a GPU backend, for a
+caller that takes a block's phases one by one, as Elisa Distributed does to add
+up the gradients of several processes. `elisa_learn_blocks_train` trains whole
+blocks and is what a program that shares nothing should call; both give the
+same bits.
+
+`create` copies a packed model state and answers a handle, or zero. `run_blocks`
+runs the phases its plan asks of every block of a chunk. `read` and `write` copy
+the state, `read_blocks` and `write_blocks` what blocks leave, `newton` moves a
+curvature's step and `invert_curvature` inverts its factors. Their arguments are
+those of `elisa_gpu_run_blocks` and its neighbours in `src/gpu/metal/metal.elisa`.
+LAYERS is a run of 32-bit words, ELISA_LEARN_LAYER_WORDS = 32 for each layer,
+which `Layout::LayerLayout` names. `layers` writes them for a network whose cells
+are the model state. The block buffer is the gradient, then three numbers for each
+neuron, then each sample's features, its features at the block before and its
+adjoints.
+
+The status is 1 for success and 0 for a refusal, which MESSAGE explains, and
+after which the device still holds what it held. An inversion answers 2 where a
+damped factor has no inverse.
+
+The processor lacks what follows, and refuses it: several networks in one
+device, half precision, targets that leave outputs out, recorded rates,
+backward weights and time constants that learn.
+
+The curvature is kept in double precision. `read_curvature` and
+`write_curvature` see it in single precision where a GPU keeps it, and behind
+that the doubles themselves, two values to each, for a checkpoint that goes on
+with the same bits.
+
+The library owns a device's memory until `destroy`, and keeps nothing a call was
+lent. One thread at a time may use a device, and different devices may be used at
+the same time. `threads` is the most that one device's matrix products use, and
+0 for one; the results do not depend on it. These functions belong to
+version 1 of the interface that `elisa_learn_abi_version` answers.
+"""
+include "../blocks/processor.elisa"
+
+# What a call asks of its blocks, word for word a GPU backend's `BlockHost::Plan`, which says more of each.
+struct ElisaLearnPhasePlan layout(c):
+    # Steps in a block.
+    length: u32
+    # A sum of 1 to tape, 2 to reverse, 4 to fit the gains, 8 to whiten, 16 to sum the gradient and 32 to step.
+    phases: u32
+    # Nonzero for the calibrated boundary, which needs `feeds_back`.
+    calibrated: u32
+    # Nonzero to reverse random output errors drawn with `seed` instead of the distance to the targets.
+    probing: u32
+    seed: u32
+    # Nonzero where the first block follows the last call's in time.
+    continues: u32
+    feeds_back: u32
+    # One: the signals are targets.
+    supervised: u32
+    # At least the number of layers, for none.
+    record_layer: u32
+    passes: u32
+    forgetting: f32
+    whiten: f32
+    whiten_cut: f32
+    whiten_band: f32
+    # Zero for single precision.
+    products: u32
+    input_halves: u32
+    # Where the samples lie in a batch that several devices share, and its size, or zero for these samples alone.
+    first_sample: u32
+    whole_batch: u32
+    half_rates: u32
+
+module ProcessorInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+
+        def places(words: u32&, layers: usize) -> mutable view[Layout::LayerLayout] can[Unsafe.PointerCast]:
+            view_from_parts[Layout::LayerLayout](words.cast[void&], layers)
+
+        def single(network: DenseNetwork) -> bool can[Abort.Panic]:
+            catch DenseNetworks::networks(network):
+                networks: networks == 1
+                error _: false
+
+    public:
+        # Status 1 where the arrays are no single network with room for each layer's words.
+        def layers(counts: mutable view[u64], cells: mutable view[f32], words: mutable view[u32]) -> i32 can[Unsafe.PointerCast, Abort.Panic, Memory.Allocate]:
+            network = DenseNetwork{counts: counts, cells: cells}
+            return Shape if not single(network) or words.len != NetworkLayout::layers(counts) * (size_of(Layout::LayerLayout) / 4)
+            _ =
+                told = places(&words[0], NetworkLayout::layers(counts))
+                for index, layer in DeviceLayouts::of(network).enumerate():
+                    told[index] <- layer
+            Success
+
+        def run_blocks(device: uintptr, layers: u32&, layer_count: u32, network_count: u32, inputs: uintptr, targets: uintptr, batch: u32, steps: u32, dt: f32, tau_m: f32, tau_r: f32, eta: f32, weight_keep: f32, plan: ElisaLearnPhasePlan&, losses: mutable f32&, trajectory: uintptr, passes_taken: mutable u32&, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Abort.Panic, Memory{Allocate,Release}]:
+            if network_count != 1 or trajectory != 0:
+                GpuLibrary::say(message, "a device on the processor holds one network and records no rates")
+                return 0
+            passes_taken[0] <- BlockHost::Passes.Layers.u32()
+            asked: BlockHost::Plan& = plan.cast[BlockHost::Plan&]
+            timing = HostLayers::Timing{dt: dt, tau_m: tau_m, tau_r: tau_r, threads: Processor::threads(device)}
+            Processor::run_blocks(device, places(layers, layer_count.usize()), inputs, targets, batch, Processor::Chunk{steps: steps.usize(), timing: timing, eta: eta, weight_keep: weight_keep, plan: asked[0]}, losses, message)
+
+export fn elisa_learn_processor_create(state: view[f32], threads: u32, message: mutable view[u8]) -> uintptr = Processor::create
+export fn elisa_learn_processor_layers(counts: mutable view[u64], cells: mutable view[f32], layers: mutable view[u32]) -> i32 = ProcessorInterface::layers
+export fn elisa_learn_processor_destroy(device: uintptr) -> void = Processor::destroy
+export fn elisa_learn_processor_run_blocks(device: uintptr, layers: u32&, layer_count: u32, network_count: u32, inputs: uintptr, targets: uintptr, batch: u32, steps: u32, dt: f32, tau_m: f32, tau_r: f32, eta: f32, weight_keep: f32, plan: ElisaLearnPhasePlan&, losses: mutable f32&, trajectory: uintptr, passes_taken: mutable u32&, message: mutable view[u8]) -> i32 = ProcessorInterface::run_blocks
+export fn elisa_learn_processor_read(device: uintptr, values: mutable view[f32], message: mutable view[u8]) -> i32 = Processor::read
+export fn elisa_learn_processor_write(device: uintptr, values: view[f32], first: u32, message: mutable view[u8]) -> i32 = Processor::write
+export fn elisa_learn_processor_read_blocks(device: uintptr, values: mutable view[f32], first: u32, message: mutable view[u8]) -> i32 = Processor::read_blocks
+export fn elisa_learn_processor_write_blocks(device: uintptr, values: view[f32], first: u32, message: mutable view[u8]) -> i32 = Processor::write_blocks
+export fn elisa_learn_processor_newton(device: uintptr, action: u32, layer_count: u32, network_count: u32, amount: f32, block: u32, message: mutable view[u8]) -> i32 = Processor::newton
+export fn elisa_learn_processor_read_curvature(device: uintptr, values: mutable view[f32], first: u32, message: mutable view[u8]) -> i32 = Processor::read_curvature
+export fn elisa_learn_processor_write_curvature(device: uintptr, values: view[f32], first: u32, message: mutable view[u8]) -> i32 = Processor::write_curvature
+export fn elisa_learn_processor_invert_curvature(device: uintptr, layer_count: u32, network_count: u32, network: u32, damping: f32, correction: f32, block: u32, message: mutable view[u8]) -> i32 = Processor::invert

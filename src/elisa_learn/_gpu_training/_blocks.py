@@ -222,10 +222,11 @@ class BlockLearner:
                 totals[network] += count * loss
         return _chunk_losses(totals, steps, gpu.networks)
 
-    def preconditioner(self, newton):
-        """The networks' Gauss-Newton steps, with each network's curvature made at the first Gauss-Newton step."""
+    def preconditioner(self, newton, trainer=None):
+        """The networks' Gauss-Newton steps, with each network's curvature made at the first Gauss-Newton step.
+        `trainer` holds the networks where the model itself has no device."""
         if self.curvatures is None:
-            gpu = self._model._gpu
+            gpu = self._model._gpu if trainer is None else trainer
             curvatures = [Curvature(newton["shapes"], newton["damping"], newton["curvature_decay"],
                                     newton["damping_floor"], newton["step_bound"], newton["curvature_block"],
                                     newton["invert_every"])
