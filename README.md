@@ -672,6 +672,17 @@ the host. The call releases its buffers and handles before returning.
 Separate merges therefore still cross the host boundary. There is no
 implicit CPU fallback or multi-device scheduling in this interface.
 
+For independent fits of identical shape, use `update_batch(count, ...)`
+or `merge_batch(count, ...)` with a positive count followed by the same
+arguments. Concatenate the factors, targets, input arrays, weights and
+metric triples in fit order. Supply only one panel and one solution
+scratch buffer. The call processes fits sequentially using one context
+retention, one pair of library handles, two events and one pair of
+device buffers. Device bytes in each triple describe the same allocation.
+Each input panel still crosses the host boundary. For merges each left
+factor pairs with the corresponding right factor. If any fit fails,
+discard the entire batch of working copies, including earlier results.
+
 For one group of row-major FP64 observations, include
 `estimation/prototypes.elisa` and compile with `-fstrict-fp`.
 `Prototypes::fit` writes at most the smaller of the requested limit and

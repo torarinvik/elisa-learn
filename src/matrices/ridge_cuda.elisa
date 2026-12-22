@@ -13,6 +13,9 @@ extern cublasGetMatrix(rows: i32, columns: i32, bytes: i32, source: uintptr, str
 module CudaRidge:
     private:
         struct Session:
+            device: mutable i32
+            context: mutable uintptr
+            count: mutable i32
             solver: mutable uintptr
             matrices: mutable uintptr
             panel: mutable uintptr
@@ -28,25 +31,42 @@ module CudaRidge:
             clean <- Driver::release(session.panel) == 0 and clean if session.panel != 0
             clean <- Driver::destroy_matrices(session.matrices) == 0 and clean if session.matrices != 0
             clean <- Driver::destroy_solver(session.solver) == 0 and clean if session.solver != 0
+            if session.context != 0:
+                clean <-
+                    popped: mutable uintptr = 0
+                    cuCtxPopCurrent_v2(&popped) == 0 and popped == session.context and clean
+                clean <- cuDevicePrimaryCtxRelease_v2(session.device) == 0 and clean
             clean
 
-        # Keep the QR result on device through the triangular solve. The
-        # leading rows downloaded before TRSM preserve Z for later updates.
-        def compute(session: mutable Session&, panel: mutable view[f64], rows: i32, columns: i32, width: i32, solution: mutable view[f64], metrics: mutable view[f64]) -> bool:
+        def prepare(session: mutable Session&, ordinal: i32, rows: i32, columns: i32, bytes: usize) -> bool:
+            session.context <- |session|
+                context: mutable uintptr = 0
+                return false if:
+                    cuInit(0) != 0 or cuDeviceGet(&session.device, ordinal) != 0
+                    cuDevicePrimaryCtxRetain(&context, session.device) != 0
+                if cuCtxPushCurrent_v2(context) != 0:
+                    _ = cuDevicePrimaryCtxRelease_v2(session.device)
+                    return false
+                context
             return false if:
                 Driver::create_solver(&session.solver) != 0
                 Driver::create_matrices(&session.matrices) != 0
                 Driver::create_event(&session.start) != 0
                 Driver::create_event(&session.finish) != 0
-                Driver::allocate(&session.panel, panel.len * size_of(f64)) != 0
+                Driver::allocate(&session.panel, bytes) != 0
+                cusolverDnDgeqrf_bufferSize(session.solver, rows, columns, session.panel, rows, &session.count) != 0 or session.count <= 0
+            Driver::allocate(&session.work, work_bytes(session.count, columns)) == 0
+
+        def work_bytes(count: i32, columns: i32) -> usize:
+            (count.usize() + columns.usize()) * size_of(f64) + size_of(i32)
+
+        # Keep the QR result on device through the triangular solve. The
+        # leading rows downloaded before TRSM preserve Z for later updates.
+        def compute(session: Session&, panel: mutable view[f64], rows: i32, columns: i32, width: i32, solution: mutable view[f64], metrics: mutable view[f64]) -> bool:
             duration: mutable f32 = 0.0
-            _ = |duration, panel, metrics, session|
-                count: mutable i32 = 0
-                return false if cusolverDnDgeqrf_bufferSize(session.solver, rows, columns, session.panel, rows, &count) != 0 or count <= 0
-                _ = |session, metrics|
-                    workspace = (count.usize() + columns.usize()) * size_of(f64) + size_of(i32)
-                    return false if Driver::allocate(&session.work, workspace) != 0
-                    metrics[2] <- (workspace + panel.len * size_of(f64)).f64()
+            _ = |duration, panel, metrics|
+                count = session.count
+                metrics[2] <- (work_bytes(count, columns) + panel.len * size_of(f64)).f64()
                 reflectors = session.work + count.usize() * size_of(f64)
                 report = reflectors + columns.usize() * size_of(f64)
                 status: mutable i32 = -1
@@ -76,30 +96,18 @@ module CudaRidge:
                 metrics[1] <- duration.f64()
             true
 
-        handler static Device(ordinal: i32, width: usize, solution: mutable view[f64], metrics: mutable view[f64]) for SquareRootRidge::PanelQR:
+        handler static Device(session: mutable Session&, ordinal: i32, width: usize, solution: mutable view[f64], metrics: mutable view[f64]) for SquareRootRidge::PanelQR:
             def factor(panel: mutable view[f64], rows: usize, columns: usize) -> bool:
-                device: mutable i32 = 0
-                success = |device, panel, solution, metrics|
-                    context: mutable uintptr = 0
-                    return false if:
-                        rows > 2147483647 or columns > 2147483647
-                        cuInit(0) != 0 or cuDeviceGet(&device, ordinal) != 0
-                        cuDevicePrimaryCtxRetain(&context, device) != 0
-                    if cuCtxPushCurrent_v2(context) == 0:
-                        session: mutable Session = Session{solver: 0, matrices: 0, panel: 0, work: 0, start: 0, finish: 0}
-                        computed = compute(&session, panel, rows.i32(), columns.i32(), width.i32(), solution, metrics)
-                        closed = close(&session)
-                        popped: mutable uintptr = 0
-                        cuCtxPopCurrent_v2(&popped) == 0 and popped == context and closed and computed
-                    else:
-                        false
-                cuDevicePrimaryCtxRelease_v2(device) == 0 and success
+                return false if rows > 2147483647 or columns > 2147483647
+                if session.context == 0:
+                    return false if not prepare(session, ordinal, rows.i32(), columns.i32(), panel.len * size_of(f64))
+                compute(session, panel, rows.i32(), columns.i32(), width.i32(), solution, metrics)
 
-        def run(upper: mutable view[f64], targets: mutable view[f64], width: usize, features: view[f64], responses: view[f64], panel: mutable view[f64], ordinal: i32, solution: mutable view[f64], weights: mutable view[f64], metrics: mutable view[f64], triangular: bool) -> void error[RidgeError]:
+        def run(session: mutable Session&, upper: mutable view[f64], targets: mutable view[f64], width: usize, features: view[f64], responses: view[f64], panel: mutable view[f64], ordinal: i32, solution: mutable view[f64], weights: mutable view[f64], metrics: mutable view[f64], triangular: bool) -> void error[RidgeError]:
             raise RidgeError.Shape if:
                 ordinal < 0 or metrics.len != 3
                 solution.len != weights.len or (weights.len != 0 and weights.len != targets.len)
-            can SquareRootRidge::PanelQR with Device(ordinal, width, solution, metrics):
+            can SquareRootRidge::PanelQR with Device(session, ordinal, width, solution, metrics):
                 if triangular:
                     try SquareRootRidge::merge_panel(upper, targets, width, features, responses, panel)
                 else:
@@ -110,13 +118,52 @@ module CudaRidge:
                     raise RidgeError.Nonfinite if not (value > -1.0 / 0.0 and value < 1.0 / 0.0)
                     weights[(index % width) * outputs + index / width] <- value
 
+        def batch(count: usize, upper: mutable view[f64], targets: mutable view[f64], width: usize, features: view[f64], responses: view[f64], panel: mutable view[f64], ordinal: i32, solution: mutable view[f64], weights: mutable view[f64], metrics: mutable view[f64], triangular: bool) -> void error[RidgeError]:
+            raise RidgeError.Shape if:
+                count == 0 or metrics.len % count != 0 or metrics.len / count != 3
+                upper.len % count != 0 or targets.len % count != 0 or weights.len % count != 0
+                features.len % count != 0 or responses.len % count != 0
+            session: mutable Session = Session{device: 0, context: 0, count: 0, solver: 0, matrices: 0, panel: 0, work: 0, start: 0, finish: 0}
+            # Close explicitly on success to propagate teardown errors. On early
+            # return the original error takes precedence over any cleanup error.
+            finished: mutable bool = false
+            defer block:
+                if not finished:
+                    _ = close(&session)
+            _ = |session, upper, targets, panel, solution, weights, metrics|
+                factor_size = upper.len / count
+                target_size = targets.len / count
+                feature_size = features.len / count
+                response_size = responses.len / count
+                weight_size = weights.len / count
+                for index in 0..<count |session, upper, targets, panel, solution, weights, metrics|:
+                    end = index + 1
+                    try run(
+                        &session, upper[index * factor_size:end * factor_size],
+                        targets[index * target_size:end * target_size], width,
+                        features[index * feature_size:end * feature_size],
+                        responses[index * response_size:end * response_size],
+                        panel, ordinal, solution, weights[index * weight_size:end * weight_size],
+                        metrics[index * 3:end * 3], triangular
+                    )
+            finished <- true
+            raise RidgeError.Backend if not close(&session)
+
     public:
+        def update_batch(count: usize, upper: mutable view[f64], targets: mutable view[f64], width: usize, features: view[f64], responses: view[f64], panel: mutable view[f64], ordinal: i32, solution: mutable view[f64], weights: mutable view[f64], metrics: mutable view[f64]) -> void error[RidgeError]:
+            try batch(count, upper, targets, width, features, responses, panel, ordinal, solution, weights, metrics, false)
+
         def update(upper: mutable view[f64], targets: mutable view[f64], width: usize, features: view[f64], responses: view[f64], panel: mutable view[f64], ordinal: i32, solution: mutable view[f64], weights: mutable view[f64], metrics: mutable view[f64]) -> void error[RidgeError]:
-            try run(upper, targets, width, features, responses, panel, ordinal, solution, weights, metrics, false)
+            try batch(1, upper, targets, width, features, responses, panel, ordinal, solution, weights, metrics, false)
+
+        def merge_batch(count: usize, upper: mutable view[f64], targets: mutable view[f64], width: usize, right: view[f64], responses: view[f64], panel: mutable view[f64], ordinal: i32, solution: mutable view[f64], weights: mutable view[f64], metrics: mutable view[f64]) -> void error[RidgeError]:
+            try batch(count, upper, targets, width, right, responses, panel, ordinal, solution, weights, metrics, true)
 
         def merge(upper: mutable view[f64], targets: mutable view[f64], width: usize, right: view[f64], responses: view[f64], panel: mutable view[f64], ordinal: i32, solution: mutable view[f64], weights: mutable view[f64], metrics: mutable view[f64]) -> void error[RidgeError]:
-            try run(upper, targets, width, right, responses, panel, ordinal, solution, weights, metrics, true)
+            try batch(1, upper, targets, width, right, responses, panel, ordinal, solution, weights, metrics, true)
 
 export pymodule ridge_cuda:
+    fn update_batch = CudaRidge::update_batch
     fn update = CudaRidge::update
     fn merge = CudaRidge::merge
+    fn merge_batch = CudaRidge::merge_batch
