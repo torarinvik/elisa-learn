@@ -1,0 +1,229 @@
+"""
+Which of several contexts an agent is in, judged by what its actions lead to.
+Every context forecasts an outcome with an uncertainty of its own, as a
+correction of a successor predictor does. The belief weighs them by how well
+they foretell what comes, beside an unknown context that expects the
+predictor's own forecast, vaguely. It also tells how far apart the forecasts
+for an action are, which is what trying the action would settle.
+"""
+include "../estimation/exact_sum.elisa"
+include "../estimation/linear.elisa"
+include "./separation.elisa"
+
+const module ContextSetting:
+    # The chance that the context changes with each step, and the prior of the unknown one.
+    Switch: usize = 0
+    Unknown: usize = 1
+    # The deviation of the observations, and of what the unknown context expects.
+    Noise: usize = 2
+    Broad: usize = 3
+    Count: usize = 4
+
+struct ContextRule:
+    switch: f64
+    unknown: f64
+    # Variances of the observations, and of the unknown context besides.
+    noise: f64
+    broad: f64
+
+# What each context forecasts for one action: a row of features and a variance for each, and the predictor's own features.
+struct ContextForecasts:
+    means: view[f64]
+    variances: view[f64]
+    baseline: view[f64]
+
+error ContextError:
+    Shape
+    Setting
+    Nonfinite
+
+"""
+A belief is one array: `ContextSetting`, then the prior and the present
+probability of every context, the unknown one last.
+"""
+module ContextBeliefs:
+    private:
+        def finite(value: f64) -> bool:
+            value - value == 0.0
+
+        # The known contexts and the unknown one.
+        def candidates(belief: view[f64]) -> usize can[Abort.Panic]:
+            (belief.len - ContextSetting::Count) / 2
+
+        def priors(belief: mutable view[f64]) -> mutable view[f64] can[Abort.Panic]:
+            belief[ContextSetting::Count:ContextSetting::Count + candidates(belief)]
+
+        def probabilities(belief: mutable view[f64]) -> mutable view[f64] can[Abort.Panic]:
+            belief[ContextSetting::Count + candidates(belief):]
+
+        def checked(belief: view[f64]) -> void error[ContextError] can[Abort.Panic]:
+            raise ContextError.Shape if belief.len < ContextSetting::Count + 4 or belief.len % 2 != 0
+
+        def fitting(belief: view[f64], forecasts: ContextForecasts) -> void error[ContextError] can[Abort.Panic]:
+            try checked(belief)
+            raise ContextError.Shape if:
+                forecasts.baseline.len == 0 or forecasts.variances.len != candidates(belief) - 1
+                forecasts.means.len / forecasts.baseline.len != forecasts.variances.len or forecasts.means.len % forecasts.baseline.len != 0
+
+        # The chance of a candidate before the next outcome is seen.
+        def expected(belief: view[f64], candidate: usize) -> f64 can[Abort.Panic]:
+            stays =
+                stay = 1.0 - belief[ContextSetting::Switch]
+                stay * belief[ContextSetting::Count + candidates(belief) + candidate]
+            returns = belief[ContextSetting::Switch] * belief[ContextSetting::Count + candidate]
+            stays + returns
+
+        def features(forecasts: ContextForecasts, candidate: usize) -> view[f64] can[Abort.Panic]:
+            return forecasts.baseline if candidate == forecasts.variances.len
+            forecasts.means[candidate * forecasts.baseline.len:(candidate + 1) * forecasts.baseline.len]
+
+        def deviation(belief: view[f64], forecasts: ContextForecasts, candidate: usize) -> f64 can[Abort.Panic]:
+            return belief[ContextSetting::Broad] if candidate == forecasts.variances.len
+            Separation::joined(sqrt(forecasts.variances[candidate]), belief[ContextSetting::Noise])
+
+        # The logarithm of a candidate's chance times the density of what came, less a constant.
+        def evidence(weight: f64, features: view[f64], deviation: f64, actual: view[f64]) -> f64 can[Abort.Panic]:
+            missed =
+                scaled = Separation::distance(actual, features) / deviation
+                0.5 * scaled * scaled
+            spread = actual.len.f64() * log(deviation)
+            log(weight) - spread - missed
+
+        def alike(first: view[f64], second: view[f64]) -> bool can[Abort.Panic]:
+            for index, value in first.enumerate():
+                return false if value != second[index]
+            true
+
+        # The first candidate with the same forecast, among those with a chance.
+        def leader(chances: view[f64], deviations: view[f64], forecasts: ContextForecasts, candidate: usize) -> usize can[Abort.Panic]:
+            for earlier in 0..<candidate:
+                return earlier if chances[earlier] != 0.0 and deviations[earlier] == deviations[candidate] and alike(features(forecasts, earlier), features(forecasts, candidate))
+            candidate
+
+        def apart(belief: view[f64], forecasts: ContextForecasts, chances: view[f64]) -> f64 can[Abort.Panic, Memory.Allocate]:
+            terms: darray[f64] =
+                deviations: darray[f64] = [deviation(belief, forecasts, candidate) if chance != 0.0 else 0.0 for candidate, chance in chances.enumerate()]
+                masses: darray[f64] = gathered(chances, deviations[:], forecasts)
+                for first, mass in masses.enumerate() |terms: mutable darray[f64] = []| -> terms:
+                    for second in first + 1..<masses.count |terms|:
+                        if mass != 0.0 and masses[second] != 0.0:
+                            terms <- terms.push(2.0 * mass * masses[second] * Separation::between(features(forecasts, first), deviations[first], features(forecasts, second), deviations[second]))
+            ExactSum::total(terms[:])
+
+        # The chances, those of equal forecasts all given to the first of them.
+        def gathered(chances: view[f64], deviations: view[f64], forecasts: ContextForecasts) -> darray[f64] can[Abort.Panic, Memory.Allocate]:
+            for candidate, chance in chances.enumerate() |masses: mutable darray[f64] = [0.0 for _ in chances]| -> masses:
+                if chance != 0.0:
+                    first = leader(chances, deviations, forecasts, candidate)
+                    masses[first] <- masses[first] + chance
+
+        def most(values: view[f64]) -> f64 can[Abort.Panic]:
+            for value in values |most: f64 = -1.0 / 0.0| -> most:
+                most <- value if value > most else most
+
+        # Make weights the prior, and believe it.
+        def install(belief: mutable view[f64], weights: view[f64]) -> void can[Abort.Panic]:
+            _ =
+                total = ExactSum::total(weights)
+                prior = priors(belief)
+                prior[weights.len] <- belief[ContextSetting::Unknown]
+                for index, weight in weights.enumerate() |prior|:
+                    prior[index] <- Linear::quotient(weight, total) * (1.0 - belief[ContextSetting::Unknown])
+            _ =
+                present = probabilities(belief)
+                for index, chance in priors(belief).enumerate() |present|:
+                    present[index] <- chance
+
+        # Give every candidate its share of the masses that these logarithms stand for, the largest being finite.
+        def share(belief: mutable view[f64], logarithms: view[f64], largest: f64) -> void can[Abort.Panic, Memory.Allocate]:
+            masses: darray[f64] = [exp(value - largest) for value in logarithms]
+            total = ExactSum::total(masses[:])
+            present = probabilities(belief)
+            for index, mass in masses.enumerate() |present|:
+                present[index] <- Linear::quotient(mass, total)
+
+    public:
+        # How long a belief over so many known contexts is, or zero where there can be none.
+        def length(contexts: u64) -> u64:
+            return 0 if contexts == 0 or contexts > 576460752303423487
+            ContextSetting::Count.u64() + 2 * (contexts + 1)
+
+        def begin(belief: mutable view[f64], rule: ContextRule, weights: view[f64]) -> void error[ContextError] can[Abort.Panic, Memory.Allocate]:
+            try checked(belief)
+            raise ContextError.Setting if:
+                not (rule.switch >= 0.0 and rule.switch <= 1.0) or not (rule.unknown >= 0.0 and rule.unknown < 1.0)
+                not (rule.noise > 0.0 and rule.broad > 0.0) or not finite(rule.noise + rule.broad)
+            belief[ContextSetting::Switch] <- rule.switch
+            belief[ContextSetting::Unknown] <- rule.unknown
+            belief[ContextSetting::Noise] <- sqrt(rule.noise)
+            belief[ContextSetting::Broad] <- sqrt(rule.noise + rule.broad)
+            try restart(belief, weights)
+
+        # Believe a prior again, a weight for each known context.
+        def restart(belief: mutable view[f64], weights: view[f64]) -> void error[ContextError] can[Abort.Panic, Memory.Allocate]:
+            try checked(belief)
+            raise ContextError.Shape if weights.len != candidates(belief) - 1
+            raise ContextError.Setting if any weight in weights where not (finite(weight) and weight >= 0.0)
+            raise ContextError.Setting if most(weights) == 0.0
+            scaled: darray[f64] =
+                largest = most(weights)
+                [Linear::quotient(weight, largest) for weight in weights]
+            install(belief, scaled[:])
+
+        # The present probabilities, the unknown context's last.
+        def read(belief: mutable view[f64], chances: mutable view[f64]) -> void error[ContextError] can[Abort.Panic]:
+            try checked(belief)
+            raise ContextError.Shape if chances.len != candidates(belief)
+            for index, chance in probabilities(belief).enumerate() |chances|:
+                chances[index] <- chance
+
+        # The chances before the next outcome is seen. A context without any needs no forecast.
+        def expect(belief: view[f64], chances: mutable view[f64]) -> void error[ContextError] can[Abort.Panic]:
+            try checked(belief)
+            raise ContextError.Shape if chances.len != candidates(belief)
+            for index in 0..<chances.len |chances|:
+                chances[index] <- expected(belief, index)
+
+        # Weigh the contexts by what an action really led to.
+        def observe(belief: mutable view[f64], forecasts: ContextForecasts, actual: view[f64]) -> void error[ContextError] can[Abort.Panic, Memory.Allocate]:
+            try fitting(belief, forecasts)
+            raise ContextError.Shape if actual.len != forecasts.baseline.len
+            raise ContextError.Nonfinite if any value in actual where not finite(value)
+            logarithms: darray[f64] =
+                chances: darray[f64] = [expected(belief, candidate) for candidate in 0..<candidates(belief)]
+                [evidence(chance, features(forecasts, candidate), deviation(belief, forecasts, candidate), actual) if chance != 0.0 else -1.0 / 0.0 for candidate, chance in chances.enumerate()]
+            raise ContextError.Nonfinite if not finite(most(logarithms[:]))
+            share(belief, logarithms[:], most(logarithms[:]))
+
+        # How far the forecasts for an action are from one another on average, each pair weighed by its chances.
+        def spread(belief: view[f64], forecasts: ContextForecasts) -> f64 error[ContextError] can[Abort.Panic, Memory.Allocate]:
+            try fitting(belief, forecasts)
+            chances: darray[f64] = [expected(belief, candidate) for candidate in 0..<candidates(belief)]
+            apart(belief, forecasts, chances[:])
+
+        # The distance between the forecasts of every two candidates, the first with each later one and so on. The unknown one counts where it has a prior.
+        def distances(belief: view[f64], forecasts: ContextForecasts, found: mutable view[f64]) -> void error[ContextError] can[Abort.Panic, Memory.Allocate]:
+            try fitting(belief, forecasts)
+            count = compared(belief)
+            raise ContextError.Shape if found.len != count * (count - 1) / 2
+            deviations: darray[f64] = [deviation(belief, forecasts, candidate) for candidate in 0..<count]
+            _ =
+                for first in 0..<count |found, place: usize = 0|:
+                    for second in first + 1..<count |found, place|:
+                        found[place] <- Separation::between(features(forecasts, first), deviations[first], features(forecasts, second), deviations[second])
+                        place <- place + 1
+
+        # What `spread` answers, from the distances between forecasts that stay the same.
+        def weighed(belief: view[f64], distances: view[f64]) -> f64 error[ContextError] can[Abort.Panic, Memory.Allocate]:
+            try checked(belief)
+            raise ContextError.Shape if distances.len != compared(belief) * (compared(belief) - 1) / 2
+            terms: darray[f64] =
+                chances: darray[f64] = [expected(belief, candidate) for candidate in 0..<compared(belief)]
+                for first, chance in chances.enumerate() |terms: mutable darray[f64] = []| -> terms:
+                    for second in first + 1..<chances.count |terms|:
+                        terms <- terms.push(2.0 * chance * chances[second] * distances[terms.count])
+            ExactSum::total(terms[:])
+
+    private:
+        def compared(belief: view[f64]) -> usize can[Abort.Panic]:
+            candidates(belief) if belief[ContextSetting::Unknown] != 0.0 else candidates(belief) - 1

@@ -211,14 +211,19 @@ candidates of one round and answers which of them to follow next, as
 A correction learns, while an agent acts, what a trained predictor gets wrong,
 and says how sure it is. It is two arrays that you own. In Python,
 [`SuccessorAdapter`](continual_adaptation.md) holds one, and its `save` writes
-a file that `elisa_learn_correction_load` reads.
+a file that `elisa_learn_correction_load` reads. With one correction for each
+context an agent may be in, `elisa_learn_context_observe` works out which holds,
+and `elisa_learn_context_spread` which action would tell, as
+[`SuccessorContextFilter`](context_recognition.md) does.
 
 [`successors.elisa`](../src/interface/successors.elisa),
-[`searches.elisa`](../src/interface/searches.elisa) and
-[`corrections.elisa`](../src/interface/corrections.elisa) are the contracts,
+[`searches.elisa`](../src/interface/searches.elisa),
+[`corrections.elisa`](../src/interface/corrections.elisa) and
+[`contexts.elisa`](../src/interface/contexts.elisa) are the contracts,
 and [`prediction_consumer.c`](../tests/interface/prediction_consumer.c),
-[`search_consumer.c`](../tests/interface/search_consumer.c) and
-[`correction_consumer.c`](../tests/interface/correction_consumer.c) complete
+[`search_consumer.c`](../tests/interface/search_consumer.c),
+[`correction_consumer.c`](../tests/interface/correction_consumer.c) and
+[`context_consumer.c`](../tests/interface/context_consumer.c) complete
 programs. Python calls the same code through its CPU module, where a call
 costs less than one through the shared library.
 

@@ -227,7 +227,7 @@ POLICY_SOURCES := src/interface/elisa_learn_policies.elisa $(wildcard src/reward
 	src/interface/rollouts.elisa src/plasticity/parameters.elisa src/objectives/outcomes.elisa $(NETWORK_SOURCES)
 # The predictions step networks too, and their corrections fuse as in the module Python loads.
 PREDICTION_SOURCES := src/interface/elisa_learn_predictions.elisa src/interface/successors.elisa src/interface/corrections.elisa \
-	src/interface/searches.elisa $(wildcard src/prediction/*.elisa) $(wildcard src/credit/*.elisa) src/estimation/exact_sum.elisa src/estimation/linear.elisa \
+	src/interface/searches.elisa src/interface/contexts.elisa $(wildcard src/prediction/*.elisa) $(wildcard src/credit/*.elisa) src/estimation/exact_sum.elisa src/estimation/linear.elisa \
 	src/estimation/square_root_ridge.elisa $(NETWORK_SOURCES)
 LIBRARY_OBJECTS := build/elisa_learn.o build/elisa_learn_networks.o build/elisa_learn_policies.o build/elisa_learn_predictions.o
 LIBRARY_HEADERS := build/elisa_learn.h build/elisa_learn_networks.h build/elisa_learn_policies.h build/elisa_learn_predictions.h
@@ -306,12 +306,15 @@ build/correction_consumer: tests/interface/correction_consumer.c build/libelisa_
 build/search_consumer: tests/interface/search_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
 	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
 
+build/context_consumer: tests/interface/context_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
+	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
+
 build/ridge_direct: tests/interface/ridge_direct.elisa $(LIBRARY_SOURCES)
 	"$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit exe -o "$@" "$<"
 
 # The Elisa and C callers need no Python: `make test-library PYTHON=` tests them alone. The last line compares
 # the Python binding with both.
-test-library: library build/ridge_direct build/ridge_consumer build/schedule_consumer build/evaluation_consumer build/network_consumer build/policy_consumer build/rollout_consumer build/prediction_consumer build/correction_consumer build/search_consumer
+test-library: library build/ridge_direct build/ridge_consumer build/schedule_consumer build/evaluation_consumer build/network_consumer build/policy_consumer build/rollout_consumer build/prediction_consumer build/correction_consumer build/search_consumer build/context_consumer
 	rm -rf build/library_test && mkdir -p build/library_test
 	./build/ridge_direct build/library_test/direct_half build/library_test/direct
 	./build/ridge_consumer build/library_test/consumer_half build/library_test/consumer
@@ -323,9 +326,10 @@ test-library: library build/ridge_direct build/ridge_consumer build/schedule_con
 	./build/prediction_consumer build/library_test/prediction
 	./build/correction_consumer build/library_test/correction
 	./build/search_consumer
+	./build/context_consumer
 	cmp build/library_test/direct_half build/library_test/consumer_half
 	cmp build/library_test/direct build/library_test/consumer
-	for file in "$(LIBRARY)" build/ridge_direct build/ridge_consumer build/schedule_consumer build/evaluation_consumer build/network_consumer build/policy_consumer build/rollout_consumer build/prediction_consumer build/correction_consumer build/search_consumer; do \
+	for file in "$(LIBRARY)" build/ridge_direct build/ridge_consumer build/schedule_consumer build/evaluation_consumer build/network_consumer build/policy_consumer build/rollout_consumer build/prediction_consumer build/correction_consumer build/search_consumer build/context_consumer; do \
 		$(LINKED) "$$file" > build/library_test/linked || exit 1; \
 		if grep -i 'libpython\|Python\.framework' build/library_test/linked; then echo "$$file needs Python" >&2; exit 1; fi; \
 	done

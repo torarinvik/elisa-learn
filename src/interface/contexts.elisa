@@ -1,0 +1,100 @@
+"""
+The part of the C interface that recognizes which of several learned
+corrections holds, from what an agent's actions lead to.
+`elisa_learn_predictions.elisa` includes it and has the rules for all of it.
+
+A belief is one array of doubles the caller owns, as many as
+`elisa_learn_context_length` answers for its known contexts. `begin` takes the
+chance that the context changes with every step, the prior of an unknown
+context, the variance of the observations, the variance the unknown context has
+besides, and a weight for each known context. `restart` believes other weights.
+
+For one action, `means` has a row of features from every known context and
+`variances` one number each, as `elisa_learn_correction_predict` writes them.
+`baseline` is what the predictor itself forecasts, which the unknown context
+expects. `expect` writes the chances before the next outcome, the unknown
+context's last: the rows of a context without any are not read. `observe`
+weighs the contexts by the features the action really led to, and `read` writes
+the chances after it. Status 2 says that no context can explain them.
+
+`spread` answers in `score` how much trying an action would tell the contexts
+apart, from 0 to 1. Where the forecasts for an action stay the same, `distances`
+works out once how far each two are apart, and `weigh` gives the score from that:
+of n contexts, and one more if the unknown one has a prior, n (n - 1) / 2.
+"""
+include "../prediction/context_belief.elisa"
+
+module ContextInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Nonfinite: i32 = 2
+        const Setting: i32 = 11
+
+        def refused(reason: ContextError) -> i32:
+            match reason:
+                ContextError.Shape: Shape
+                ContextError.Setting: Setting
+                ContextError.Nonfinite: Nonfinite
+
+    public:
+        def length(contexts: u64) -> u64:
+            ContextBeliefs::length(contexts)
+
+        def begin(belief: mutable view[f64], switch: f64, unknown: f64, noise: f64, broad: f64, weights: view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch ContextBeliefs::begin(belief, ContextRule{switch: switch, unknown: unknown, noise: noise, broad: broad}, weights):
+                _: Success
+                error reason: refused(reason)
+
+        def restart(belief: mutable view[f64], weights: view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch ContextBeliefs::restart(belief, weights):
+                _: Success
+                error reason: refused(reason)
+
+        def read(belief: mutable view[f64], chances: mutable view[f64]) -> i32 can[Abort.Panic]:
+            catch ContextBeliefs::read(belief, chances):
+                _: Success
+                error reason: refused(reason)
+
+        def expect(belief: view[f64], chances: mutable view[f64]) -> i32 can[Abort.Panic]:
+            catch ContextBeliefs::expect(belief, chances):
+                _: Success
+                error reason: refused(reason)
+
+        def observe(belief: mutable view[f64], means: view[f64], variances: view[f64], baseline: view[f64], features: view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch ContextBeliefs::observe(belief, ContextForecasts{means: means, variances: variances, baseline: baseline}, features):
+                _: Success
+                error reason: refused(reason)
+
+        def spread(belief: view[f64], means: view[f64], variances: view[f64], baseline: view[f64], score: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Shape if score.len != 1
+            catch ContextBeliefs::spread(belief, ContextForecasts{means: means, variances: variances, baseline: baseline}):
+                spread:
+                    score[0] <- spread
+                    Success
+                error reason:
+                    refused(reason)
+
+        def distances(belief: view[f64], means: view[f64], variances: view[f64], baseline: view[f64], found: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch ContextBeliefs::distances(belief, ContextForecasts{means: means, variances: variances, baseline: baseline}, found):
+                _: Success
+                error reason: refused(reason)
+
+        def weigh(belief: view[f64], distances: view[f64], score: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Shape if score.len != 1
+            catch ContextBeliefs::weighed(belief, distances):
+                spread:
+                    score[0] <- spread
+                    Success
+                error reason:
+                    refused(reason)
+
+export fn elisa_learn_context_length(contexts: u64) -> u64 = ContextInterface::length
+export fn elisa_learn_context_begin(belief: mutable view[f64], switch: f64, unknown: f64, noise: f64, broad: f64, weights: view[f64]) -> i32 = ContextInterface::begin
+export fn elisa_learn_context_restart(belief: mutable view[f64], weights: view[f64]) -> i32 = ContextInterface::restart
+export fn elisa_learn_context_read(belief: mutable view[f64], chances: mutable view[f64]) -> i32 = ContextInterface::read
+export fn elisa_learn_context_expect(belief: view[f64], chances: mutable view[f64]) -> i32 = ContextInterface::expect
+export fn elisa_learn_context_observe(belief: mutable view[f64], means: view[f64], variances: view[f64], baseline: view[f64], features: view[f64]) -> i32 = ContextInterface::observe
+export fn elisa_learn_context_spread(belief: view[f64], means: view[f64], variances: view[f64], baseline: view[f64], score: mutable view[f64]) -> i32 = ContextInterface::spread
+export fn elisa_learn_context_distances(belief: view[f64], means: view[f64], variances: view[f64], baseline: view[f64], found: mutable view[f64]) -> i32 = ContextInterface::distances
+export fn elisa_learn_context_weigh(belief: view[f64], distances: view[f64], score: mutable view[f64]) -> i32 = ContextInterface::weigh

@@ -21,6 +21,7 @@ include "./estimation/least_squares.elisa"
 include "./estimation/square_root_ridge.elisa"
 include "./interface/corrections.elisa"
 include "./interface/searches.elisa"
+include "./interface/contexts.elisa"
 include "./interface/successors.elisa"
 include "./estimation/kalman.elisa"
 include "./estimation/bandits.elisa"
@@ -412,6 +413,15 @@ export pymodule _cpu:
     fn ridge_update = SquareRootRidge::update
     fn ridge_coefficients = SquareRootRidge::coefficients
     fn imagine = Imagination::advance
+    fn context_length = ContextInterface::length
+    fn context_begin = ContextInterface::begin
+    fn context_restart = ContextInterface::restart
+    fn context_read = ContextInterface::read
+    fn context_expect = ContextInterface::expect
+    fn context_observe = ContextInterface::observe
+    fn context_spread = ContextInterface::spread
+    fn context_distances = ContextInterface::distances
+    fn context_weigh = ContextInterface::weigh
     fn search_counts = SearchInterface::counts
     fn search_begin = SearchInterface::begin
     fn search_offer = SearchInterface::offer
