@@ -1,0 +1,54 @@
+"""
+How far to believe a predicted variance, from the errors that follow. A
+calibration is 4 numbers: what squared errors were over what was predicted, the
+share of errors within twice the calibrated standard deviation, how many there
+were, and how fast old ones are forgotten.
+"""
+
+const module CalibrationCell:
+    Scale: usize = 0
+    Coverage: usize = 1
+    Count: usize = 2
+    Rate: usize = 3
+
+module Calibrations:
+    public:
+        # How many numbers a calibration is.
+        const Cells: usize = 4
+
+        def begin(cells: mutable view[f64], rate: f64) -> bool:
+            return false if cells.len != Cells or not (rate > 0.0 and rate <= 1.0)
+            cells[CalibrationCell::Scale] <- 1.0
+            cells[CalibrationCell::Coverage] <- 1.0
+            cells[CalibrationCell::Count] <- 0.0
+            cells[CalibrationCell::Rate] <- rate
+            true
+
+        # Take in a variance that was predicted and the error that followed.
+        def observe(cells: mutable view[f64], variance: f64, miss: f64) -> bool:
+            return false if cells.len != Cells or not variance > 0.0
+            _ = |cells|
+                next = followed(cells[CalibrationCell::Scale], cells[CalibrationCell::Coverage], cells[CalibrationCell::Count] + 1.0, cells[CalibrationCell::Rate], variance, miss)
+                cells[CalibrationCell::Scale] <- next.scale
+                cells[CalibrationCell::Coverage] <- next.coverage
+            cells[CalibrationCell::Count] <- cells[CalibrationCell::Count] + 1.0
+            true
+
+        struct Calibration:
+            scale: f64
+            coverage: f64
+
+        # What is known after an error, the `count`th.
+        def followed(scale: f64, coverage: f64, count: f64, rate: f64, variance: f64, miss: f64) -> Calibration:
+            squared = miss * miss
+            within = 1.0 if squared <= 4.0 * variance * scale else 0.0
+            Calibration{scale: follow(scale, squared / variance, larger(rate, 1.0 / (count + 1.0))), coverage: follow(coverage, within, larger(rate, 1.0 / count))}
+
+    private:
+        def larger(first: f64, second: f64) -> f64:
+            second if second > first else first
+
+        # An average moved a share of the way to a new value, rounded after each operation.
+        def follow(average: f64, value: f64, share: f64) -> f64:
+            change = share * (value - average)
+            average + change

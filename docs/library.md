@@ -24,7 +24,8 @@ make test-library           # the same, and the Python binding against both
 ```
 
 `make library` writes `build/elisa_learn.h`, `build/elisa_learn_networks.h`,
-`build/elisa_learn_policies.h`, `build/elisa_learn_exploration.h`, `build/libelisa_learn.a` and the shared library that the Python bindings load.
+`build/elisa_learn_policies.h`, `build/elisa_learn_exploration.h`,
+`build/elisa_learn_estimation.h`, `build/libelisa_learn.a` and the shared library that the Python bindings load.
 The compiler generates the headers from the interface's own source, so the two
 cannot disagree. The library needs only the system's C library, and on a
 Mac also Accelerate, which the networks use for large matrix products: link
@@ -174,6 +175,29 @@ rewards for finding out. The contracts are
 [`exploration_consumer.c`](../tests/interface/exploration_consumer.c) is a
 complete program. In Python, [`elisa_learn.exploration`](exploration.md) works on
 the same arrays with the same code.
+
+## Estimation from C
+
+`elisa_learn_estimation.h` follows states that cannot be seen outright: which of a
+few situations one is in, numbers that move in nearly straight lines (one step
+or a whole sequence at a time, and smoothing), weighted guesses, and the trust
+in several estimators. It also has noise estimates, change detection,
+calibration and least squares of least norm. A belief is an array of doubles:
+
+```c
+#include "elisa_learn_estimation.h"
+
+double belief[] = {0, 0, 10, 0, 0, 10};   /* a mean of 2 numbers and its covariance */
+double score;
+elisa_learn_kalman_predict(belief, 6, transition, 4, noise, 4, NULL, 0, NULL, 0);
+elisa_learn_kalman_correct(belief, 6, observation, 2, doubt, 1, &reading, 1, &score, 1);
+```
+
+A call that is refused leaves the belief as it was. The contracts are
+[`following.elisa`](../src/interface/following.elisa) and
+[`watching.elisa`](../src/interface/watching.elisa), and
+[`estimation_consumer.c`](../tests/interface/estimation_consumer.c) is a complete
+program.
 
 ## Learning from whole rollouts
 

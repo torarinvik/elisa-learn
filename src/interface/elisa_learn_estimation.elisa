@@ -1,0 +1,9 @@
+"""
+The C interface of estimating what cannot be seen outright, from which
+`make library` also generates `elisa_learn_estimation.h`. It is part of the same
+library as `elisa_learn.elisa`, whose rules on ownership, buffers, errors,
+threads and compatibility hold here too.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "./watching.elisa"
+include "./following.elisa"

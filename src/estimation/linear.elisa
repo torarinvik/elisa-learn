@@ -16,6 +16,10 @@ module Linear:
                     (term - combined) + sum.high
             (high: combined, low: sum.low + remainder)
 
+        # What accumulated terms add up to. Where that is not finite, the small terms do not count.
+        def settled(sum: (high: f64, low: f64)) -> f64:
+            sum.high + sum.low if sum.low < 1.0 / 0.0 and sum.low > -1.0 / 0.0 else sum.high
+
         # The product of two matrices that share `inner`, or of the first with the second transposed.
         def multiply(left: view[f64], right: view[f64], inner: usize, product: mutable view[f64]) -> void:
             requires inner > 0

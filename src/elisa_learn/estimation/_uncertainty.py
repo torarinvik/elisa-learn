@@ -30,10 +30,8 @@ class Calibration:
         if not variance > 0.0:
             raise ValueError("a predicted variance is positive")
         self.count += 1
-        share = max(self.rate, 1.0 / (self.count + 1))
-        within = error * error <= 4.0 * variance * self.scale
-        self.coverage += max(self.rate, 1.0 / self.count) * (within - self.coverage)
-        self.scale += share * (error * error / variance - self.scale)
+        found = _cpu_backend().calibrate(self.scale, self.coverage, self.count, self.rate, variance, error)
+        self.scale, self.coverage = found["scale"], found["coverage"]
 
     def calibrated(self, variance: float) -> float:
         """The variance that experience says a predicted one means."""

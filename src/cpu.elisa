@@ -20,6 +20,8 @@ include "./estimation/linear.elisa"
 include "./estimation/least_squares.elisa"
 include "./estimation/square_root_ridge.elisa"
 include "./estimation/kalman.elisa"
+include "./estimation/calibration.elisa"
+include "./estimation/pooling.elisa"
 include "./estimation/bandits.elisa"
 include "./exploration/bandit_calls.elisa"
 include "./exploration/exploration_rate.elisa"
@@ -407,6 +409,10 @@ export pymodule _cpu:
     fn follow_averages = Averages::follow
     fn feature_precision = Averages::precision
     fn watch_changes = Averages::watch
+    fn calibrate = Calibrations::followed
+    fn pool_beliefs = Pooling::pool
+    fn kalman_predict = Kalman::predict_linear
+    fn kalman_observe = Kalman::correct_linear
     fn kalman_filter_sequence = Kalman::filter_sequence
     fn kalman_spread = Kalman::spread
     fn kalman_correct = Kalman::correct

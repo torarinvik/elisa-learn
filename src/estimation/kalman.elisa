@@ -31,6 +31,24 @@ module Kalman:
             return 0.0 if count == 0
             correct_seen(belief, miss, seen, noise, count, size)
 
+        # Moves the state on by fixed matrices. Without an action, `control` and `action` are empty.
+        def predict_linear(belief: Gaussian, transition: view[f64], control: view[f64], action: view[f64], noise: view[f64]) -> bool:
+            _ =
+                size = belief.mean.len
+                return false if size == 0 or transition.len != size * size or noise.len != transition.len or belief.covariance.len != transition.len or control.len != size * action.len
+                workspace: mutable darray[f64] = []
+                workspace <- workspace.resize(size * size)
+                for row in 0..<size |workspace|:
+                    workspace[row] <- moved_number(transition[row * size:(row + 1) * size], belief.mean, control[row * action.len:(row + 1) * action.len], action)
+                apply_prediction(belief, transition, noise, size, workspace[:])
+            true
+
+        # Takes in `readings` of what each row of `seen` weighs the state by. Returns what `correct` does.
+        def correct_linear(belief: Gaussian, seen: view[f64], readings: view[f64], noise: view[f64]) -> f64:
+            return 0.0 / 0.0 if belief.mean.len == 0 or seen.len != readings.len * belief.mean.len
+            miss: darray[f64] = [reading - dot(seen[row * belief.mean.len:(row + 1) * belief.mean.len], belief.mean) for row, reading in readings.enumerate()]
+            correct(belief, miss[:], seen, noise)
+
         # One scalar reading, with caller-owned workspace reused across trials.
         def correct_scalar(belief: Gaussian, residual: f64, seen: view[f64], noise: f64, workspace: mutable view[f64]) -> f64:
             size = belief.mean.len
@@ -153,18 +171,17 @@ module Kalman:
         handler static Fixed(model: LinearModel) for Linearize:
             def move(step: usize, mean: view[f64], action: view[f64], predicted: mutable view[f64]) -> view[f64]:
                 for row in 0..<mean.len:
-                    predicted[row] <-
-                        moved = dot(model.transition[row * mean.len:(row + 1) * mean.len], mean)
-                        if action.len == 0:
-                            moved
-                        else:
-                            moved + dot(model.control[row * action.len:(row + 1) * action.len], action)
+                    predicted[row] <- moved_number(model.transition[row * mean.len:(row + 1) * mean.len], mean, model.control[row * action.len:(row + 1) * action.len], action)
                 model.transition
 
             def observe(step: usize, mean: view[f64], predicted: mutable view[f64]) -> view[f64]:
                 for row in 0..<predicted.len:
                     predicted[row] <- dot(model.observation[row * mean.len:(row + 1) * mean.len], mean)
                 model.observation
+
+        def moved_number(transition: view[f64], mean: view[f64], control: view[f64], action: view[f64]) -> f64:
+            moved = dot(transition, mean)
+            moved if action.len == 0 else moved + dot(control, action)
 
         def apply_prediction(belief: Gaussian, transition: view[f64], noise: view[f64], size: usize, workspace: mutable view[f64]) -> void:
             requires size > 0
@@ -177,7 +194,7 @@ module Kalman:
 
         def dot(row: view[f64], values: view[f64]) -> f64:
             # Neumaier compensation retains small terms when large contributions cancel.
-            for index, value in values.enumerate() |sum: (high: f64, low: f64) = (high: 0.0, low: 0.0)| -> sum.high + sum.low:
+            for index, value in values.enumerate() |sum: (high: f64, low: f64) = (high: 0.0, low: 0.0)| -> Linear::settled(sum):
                 sum <- Linear::accumulate(sum, row[index] * value)
 
         effect LoadState:

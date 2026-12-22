@@ -1,0 +1,151 @@
+/* Follows hidden states, spots a change and fits a line, through the generated headers alone. */
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "elisa_learn.h"
+#include "elisa_learn_estimation.h"
+
+enum { STEPS = 200, SHAPE = 1, SETTING = 41, UNSOLVED = 42, IMPOSSIBLE = 43 };
+
+#define REQUIRE(condition)                                            \
+    do {                                                              \
+        if (!(condition)) {                                           \
+            fprintf(stderr, "line %d: %s\n", __LINE__, #condition);   \
+            exit(1);                                                  \
+        }                                                             \
+    } while (0)
+#define NEAR(left, right) (fabs((left) - (right)) < 1e-9)
+
+/* An even draw from -1 up to 1. */
+static double noise(uint32_t *state) {
+    *state = *state * 1664525u + 1013904223u;
+    return *state / 2147483648.0 - 1.0;
+}
+
+static void situations(void) {
+    double belief[] = {0.5, 0.5}, transition[] = {0.9, 0.1, 0.2, 0.8}, chances[] = {0.8, 0.2, 0.3, 0.7}, score;
+    REQUIRE(elisa_learn_situation_observe(belief, 2, chances, 4, 2, 0, &score, 1) == 0);
+    REQUIRE(NEAR(score, log(0.55)) && NEAR(belief[0], 0.4 / 0.55));
+    REQUIRE(elisa_learn_situation_advance(belief, 2, transition, 4, 1) == 0);
+    REQUIRE(NEAR(belief[0], (0.4 * 0.9 + 0.15 * 0.2) / 0.55) && elisa_learn_situation_entropy(belief, 2) > 0);
+    double kept[] = {belief[0], belief[1]}, never[] = {0, 0};
+    REQUIRE(elisa_learn_situation_weigh(belief, 2, never, 2, &score, 1) == IMPOSSIBLE);
+    REQUIRE(elisa_learn_situation_observe(belief, 2, chances, 4, 2, 2, &score, 1) == SHAPE);
+    REQUIRE(memcmp(belief, kept, sizeof kept) == 0);
+
+    /* The last smoothed row is what filtering finds; a step without an observation is code 0. */
+    double start[] = {0.5, 0.5}, rows[6];
+    uint32_t seen[] = {1, 0, 2}, bad[] = {3, 0, 0};
+    REQUIRE(elisa_learn_situation_smooth(start, 2, transition, 4, chances, 4, seen, 3, rows, 6) == 0);
+    double now[] = {0.5, 0.5};
+    REQUIRE(elisa_learn_situation_observe(now, 2, chances, 4, 2, 0, &score, 1) == 0);
+    REQUIRE(elisa_learn_situation_advance(now, 2, transition, 4, 2) == 0);
+    REQUIRE(elisa_learn_situation_observe(now, 2, chances, 4, 2, 1, &score, 1) == 0);
+    REQUIRE(NEAR(rows[4], now[0]) && NEAR(rows[0] + rows[1], 1));
+    REQUIRE(elisa_learn_situation_smooth(start, 2, transition, 4, chances, 4, bad, 3, rows, 6) == SHAPE);
+}
+
+/* A position and a speed, of which only the position is read. */
+static void lines(void) {
+    enum { SIZE = 2, WIDE = SIZE + SIZE * SIZE };
+    double transition[] = {1, 1, 0, 1}, drift[] = {1e-4, 0, 0, 1e-4}, observation[] = {1, 0}, doubt[] = {0.25};
+    double belief[WIDE] = {0, 0, 10, 0, 0, 10}, stepped[WIDE], readings[STEPS], scores[STEPS];
+    uint32_t random = 5;
+    memcpy(stepped, belief, sizeof belief);
+    for (int step = 0; step < STEPS; step++) readings[step] = 0.5 * (step + 1) + 0.5 * noise(&random);
+    readings[7] = NAN;
+    uint64_t length = elisa_learn_kalman_record(SIZE, STEPS);
+    double *record = malloc(length * sizeof *record), *means = malloc((STEPS + 1) * SIZE * sizeof *means);
+    double *covariances = malloc((STEPS + 1) * SIZE * SIZE * sizeof *covariances);
+    REQUIRE(elisa_learn_kalman_filter(belief, WIDE, transition, 4, drift, 4, observation, 2, doubt, 1, NULL, 0, NULL, 0,
+                                      readings, STEPS, scores, STEPS, record, length) == 0);
+    REQUIRE(fabs(belief[1] - 0.5) < 0.05 && scores[7] == 0);
+
+    /* One step at a time comes to the same. */
+    for (int step = 0; step < STEPS; step++) {
+        double score;
+        REQUIRE(elisa_learn_kalman_predict(stepped, WIDE, transition, 4, drift, 4, NULL, 0, NULL, 0) == 0);
+        REQUIRE(elisa_learn_kalman_correct(stepped, WIDE, observation, 2, doubt, 1, &readings[step], 1, &score, 1) == 0);
+        REQUIRE(NEAR(score, scores[step]));
+    }
+    for (int place = 0; place < WIDE; place++) REQUIRE(NEAR(stepped[place], belief[place]));
+
+    REQUIRE(elisa_learn_kalman_smooth(belief, WIDE, transition, 4, record, length, means, (STEPS + 1) * SIZE, covariances,
+                                      (STEPS + 1) * SIZE * SIZE) == 0);
+    REQUIRE(means[STEPS * SIZE] == belief[0] && fabs(means[1] - 0.5) < 0.05 && covariances[0] < 10);
+    REQUIRE(elisa_learn_kalman_filter(belief, WIDE, transition, 4, drift, 4, observation, 2, doubt, 1, NULL, 0, NULL, 0,
+                                      readings, STEPS, scores, STEPS, record, length - 1) == SHAPE);
+    doubt[0] = -1e6;
+    REQUIRE(elisa_learn_kalman_filter(belief, WIDE, transition, 4, drift, 4, observation, 2, doubt, 1, NULL, 0, NULL, 0,
+                                      readings, STEPS, scores, STEPS, record, length) == IMPOSSIBLE);
+    REQUIRE(means[STEPS * SIZE] == belief[0]);
+    free(record);
+    free(means);
+    free(covariances);
+}
+
+static void guesses(void) {
+    enum { COUNT = 50 };
+    static double states[COUNT], weights[COUNT], increments[STEPS * COUNT], readings[STEPS], draws[STEPS], scores[STEPS];
+    uint32_t random = 11;
+    for (int guess = 0; guess < COUNT; guess++) states[guess] = 3 * noise(&random), weights[guess] = 1.0 / COUNT;
+    for (int place = 0; place < STEPS * COUNT; place++) increments[place] = 0.1 * noise(&random);
+    for (int step = 0; step < STEPS; step++) readings[step] = 1 + 0.1 * noise(&random), draws[step] = 0.5;
+    REQUIRE(elisa_learn_particle_walk(states, COUNT, weights, COUNT, increments, STEPS * COUNT, readings, STEPS, draws, STEPS,
+                                      0.01, 0.5, scores, STEPS) == 0);
+    double mean, variance;
+    REQUIRE(elisa_learn_belief_pool(states, COUNT, NULL, 0, weights, COUNT, &mean, 1, &variance, 1) == 0);
+    REQUIRE(fabs(mean - 1) < 0.1 && variance > 0 && variance < 0.1);
+    draws[STEPS - 1] = 1;
+    REQUIRE(elisa_learn_particle_walk(states, COUNT, weights, COUNT, increments, STEPS * COUNT, readings, STEPS, draws, STEPS,
+                                      0.01, 0.5, scores, STEPS) == SETTING);
+
+    double trust[] = {0.5, 0.5}, likelihoods[] = {-1, -1, -3, -3}, totals[2], kept[2];
+    REQUIRE(elisa_learn_trust_combine(trust, 2, 0, likelihoods, 4, totals, 2) == 0);
+    REQUIRE(NEAR(trust[0], 1 / (1 + exp(-4))) && NEAR(totals[0], log(0.5 * exp(-1) + 0.5 * exp(-3))));
+    memcpy(kept, trust, sizeof trust);
+    likelihoods[1] = likelihoods[3] = -INFINITY;
+    REQUIRE(elisa_learn_trust_combine(trust, 2, 0, likelihoods, 4, totals, 2) == IMPOSSIBLE);
+    REQUIRE(elisa_learn_trust_combine(trust, 2, 1, likelihoods, 4, totals, 2) == SETTING);
+    REQUIRE(memcmp(trust, kept, sizeof trust) == 0);
+}
+
+static void watching(void) {
+    double known[6] = {0}, watch[8] = {0}, calibration[4];
+    float values[] = {1, 10, 3, NAN, 5, 30}, trust[2], steps[STEPS];
+    REQUIRE(elisa_learn_noise_observe(known, 6, values, 6, 0) == 0);
+    REQUIRE(known[0] == 3 && known[1] == 20 && known[4] == 3 && known[5] == 2);
+    REQUIRE(elisa_learn_noise_precision(known, 6, 1e-3, 1, trust, 2) == 0 && fabsf(trust[0] + trust[1] - 2) < 1e-5f);
+    REQUIRE(elisa_learn_noise_observe(known, 6, values, 5, 0) == SHAPE);
+
+    ElisaLearnChangeRule rule = {.rate = 0.005, .settle = 50, .slack = 0.5, .limit = 10, .spike = 3};
+    uint32_t random = 3, changed;
+    uint64_t row;
+    for (int step = 0; step < STEPS; step++) steps[step] = (float)(noise(&random) + (step >= 120 ? 4 : 0));
+    REQUIRE(elisa_learn_changes_watch(watch, 8, steps, 120, &rule, &changed, 1, &row, 1) == 0 && row == 0);
+    REQUIRE(elisa_learn_changes_watch(watch, 8, steps + 120, STEPS - 120, &rule, &changed, 1, &row, 1) == 0);
+    REQUIRE(row > 1 && row < 10 && changed == 1);
+    rule.spike = 20;
+    REQUIRE(elisa_learn_changes_watch(watch, 8, steps, STEPS, &rule, &changed, 1, &row, 1) == SETTING);
+
+    REQUIRE(elisa_learn_calibration_begin(calibration, 4, 0.01) == 0);
+    for (int step = 0; step < 2000; step++) REQUIRE(elisa_learn_calibration_observe(calibration, 4, 1, 3 * noise(&random)) == 0);
+    REQUIRE(calibration[0] > 2 && calibration[0] < 4 && calibration[1] > 0.95 && calibration[2] == 2000);
+    REQUIRE(elisa_learn_calibration_observe(calibration, 4, 0, 1) == SETTING);
+
+    double design[] = {1, 0, 1, 1, 1, 2}, targets[] = {1, 3, 5}, solution[2];
+    REQUIRE(elisa_learn_least_squares(design, 6, targets, 3, 2, 1e-12, solution, 2, &row, 1) == 0);
+    REQUIRE(row == 2 && NEAR(solution[0], 1) && NEAR(solution[1], 2));
+    REQUIRE(elisa_learn_least_squares(design, 6, targets, 2, 2, 1e-12, solution, 2, &row, 1) == SHAPE);
+}
+
+int main(void) {
+    REQUIRE(strstr(elisa_learn_status_text(IMPOSSIBLE), "observed") != NULL && elisa_learn_status_text(UNSOLVED) != NULL);
+    situations();
+    lines();
+    guesses();
+    watching();
+    return 0;
+}
