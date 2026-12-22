@@ -1,5 +1,6 @@
 """Networks of one shape trained side by side."""
 from array import array
+from functools import partial
 import json
 from operator import index
 import os
@@ -17,7 +18,7 @@ from ._devices import _check_device
 from ._population_fit import PopulationFitting
 from ._gpu_training._sequences import train_sequences
 from ._schedules import foreseeable
-from ._workflow import _chunk, _fit_history, _fitting_threads, _repeat, _shuffled_population
+from ._workflow import _FITTED_BY, _chunk, _fit_history, _fitting_threads, _repeat, _shuffled_population
 
 
 def _owned(values):
@@ -354,6 +355,8 @@ class GLEPopulation(PopulationFitting):
             raise ValueError("every network's inputs and targets must hold the same number of frames")
         return sources, wanted, steps
 
+    _library_observes = True
+
     def _native_fit(self, *fit, **plan):
         """The history of every pass, taken in one call to the library, or None where Python has to take them."""
         take = self._prepared_fit(*fit, **plan)
@@ -364,14 +367,16 @@ class GLEPopulation(PopulationFitting):
 
         `take(companions=...)` takes them together with networks elsewhere.
         """
-        overridden = type(self) is not GLEPopulation or not {"train", "evaluate"}.isdisjoint(vars(self))
-        if overridden or self._gpu is not None or not (schedule is None or foreseeable(schedule)) or "eta_tau" in settings:
+        overridden = type(self) is not GLEPopulation or not _FITTED_BY.isdisjoint(vars(self))
+        if overridden or self._gpu is not None or "eta_tau" in settings:
+            return None
+        if "between" not in plan and not (schedule is None or foreseeable(schedule)):
             return None
         from .networks._native_fit import native_fit
         chunk = 4 * self._count * plan["chunk_steps"] * self._shape[0][0] * (self._shape[0][1] + self._shape[-1][2])
         threads = _fitting_threads(settings, lambda given: _population_thread_count(given, chunk, self._count))
-        native = threads and native_fit(self._members, (self._steps, self._adam_steps), epochs, schedule, plan["seed"],
-                                        steps, plan["chunk_steps"], threads, timing, settings, population=True)
+        native = threads and native_fit(self, lambda: self._members, epochs, schedule, plan["seed"], steps, threads, timing,
+                                        settings, population=True)
         if not native:
             return None
         if validation is not None:
@@ -381,13 +386,7 @@ class GLEPopulation(PopulationFitting):
             validation = self._joined(validation, held)
         frames = self._joined(lessons, sequences)
 
-        def take(**company):
-            try:
-                return native.run(*frames, validation, **plan, **company)
-            finally:
-                self._steps, self._adam_steps = self._members[0]._steps, self._members[0]._adam_steps
-
-        return take
+        return partial(native.run, *frames, validation, **plan)
 
     def _joined(self, lessons, sequences):
         """Inputs and targets as two flat buffers, copied only where they are not one buffer each already."""
@@ -554,7 +553,7 @@ class GLEPopulation(PopulationFitting):
 
     @classmethod
     def load(cls, path, *, device="cpu"):
-        """A population restored from a file that `save` wrote."""
+        """A population restored from a file that `save` or `fit` wrote."""
         saved = json.loads(Path(path).read_text())
         if not isinstance(saved, dict) or saved.get("version") != 1 or not isinstance(saved.get("networks"), list):
             raise ValueError(f"{path} does not hold a population that GLEPopulation.save wrote")

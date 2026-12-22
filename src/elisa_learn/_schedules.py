@@ -71,6 +71,13 @@ def foreseeable(schedule: Callable[[int], float]) -> bool:
     return foreseeable(schedule._schedule) if type(schedule) is _Warmup else type(schedule) is RateSchedule
 
 
+def self_contained(schedule: Callable[[int], float]) -> bool:
+    """Whether the schedule is one of these, which look at nothing but the pass number and the losses."""
+    if type(schedule) is _Warmup:
+        return self_contained(schedule._schedule)
+    return type(schedule) in (RateSchedule, PlateauSchedule)
+
+
 def step_decay(eta: float, factor: float, every: SupportsIndex) -> Callable[[int], float]:
     """eta, multiplied by factor after every `every` passes."""
     every = _count(every, "every")

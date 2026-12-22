@@ -1,9 +1,12 @@
 """Epoch loops for a population: every network trains on its own sequence, pass after pass."""
+from functools import partial
 from math import isfinite
 from operator import index
 from time import perf_counter
 
-from ._workflow import FitHistory, _chunk, _min_delta, _repeat, _sets_best, _shuffle_order, _shuffled_chunk
+from ._held_out_score import HeldOutScore
+from ._workflow import (FitHistory, _chunk, _min_delta, _repeat, _sets_best, _shuffle_order, _shuffled_chunk,
+                        _waited)
 
 
 def _spread(epoch, epochs, history):
@@ -40,12 +43,16 @@ class PopulationFitting:
     into one number per network, `_report(line)`, which prints a line of
     `verbose`, and `_native_fit`, which may take every pass at once. elisa-distributed's
     DistributedPopulation, whose networks are shared out among processes,
-    is one such class.
+    is one such class. One whose `_native_fit` also takes `between`, a
+    BetweenPasses, says so with `_library_observes`.
     """
+
+    _library_observes = False
 
     def fit(self, inputs, targets, *, epochs, dt, tau_m, tau_r, eta, chunk_steps=None, schedule=None,
             reset_each_epoch=True, callback=None, validation=None, score=None, patience=None, restore_best=False,
-            min_delta=0.0, shuffle=False, hold=1, seed=0, verbose=False, checkpoint=None, repeat=1, **settings):
+            min_delta=0.0, shuffle=False, hold=1, seed=0, verbose=False, checkpoint=None, resume=None, repeat=1,
+            **settings):
         """Train every network for `epochs` passes over its sequence and return each pass's mean losses.
 
         The arguments work as MultilayerGLE.fit describes, with one sequence
@@ -62,6 +69,7 @@ class PopulationFitting:
         the networks, and the mean training loss without it. checkpoint, a
         path, is saved after each pass, or after each new best with
         validation data or a score. With repeat=n each frame lasts n steps.
+        resume, a path, keeps the whole fit, as for MultilayerGLE.
 
         score, a function, is called as score(population) after each pass
         and returns one number per network where higher is better. FitHistory
@@ -86,29 +94,44 @@ class PopulationFitting:
         length = given * repeat if chunk_steps is None else index(chunk_steps)
         if length < 1:
             raise ValueError("chunk_steps must be at least 1")
-        if callback is None and score is None and checkpoint is None and not verbose:
+        timing = {"dt": dt, "tau_m": tau_m, "tau_r": tau_r}
+        if isinstance(score, HeldOutScore):
+            score.prepare(self._count, *self._shape[0][:2], self._shape[-1][2])
+        between = self._between(epochs, schedule, callback, score, checkpoint, resume, verbose)
+        history = best_state = None
+        if self._library_observes or between.idle:
+            plan = {"between": between} if self._library_observes else {}
             history = self._native_fit((inputs, targets), (sources, wanted), given * repeat, epochs, schedule,
                                        (dt, tau_m, tau_r, eta), validation, settings, patience=index(patience or 0),
                                        restore_best=bool(restore_best), min_delta=min_delta,
                                        chunk_steps=min(length, given * repeat), repeat=repeat, shuffle=bool(shuffle),
-                                       hold=hold, seed=index(seed), reset_each_epoch=bool(reset_each_epoch))
-            if history is not None:
-                return history
-        history, best_state, waited = FitHistory(), None, 0
+                                       hold=hold, seed=index(seed), reset_each_epoch=bool(reset_each_epoch), **plan)
+        if history is None:
+            if resume is not None:
+                raise ValueError("resume needs a fit that the library takes")
+            history = FitHistory()
+        elif between.handed_over:
+            best_state = between.best_states(history)
+        else:
+            return history
+        if isinstance(score, HeldOutScore):
+            score = partial(score.of_population, repeat=repeat, threads=settings.get("threads"), **timing)
+        waited = _waited(history)
         observe = getattr(schedule, "observe", None)
-        for epoch in range(epochs):
+        for epoch in range(len(history), 0 if between.ended else epochs):
+            if patience is not None and waited >= patience:
+                break
             started = perf_counter()
+            settings_now = dict(settings, eta=eta if schedule is None else schedule(epoch), **timing)
             if reset_each_epoch:
                 self.reset_state()
             order = _shuffle_order(given // hold, index(seed) + epoch) if shuffle else None
-            settings_now = dict(settings, dt=dt, tau_m=tau_m, tau_r=tau_r,
-                                eta=eta if schedule is None else schedule(epoch))
             history.append(self._fit_pass(sources, wanted, given * repeat, length, repeat, settings_now, order, hold))
             if not all(map(isfinite, history[-1])):
                 raise FloatingPointError(f"a loss became {history[-1]} at epoch {epoch}; lower eta")
             if validation is not None:
-                history.validation.append(self.evaluate(*validation, dt=dt, tau_m=tau_m, tau_r=tau_r, from_rest=True,
-                                                        threads=settings.get("threads"), repeat=repeat))
+                history.validation.append(self.evaluate(*validation, from_rest=True, threads=settings.get("threads"),
+                                                        repeat=repeat, **timing))
             if score is not None:
                 history.scores.append(self._scores(score))
             if validation is not None or score is not None:
@@ -126,11 +149,14 @@ class PopulationFitting:
                 self._report(_spread(epoch, epochs, history))
             if callback is not None and callback(epoch, history[-1]) is False:
                 break
-            if patience is not None and waited >= patience:
-                break
         if best_state is not None:
             self.load_state_dicts(best_state)
         return history
+
+    def _between(self, *between):
+        """What a fit does between its passes, as the library's side of it takes it."""
+        from .networks._between_passes import BetweenPasses
+        return BetweenPasses(*between, scores=self._scores, mean=_mean, line=_spread, report=self._report)
 
     def _native_fit(self, lessons, sequences, steps, epochs, schedule, timing, validation, settings, **plan):
         """The history of every pass, taken in one call to the library, or None where Python has to take them."""

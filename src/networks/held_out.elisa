@@ -1,0 +1,32 @@
+"""What networks answer to frames they do not learn from, as the measures in `evaluation/` take it."""
+include "./network.elisa"
+include "../objectives/grouping.elisa"
+
+module HeldOut:
+    private:
+        # Every frame COPIES times in a row, where FRAME numbers make one.
+        def lasting(inputs: view[f32], copies: usize, frame: usize) -> darray[f32] error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            repeated: mutable darray[f32] = [0.0 for _ in 0..<(inputs.len * copies)]
+            raise NetworkError.Shape if not Grouping::repeat_frames(inputs, 0, inputs.len / frame * copies, copies, frame, repeated[:])
+            repeated
+
+        def answered(network: DenseNetwork, rule: NetworkRule, inputs: view[f32], count: usize) -> darray[f32] error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            rates: mutable darray[f32] = [0.0 for _ in 0..<count]
+            try DenseNetworks::predict(network, rule, inputs, rates[:])
+            rates
+
+        # The number of numbers in one frame of what goes into a layer.
+        def frame_of(network: DenseNetwork, layer: usize) -> usize can[Abort.Panic]:
+            network.counts[0].usize() * NetworkLayout::width(network.counts, layer).usize()
+
+    public:
+        # The last layer's rates, from rest, at the last step of every HOLD frames, one network after another. Each
+        # frame lasts COPIES steps.
+        def settled(network: DenseNetwork, rule: NetworkRule, inputs: view[f32], copies: usize, hold: usize) -> darray[f32] error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            frame = frame_of(network, 0)
+            raise NetworkError.Shape if copies == 0 or hold == 0 or inputs.len == 0 or inputs.len % ((try DenseNetworks::networks(network)) * hold * frame) != 0
+            width = frame_of(network, NetworkLayout::layers(network.counts))
+            rates =
+                count = inputs.len / frame * copies * width
+                try answered(network, rule, inputs, count) if copies == 1 else try answered(network, rule, (try lasting(inputs, copies, frame))[:], count)
+            [rates[(block * copies * hold - 1) * width + cell] for block in 1..<(inputs.len / (frame * hold) + 1) for cell in 0..<width]

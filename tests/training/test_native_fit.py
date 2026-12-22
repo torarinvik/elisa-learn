@@ -1,4 +1,4 @@
-"""`MultilayerGLE.fit` in the library against the same fit in Python, which a callback between passes calls for."""
+"""`MultilayerGLE.fit` in the library against the same fit in Python, which takes what the library refuses."""
 
 import signal
 import threading
@@ -10,6 +10,7 @@ from typing import Any
 from unittest import mock
 
 from elisa_learn import DenseGLE, MultilayerGLE, cosine_decay, warmup
+from elisa_learn.networks import _native_fit
 from elisa_learn.networks._dense_network import _functions
 from elisa_learn.networks._native_fit import NativeFit
 
@@ -27,8 +28,8 @@ def network() -> MultilayerGLE:
     return MultilayerGLE.from_widths(BATCH, WIDTHS, seed=5)
 
 
-def carry_on(epoch: int, loss: float) -> None:
-    """A callback, which only the loop in Python can call."""
+class OwnLayer(DenseGLE):
+    """A layer the library does not know."""
 
 
 class NativeFitTest(unittest.TestCase):
@@ -40,6 +41,11 @@ class NativeFitTest(unittest.TestCase):
         with mock.patch.object(NativeFit, "run", autospec=True, side_effect=NativeFit.run) as run:
             history = model.fit(*arguments, **{**TIMING, "epochs": 12, "eta": 0.05, **settings})
         return history, run.call_count
+
+    def python_fits(self, model: MultilayerGLE, *arguments: Any, **settings: Any) -> tuple[Any, int]:
+        """The same with every pass taken in Python."""
+        with mock.patch.object(_native_fit, "native_fit", return_value=None):
+            return self.fits(model, *arguments, **settings)
 
     def test_both_loops_agree(self) -> None:
         adam = {"optimizer": "adam", "eta": 0.01}
@@ -56,7 +62,7 @@ class NativeFitTest(unittest.TestCase):
                     ours, theirs = network(), network()
                     for settings in (first, second):
                         native, calls = self.fits(ours, self.inputs, self.targets, **settings)
-                        python, none = self.fits(theirs, self.inputs, self.targets, callback=carry_on, **settings)
+                        python, none = self.python_fits(theirs, self.inputs, self.targets, **settings)
                         self.assertEqual((calls, none), (1, 0))
                         self.assertEqual((list(native), native.validation, native.best_epoch),
                                          (list(python), python.validation, python.best_epoch))
@@ -98,27 +104,26 @@ class NativeFitTest(unittest.TestCase):
                 for _ in range(2):
                     plan = {"validation": self.held, "restore_best": True, **settings}
                     native, calls = self.fits(ours, self.inputs, self.targets, **plan)
-                    python, none = self.fits(theirs, self.inputs, self.targets, callback=carry_on, **plan)
+                    python, none = self.python_fits(theirs, self.inputs, self.targets, **plan)
                     self.assertEqual((calls, none), (1, 0))
                     self.assertEqual((list(native), native.validation), (list(python), python.validation))
                     self.assertEqual(ours.state_dict(), theirs.state_dict())
 
     def test_python_takes_what_the_library_lacks(self) -> None:
-        for model, settings in ((network(), {"schedule": lambda epoch: 0.05}),
-                                (network(), {"score": lambda _: 1.0}), (network(), {"seed": -3}),
-                                (network(), {"vectorized": True}), (network(), {"epochs": 2})):
+        for model, settings in ((network(), {"seed": -3}), (network(), {"vectorized": True}),
+                                (MultilayerGLE([OwnLayer.initialized(BATCH, 3, 2)]), {})):
             history, calls = self.fits(model, self.inputs, self.targets, **settings)
-            self.assertEqual((len(history), calls), (settings.get("epochs", 12), 0))
+            self.assertEqual((len(history), calls), (12, 0))
 
     def test_refusals_say_what_python_says(self) -> None:
         for settings in ({"eta": float("nan")}, {"dt": 0.0}, {"optimizer": "none"}, {"momentum": 1.0}, {"threads": 0},
                          {"weight_decay": -1.0}, {"validation": (self.held[0], self.held[1][:4])},
                          {"targets": frames(2, WIDTHS[-1], 3e38), "eta": 1.0}):
             messages = []
-            for callback in (None, carry_on):
-                given = {"targets": self.targets, "callback": callback, **settings}
+            for fits in (self.fits, self.python_fits):
+                given = {"targets": self.targets, **settings}
                 with self.subTest(settings=settings), self.assertRaises((ValueError, ArithmeticError)) as refused:
-                    self.fits(network(), self.inputs, **given)
+                    fits(network(), self.inputs, **given)
                 messages.append(repr(refused.exception))
             self.assertEqual(*messages)
 
@@ -152,7 +157,7 @@ class NativeFitTest(unittest.TestCase):
             thread.start()
         for thread in threads:
             thread.join()
-        reference.fit(self.inputs, self.targets, epochs=12, eta=0.05, callback=carry_on, **TIMING)
+        self.python_fits(reference, self.inputs, self.targets)
         for model in models:
             self.assertEqual(model.state_dict(), reference.state_dict())
 

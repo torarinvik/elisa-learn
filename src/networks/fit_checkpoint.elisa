@@ -1,0 +1,90 @@
+"""
+A fit's checkpoint: the networks, the best of them, and the record, in the
+format of `checkpoints/files.elisa`. A fit that starts from it with the same
+plan and lessons ends as if it had never stopped.
+"""
+include "../checkpoints/files.elisa"
+include "./fitting.elisa"
+include "std:elisacore_fmt_float.elisa"
+
+module FitCheckpoints:
+    private:
+        const Header: usize = 7
+
+        def magic() -> sview:
+            "ELFITRUN"
+
+        # How many losses each pass has, the passes taken and the best of them, and which arrays are there.
+        def header(network: DenseNetwork, record: NetworkFitting::FitRecord, memory: NetworkFitting::FitMemory) -> u64[7] can[Abort.Panic]:
+            [width(record).u64(), record.passes[0], record.passes[1], record.validation.len.u64(), memory.scores.len.u64(), memory.best.counts.len.u64(), network.counts.len.u64()]
+
+        def width(record: NetworkFitting::FitRecord) -> usize:
+            record.losses.len / record.seconds.len if record.seconds.len > 0 else 0
+
+        # The part of VALUES that TAKEN passes of PLANNED have filled in.
+        def filled(values: mutable view[f64], taken: usize, planned: usize) -> mutable view[f64] can[Abort.Panic]:
+            values[0:values.len / planned * taken]
+
+        # Every number that TAKEN passes of a fit have noted.
+        def noted(record: NetworkFitting::FitRecord, memory: NetworkFitting::FitMemory, taken: usize) -> darray[mutable view[f64]] can[Abort.Panic, Memory.Allocate]:
+            [filled(values, taken, record.seconds.len) for values in [record.losses, record.validation, memory.scores, record.seconds]]
+
+        def word(bytes: view[u8], index: usize) -> u64 can[Abort.Panic]:
+            CheckpointFiles::word(bytes, CheckpointFiles::MagicBytes + 8 * index)
+
+        # Whether the arrays of the caller are those of the fit in BYTES, whose network may have taken other steps.
+        def fits(bytes: view[u8], network: DenseNetwork, record: NetworkFitting::FitRecord, memory: NetworkFitting::FitMemory) -> bool can[Abort.Panic]:
+            return false if bytes.len < CheckpointFiles::MagicBytes + 8 * (Header + network.counts.len) + CheckpointFiles::DigestBytes
+            _ =
+                expected: u64[7] = header(network, record, memory)
+                return false if word(bytes, 1) > record.seconds.len.u64() or word(bytes, 2) > word(bytes, 1)
+                return false if word(bytes, 0) != expected[0] or word(bytes, 5) != expected[5] or word(bytes, 6) != expected[6]
+                # A fit may go on for more passes than it was first planned for.
+                return false if (word(bytes, 3) > 0) != (expected[3] > 0) or (word(bytes, 4) > 0) != (expected[4] > 0)
+            return false if any index, count in network.counts.enumerate() where index != 2 and index != 3 and count != word(bytes, Header + index)
+            bytes.len == CheckpointFiles::MagicBytes + 8 * words(network, record, memory, word(bytes, 1).usize()) + 4 * (network.cells.len + memory.best.cells.len) + CheckpointFiles::DigestBytes
+
+        # How many words stand before the cells once TAKEN passes have been taken.
+        def words(network: DenseNetwork, record: NetworkFitting::FitRecord, memory: NetworkFitting::FitMemory, taken: usize) -> usize:
+            judged = (1 if record.validation.len > 0 else 0) + (1 if memory.scores.len > 0 else 0)
+            Header + network.counts.len + memory.best.counts.len + taken * (width(record) * (1 + judged) + 1)
+
+        # Read words from FIRST on into COUNTS, and answer the place after them.
+        def counted(bytes: view[u8], first: usize, counts: mutable view[u64]) -> usize can[Abort.Panic]:
+            for index in 0..<counts.len |counts|:
+                counts[index] <- word(bytes, first + index)
+            first + counts.len
+
+        def measured(bytes: view[u8], first: usize, values: mutable view[f64]) -> usize can[Abort.Panic]:
+            for index in 0..<values.len |values|:
+                values[index] <- f64_from_bits(word(bytes, first + index))
+            first + values.len
+
+        def celled(bytes: view[u8], first: usize, cells: mutable view[f32]) -> usize can[Abort.Panic, Unsafe.PointerCast]:
+            return first if cells.len == 0
+            _ = memcpy((&cells[0]).cast[mutable void&], (&bytes[first]).cast[void&], 4 * cells.len)
+            first + 4 * cells.len
+
+    public:
+        def save(network: DenseNetwork, record: NetworkFitting::FitRecord, memory: NetworkFitting::FitMemory, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            raise CheckpointError.Format if record.seconds.len == 0 or network.cells.len == 0
+            _ =
+                bytes =
+                    counts =
+                        known: darray[u64] = [value for value in header(network, record, memory)[:]]
+                        numbers: darray[u64] = [f64_to_bits(value) for values in noted(record, memory, record.passes[0].usize()) for value in values]
+                        known.extend(network.counts).extend(memory.best.counts).extend(numbers[:])
+                    cells: darray[f32] = [cell for each in [network.cells, memory.best.cells] for cell in each]
+                    CheckpointFiles::sealed(magic(), counts[:], (&cells[0]).cast[void&], 4 * cells.count)
+                try CheckpointFiles::replace(bytes[:], path)
+
+        # Fill the network, the record and the memory from a fit that had arrays of the same sizes, though perhaps
+        # fewer passes before it. Refuses another fit's file and leaves everything as it was.
+        def resume(network: DenseNetwork, record: NetworkFitting::FitRecord, memory: NetworkFitting::FitMemory, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            bytes = try CheckpointFiles::read(path)
+            raise CheckpointError.Format if record.passes.len != 2 or record.seconds.len == 0 or not CheckpointFiles::intact(bytes[:], magic()) or not fits(bytes[:], network, record, memory)
+            _ = counted(bytes[:], 1, record.passes)
+            _ =
+                place = for values in noted(record, memory, record.passes[0].usize()) |place: mutable usize = counted(bytes[:], counted(bytes[:], Header, network.counts), memory.best.counts)| -> place:
+                    place <- measured(bytes[:], place, values)
+                celled(bytes[:], celled(bytes[:], CheckpointFiles::MagicBytes + 8 * place, network.cells), memory.best.cells)

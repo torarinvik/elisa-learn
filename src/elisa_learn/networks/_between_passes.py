@@ -1,0 +1,148 @@
+"""What `fit` lets a program do between the passes that the library takes: schedules, scores, lines and callbacks."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+from .._held_out_score import HeldOutScore
+from .._schedules import foreseeable, self_contained
+from .._workflow import FitHistory
+from ._observed_fit import (
+    BEGINS,
+    ENDED,
+    FINISHED,
+    GIVEN_UP,
+    ONWARD,
+    SCORES,
+    Observation,
+)
+
+if TYPE_CHECKING:
+    import os
+    from collections.abc import Callable, Sequence
+
+    from ._native_fit import NativeFit
+
+
+@dataclass
+class BetweenPasses:
+    """The parts of a fit that are the caller's own.
+
+    `scores(score)` gives one number per network, `mean` the number that a schedule hears for a pass's losses, and
+    `line` and `report` write a pass out where the fit is `verbose`. The networks are brought up to date before
+    any code of the caller's runs, and whatever it changes in them is what the next pass starts from.
+    """
+
+    epochs: int
+    schedule: Callable[[int], float] | None
+    callback: Callable[[int, Any], object] | None
+    score: Callable[[Any], Any] | HeldOutScore | None
+    checkpoint: str | os.PathLike[str] | None
+    resume: str | os.PathLike[str] | None
+    verbose: bool
+    scores: Callable[[Any], Sequence[float]]
+    mean: Callable[[Any], float]
+    line: Callable[[int, int, FitHistory], str]
+    report: Callable[[str], None]
+    # Whether the callback gave the networks other parts than the library was told of, so that Python has to go on,
+    # and whether it also asked for the end.
+    handed_over: bool = False
+    ended: bool = False
+
+    def __post_init__(self) -> None:
+        self._asks = self.schedule is not None and not foreseeable(self.schedule)
+        self._foreign = self._asks and not self_contained(self.schedule)
+        self._observe = getattr(self.schedule, "observe", None)
+        self._begun = False
+
+    @property
+    def idle(self) -> bool:
+        """Whether nothing comes between the passes."""
+        return not self._stages and self.score is None and self.checkpoint is None and self.resume is None
+
+    @property
+    def _stages(self) -> int:
+        after = self.callback is not None or self._observe is not None or self.verbose
+        return (BEGINS * self._asks + FINISHED * after
+                + SCORES * (self.score is not None and not isinstance(self.score, HeldOutScore)))
+
+    def observation(self, fit: NativeFit) -> Observation | None:
+        """What the library is to do and to ask between the passes of `fit`."""
+        if self.idle:
+            return None
+        self._fit = fit
+        self._observation = Observation(self._watch, self._stages,
+                                        self.score if isinstance(self.score, HeldOutScore) else None,
+                                        self.checkpoint, self.resume, fit.text)
+        return self._observation
+
+    def best_states(self, history: FitHistory) -> list[dict[str, Any]] | None:
+        """A checkpoint of each network as it was after the best pass, where the fit kept them."""
+        return self._fit.best_states(history.best_epoch, self._observation.arrays)
+
+    def _watch(self, number: int, stage: int, values: Any) -> int:
+        if stage == BEGINS:
+            values[0] = self._fit.checked_rate(self._rate(number))
+        elif stage == SCORES:
+            for place, score in enumerate(self._theirs(self.scores, self.score)):
+                values[place] = score
+        else:
+            return self._finished(number)
+        return ONWARD
+
+    def _theirs(self, work: Callable[..., Any], *arguments: Any) -> Any:
+        """Call code of the caller's with the networks up to date, and take over what it changes in them."""
+        self._fit.give_back()
+        answer = work(*arguments)
+        if not self._fit.kept_structure():
+            raise RuntimeError("a score or a schedule changed what the network's layers consist of")
+        self._fit.lend()
+        return answer
+
+    def _rate(self, number: int) -> float:
+        if not self._begun:
+            self._begun = True
+            # A fit that goes on tells the schedule what it would have heard.
+            for earlier in range(number):
+                self.schedule(earlier)
+                self._heard(earlier)
+        return self._theirs(self.schedule, number) if self._foreign else self.schedule(number)
+
+    def _heard(self, number: int) -> None:
+        if self._observe is not None:
+            held_out = self._entry("validation", number)
+            self._observe(self.mean(self._entry("losses", number) if held_out is None else held_out))
+
+    def _entry(self, name: str, number: int) -> Any:
+        """A pass's losses or scores as the history holds them, or None where there are none."""
+        entries = self._fit._native._entries(self._observation.arrays.of_pass(name, number), self._observation.arrays.everyone)
+        return entries[0] if len(entries) else None
+
+    def _finished(self, number: int) -> int:
+        if self._foreign and self._observe is not None:
+            self._theirs(self._heard, number)
+        else:
+            self._heard(number)
+        if self.verbose:
+            self.report(self.line(number, self.epochs, self._latest(number)))
+        if self.callback is None:
+            return ONWARD
+        self._fit.give_back()
+        self.ended = self.callback(number, self._entry("losses", number)) is False
+        if not self._fit.kept_structure():
+            if self.resume is not None:
+                raise RuntimeError("a fit with `resume` cannot change what the network's layers consist of")
+            self.handed_over = True
+            return GIVEN_UP
+        self._fit.lend()
+        return ENDED if self.ended else ONWARD
+
+    def _latest(self, number: int) -> FitHistory:
+        """A history that ends with this pass, for the line about it."""
+        history = FitHistory()
+        history.append(self._entry("losses", number))
+        history.validation, history.scores = ([] if entry is None else [entry] for entry in (
+            self._entry("validation", number), self._entry("scores", number)))
+        history.seconds.append(self._observation.arrays.seconds[number])
+        return history

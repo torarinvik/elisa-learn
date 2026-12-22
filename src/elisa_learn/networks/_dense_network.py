@@ -13,6 +13,7 @@ from ctypes import (
     c_double,
     c_float,
     c_int32,
+    c_int64,
     c_size_t,
     c_uint32,
     c_uint64,
@@ -23,17 +24,20 @@ from typing import TYPE_CHECKING, Any, Final, Generic, TypeVar
 
 from .. import _library_binding
 from .._layers import _ACTIVATIONS
+from ._observed_fit import FitArrays, Observer
 
 if TYPE_CHECKING:
     from collections.abc import Buffer, Callable, Collection, Sequence
     from typing import Self
 
     from .._library_binding import Cancellation
+    from ._observed_fit import Observation
 
 # What a pass's loss is: one number, or one for each network of a population.
 Loss = TypeVar("Loss")
 
 _CANCELLED: Final = 5
+_STORAGE: Final = 6
 _DIVERGED: Final = 12
 # What each way to descend keeps for every weight, as the library counts it.
 _MOMENTS: Final = {"sgd": 0, "momentum": 1, "adam": 2}
@@ -75,6 +79,9 @@ SIGNATURES: Final = {
     "train": (*_NETWORK, POINTER(Rule), *_CELLS, *_CELLS, *_REALS),
     "fit": (*_NETWORK, POINTER(Rule), POINTER(Plan), *_REALS, *_CELLS, *_CELLS, *_CELLS, *_CELLS, *_REALS, *_REALS,
             *_REALS, *_COUNTS, POINTER(c_uint32)),
+    "fit_observed": (*_NETWORK, POINTER(Rule), POINTER(Plan), POINTER(Observer), *_REALS, *_CELLS, *_CELLS, *_CELLS,
+                     *_CELLS, *_CELLS, POINTER(c_int64), c_size_t, *_REALS, *_REALS, *_REALS, *_REALS, *_REALS, *_COUNTS,
+                     *_COUNTS, *_CELLS, POINTER(c_uint32)),
     "evaluate": (*_NETWORK, POINTER(Rule), *_CELLS, *_CELLS, *_REALS),
     "predict": (*_NETWORK, POINTER(Rule), *_CELLS, *_CELLS),
     "save": (*_NETWORK, c_char_p),
@@ -101,7 +108,8 @@ class FitStopped(NetworkError):
 
 @dataclass(frozen=True)
 class Fitted(Generic[Loss]):
-    """Each pass's mean loss, its loss on held-out frames where there were any, its seconds, and the best pass.
+    """Each pass's mean loss, its loss on held-out frames and its score where there were any, its seconds, and the best
+    pass.
 
     A population's losses hold one number per network.
     """
@@ -110,6 +118,7 @@ class Fitted(Generic[Loss]):
     validation: Sequence[Loss]
     seconds: array[float]
     best_epoch: int | None
+    scores: Sequence[Loss] = ()
 
 
 @dataclass(frozen=True)
@@ -302,33 +311,57 @@ class NetworkArrays(Generic[Loss]):
             validation: tuple[Buffer, Buffer] | None = None, patience: int = 0, min_delta: float = 0.0,
             restore_best: bool = False, chunk_steps: int = 0, repeat: int = 1, shuffle: bool = False, hold: int = 1,
             seed: int = 0, reset_each_epoch: bool = True, cancelled: Cancellation | None = None,
-            companions: Companions | None = None, **rule: Any) -> Fitted[Loss]:
+            companions: Companions | None = None, observation: Observation | None = None, **rule: Any) -> Fitted[Loss]:
         """Take one pass over the frames for each of `rates`, the passes' learning rates, in one call.
 
         The other settings mean what they do in `MultilayerGLE.fit`, and the losses are the same. chunk_steps is
         how often a cancellation is looked for, and zero takes a pass whole. A fit that is cancelled or diverges
-        raises FitStopped. With `companions`, networks elsewhere take the same passes.
+        raises FitStopped. With `companions`, networks elsewhere take the same passes. An `observation` says what
+        happens between the passes, for networks that are all here.
         """
         if min(patience, chunk_steps, repeat, hold, seed) < 0:
             raise ValueError("patience, chunk_steps, repeat, hold and seed are not negative")
         if companions is None:
             companions = Companions(self._networks, _functions()["fit"], _library_binding.explained)
-        networks, passes = companions.everyone, (c_uint64 * 2)()
+        elif observation is not None:
+            raise ValueError("a fit in several places has no observation")
+        networks = companions.everyone
         losses = array("d", bytes(8 * networks * len(rates)))
-        held, seconds = array("d", losses if validation else ()), array("d", bytes(8 * len(rates)))
+        observed = observation is not None
+        kept = observed and restore_best
+        arrays = FitArrays(networks, losses, losses[:] if validation else array("d"),
+                           losses[:] if observed and observation.scored else array("d"), array("d", bytes(8 * len(rates))),
+                           self._counts[:] if kept else array("Q"), self._cells[:] if kept else array("f"))
         held_inputs, held_targets = (array("f"), array("f")) if validation is None else validation
         plan = Plan(min_delta, chunk_steps, repeat, hold, seed, patience, shuffle, reset_each_epoch, restore_best)
-        status = companions.fit(*self._network, self._rule(**rule), byref(plan), *_reals(array("d", rates)),
-                                *_frames(inputs), *_frames(targets), *_frames(held_inputs), *_frames(held_targets),
-                                *_reals(losses), *_reals(held), *_reals(seconds), passes, 2, _library_binding.flag(cancelled))
-        taken = passes[0]
-        fitted = Fitted(self._entries(losses[:networks * taken], networks),
-                        self._entries(held[:networks * taken], networks), seconds[:taken], passes[1] - 1 if passes[1] else None)
-        if status in (_CANCELLED, _DIVERGED):
-            raise FitStopped(status, companions.explained(status), fitted)
-        if status:
+        given = (*_reals(array("d", rates)), *_frames(inputs), *_frames(targets), *_frames(held_inputs),
+                 *_frames(held_targets))
+        record = (*_reals(arrays.seconds), arrays.passes, 2)
+        stop = _library_binding.flag(cancelled)
+        if observation is None:
+            status = companions.fit(*self._network, self._rule(**rule), byref(plan), *given, *_reals(losses),
+                                    *_reals(arrays.validation), *record, stop)
+        else:
+            observation.arrays, observer = arrays, observation.observer()
+            scored, labels, answers = observation.examination()
+            best_counts = _library_binding.lent(arrays.best_counts, c_uint64, "Q")
+            status = _functions()["fit_observed"](
+                *self._network, self._rule(**rule), byref(plan), byref(observer), *given, *_frames(scored), labels, len(labels),
+                answers, len(answers), *_reals(losses), *_reals(arrays.validation), *_reals(arrays.scores), *record,
+                *best_counts, *_frames(arrays.best_cells), stop)
+        if status not in (0, _CANCELLED, _DIVERGED):
             raise NetworkError(status, companions.explained(status))
+        fitted = self._fitted(arrays)
+        if status:
+            raise FitStopped(status, companions.explained(status), fitted)
         return fitted
+
+    def _fitted(self, arrays: FitArrays) -> Fitted[Loss]:
+        """The passes taken so far."""
+        taken, best = arrays.passes
+        losses, validation, scores = (self._entries(values[:arrays.everyone * taken], arrays.everyone)
+                                      for values in (arrays.losses, arrays.validation, arrays.scores))
+        return Fitted(losses, validation, arrays.seconds[:taken], best - 1 if best else None, scores)
 
 
 class DenseNetwork(NetworkArrays[float]):

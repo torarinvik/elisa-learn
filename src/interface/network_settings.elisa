@@ -59,6 +59,7 @@ module NetworkSettings:
                 FitError.Diverged: Diverged
                 FitError.Cancelled: Cancelled
                 FitError.Parted: Parted
+                FitError.Refused: Cancelled
 
         def plan_of(plan: ElisaLearnFitPlan&, rates: view[f64]) -> NetworkFitting::FitPlan:
             NetworkFitting::FitPlan{rates: rates, chunk: plan.chunk.usize(), copies: plan.copies.usize(), shuffled: plan.shuffled != 0, hold: plan.hold.usize(), seed: plan.seed, rested: plan.rested != 0, patience: plan.patience, margin: plan.margin, restored: plan.restored != 0}

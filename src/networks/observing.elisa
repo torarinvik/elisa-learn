@@ -1,0 +1,31 @@
+"""What a fit asks and tells between its passes, so that scores, files and a caller's own work need no loop but its own."""
+include "./network.elisa"
+
+module FitObserver:
+    public:
+        enum Verdict:
+            Onward
+            # End the fit after this pass, as if it had been the last.
+            Ended
+            # Leave the network as it is and report a failure.
+            GivenUp
+
+# Performed by a fit. Every place whose networks take a fit together performs the same operations in the same order.
+effect Observation:
+    # Before pass PASS_NUMBER, whose learning rate stands in ETA and may be changed. False gives the fit up.
+    def begins(pass_number: usize, eta: mutable view[f64]) -> bool
+    # Fill in how good the networks here are after pass PASS_NUMBER, higher being better. False gives the fit up.
+    def scored(pass_number: usize, network: DenseNetwork, scores: mutable view[f64]) -> bool
+    # After pass PASS_NUMBER, once everything about it is in the record. IMPROVED says whether it is the best so far.
+    def finished(pass_number: usize, network: DenseNetwork, improved: bool) -> FitObserver::Verdict
+
+# Nothing comes between the passes.
+handler static Unobserved for Observation:
+    def begins(pass_number: usize, eta: mutable view[f64]) -> bool:
+        true
+
+    def scored(pass_number: usize, network: DenseNetwork, scores: mutable view[f64]) -> bool:
+        false
+
+    def finished(pass_number: usize, network: DenseNetwork, improved: bool) -> FitObserver::Verdict:
+        FitObserver::Verdict.Onward

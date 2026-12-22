@@ -242,8 +242,20 @@ The returned list holds the training losses; its `validation`, `scores`,
 `best_epoch` and `seconds` attributes hold the validation losses, the
 scores, the best pass and how long each pass took.
 `checkpoint=path` saves the network after each pass, or with validation
-data or a score after each pass that sets a new best, so an interrupted fit
-keeps its progress.
+data or a score after each pass that sets a new best. `resume=path` keeps
+the whole fit after each pass: make the same call again after an
+interruption, and it goes on from there and ends as if it had never
+stopped. More `epochs` make it longer. Only fits on the CPU can resume.
+
+A `HeldOutScore` is worked out in the native library, which is faster than a
+function of your own. This one gives the same accuracy as the function above:
+
+```python
+score = HeldOutScore("accuracy", held_out_inputs, held_out_labels, hold=20)
+history = network.fit(inputs, targets, epochs=100, eta=0.05, score=score,
+                      patience=5, restore_best=True, dt=0.1, tau_m=0.4, tau_r=0.4)
+```
+
 `load_state_dict(checkpoint)` puts a checkpoint's parameters and state into
 a network of the same shape on its own device, and `summary()` returns a
 table of the layers and their parameter counts. `with_batch(batch)` returns
@@ -531,6 +543,7 @@ the epoch loop that a class of your own can reuse.
 | `MultilayerGLE(layers, device=...)` | A network: `from_widths`, `run`, `train`, `train_blocks`, `train_sequences`, `keep_examples`, `train_examples`, `run_blocks`, `fit`, `predict`, `evaluate`, `copy`, `with_batch`, `with_time_constants`, `save`, `load`, `state_dict`, `summary` |
 | `GLEPopulation(networks, device=...)` | Many networks of one shape: `from_widths`, `train`, `train_blocks`, `train_sequences`, `to_device`, `fit`, `predict`, `evaluate`, `network`, `copy`, `save`, `load`, `state_dicts`, `load_state_dicts` |
 | `DeviceExamples` | Examples `keep_examples` copied to a GPU once, which `train_examples` gathers sequences from |
+| `HeldOutScore` | A score for `fit` on held-out frames, such as accuracy or R², that the native library works out |
 | `FitHistory` | What `fit` returns: each pass's loss, with `validation`, `scores`, `best_epoch` and `seconds` |
 | `TwoLayerGLE` | A hidden and an output layer stepped together on the CPU with fixed inputs and error signals |
 | `available_devices()`, `device_count(kind)` | The devices that can train here, `"cpu"` first, and how many devices a backend sees |

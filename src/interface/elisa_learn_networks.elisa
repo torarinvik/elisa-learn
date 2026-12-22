@@ -48,10 +48,35 @@ of the passes, and ignores the rule's own. It writes each pass's loss to
 empty without, and how long each pass took to `seconds`. `passes` receives how
 many passes were taken and how many it took to reach the best one, or zero for
 none. A cancelled or diverged fit fills in the passes it finished.
+
+`fit_observed` is `fit` with an `ElisaLearnFitObserver`, which says what happens
+between the passes. `scores` holds one number for each network and pass, higher
+being better, or is empty. With scores, they pick the best pass in place of the
+loss on held-out frames. The `measure` is 1 for the share of rows whose label is
+among the `kept` largest rates, 2 for balanced accuracy, 3 for minus the cross
+entropy, 4 for the area under the ROC curve, 5 for minus the squared and 6 for
+minus the absolute error, and 7 for the coefficient of determination. Measures
+1 to 4 take `labels` and the others `answers`, the first network's first. The
+networks answer `scored_inputs` from rest, each frame lasting `copies` steps, and
+the rows at the end of every `hold` frames are scored. There may be fewer labels
+than rows. `best_counts` and `best_cells` are as long as the network's own where
+the plan ends with the best pass, and else empty.
+
+`watch` is called on the thread of the fit. Stage 1 comes before a pass, with its
+learning rate to read or change. Stage 2 comes after a pass where `measure` is
+zero, with a score to fill in for each network. Stage 4 comes last, once the
+pass is in the record and the best network is copied. The callback may read all
+of the call's arrays, and change the network's cells and counts of steps. A fit
+it gives up returns the status for a cancelled one and leaves the network as it is.
+
+The file at `fit_path` holds everything the fit knows after a pass. The same call
+with `resumed` set goes on from there and ends with the same numbers. It may have
+more `rates` than before.
 """
 include "./flag.elisa"
 include "./network_settings.elisa"
 include "../networks/network_checkpoint.elisa"
+include "./observed_fits.elisa"
 
 module NetworkInterface:
     private:

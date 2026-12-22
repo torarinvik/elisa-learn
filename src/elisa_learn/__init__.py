@@ -8,6 +8,7 @@ from ._build import build_fingerprint
 from ._devices import available_devices, device_count
 from ._data._datasets import (final_rates, folds, mean_rates, present, rescale, sequence_batches, split, standardize,
                               unstandardize)
+from ._held_out_score import HeldOutScore
 from ._layers import (DenseGLE, _ACTIVATIONS, _MODEL_FIELDS, _MODEL_PARTS, _borrowed, _cpu_backend, _frozen_rates,
                       _host_parts, _layer_checkpoint, _record, _sequence_buffer)
 from ._metrics import (accuracy, balanced_accuracy, class_scores, confusion_matrix, cross_entropy, one_hot,
@@ -34,7 +35,7 @@ __all__ = [
     "ActionDecision", "ActorCritic", "AdaptiveForecast", "BatchActorCritic", "BlockMemory", "BlockPause",
     "ContextBelief", "ContingentDecision", "ContingentPlan", "ContingentSuccessorPlanner", "Critic",
     "DenseGLE", "DeviceChunk", "DeviceExamples", "EncodedOutcomes", "FitHistory", "GLEPopulation",
-    "LoopTrainer", "MultilayerGLE", "ObservationBranch", "ObservationOutcome", "OutcomeReplay",
+    "HeldOutScore", "LoopTrainer", "MultilayerGLE", "ObservationBranch", "ObservationOutcome", "OutcomeReplay",
     "OutcomeSuccessor", "PlannedSuccessor", "PolicyReport", "PolicyTrainer", "PopulationFitting",
     "QuantileCritic", "ReplayBatches", "RowTrainer", "SignalTrainer", "SlowCopy", "SuccessorAdapter",
     "SuccessorContextFilter", "SuccessorEvent", "SuccessorPlanner", "SuccessorPredictor", "SuccessorReplay",

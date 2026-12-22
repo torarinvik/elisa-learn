@@ -87,10 +87,21 @@ each with its own learning rate. It can shuffle the frames, hold each for
 several steps, stop when the loss on held-out frames no longer falls and end
 with the best network, and another thread can cancel it.
 
+`elisa_learn_network_fit_observed` is the same fit with an
+`ElisaLearnFitObserver`, which says what happens between the passes. The
+library can score the networks on held-out frames with a measure of its own,
+such as accuracy, and pick the best pass by it. It can keep the network in a
+file after each best pass, and the whole fit in another after every pass, so
+that a fit that was cut short goes on from there and ends with the same
+numbers. And it can call a function of yours before a pass, for a score and
+after a pass, which may change the learning rate or the network and end the
+fit.
+
 [`elisa_learn_networks.elisa`](../src/interface/elisa_learn_networks.elisa)
 is the contract, and
 [`network_consumer.c`](../tests/interface/network_consumer.c) a complete
-program.
+program. [`observed_fit_consumer.c`](../tests/interface/observed_fit_consumer.c)
+scores, keeps, resumes and watches a fit.
 
 With the same seed, settings and frames, these networks have the same
 weights, state and losses as Python's `MultilayerGLE` on the CPU, bit for bit,
@@ -112,7 +123,8 @@ Include `src/estimation/ridge_checkpoint.elisa` and lend `RidgeLearner` two
 arrays. [`ridge_direct.elisa`](../tests/interface/ridge_direct.elisa) trains,
 saves, resumes and evaluates one. For networks, include
 `src/networks/network_checkpoint.elisa` and lend `DenseNetwork` its arrays;
-`src/networks/fitting.elisa` holds `NetworkFitting::fit`.
+`src/networks/fitting.elisa` holds `NetworkFitting::fit`. Your own handler of
+the effect `Observation` runs between the passes of `NetworkFitting::observed`.
 
 ## From Python
 
@@ -153,10 +165,18 @@ same laptop that was 6 microseconds: 0.06% of the CPU time of 200 passes over
 `DensePopulation` binds a population: `DensePopulation(8, 4, (2, 16, 1), ...)` has
 eight such networks.
 
-`MultilayerGLE.fit` and `GLEPopulation.fit` make the same call where they can: on
-the CPU, for at least ten chunks in all. A `callback`, `score`, `checkpoint`, `verbose=True` or a schedule that is not one of Elisa Learn's
-fixed ones needs Python between the passes, so Python then runs the loop. The
-results are the same either way.
+`MultilayerGLE.fit` and `GLEPopulation.fit` make the same call on the CPU. The
+library then runs the loop, scores a `HeldOutScore` and writes `checkpoint` and
+`resume` files itself. It calls back into Python only for a `callback`, for a
+`score` or schedule of your own, for `reduce_on_plateau` and for `verbose=True`,
+and it does so on the thread that called `fit`. What a callback raises ends the
+fit after that pass and comes out of `fit`. Python still runs the loop on a GPU,
+for subclasses, with `vectorized=True` and when shuffling from a negative seed or
+one past 64 bits. The results are the same either way.
+
+A file for `resume` is written through to the disk after every pass, which takes
+some milliseconds on a laptop, as does one for `checkpoint`. That is most of the
+time of a fit whose passes are shorter.
 
 ## Learning-rate schedules
 

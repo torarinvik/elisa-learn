@@ -1,5 +1,6 @@
 """Saving, copying, inference and epoch loops for a network, on any device."""
 from array import array
+from functools import partial
 from io import BytesIO
 import json
 from math import inf, isfinite
@@ -9,7 +10,12 @@ from pathlib import Path
 from time import perf_counter
 
 from ._arguments import _eta_scale, _plasticity, _thread_count
+from ._held_out_score import HeldOutScore
 from ._layers import _cpu_backend, _shuffle_words
+
+# The methods of a network or a population that a fit goes by.
+_FITTED_BY = frozenset({"train", "evaluate", "reset_state", "save", "state_dict", "state_dicts", "load_state_dict",
+                        "load_state_dicts"})
 
 
 def _frames(values, batch, width, name):
@@ -109,8 +115,13 @@ def _fit_history(fitted):
     history = FitHistory()
     history.extend(fitted.losses)
     history.validation, history.seconds = list(fitted.validation), list(fitted.seconds)
-    history.best_epoch = fitted.best_epoch
+    history.best_epoch, history.scores = fitted.best_epoch, list(fitted.scores)
     return history
+
+
+def _waited(history):
+    """How many passes have gone by since the best one."""
+    return len(history) - (0 if history.best_epoch is None else history.best_epoch + 1)
 
 
 def _edges(network):
@@ -262,7 +273,7 @@ class NetworkWorkflow:
 
     @classmethod
     def load(cls, path, *, device="cpu"):
-        """A network restored from a checkpoint that `save` wrote."""
+        """A network restored from a checkpoint that `save` or `fit` wrote."""
         return cls.from_state_dict(json.loads(Path(path).read_text()), device=device)
 
     def load_state_dict(self, checkpoint):
@@ -360,7 +371,8 @@ class NetworkWorkflow:
 
     def fit(self, inputs, targets, *, epochs, dt, tau_m, tau_r, eta, chunk_steps=None, schedule=None,
             reset_each_epoch=True, callback=None, validation=None, score=None, patience=None, restore_best=False,
-            min_delta=0.0, shuffle=False, hold=1, seed=0, verbose=False, checkpoint=None, repeat=1, **settings):
+            min_delta=0.0, shuffle=False, hold=1, seed=0, verbose=False, checkpoint=None, resume=None, repeat=1,
+            **settings):
         """Train for `epochs` passes over a sequence and return each pass's mean loss.
 
         Each pass trains on chunks of chunk_steps frames, all of them by
@@ -399,7 +411,16 @@ class NetworkWorkflow:
         returns, hears each pass's validation loss, or its training loss
         without validation data. checkpoint, a path, is saved after each
         pass, or with validation data or a score after each pass that sets
-        a new best.
+        a new best. `load` reads it.
+
+        resume, a path, keeps the whole fit after each pass. The same call,
+        made again on a network of the same shape, goes on from the last
+        pass that the file holds and ends as if it had never stopped. More
+        `epochs` make it longer. Only fits on the CPU can resume.
+
+        A HeldOutScore as the score is worked out in the library, so Python
+        has nothing to do between the passes. A score or a schedule may
+        change the network's numbers, but not which parts its layers have.
         """
         epochs = index(epochs)
         if epochs < 0:
@@ -423,31 +444,43 @@ class NetworkWorkflow:
         hold = index(hold)
         if hold < 1 or steps % hold:
             raise ValueError("hold must be at least 1 and divide the number of frames")
-        if callback is None and score is None and checkpoint is None and not verbose:
-            history = self._native_fit(packed_inputs, packed_targets, steps * repeat, epochs, schedule,
-                                       (dt, tau_m, tau_r, eta), validation, settings, patience=index(patience or 0),
-                                       restore_best=bool(restore_best), min_delta=min_delta,
-                                       chunk_steps=min(length, steps * repeat), repeat=repeat, shuffle=bool(shuffle),
-                                       hold=hold, seed=index(seed), reset_each_epoch=bool(reset_each_epoch))
-            if history is not None:
-                return history
-        history = FitHistory()
-        best_state, waited = None, 0
+        timing = {"dt": dt, "tau_m": tau_m, "tau_r": tau_r}
+        if isinstance(score, HeldOutScore):
+            score.prepare(None, batch, input_width, output_width)
+        between = self._between(epochs, schedule, callback, score, checkpoint, resume, verbose)
+        history = self._native_fit(
+            packed_inputs, packed_targets, steps * repeat, epochs, schedule, (dt, tau_m, tau_r, eta), validation, settings,
+            between=between, patience=index(patience or 0), restore_best=bool(restore_best), min_delta=min_delta,
+            chunk_steps=min(length, steps * repeat), repeat=repeat, shuffle=bool(shuffle), hold=hold, seed=index(seed),
+            reset_each_epoch=bool(reset_each_epoch))
+        best_state = None
+        if history is None:
+            if resume is not None:
+                raise ValueError("resume needs a fit that the library takes")
+            history = FitHistory()
+        elif between.handed_over:
+            best_state = (between.best_states(history) or [None])[0]
+        else:
+            return history
+        if isinstance(score, HeldOutScore):
+            score = partial(score.of_network, repeat=repeat, threads=settings.get("threads"), **timing)
+        waited = _waited(history)
         observe = getattr(schedule, "observe", None)
-        for epoch in range(epochs):
+        for epoch in range(len(history), 0 if between.ended else epochs):
+            if patience is not None and waited >= patience:
+                break
             started = perf_counter()
             rate = eta if schedule is None else schedule(epoch)
             if reset_each_epoch:
                 self.reset_state()
             order = _shuffle_order(steps // hold, index(seed) + epoch) if shuffle else None
             history.append(self._train_pass(packed_inputs, packed_targets, steps * repeat, length, repeat,
-                                            dict(settings, dt=dt, tau_m=tau_m, tau_r=tau_r, eta=rate),
-                                            order=order, hold=hold))
+                                            dict(settings, eta=rate, **timing), order=order, hold=hold))
             if not isfinite(history[-1]):
                 raise FloatingPointError(f"the loss became {history[-1]} at epoch {epoch}; lower eta")
             if validation is not None:
-                history.validation.append(self.evaluate(*validation, dt=dt, tau_m=tau_m, tau_r=tau_r, from_rest=True,
-                                                        threads=settings.get("threads"), repeat=repeat))
+                history.validation.append(self.evaluate(*validation, from_rest=True, threads=settings.get("threads"),
+                                                        repeat=repeat, **timing))
             if score is not None:
                 history.scores.append(float(score(self)))
             if validation is not None or score is not None:
@@ -465,24 +498,25 @@ class NetworkWorkflow:
                 print(_progress(epoch, epochs, history))
             if callback is not None and callback(epoch, history[-1]) is False:
                 break
-            if patience is not None and waited >= patience:
-                break
         if best_state is not None:
             self.load_state_dict(best_state)
         return history
 
-    def _native_fit(self, inputs, targets, steps, epochs, schedule, timing, validation, settings, **plan):
-        """Take every pass in one call to the library and return their history, or None where it cannot."""
+    def _between(self, *between):
+        """What a fit does between its passes, as the library's side of it takes it."""
+        from .networks._between_passes import BetweenPasses
+        return BetweenPasses(*between, scores=lambda given: (float(given(self)),), mean=float, line=_progress, report=print)
+
+    def _native_fit(self, inputs, targets, steps, epochs, schedule, timing, validation, settings, *, between, **plan):
+        """The history of the passes, taken in one call to the library, or None where Python has to take them."""
         from . import MultilayerGLE
-        from ._schedules import foreseeable
         from .networks._native_fit import native_fit
-        # A network with a `train` or `evaluate` of its own is trained and scored by those.
-        overridden = type(self) is not MultilayerGLE or not {"train", "evaluate"}.isdisjoint(vars(self))
-        if overridden or not (schedule is None or foreseeable(schedule)):
+        # A network with one of a fit's methods of its own is trained by those.
+        if type(self) is not MultilayerGLE or not _FITTED_BY.isdisjoint(vars(self)):
             return None
         threads = _fitting_threads(settings, _thread_count)
-        native = threads and native_fit([self], (self._steps, self._adam_steps), epochs, schedule, plan["seed"], steps,
-                                        plan["chunk_steps"], threads, timing, settings)
+        native = threads and native_fit(self, lambda: [self], epochs, schedule, plan["seed"], steps, threads, timing,
+                                        settings)
         if not native:
             return None
         if validation is not None:
@@ -495,7 +529,7 @@ class NetworkWorkflow:
             if count == 0:
                 raise ValueError("targets must contain at least one frame")
             validation = given, wanted
-        return _fit_history(native.run(inputs, targets, validation, **plan))
+        return _fit_history(native.run(inputs, targets, validation, between=between, **plan))
 
     def _train_pass(self, inputs, targets, steps, length, repeat, settings, *, order=None, hold=1):
         """Train on a flat sequence in chunks of `length` steps and return the mean loss over its steps."""

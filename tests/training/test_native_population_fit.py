@@ -1,4 +1,4 @@
-"""`GLEPopulation.fit` in the library against the same fit in Python, which a callback between passes calls for."""
+"""`GLEPopulation.fit` in the library against the same fit in Python, which takes what the library refuses."""
 
 import unittest
 from array import array
@@ -8,6 +8,7 @@ from typing import Any
 from unittest import mock
 
 from elisa_learn import DenseGLE, GLEPopulation, MultilayerGLE
+from elisa_learn.networks import _native_fit
 from elisa_learn.networks._native_fit import NativeFit
 
 NETWORKS, BATCH, WIDTHS, FRAMES = 5, 2, (3, 6, 2), 12
@@ -35,10 +36,6 @@ def timed() -> GLEPopulation:
     return GLEPopulation(networks)
 
 
-def carry_on(epoch: int, losses: tuple[float, ...]) -> None:
-    """A callback, which only the loop in Python can call."""
-
-
 class NativePopulationFitTest(unittest.TestCase):
     inputs, targets = frames(1, WIDTHS[0]), frames(2, WIDTHS[-1])
     held = frames(3, WIDTHS[0]), frames(4, WIDTHS[-1])
@@ -48,6 +45,11 @@ class NativePopulationFitTest(unittest.TestCase):
         with mock.patch.object(NativeFit, "run", autospec=True, side_effect=NativeFit.run) as run:
             history = model.fit(*arguments, **{**TIMING, "epochs": 12, "eta": 0.05, **settings})
         return history, run.call_count
+
+    def python_fits(self, model: GLEPopulation, *arguments: Any, **settings: Any) -> tuple[Any, int]:
+        """The same with every pass taken in Python."""
+        with mock.patch.object(_native_fit, "native_fit", return_value=None):
+            return self.fits(model, *arguments, **settings)
 
     def test_both_loops_agree(self) -> None:
         adam = {"optimizer": "adam", "eta": 0.01}
@@ -66,7 +68,7 @@ class NativePopulationFitTest(unittest.TestCase):
             for settings in (first, {"momentum": 0.5}, {}):
                 with self.subTest(first=first, settings=settings):
                     native, calls = self.fits(ours, self.inputs, self.targets, **settings)
-                    python, none = self.fits(theirs, self.inputs, self.targets, callback=carry_on, **settings)
+                    python, none = self.python_fits(theirs, self.inputs, self.targets, **settings)
                     self.assertEqual((calls, none), (1, 0))
                     self.assertEqual((list(native), native.validation, native.best_epoch),
                                      (list(python), python.validation, python.best_epoch))
@@ -91,7 +93,7 @@ class NativePopulationFitTest(unittest.TestCase):
                                for place, kind in enumerate(("linear", "tanh", "linear", "tanh", "linear"))])
         own = population()
         own.train = own.train
-        for model, settings in ((mixed, {}), (own, {}), (population(), {"epochs": 1}), (population(), {"score": len_scores})):
+        for model, settings in ((mixed, {}), (own, {}), (population(), {"seed": -3})):
             with self.subTest(settings=settings):
                 history, calls = self.fits(model, self.inputs, self.targets, **settings)
                 self.assertEqual(calls, 0)
@@ -102,16 +104,12 @@ class NativePopulationFitTest(unittest.TestCase):
 
     def test_divergence_is_reported_alike(self) -> None:
         messages = []
-        for settings in ({}, {"callback": carry_on}):
+        for fits in (self.fits, self.python_fits):
             model = population()
             with self.assertRaises(FloatingPointError) as raised:
-                self.fits(model, self.inputs, self.targets, epochs=400, eta=60.0, **settings)
+                fits(model, self.inputs, self.targets, epochs=400, eta=60.0)
             messages.append((str(raised.exception), model.state_dicts()[0]["steps"]))
         self.assertEqual(*messages)
-
-
-def len_scores(model: GLEPopulation) -> list[float]:
-    return [0.0] * len(model)
 
 
 if __name__ == "__main__":

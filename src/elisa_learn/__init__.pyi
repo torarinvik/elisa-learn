@@ -17,6 +17,7 @@ from ._credit import LoopTrainer as LoopTrainer, RowTrainer as RowTrainer, Signa
 from ._reward import ActionDecision as ActionDecision, ActorCritic as ActorCritic, BatchActorCritic as BatchActorCritic, Critic as Critic, PolicyReport as PolicyReport, PolicyTrainer as PolicyTrainer, QuantileCritic as QuantileCritic
 from ._prediction._context_recognition import ContextBelief as ContextBelief, SuccessorContextFilter as SuccessorContextFilter
 from ._gpu_training._prediction_replay import ReplayBatches as ReplayBatches, SuccessorReplay as SuccessorReplay
+from ._held_out_score import HeldOutScore as HeldOutScore
 from ._schedules import cosine_decay as cosine_decay, cosine_restarts as cosine_restarts, exponential_decay as exponential_decay, linear_decay as linear_decay, reduce_on_plateau as reduce_on_plateau, step_decay as step_decay, warmup as warmup
 from ._prediction._outcome_successor import EncodedOutcomes as EncodedOutcomes, OutcomeReplay as OutcomeReplay, OutcomeSuccessor as OutcomeSuccessor, SuccessorEvent as SuccessorEvent
 _Matrix = Iterable[float] | Sequence[Sequence[float]] | Buffer
@@ -268,10 +269,11 @@ class MultilayerGLE:
             chunk_steps: SupportsIndex | None = None, schedule: Callable[[int], float] | None = None,
             reset_each_epoch: bool = True, callback: Callable[[int, float], bool | None] | None = None,
             validation: tuple[Iterable[_Matrix] | Buffer, Iterable[_Matrix] | Buffer] | None = None,
-            score: Callable[[MultilayerGLE], float] | None = None,
+            score: Callable[[MultilayerGLE], float] | HeldOutScore | None = None,
             patience: SupportsIndex | None = None, restore_best: bool = False, min_delta: float = 0.0,
             shuffle: bool = False, hold: SupportsIndex = 1, seed: SupportsIndex = 0, verbose: bool = False,
-            checkpoint: str | os.PathLike[str] | None = None, repeat: SupportsIndex = 1,
+            checkpoint: str | os.PathLike[str] | None = None,
+            resume: str | os.PathLike[str] | None = None, repeat: SupportsIndex = 1,
             eta_backward: float = 0.0, weight_decay: float = 0.0, momentum: float = 0.0, nesterov: bool = False,
             optimizer: _Optimizer = "sgd",
             betas: tuple[float, float] | None = None, epsilon: float | None = None, pal_noise: float = 0.0,
@@ -300,10 +302,11 @@ class PopulationFitting:
             callback: Callable[[int, tuple[float, ...]], bool | None] | None = None,
             validation: tuple[Iterable[Iterable[_Matrix] | Buffer] | Buffer,
                               Iterable[Iterable[_Matrix] | Buffer] | Buffer] | None = None,
-            score: Callable[[PopulationFitting], Iterable[float]] | None = None,
+            score: Callable[[PopulationFitting], Iterable[float]] | HeldOutScore | None = None,
             patience: SupportsIndex | None = None, restore_best: bool = False, min_delta: float = 0.0,
             shuffle: bool = False, hold: SupportsIndex = 1, seed: SupportsIndex = 0, verbose: bool = False,
-            checkpoint: str | os.PathLike[str] | None = None, repeat: SupportsIndex = 1,
+            checkpoint: str | os.PathLike[str] | None = None,
+            resume: str | os.PathLike[str] | None = None, repeat: SupportsIndex = 1,
             **settings: object) -> FitHistory[tuple[float, ...]]: ...
 
 class GLEPopulation(PopulationFitting):
@@ -357,10 +360,11 @@ class GLEPopulation(PopulationFitting):
             callback: Callable[[int, tuple[float, ...]], bool | None] | None = None,
             validation: tuple[Iterable[Iterable[_Matrix] | Buffer] | Buffer,
                               Iterable[Iterable[_Matrix] | Buffer] | Buffer] | None = None,
-            score: Callable[[GLEPopulation], Iterable[float]] | None = None,
+            score: Callable[[GLEPopulation], Iterable[float]] | HeldOutScore | None = None,
             patience: SupportsIndex | None = None, restore_best: bool = False, min_delta: float = 0.0,
             shuffle: bool = False, hold: SupportsIndex = 1, seed: SupportsIndex = 0, verbose: bool = False,
-            checkpoint: str | os.PathLike[str] | None = None, repeat: SupportsIndex = 1,
+            checkpoint: str | os.PathLike[str] | None = None,
+            resume: str | os.PathLike[str] | None = None, repeat: SupportsIndex = 1,
             eta_backward: float = 0.0, weight_decay: float = 0.0, momentum: float = 0.0, nesterov: bool = False,
             optimizer: _Optimizer = "sgd",
             betas: tuple[float, float] | None = None, epsilon: float | None = None, pal_noise: float = 0.0,
