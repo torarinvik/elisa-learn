@@ -406,6 +406,14 @@ class NetworkWorkflow:
         hold = index(hold)
         if hold < 1 or steps % hold:
             raise ValueError("hold must be at least 1 and divide the number of frames")
+        if callback is None and score is None and checkpoint is None and not verbose:
+            history = self._native_fit(packed_inputs, packed_targets, steps * repeat, epochs, schedule,
+                                       (dt, tau_m, tau_r, eta), validation, settings, patience=index(patience or 0),
+                                       restore_best=bool(restore_best), min_delta=min_delta,
+                                       chunk_steps=min(length, steps * repeat), repeat=repeat, shuffle=bool(shuffle),
+                                       hold=hold, seed=index(seed), reset_each_epoch=bool(reset_each_epoch))
+            if history is not None:
+                return history
         history = FitHistory()
         best_state, waited = None, 0
         observe = getattr(schedule, "observe", None)
@@ -444,6 +452,35 @@ class NetworkWorkflow:
                 break
         if best_state is not None:
             self.load_state_dict(best_state)
+        return history
+
+    def _native_fit(self, inputs, targets, steps, epochs, schedule, timing, validation, settings, **plan):
+        """Take every pass in one call to the library and return their history, or None where it cannot."""
+        from . import MultilayerGLE
+        from ._schedules import foreseeable
+        from .networks._native_fit import native_fit
+        # A network with a `train` or `evaluate` of its own is trained and scored by those.
+        overridden = type(self) is not MultilayerGLE or not {"train", "evaluate"}.isdisjoint(vars(self))
+        if overridden or not (schedule is None or foreseeable(schedule)):
+            return None
+        native = native_fit(self, epochs, schedule, plan["seed"], steps, plan["chunk_steps"], timing, settings)
+        if native is None:
+            return None
+        if validation is not None:
+            batch, input_width, output_width = _edges(self)
+            given, wanted = validation
+            given, count = _frames(given, batch, input_width, "inputs")
+            wanted, wanted_count = _frames(wanted, batch, output_width, "targets")
+            if count != wanted_count:
+                raise ValueError("inputs and targets must contain the same number of frames")
+            if count == 0:
+                raise ValueError("targets must contain at least one frame")
+            validation = given, wanted
+        fitted = native.run(inputs, targets, validation, **plan)
+        history = FitHistory()
+        history.extend(fitted.losses)
+        history.validation, history.seconds = list(fitted.validation), list(fitted.seconds)
+        history.best_epoch = fitted.best_epoch
         return history
 
     def _train_pass(self, inputs, targets, steps, length, repeat, settings, *, order=None, hold=1):

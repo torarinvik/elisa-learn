@@ -51,27 +51,47 @@ def _count(value: SupportsIndex, name: str) -> int:
     return count
 
 
+class RateSchedule:
+    """A schedule whose rates depend on the pass number alone, so that all of them can be known beforehand."""
+
+    __slots__ = ("_arguments", "_name")
+
+    def __init__(self, name: str, *arguments: float) -> None:
+        self._name, self._arguments = name, arguments
+
+    def __call__(self, epoch: int) -> float:
+        return _rates()[self._name](*self._arguments, epoch)
+
+    def __repr__(self) -> str:
+        return f"RateSchedule({self._name!r}, {', '.join(map(repr, self._arguments))})"
+
+
+def foreseeable(schedule: Callable[[int], float]) -> bool:
+    """Whether every rate of the schedule can be asked for before the first pass."""
+    return foreseeable(schedule._schedule) if type(schedule) is _Warmup else type(schedule) is RateSchedule
+
+
 def step_decay(eta: float, factor: float, every: SupportsIndex) -> Callable[[int], float]:
     """eta, multiplied by factor after every `every` passes."""
     every = _count(every, "every")
-    return lambda epoch: _rates()["step"](eta, factor, every, epoch)
+    return RateSchedule("step", eta, factor, every)
 
 
 def exponential_decay(eta: float, factor: float) -> Callable[[int], float]:
     """eta, multiplied by factor after each pass."""
-    return lambda epoch: _rates()["exponential"](eta, factor, epoch)
+    return RateSchedule("exponential", eta, factor)
 
 
 def cosine_decay(eta: float, epochs: SupportsIndex, floor: float = 0.0) -> Callable[[int], float]:
     """eta falling along half a cosine to floor at pass `epochs`, and floor after it."""
     epochs = _count(epochs, "epochs")
-    return lambda epoch: _rates()["cosine"](eta, epochs, floor, epoch)
+    return RateSchedule("cosine", eta, epochs, floor)
 
 
 def linear_decay(eta: float, epochs: SupportsIndex, floor: float = 0.0) -> Callable[[int], float]:
     """eta falling in a straight line to floor at pass `epochs`, and floor after it."""
     epochs = _count(epochs, "epochs")
-    return lambda epoch: _rates()["linear"](eta, epochs, floor, epoch)
+    return RateSchedule("linear", eta, epochs, floor)
 
 
 def cosine_restarts(eta: float, period: SupportsIndex, floor: float = 0.0,
@@ -81,7 +101,7 @@ def cosine_restarts(eta: float, period: SupportsIndex, floor: float = 0.0,
     Each cycle lasts `growth` times as many passes as the one before it.
     """
     period, growth = _count(period, "period"), _count(growth, "growth")
-    return lambda epoch: _rates()["restarts"](eta, period, floor, growth, epoch)
+    return RateSchedule("restarts", eta, period, floor, growth)
 
 
 class _Warmup:

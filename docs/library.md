@@ -139,6 +139,13 @@ A fit is one call, so its cost in Python does not grow with the passes. On the
 same laptop that was 6 microseconds: 0.06% of the CPU time of 200 passes over
 100 frames of a network with 16 hidden neurons, but 10% of a single such pass.
 
+`MultilayerGLE.fit` makes the same call where it can: on the CPU, for layers
+that share the call's time constants, have no backward weights, gates or rate
+scales of their own, and at least ten chunks in all. A `callback`, `score`,
+`checkpoint`, `verbose=True` or a schedule that is not one of Elisa Learn's
+fixed ones needs Python between the passes, so Python then runs the loop. The
+results are the same either way.
+
 ## Learning-rate schedules
 
 A schedule gives each pass over the training data its rate. Passes are

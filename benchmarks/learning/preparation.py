@@ -13,7 +13,7 @@ _FIT_ENTRIES = ("epoch_order_from_seed", "shuffled_chunk", "train_sequence")
 
 
 def measure_fit(batch, widths, steps, budget, extension):
-    """Include preparation of both sides of every shuffled, repeated epoch."""
+    """Include preparation of both sides of every shuffled, repeated epoch, in the loop a callback keeps in Python."""
     from elisa_learn import _cpu
 
     random = Random(177)
@@ -26,7 +26,7 @@ def measure_fit(batch, widths, steps, budget, extension):
 
     def run(model):
         return model.fit(inputs, targets, dt=.25, tau_m=2., tau_r=1., eta=.0001, threads=1,
-                         epochs=2, shuffle=True, hold=2, seed=177, repeat=3)
+                         epochs=2, shuffle=True, hold=2, seed=177, repeat=3, callback=lambda epoch, loss: None)
 
     reference, measured, traced = (MultilayerGLE.from_widths(batch, widths, seed=177) for _ in range(3))
     expected, results, durations = [], [], []

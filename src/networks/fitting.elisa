@@ -5,6 +5,7 @@ does, with the same losses bit for bit.
 include "./network.elisa"
 include "../objectives/grouping.elisa"
 include "../control/cancellation.elisa"
+include "std:elisacore_runtime_clock.elisa"
 
 error FitError:
     # The frames, the plan's lengths or the arrays lent for results do not fit.
@@ -45,6 +46,8 @@ module NetworkFitting:
         struct FitRecord:
             losses: mutable view[f64]
             validation: mutable view[f64]
+            # How long each pass took, held-out frames included, in seconds.
+            seconds: mutable view[f64]
             # How many passes were taken, and how many it took to reach the best one, or zero for none.
             passes: mutable view[u64]
 
@@ -76,7 +79,7 @@ module NetworkFitting:
 
         def plan_valid(plan: FitPlan, record: FitRecord, frames: usize, validated: bool) -> bool:
             return false if plan.copies == 0 or plan.hold == 0 or frames % plan.hold != 0 or plan.copies > 0xffffffff
-            return false if record.passes.len != 2 or record.losses.len != plan.rates.len
+            return false if record.passes.len != 2 or record.losses.len != plan.rates.len or record.seconds.len != plan.rates.len
             return false if not validated and (plan.patience > 0 or plan.restored)
             record.validation.len == (plan.rates.len if validated else 0)
 
@@ -192,7 +195,10 @@ module NetworkFitting:
             kept: mutable Kept = room(network, plan)
             best = DenseNetwork{counts: kept.counts[:], cells: kept.cells[:]}
             for pass_number in 0..<plan.rates.len |record, waited: mutable u64 = 0|:
-                try noted(network, rule, plan, lessons, held_out, record, pass_number)
+                record.seconds[pass_number] <-
+                    started = monotonic_microseconds() can Time.Read
+                    try noted(network, rule, plan, lessons, held_out, record, pass_number)
+                    ((monotonic_microseconds() can Time.Read) - started).f64() / 1000000.0
                 continue if record.validation.len == 0
                 if improves(plan, record, pass_number):
                     record.passes[1] <- pass_number.u64() + 1

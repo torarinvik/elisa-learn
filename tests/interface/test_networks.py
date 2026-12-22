@@ -9,13 +9,15 @@ from collections.abc import Sequence
 from ctypes import byref, c_double, c_float, c_int32, c_uint64
 from pathlib import Path
 from random import Random
+from time import process_time_ns, thread_time_ns
 from typing import Any
+from unittest import mock
 
 from elisa_learn import MultilayerGLE
 from elisa_learn._layers import _ACTIVATIONS
 from elisa_learn._library_binding import functions
 from elisa_learn.networks import Cancellation, DenseNetwork, FitStopped, NetworkError
-from elisa_learn.networks._dense_network import _COUNTS, SIGNATURES, Rule
+from elisa_learn.networks._dense_network import _COUNTS, SIGNATURES, Rule, _functions
 
 BUILD = Path(__file__).resolve().parents[2] / "build"
 SHAPE, CANCELLED, STORAGE, FORMAT, SETTING, DIVERGED = 1, 5, 6, 7, 11, 12
@@ -217,6 +219,30 @@ class FittingTest(unittest.TestCase):
 
     def assert_same(self, ours: DenseNetwork, theirs: MultilayerGLE) -> None:
         NetworkLibraryTest.assert_same(self, ours._counts, ours._cells, theirs)
+
+    def test_a_long_fit_spends_under_one_percent_of_its_time_in_python(self) -> None:
+        batch, widths, passes = 8, (32, 64, 10), 100
+        inputs, targets = (shaped(frames(seed, 100 * batch * width), batch, width) for seed, width in ((1, 32), (2, 10)))
+        library, native = _functions()["fit"], 0
+
+        def timed(*arguments: Any) -> int:
+            nonlocal native
+            started = thread_time_ns()
+            status = library(*arguments)
+            native += thread_time_ns() - started
+            return status
+
+        fits = {"DenseNetwork": lambda: DenseNetwork(batch, widths, ("tanh", "linear")).fit(
+                    inputs.cast("B").cast("f"), targets.cast("B").cast("f"), rates=[1e-3] * passes, threads=1, **TIMING),
+                "MultilayerGLE": lambda: MultilayerGLE.from_widths(batch, widths).fit(
+                    inputs, targets, epochs=passes, eta=1e-3, threads=1, **TIMING)}
+        for name, fit in fits.items():
+            with self.subTest(name), mock.patch.dict(_functions(), fit=timed):
+                native, started = 0, process_time_ns()
+                fit()
+                whole = process_time_ns() - started
+                self.assertGreater(native, 0)
+                self.assertLess((whole - native) / whole, 0.01)
 
     def test_the_network_is_saved_and_described(self) -> None:
         network = self.network("adam")

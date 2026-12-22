@@ -62,7 +62,7 @@ SIGNATURES: Final = {
     "rest": _NETWORK,
     "train": (*_NETWORK, POINTER(Rule), *_CELLS, *_CELLS, *_REALS),
     "fit": (*_NETWORK, POINTER(Rule), POINTER(Plan), *_REALS, *_CELLS, *_CELLS, *_CELLS, *_CELLS, *_REALS, *_REALS,
-            *_COUNTS, POINTER(c_uint32)),
+            *_REALS, *_COUNTS, POINTER(c_uint32)),
     "evaluate": (*_NETWORK, POINTER(Rule), *_CELLS, *_CELLS, *_REALS),
     "predict": (*_NETWORK, POINTER(Rule), *_CELLS, *_CELLS),
     "save": (*_NETWORK, c_char_p),
@@ -89,10 +89,11 @@ class FitStopped(NetworkError):
 
 @dataclass(frozen=True)
 class Fitted:
-    """Each pass's mean loss, its loss on held-out frames where there were any, and the pass where that was lowest."""
+    """Each pass's mean loss, its loss on held-out frames where there were any, its seconds, and the best pass."""
 
     losses: array[float]
     validation: array[float]
+    seconds: array[float]
     best_epoch: int | None
 
 
@@ -147,11 +148,21 @@ class DenseNetwork:
             raise ValueError(f"unknown activation {unknown[0]!r}; choose one of {', '.join(_ACTIVATIONS)}")
         if min(batch, seed, *widths) < 0:
             raise ValueError("a network's dimensions and seed are not negative")
+        self._describe(batch, widths, activations, _MOMENTS[optimizer])
+        _call("begin", *self._network, seed)
+
+    def _describe(self, batch: int, widths: Sequence[int], activations: Sequence[str], moments: int) -> None:
         self._counts = array("Q", bytes(8 * _sizes()["counts"](len(activations))))
         kinds = [_ACTIVATIONS.index(name) for name in activations]
-        _call("describe", *self._lent_counts(), batch, *_numbers(widths), *_numbers(kinds), _MOMENTS[optimizer])
+        _call("describe", *self._lent_counts(), batch, *_numbers(widths), *_numbers(kinds), moments)
         self._lend(_sizes()["cells"](*self._lent_counts()))
-        _call("begin", *self._network, seed)
+
+    @classmethod
+    def _described(cls, batch: int, widths: Sequence[int], activations: Sequence[str], moments: int) -> DenseNetwork:
+        """A network at rest whose weights are zero until its caller fills them in."""
+        network = cls.__new__(cls)
+        network._describe(batch, widths, activations, moments)
+        return network
 
     def _lent_counts(self) -> tuple[Any, int]:
         address, length = self._counts.buffer_info()
@@ -249,13 +260,14 @@ class DenseNetwork:
             raise ValueError("patience, chunk_steps, repeat, hold and seed are not negative")
         losses, passes = array("d", bytes(8 * len(rates))), (c_uint64 * 2)()
         held = array("d", bytes(8 * len(rates) if validation else 0))
+        seconds = array("d", losses)
         held_inputs, held_targets = (array("f"), array("f")) if validation is None else validation
         plan = Plan(min_delta, chunk_steps, repeat, hold, seed, patience, shuffle, reset_each_epoch, restore_best)
         status = _functions()["fit"](*self._network, self._rule(**rule), byref(plan), *_reals(array("d", rates)),
                                      *_frames(inputs), *_frames(targets), *_frames(held_inputs), *_frames(held_targets),
-                                     *_reals(losses), *_reals(held), passes, 2, _library_binding.flag(cancelled))
+                                     *_reals(losses), *_reals(held), *_reals(seconds), passes, 2, _library_binding.flag(cancelled))
         taken = passes[0]
-        fitted = Fitted(losses[:taken], held[:taken], passes[1] - 1 if passes[1] else None)
+        fitted = Fitted(losses[:taken], held[:taken], seconds[:taken], passes[1] - 1 if passes[1] else None)
         if status in (_CANCELLED, _DIVERGED):
             raise FitStopped(status, _library_binding.explained(status), fitted)
         if status:

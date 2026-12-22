@@ -70,7 +70,7 @@ int main(int count, char **values) {
     for (size_t row = 0; row < BATCH; row++) REQUIRE(fabsf(rates[(STEPS - 1) * BATCH + row] - answers[row]) < 0.3f);
 
     /* One call takes the same passes. */
-    static double passed[PASSES], etas[PASSES];
+    static double passed[PASSES], etas[PASSES], seconds[PASSES];
     uint64_t passes[2];
     ElisaLearnFitPlan plan = {.copies = 1, .hold = 1, .rested = 1};
     for (int pass = 0; pass < PASSES; pass++) etas[pass] = rule.eta;
@@ -78,7 +78,7 @@ int main(int count, char **values) {
     REQUIRE(elisa_learn_network_begin(fitted.counts, fitted.length, fitted.cells, fitted.size, 1) == 0);
     REQUIRE(elisa_learn_network_fit(fitted.counts, fitted.length, fitted.cells, fitted.size, &rule, &plan,
                                     etas, PASSES, inputs, STEPS * BATCH * INPUTS, targets, STEPS * BATCH, NULL, 0, NULL, 0,
-                                    passed, PASSES, NULL, 0, passes, 2, NULL) == 0);
+                                    passed, PASSES, NULL, 0, seconds, PASSES, passes, 2, NULL) == 0);
     REQUIRE(passes[0] == PASSES && passes[1] == 0 && passed[PASSES - 1] == loss);
     REQUIRE(memcmp(fitted.cells, network.cells, network.size * sizeof *network.cells) == 0);
     released(&fitted);
