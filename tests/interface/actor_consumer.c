@@ -8,8 +8,8 @@
 #include "elisa_learn_networks.h"
 #include "elisa_learn_policies.h"
 
-enum { ROOMS = 3, INPUTS = 3, HIDDEN = 8, ACTIONS = 3, CRITICS = 2, LAYERS = 2, WAIT = 3, EPISODES = 900 };
-enum { SHAPE = 1, NONFINITE = 2, FORMAT = 7, SETTING = 11, UNSTARTED = 30, EARLY = 33 };
+enum { ROOMS = 3, INPUTS = 3, HIDDEN = 8, ACTIONS = 3, CRITICS = 2, LAYERS = 2, WAIT = 3, EPISODES = 900, TURNS = 600 };
+enum { SHAPE = 1, NONFINITE = 2, CANCELLED = 5, FORMAT = 7, SETTING = 11, UNSTARTED = 30, EARLY = 33 };
 enum { ON = 0, ENDED = 1, BROKEN_OFF = 2 };
 
 #define REQUIRE(condition)                                            \
@@ -170,6 +170,60 @@ static void shown(void) {
     free(weights);
 }
 
+/* A light in every environment that pays the action it names, in episodes of two turns, of which only the first shows it. */
+static int32_t lit(void *context, ElisaLearnTurn *turn) {
+    int *taken = context;
+    for (uint64_t room = 0; room < ROOMS; room++) {
+        if (turn->number) {
+            const int right = turn->actions[room] == light_of(*taken / 2 + (int)room);
+            for (int critic = 0; critic < CRITICS; critic++)
+                turn->rewards[room * CRITICS + critic] = *taken % 2 ? 0 : right ? 1 : -1;
+            turn->ended[room] = *taken % 2;
+        }
+        memset(turn->observations + room * INPUTS, 0, INPUTS * sizeof *turn->observations);
+        const int next = *taken + (turn->number != 0);
+        if (next % 2 == 0) turn->observations[room * INPUTS + light_of(next / 2 + (int)room)] = 1;
+    }
+    *taken += turn->number != 0;
+    return 0;
+}
+
+/* Many turns in one call end where the same turns do that are taken one by one. */
+static void practised(void) {
+    static double gained[TURNS * ROOMS];
+    Agent agent = begun(), other = begun();
+    int taken = 0, by_hand = 0;
+    ElisaLearnEnvironment environment = {.context = &taken, .answer = lit};
+    uint32_t cancelled = 1, actions[ROOMS], ended[ROOMS];
+    uint64_t turns = 9;
+    float seen[ROOMS * INPUTS];
+    double rewards[ROOMS * CRITICS], elapsed[ROOMS], paid_last = 0;
+#define PRACTISE(count, flag) \
+    elisa_learn_actor_practise(NETWORKS(agent), ACTOR(agent), &environment, 0, gained, (count) * ROOMS, &turns, 1, flag)
+    REQUIRE(PRACTISE(TURNS, &cancelled) == CANCELLED && turns == 0);
+    REQUIRE(PRACTISE(101, NULL) == 0 && turns == 101 && taken == 101);
+    REQUIRE(PRACTISE(TURNS - 101, NULL) == 0 && turns == TURNS - 101);
+    for (int place = 0; place < 40 * ROOMS; place++) paid_last += gained[(TURNS - 101 - 40) * ROOMS + place];
+    REQUIRE(paid_last > 17 * ROOMS);
+
+    ElisaLearnTurn turn = {.environments = ROOMS, .inputs = INPUTS, .critics = CRITICS, .actions = actions, .rewards = rewards,
+                           .elapsed = elapsed, .ended = ended, .observations = seen};
+    REQUIRE(lit(&by_hand, &turn) == 0);
+    for (int room = 0; room < ROOMS; room++) ended[room] = 1;
+    for (turn.number = 1; turn.number <= TURNS; turn.number++) {
+        for (int room = 0; room < ROOMS; room++)
+            REQUIRE(choose(&other, (uint64_t)room, ended[room] ? seen + room * INPUTS : NULL, menu, ACTIONS, actions + room) == 0);
+        REQUIRE(lit(&by_hand, &turn) == 0);
+        for (int room = 0; room < ROOMS; room++)
+            REQUIRE(paid(&other, (uint64_t)room, rewards[room * CRITICS], ended[room], ended[room] ? NULL : seen + room * INPUTS) == 0);
+    }
+    REQUIRE(same(&agent, &other) && memcmp(agent.network, other.network, agent.network_length * sizeof *agent.network) == 0);
+    REQUIRE(elisa_learn_actor_practise(NETWORKS(agent), ACTOR(agent), &environment, 0, gained, ROOMS + 1, &turns, 1, NULL) == SHAPE);
+#undef PRACTISE
+    released(&agent);
+    released(&other);
+}
+
 int main(int count, char **arguments) {
     REQUIRE(count == 2 && elisa_learn_abi_version() == 1);
     Agent agent = begun();
@@ -222,5 +276,6 @@ int main(int count, char **arguments) {
     released(&agent);
     released(&again);
     shown();
+    practised();
     return 0;
 }

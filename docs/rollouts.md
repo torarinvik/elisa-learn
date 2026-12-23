@@ -57,6 +57,9 @@ a rollout, `learn()` runs the whole rollout again first, which takes longer.
 far off the guesses were, and the share of choices `clip` held back. Pass
 `elapsed=` to `step()` where actions take different lengths of time.
 
+Where native code or a recording can answer the actions, `practise()` acts and
+learns for [many rollouts in one call](environments.md).
+
 To learn from rollouts without Python, or with a network that lives in the
 native library, see [the library](library.md#learning-from-whole-rollouts).
 
@@ -91,7 +94,8 @@ The network reads an observation and has as many outputs for each action
 as there should be quantiles, the first action's first. `learn()` takes
 transitions: what was seen, the action taken, the reward and what was seen
 next. They may be old, and anything may have chosen the actions. Mark with
-`ended` the rows after which the episode was over.
+`ended` the rows after which the episode was over. To learn from several batches
+in one native call, pass them one after another with `batches=` and their number.
 
 `values(observations)` says what each action is worth by the outcomes that
 count, `quantiles(observations)` gives them all, and

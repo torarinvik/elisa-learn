@@ -51,6 +51,25 @@ class OutcomeTests(unittest.TestCase):
         self.assertEqual(set(critic.choose([1.0] * 200, explore=1.0)), {0, 1, 2})
         self.assertEqual(len(set(critic.choose([1.0] * 200))), 1)
 
+    def test_batches_learn_what_calls_one_after_another_do(self):
+        generator = Random(3)
+        rows, inputs = 48, 2
+        before, after = (array("f", (generator.gauss(0, 1) for _ in range(rows * inputs))) for _ in range(2))
+        taken = array("I", (generator.randrange(3) for _ in range(rows)))
+        rewards = array("f", (generator.gauss(0, 1) for _ in range(rows)))
+        ended, elapsed = array("I", (generator.random() < 0.3 for _ in range(rows))), array("f", [1.0, 2.0]) * (rows // 2)
+        for options in ({}, {"optimizer": "adam", "weight_decay": 0.01}):
+            together, apart = (QuantileCritic(network(inputs, 5, 12), actions=3, slow_rate=0.2, **options) for _ in range(2))
+            mean = together.learn(0.05, before, taken, rewards, after, ended=ended, elapsed=elapsed, batches=3)
+            losses = [apart.learn(0.05, before[inputs * at:inputs * (at + 16)], taken[at:at + 16], rewards[at:at + 16],
+                                  after[inputs * at:inputs * (at + 16)], ended=ended[at:at + 16], elapsed=elapsed[at:at + 16])
+                      for at in range(0, rows, 16)]
+            self.assertAlmostEqual(mean, sum(losses) / 3, places=12)
+            self.assertEqual(together.trainer.network.state_dict(), apart.trainer.network.state_dict())
+            self.assertEqual(together.quantiles(before).tolist(), apart.quantiles(before).tolist())
+        with self.assertRaises(ValueError):
+            together.learn(0.05, before, taken, rewards, after, batches=5)
+
     def test_bad_arguments_are_refused(self):
         with self.assertRaisesRegex(ValueError, "quantiles"):
             QuantileCritic(network(1, 5), actions=2)

@@ -8,7 +8,7 @@
 #include "elisa_learn_policies.h"
 
 enum { ROWS = 16, INPUTS = 3, HIDDEN = 16, ACTIONS = 2, LAYERS = 2, COUNTS = 13, ROOM = 4, ROLLOUTS = 60 };
-enum { SHAPE = 1, UNSTARTED = 30, FULL = 32 };
+enum { SHAPE = 1, CANCELLED = 5, UNSTARTED = 30, FULL = 32 };
 
 #define REQUIRE(condition)                                            \
     do {                                                              \
@@ -80,6 +80,76 @@ static int learned(Network *network, Record *record, double *report) {
     return elisa_learn_rollout_learn(NET(*network), WHOLE(*record), (ElisaLearnRolloutRule *)&rule, 1, report, 4);
 }
 
+typedef struct {
+    uint32_t draw, sides[ROWS], stops;
+    double pays[ROWS];
+} World;
+
+/* A light on one of two sides at the start of a rollout. Choosing its side pays with the last of the ROOM - 1 steps. */
+static int32_t lit(void *context, ElisaLearnTurn *turn) {
+    World *world = context;
+    if (world->stops && --world->stops == 0) return 1;
+    memset(turn->observations, 0, ROWS * INPUTS * sizeof *turn->observations);
+    for (int row = 0; row < ROWS; row++) {
+        if (turn->number == 0) {
+            world->draw = world->draw * 1664525u + 1013904223u;
+            world->sides[row] = world->draw >> 31;
+            turn->observations[row * INPUTS + world->sides[row]] = turn->observations[row * INPUTS + 2] = 1;
+        }
+        if (turn->number == 1) world->pays[row] = turn->actions[row] == world->sides[row];
+        turn->rewards[row] = turn->number == ROOM - 1 ? world->pays[row] : 0;
+        turn->ended[row] = turn->number == ROOM - 1;
+    }
+    return 0;
+}
+
+/* Many rollouts in one call end where the same ones do that are taken step by step. */
+static void practised(void) {
+    static double reports[4 * ROLLOUTS];
+    Network network = begun(), other = begun();
+    Record record = recorded(&network, ROOM), again = recorded(&other, ROOM);
+    World world = {.draw = 5}, by_hand = {.draw = 5};
+    ElisaLearnEnvironment environment = {.context = &world, .answer = lit};
+    uint64_t completed = 9;
+#define PRACTISE(steps, count)                                                                                               \
+    elisa_learn_rollout_practise(NET(network), WHOLE(record), (ElisaLearnRolloutRule *)&rule, &environment, steps, 1, reports, \
+                                 4 * (count), &completed, 1, NULL)
+    REQUIRE(PRACTISE(ROOM - 1, ROLLOUTS) == 0 && completed == ROLLOUTS);
+
+    float rewards[ROWS], seen[ROWS * INPUTS];
+    double wide[ROWS], elapsed[ROWS], report[4];
+    uint32_t actions[ROWS], ended[ROWS];
+    ElisaLearnTurn turn = {.environments = ROWS, .inputs = INPUTS, .critics = 1, .actions = actions, .rewards = wide,
+                           .elapsed = elapsed, .ended = ended, .observations = seen};
+    for (int rollout = 0; rollout < ROLLOUTS; rollout++) {
+        turn.number = 0;
+        REQUIRE(lit(&by_hand, &turn) == 0);
+        REQUIRE(elisa_learn_rollout_start(NET(other), WHOLE(again), (ElisaLearnRolloutRule *)&rule, seen, ROWS * INPUTS, actions,
+                                          ROWS) == 0);
+        for (turn.number = 1; turn.number < ROOM; turn.number++) {
+            REQUIRE(lit(&by_hand, &turn) == 0);
+            for (int row = 0; row < ROWS; row++) rewards[row] = (float)wide[row];
+            REQUIRE(stepped(&other, &again, rewards, ended, seen, actions) == 0);
+        }
+        REQUIRE(learned(&other, &again, report) == 0 && memcmp(report, reports + 4 * rollout, sizeof report) == 0);
+    }
+    REQUIRE(memcmp(network.cells, other.cells, network.size * sizeof *network.cells) == 0);
+    REQUIRE(memcmp(network.counts, other.counts, network.length * sizeof *network.counts) == 0);
+    REQUIRE(reports[4 * ROLLOUTS - 4] > 0.28 && reports[0] < 0.25);
+
+    /* An environment that ends the call leaves the rollouts before learned. */
+    world.stops = 2 * ROOM + 2;
+    REQUIRE(PRACTISE(ROOM - 1, ROLLOUTS) == CANCELLED && completed == 2);
+    REQUIRE(PRACTISE(ROOM, 1) == FULL && PRACTISE(0, 1) == UNSTARTED);
+#undef PRACTISE
+    released(&record);
+    released(&again);
+    free(network.counts);
+    free(network.cells);
+    free(other.counts);
+    free(other.cells);
+}
+
 int main(int count, char **values) {
     REQUIRE(count == 3 && elisa_learn_abi_version() == 1);
     Network network = begun();
@@ -146,5 +216,6 @@ int main(int count, char **values) {
     free(network.cells);
     free(resumed.counts);
     free(resumed.cells);
+    practised();
     return 0;
 }

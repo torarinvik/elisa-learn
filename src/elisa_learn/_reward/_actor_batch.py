@@ -15,6 +15,7 @@ from ctypes import (
     c_size_t,
     c_uint32,
     c_uint64,
+    c_void_p,
 )
 from functools import lru_cache, partial
 from operator import index
@@ -23,17 +24,19 @@ from typing import TYPE_CHECKING, Any, Final
 from .. import _library_binding
 from .._arguments import _step_parameters, _thread_count
 from .._layers import _sequence_buffer
-from .._library_calls import choice, lend, quick
+from .._library_calls import choice, in_pieces, lend, quick
 from .._network import MultilayerGLE
 from ..networks._dense_network import PARTS, DenseNetwork
 from ..networks._native_fit import _extras
 from ._critics import Critic, CriticSet, learning_rate, unit_interval
+from ._environment import turns_taken
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
     from typing import SupportsIndex
 
     from .. import Buffer, _Matrix
+    from ._environment import NativeEnvironment
 
 _SEEDS: Final = 2**32
 _COUNTS: Final = (POINTER(c_uint64), c_size_t)
@@ -46,6 +49,7 @@ _KINDS: Final = {"d": c_double, "f": c_float, "I": c_uint32, "Q": c_uint64}
 # Where the library keeps the network's counts, its steps among them, and the parts of the values that Python shows.
 _NETWORK, _STEPS = 7, 9
 _CRITIC_WEIGHTS, _ACTOR, _CRITIC, _PROBABILITIES, _ERRORS, _CRITIC_ERRORS = 4, 5, 6, 11, 12, 13
+_CANCELLED: Final = 5
 _NONE: Final = lend(array("d"))
 # The parts of a layer that hold numbers and stay at one address.
 _SHOWN: Final = tuple(name for name in PARTS if name != "eta_scale")
@@ -66,6 +70,7 @@ SIGNATURES: Final = {
     "begin": (*_POLICY, *_COUNTS, *_CELLS, POINTER(Rule), *_REALS, c_uint32),
     "act": (*_POLICY, *_CELLS, c_uint32, *_CHOICES),
     "learn": (*_POLICY, *_REALS, *_REALS, *_CHOICES, *_CELLS, c_uint32, *_CHOICES),
+    "practise": (*_POLICY, c_void_p, c_uint32, *_CHOICES, *_REALS, *_COUNTS, POINTER(c_uint32)),
     "save": (*_POLICY, c_char_p),
     "saved": (c_char_p, *_COUNTS),
     "load": (*_POLICY, c_char_p),
@@ -325,6 +330,34 @@ class BatchActorCritic:
         self._run("learn", observations, *lend(gained), *spans, *ended)
         return self._errors
 
+    def practise(self, environment: NativeEnvironment, turns: SupportsIndex) -> memoryview:
+        """Take many turns in the library, and return the rewards, an array of shape (turns, environments).
+
+        It is what start() and as many calls of step() do, while environment
+        answers the actions in place of the caller, and there are fewer
+        turns where that ended them. An agent whose actions wait for their
+        rewards carries on; any other first asks what there is to see. With
+        several critics these are the first one's rewards.
+        """
+        turns = index(turns)
+        if turns < 1:
+            raise ValueError("turns must be positive")
+        gained, taken = array("d", bytes(8 * turns * self._rows)), array("Q", (0,))
+        rewards = memoryview(gained)
+
+        def piece(done: int, asked: int) -> int:
+            part = rewards[done * self._rows:(done + asked) * self._rows]
+            status = _functions()["practise"](*self._policy, environment.address, self._threads,
+                                              *_borrowed(self._pending), *_borrowed(part), *_borrowed(taken), None)
+            self._ran()
+            environment.raise_failure()
+            if status not in (0, _CANCELLED):
+                raise ValueError("the environments must match the agent and give finite rewards, and the action "
+                                 f"probabilities must be finite: {_library_binding.explained(status)}")
+            return taken[0]
+
+        return turns_taken(gained, in_pieces(turns, piece), self._rows)
+
     def _run(self, name: str, observations: Iterable[_Matrix] | Buffer, *outcome: object) -> None:
         if observations is self._seen:
             frames = self._frames
@@ -340,5 +373,9 @@ class BatchActorCritic:
         if status:
             raise ValueError("observations, rewards and terminated must match the environments, with finite rewards "
                              f"and action probabilities: {_library_binding.explained(status)}")
+        self._ran()
+
+    def _ran(self) -> None:
+        """Note how far the library has taken the network."""
         self._model._steps = self._counts[_STEPS]
         self._model._block_learner.continues = False

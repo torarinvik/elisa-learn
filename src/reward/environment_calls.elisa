@@ -1,0 +1,37 @@
+"""
+Learners that take many turns in one call, for the module Python loads: the layers
+of their networks lie apart, and an `ElisaLearnEnvironment` comes as its address.
+"""
+include "./actor_calls.elisa"
+include "./rollout_calls.elisa"
+
+module EnvironmentCalls:
+    private:
+        const Shape: i32 = 1
+
+        def environment_at(address: usize) -> ElisaLearnEnvironment& can[Unsafe.PointerCast]:
+            address.uintptr().cast[ElisaLearnEnvironment&] can Unsafe.PointerCast
+
+        # The DEEP layers from FIRST on, of which the lowest SHARED have the very first network's weights and biases.
+        def with_shared(layers: darray[DenseLayer::LayerBuffers], first: usize, deep: usize, shared: usize) -> darray[DenseLayer::LayerBuffers] can[Abort.Panic, Memory.Allocate]:
+            requires first + deep <= layers.count and shared <= deep
+            [DenseLayer::LayerBuffers{..layer, weights: layers[place].weights, bias: layers[place].bias} if place < shared else layer for place, layer in layers[first:first + deep].enumerate()]
+
+    public:
+        """
+        LAYERS and MODELS have every environment's network in turn. Where rewards teach
+        layers, all environments use the first one's weights and biases in those, and
+        the others bring none.
+        """
+        def act(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], threads: usize, counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], environment: usize, gained: mutable view[f64], shown: mutable view[u64], turns: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if environment == 0 or counts.len < ActorCount::Fixed or shown.len == 0 or layers.count % shown.len != 0 or models.count != layers.count or counts[ActorCount::Layers].usize() * shown.len > layers.count
+            networks: darray[ActorNetwork] =
+                deep = layers.count / shown.len
+                [ActorNetwork{layers: with_shared(layers, index * deep, deep, counts[ActorCount::Layers].usize()), models: [model for model in models[index * deep:(index + 1) * deep]], threads: threads if threads > 0 else 1} for index in 0..<shown.len]
+            can Cancellation with Uncancelled():
+                ActorCalls::practise(networks, counts, cells, values, environment_at(environment), gained, shown, turns)
+
+        def roll_out(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], taken: mutable view[u64], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], timing: RolloutTiming, pace: DenseLayer::Pace, decays: view[f32], environment: usize, steps: u64, passes: u64, reports: mutable view[f64], completed: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if environment == 0
+            can Cancellation with Uncancelled():
+                RolloutCalls::practise(TaughtNetwork{layers: layers, models: models, taken: taken}, counts, choices, cells, timing, RolloutLearners::RolloutDescent{pace: pace, decays: decays}, environment_at(environment), steps, passes, reports, completed)

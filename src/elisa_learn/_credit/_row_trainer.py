@@ -6,11 +6,9 @@ from array import array
 from operator import index
 
 from .._layers import _cpu_backend
-from .._workflow import _min_delta
+from .._workflow import _min_delta, _patience
 from ._buffers import flat
-from ._signal_trainer import SignalTrainer
-
-_PACE = "eta", "weight_keep", "momentum", "nesterov", "adam"
+from ._signal_trainer import PACE, SignalTrainer
 
 
 class RowTrainer(SignalTrainer):
@@ -101,18 +99,14 @@ class RowTrainer(SignalTrainer):
             raise ValueError("epochs and batch must be at least 1")
         if self._credit != "reverse":
             raise ValueError("fit() reverses its blocks, so it takes credit='reverse'")
-        min_delta = _min_delta(min_delta)
-        if patience is not None:
-            patience = index(patience)
-            if patience < 1:
-                raise ValueError("patience must be at least 1")
+        min_delta, patience = _min_delta(min_delta), _patience(patience)
         network, pace, losses = self.network, self._pace(eta), array("d", bytes(8 * epochs))
         practice = dict(rows=min(batch, examples), count=self._batch, shuffled=bool(shuffled), seed=seed,
                         threads=self._threads)
         if left:
             raise ValueError("inputs must be whole rows")
         backend = _cpu_backend()
-        args = (*network._cpu_bindings(self._timing["dt"]), inputs, targets, goal, practice, dict(zip(_PACE, pace)), losses)
+        args = (*network._cpu_bindings(self._timing["dt"]), inputs, targets, goal, practice, dict(zip(PACE, pace)), losses)
         if patience is None or patience >= epochs:
             completed = epochs if backend.practise(*args) else None
         else:
@@ -147,7 +141,7 @@ class RowTrainer(SignalTrainer):
         if steps < 1 or self._credit != "reverse":
             raise ValueError("native row training requires positive steps and reverse credit")
         network, pace = self.network, self._pace(eta)
-        result = train(*network._cpu_bindings(self._timing["dt"]), dict(zip(_PACE, pace)),
+        result = train(*network._cpu_bindings(self._timing["dt"]), dict(zip(PACE, pace)),
                        self._batch, self._threads, steps, *args)
         network._steps += steps
         network._block_learner.continues = False

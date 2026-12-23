@@ -13,6 +13,7 @@ include "../credit/amounts.elisa"
 include "../plasticity/parameters.elisa"
 include "./rollouts.elisa"
 include "./acting.elisa"
+include "./environment.elisa"
 
 error RolloutError:
     # The arrays do not have the sizes the counts or the call need.
@@ -148,6 +149,25 @@ module RolloutLearners:
             return false if judged.advantages.len != happened.rewards.len or judged.returns.len != happened.rewards.len or judged.counts.len != happened.rewards.len
             return false if first and Rollouts::judge(happened, aims(learner), judged.advantages, judged.returns, judged.counts) == 0
             Rollouts::teach(happened, aims(learner), judged.advantages, judged.returns, judged.counts, RolloutLayout::column(learner, 0)[0:happened.rewards.len], report, signals)
+
+        # Bring what a turn led to into the numbers of the record: the rewards first, and then the spans of time.
+        def narrow(room: Environments::Room, outcome: mutable view[f32]) -> void can[Abort.Panic]:
+            requires outcome.len == room.rewards.len + room.elapsed.len
+            for index, reward in room.rewards.enumerate() |outcome|:
+                outcome[index] <- reward.f32()
+            for index, span in room.elapsed.enumerate() |outcome|:
+                outcome[room.rewards.len + index] <- span.f32()
+
+        # Begin a rollout with what there is to see, and act for STEPS steps. False where the call should end before that.
+        def acted(network: TaughtNetwork, learner: RolloutLearner, given: RolloutTiming, environment: ElisaLearnEnvironment&, room: Environments::Room, outcome: mutable view[f32], steps: usize) -> bool error[RolloutError] can[Abort.Panic, Memory.Allocate, Cancellation]:
+            for index in 0..<room.actions.len |actions: mutable view[u32] = room.actions|:
+                actions[index] <- 0
+            return false if not Environments::answered(environment, room, 0)
+            try start(network, learner, given, room.observations, room.actions)
+            for turn in 0..<steps |rows: usize = room.actions.len| -> true:
+                return false if not Environments::answered(environment, room, turn + 1)
+                narrow(room, outcome)
+                try step(network, learner, given, RolloutOutcome{rewards: outcome[0:rows], elapsed: outcome[rows:], ended: room.ended}, room.observations, room.actions)
 
     public:
         # What came of the actions chosen last, for each row.
@@ -311,3 +331,28 @@ module RolloutLearners:
                     raise RolloutError.Shape if not asked(learner, answers, Judged{advantages: advantages[:], returns: returns[:], counts: counts[:]}, turn == 0, report, signals[:])
                     raise RolloutError.Shape if not taught(network, learner, given, descent, signals[:], gradients[:])
             learner.counts[RolloutCount::Frames] <- 0
+
+        """
+        Act for STEPS steps and learn from them, once for every four numbers of REPORTS,
+        which receive what `learn` reports. ENVIRONMENT answers the actions, and says
+        before every rollout what there is to see. COMPLETED receives how many rollouts
+        were learned from. False where the environment or a cancellation ended the call
+        before the last, which leaves the steps since then on record.
+        """
+        def practise(network: TaughtNetwork, learner: RolloutLearner, given: RolloutTiming, descent: RolloutDescent, environment: ElisaLearnEnvironment&, steps: u64, passes: u64, reports: mutable view[f64], completed: mutable view[u64]) -> bool error[RolloutError] can[Abort.Panic, Memory.Allocate, Cancellation]:
+            try paired(network, learner)
+            raise RolloutError.Shape if reports.len % 4 != 0 or completed.len != 1
+            raise RolloutError.Unstarted if steps == 0
+            raise RolloutError.Full if steps >= learner.counts[RolloutCount::Room]
+            completed[0] <- 0
+            chosen: mutable darray[u32] = [0 for _ in 0..<RolloutLayout::number(learner, RolloutCount::Rows)]
+            rewards: mutable darray[f64] = [0.0 for _ in chosen]
+            elapsed: mutable darray[f64] = [1.0 for _ in chosen]
+            ended: mutable darray[u32] = [0 for _ in chosen]
+            observations: mutable darray[f32] = [0.0 for _ in 0..<chosen.count * RolloutLayout::number(learner, RolloutCount::Inputs)]
+            outcome: mutable darray[f32] = [0.0 for _ in 0..<2 * chosen.count]
+            room = Environments::Room{actions: chosen[:], rewards: rewards[:], elapsed: elapsed[:], ended: ended[:], observations: observations[:]}
+            for rollout in 0..<reports.len / 4 |reports, completed| -> true:
+                return false if not (try acted(network, learner, given, environment, room, outcome[:], steps.usize()))
+                try learn(network, learner, given, descent, passes, reports[4 * rollout:4 * rollout + 4])
+                completed[0] <- (rollout + 1).u64()

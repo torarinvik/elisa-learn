@@ -3,18 +3,23 @@
 from __future__ import annotations
 
 from array import array
+from operator import index
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from .._arguments import _finite_fp32
 from .._credit import SignalTrainer
 from .._credit._buffers import flat, frames_view, zeros
+from .._credit._signal_trainer import PACE
 from .._layers import _cpu_backend, _sequence_buffer
+from .._library_binding import explained
+from .._library_calls import in_pieces
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
     from typing import SupportsIndex
 
     from .. import Buffer, MultilayerGLE, _Matrix
+    from ._environment import NativeEnvironment
 
 _NOTHING: Final = array("f")
 _NONE_ENDED: Final = array("I")
@@ -23,6 +28,7 @@ _FIRST_ROOM = 16
 _COUNT, _ROOM, _FRAMES = 13, 5, 6
 # Where the observations begin in its cells, after the aims.
 _OBSERVATIONS = 16
+_CANCELLED: Final = 5
 
 
 def _flags(values: Iterable[bool]) -> array[int]:
@@ -192,8 +198,7 @@ class PolicyTrainer:
         if passes < 1:
             status = _cpu_backend().rollout_finish(*self._record)
         elif self._native:
-            eta, *pace = trainer._pace(eta)
-            rule = dict(zip(("eta", "weight_keep", "momentum", "nesterov", "adam"), (eta, *pace)))
+            rule = dict(zip(PACE, trainer._pace(eta)))
             decays, taken = trainer._trace_decays if trainer._credit == "traces" else _NOTHING, self._taken()
             status = _cpu_backend().rollout_learn(*network._cpu_bindings(self._timing["dt"]), taken, *self._record,
                                                   self._pace, rule, decays, passes, report)
@@ -207,6 +212,42 @@ class PolicyTrainer:
         if frames != self._record[0][_ROOM]:
             self._move(frames)
         return PolicyReport(*report)
+
+    def practise(self, environment: NativeEnvironment, rollouts: SupportsIndex, *, steps: SupportsIndex, eta: float,
+                 passes: SupportsIndex = 1) -> tuple[PolicyReport, ...]:
+        """Act for so many steps and learn from them, again and again, in native code. Returns every rollout's report.
+
+        Each rollout is what start(), as many calls of step() as it has
+        steps, and learn() do, while environment answers the actions in
+        place of the caller. There are fewer reports where the environment
+        ended a rollout. Needs a network on the CPU.
+        """
+        rollouts, steps, passes = map(index, (rollouts, steps, passes))
+        if min(rollouts, steps, passes) < 1:
+            raise ValueError("rollouts, steps and passes must be positive")
+        if not self._native:
+            raise ValueError("practise() needs a network on the CPU")
+        network, trainer, reports = self.network, self._trainer, array("d", bytes(32 * rollouts))
+        rule = dict(zip(PACE, trainer._pace(eta)))
+        decays = trainer._trace_decays if trainer._credit == "traces" else _NOTHING
+        self._checked(_cpu_backend().rollout_finish(*self._record))
+        if self._record[0][_ROOM] != steps + 1:
+            self._move(steps + 1)
+        completed, found = array("Q", (0,)), memoryview(reports)
+
+        def piece(done: int, asked: int) -> int:
+            taken = self._taken()
+            status = _cpu_backend().rollout_practise(*network._cpu_bindings(self._timing["dt"]), taken, *self._record,
+                                                     self._pace, rule, decays, environment.address, steps, passes,
+                                                     found[4 * done:4 * (done + asked)], completed)
+            network._steps, network._adam_steps = taken
+            network._block_learner.continues = False
+            environment.raise_failure()
+            if status not in (0, _CANCELLED):
+                raise ValueError(f"the environments must match the network: {explained(status)}")
+            return completed[0]
+
+        return tuple(PolicyReport(*found[4 * turn:4 * turn + 4]) for turn in range(in_pieces(rollouts, piece)))
 
     def _learn_on_gpu(self, eta: float, passes: int, report: array[float]) -> int:
         """Run and teach the network where it is, once for each pass."""

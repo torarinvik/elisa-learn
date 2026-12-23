@@ -8,8 +8,8 @@
 #include "elisa_learn_networks.h"
 #include "elisa_learn_policies.h"
 
-enum { ROWS = 16, INPUTS = 2, HIDDEN = 8, LAYERS = 2, ACTIONS = 2, CRITICS = 2, WAIT = 2, EPISODES = 600 };
-enum { NETWORK = 7, SHAPE = 1, NONFINITE = 2, FORMAT = 7, SETTING = 11, UNSTARTED = 30 };
+enum { ROWS = 16, INPUTS = 2, HIDDEN = 8, LAYERS = 2, ACTIONS = 2, CRITICS = 2, WAIT = 2, EPISODES = 600, TURNS = 400 };
+enum { NETWORK = 7, SHAPE = 1, NONFINITE = 2, CANCELLED = 5, FORMAT = 7, SETTING = 11, UNSTARTED = 30 };
 
 #define REQUIRE(condition)                                            \
     do {                                                              \
@@ -36,6 +36,8 @@ typedef struct {
     uint32_t ended[ROWS];
     float seen[ROWS * INPUTS];
     uint32_t draw;
+    /* How many turns there are before the world ends a call, or 0 for any number. */
+    uint32_t turns;
 } World;
 
 static Policy lent(size_t length) {
@@ -125,6 +127,95 @@ static int episode(Policy *policy, World *world) {
     return right;
 }
 
+/* A light that pays whoever chose its side, and then moves. It answers for all environments. */
+static int32_t lit(void *context, ElisaLearnTurn *turn) {
+    World *world = context;
+    REQUIRE(turn->environments == ROWS && turn->inputs == INPUTS && turn->critics == CRITICS);
+    if (turn->number && world->turns && --world->turns == 0) return 1;
+    for (int row = 0; row < ROWS && turn->number; row++) {
+        REQUIRE(turn->rewards[row * CRITICS] == 0 && turn->elapsed[row] == 1 && turn->ended[row] == 0);
+        for (int critic = 0; critic < CRITICS; critic++)
+            turn->rewards[row * CRITICS + critic] = turn->actions[row] == world->sides[row];
+        turn->ended[row] = 1;
+    }
+    show(world, 1);
+    memcpy(turn->observations, world->seen, sizeof world->seen);
+    return 0;
+}
+
+static int same(const Policy *first, const Policy *second) {
+    return memcmp(first->counts, second->counts, first->length * sizeof *first->counts) == 0 &&
+           memcmp(first->cells, second->cells, first->cell_count * sizeof *first->cells) == 0 &&
+           memcmp(first->values, second->values, first->value_count * sizeof *first->values) == 0;
+}
+
+/* Many turns in one call end where the same turns do that are taken one by one, also when the world interrupts them. */
+static void practised(void) {
+    static double gained[TURNS * ROWS];
+    Policy policy = begun(), other = begun();
+    World world = {.draw = 5, .turns = 151}, by_hand = {.draw = 5};
+    ElisaLearnEnvironment environment = {.context = &world, .answer = lit};
+    double elapsed[ROWS], paid = 0;
+    uint32_t actions[ROWS], cancelled = 1;
+    uint64_t turns = 9;
+#define PRACTISE(count, flag)                                                                                              \
+    elisa_learn_policy_practise(WHOLE(policy), &environment, 0, actions, ROWS, gained, (count) * ROWS, &turns, 1, flag)
+    REQUIRE(PRACTISE(TURNS, &cancelled) == CANCELLED && turns == 0 && policy.counts[6] == 0);
+    REQUIRE(PRACTISE(TURNS, NULL) == CANCELLED && turns == 150);
+    REQUIRE(PRACTISE(TURNS - 150, NULL) == 0 && turns == TURNS - 150);
+
+    ElisaLearnTurn turn = {.environments = ROWS, .inputs = INPUTS, .critics = CRITICS, .actions = by_hand.actions,
+                           .rewards = by_hand.rewards, .elapsed = elapsed, .ended = by_hand.ended, .observations = by_hand.seen};
+    REQUIRE(lit(&by_hand, &turn) == 0);
+    REQUIRE(elisa_learn_policy_act(WHOLE(other), by_hand.seen, ROWS * INPUTS, 0, by_hand.actions, ROWS) == 0);
+    for (turn.number = 1; turn.number <= TURNS; turn.number++) {
+        memset(by_hand.rewards, 0, sizeof by_hand.rewards);
+        memset(by_hand.ended, 0, sizeof by_hand.ended);
+        for (int row = 0; row < ROWS; row++) elapsed[row] = 1;
+        REQUIRE(lit(&by_hand, &turn) == 0 && learned(&other, &by_hand) == 0);
+    }
+    REQUIRE(same(&policy, &other) && memcmp(actions, by_hand.actions, sizeof actions) == 0);
+    for (int place = 0; place < 20 * ROWS; place++) paid += gained[(TURNS - 150 - 20) * ROWS + place];
+    REQUIRE(paid > 18 * ROWS);
+    REQUIRE(elisa_learn_policy_practise(WHOLE(policy), &environment, 0, actions, ROWS, gained, ROWS + 1, &turns, 1, NULL) == SHAPE);
+#undef PRACTISE
+    released(&policy);
+    released(&other);
+}
+
+/* Two frames that take turns, and what each action would have earned at them. */
+static void recorded(void) {
+    enum { FRAMES = 2 };
+    static float seen[FRAMES * ROWS * INPUTS];
+    static double payoffs[FRAMES * ROWS * CRITICS * ACTIONS], gained[TURNS * ROWS];
+    static uint32_t ended[FRAMES * ROWS];
+    for (int place = 0; place < FRAMES * ROWS; place++) {
+        int side = (place / ROWS + place % ROWS) % 2;
+        seen[place * INPUTS + side] = 1;
+        ended[place] = 1;
+        for (int critic = 0; critic < CRITICS; critic++) payoffs[(place * CRITICS + critic) * ACTIONS + side] = 1;
+    }
+    ElisaLearnRecording recording = {.observations = seen, .payoffs = payoffs, .ended = ended, .turns = FRAMES,
+                                     .environments = ROWS, .inputs = INPUTS, .actions = ACTIONS, .critics = CRITICS};
+    ElisaLearnEnvironment environment;
+    Policy policy = begun();
+    uint32_t actions[ROWS];
+    uint64_t turns;
+    double paid = 0;
+    REQUIRE(elisa_learn_recording_begin(&recording, &environment) == 0);
+    REQUIRE(elisa_learn_policy_practise(WHOLE(policy), &environment, 0, actions, ROWS, gained, TURNS * ROWS, &turns, 1, NULL) == 0);
+    REQUIRE(turns == TURNS && recording.position == TURNS % FRAMES);
+    for (int place = 0; place < 20 * ROWS; place++) paid += gained[(TURNS - 20) * ROWS + place];
+    REQUIRE(paid > 18 * ROWS);
+    /* A recording of other environments answers nothing. */
+    recording.environments = ROWS + 1;
+    REQUIRE(elisa_learn_policy_practise(WHOLE(policy), &environment, 0, actions, ROWS, gained, ROWS, &turns, 1, NULL) == CANCELLED);
+    REQUIRE(turns == 0);
+    recording.position = FRAMES;
+    REQUIRE(elisa_learn_recording_begin(&recording, &environment) == SHAPE);
+    released(&policy);
+}
+
 int main(int count, char **values) {
     REQUIRE(count == 2 && elisa_learn_abi_version() == 1);
     Policy policy = begun();
@@ -174,5 +265,7 @@ int main(int count, char **values) {
     REQUIRE(memcmp(policy.values, resumed.values, policy.value_count * sizeof *policy.values) == 0);
     released(&policy);
     released(&resumed);
+    practised();
+    recorded();
     return 0;
 }

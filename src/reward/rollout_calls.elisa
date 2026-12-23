@@ -8,6 +8,7 @@ module RolloutCalls:
     private:
         const Success: i32 = 0
         const Shape: i32 = 1
+        const Cancelled: i32 = 5
 
         def learner(counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32]) -> RolloutLearner:
             RolloutLearner{counts: counts, choices: choices, cells: cells}
@@ -74,4 +75,10 @@ module RolloutCalls:
         def learn(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], taken: mutable view[u64], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], timing: RolloutTiming, pace: DenseLayer::Pace, decays: view[f32], passes: u64, report: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
             catch RolloutLearners::learn(TaughtNetwork{layers: layers, models: models, taken: taken}, learner(counts, choices, cells), timing, RolloutLearners::RolloutDescent{pace: pace, decays: decays}, passes, report):
                 _: Success
+                error reason: refused(reason)
+
+        # Status 5 where the environment or a cancellation ended the call, after as many rollouts as COMPLETED says.
+        def practise(network: TaughtNetwork, counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], timing: RolloutTiming, descent: RolloutLearners::RolloutDescent, environment: ElisaLearnEnvironment&, steps: u64, passes: u64, reports: mutable view[f64], completed: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Cancellation]:
+            catch RolloutLearners::practise(network, learner(counts, choices, cells), timing, descent, environment, steps, passes, reports, completed):
+                whole: Success if whole else Cancelled
                 error reason: refused(reason)

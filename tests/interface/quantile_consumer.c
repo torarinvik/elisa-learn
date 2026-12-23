@@ -93,6 +93,27 @@ int main(void) {
     for (int row = 0; row < ROWS; row++) risky += chosen[row] == 1;
     REQUIRE(risky > 4 && risky < ROWS - 4);
 
+    /* Two batches in one call teach what they do in two. */
+    Critic other = critic;
+    double both[2], each;
+    other.cells = malloc(critic.size * sizeof *other.cells);
+    other.slow_cells = malloc(critic.size * sizeof *other.slow_cells);
+    REQUIRE(other.cells != NULL && other.slow_cells != NULL);
+    memcpy(other.cells, critic.cells, critic.size * sizeof *other.cells);
+    memcpy(other.slow_cells, critic.slow_cells, critic.size * sizeof *other.slow_cells);
+#define LEARN_FROM(critic, first, rows, losses, batches)                                                                          \
+    elisa_learn_quantile_learn(NETWORK(critic), SLOW(critic), &aims, (ElisaLearnRolloutRule *)&rule, seen + (first), rows,         \
+                               taken + (first), rows, rewards + (first), rows, seen + (first), rows, ended + (first), rows, NULL, 0, \
+                               NULL, 0, losses, batches)
+    REQUIRE(LEARN_FROM(critic, 0, ROWS, both, 2) == 0);
+    REQUIRE(LEARN_FROM(other, 0, ROWS / 2, &each, 1) == 0 && each == both[0]);
+    REQUIRE(LEARN_FROM(other, ROWS / 2, ROWS / 2, &each, 1) == 0 && each == both[1]);
+    REQUIRE(memcmp(critic.cells, other.cells, critic.size * sizeof *other.cells) == 0);
+    REQUIRE(memcmp(critic.slow_cells, other.slow_cells, critic.size * sizeof *other.slow_cells) == 0);
+    REQUIRE(LEARN_FROM(critic, 0, ROWS - 1, both, 2) == SHAPE);
+    free(other.cells);
+    free(other.slow_cells);
+
     /* What is refused leaves the weights as they were. */
     float *before = malloc(critic.size * sizeof *before);
     REQUIRE(before != NULL);

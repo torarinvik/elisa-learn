@@ -4,12 +4,24 @@ from __future__ import annotations
 
 from array import array
 from copy import copy
+from operator import index
+from typing import TYPE_CHECKING
 
 from .._arguments import _finite_fp32, _step_parameters, _thread_count, _weight_keep
 from .._descent import _ADAM_STEP_LIMIT, _descent, _wanted_moments
 from .._layers import DenseGLE, _cpu_backend, _latest_change, _sequence_buffer
+from .._workflow import _min_delta, _patience
 from ._buffers import Workspace, _PackedGates, flat, frames_view, zeros
 
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+    from typing import SupportsIndex
+
+    from .. import Buffer, _Matrix
+    from ..objectives._objective import Objective
+
+# What a native step takes from `_pace`, in its order.
+PACE = "eta", "weight_keep", "momentum", "nesterov", "adam"
 CREDITS = ("reverse", "traces")
 _OPEN, _NOTHING = array("f", [1.0]), array("f")
 
@@ -359,6 +371,45 @@ class SignalTrainer:
         if adam["stepping"]:
             adam["first_step"] = min(self.network._adam_steps, _ADAM_STEP_LIMIT)
         return eta, _weight_keep(eta, self._weight_decay) if self._weight_decay else 1.0, momentum, nesterov, adam
+
+    def fit(self, inputs: Iterable[_Matrix] | Buffer, targets: Iterable[_Matrix] | Buffer, objective: Objective, *,
+            eta: float, block: SupportsIndex, epochs: SupportsIndex = 1, fresh: bool = True,
+            patience: SupportsIndex | None = None, min_delta: float = 0.0) -> array[float]:
+        """Learn from many blocks of steps in one native call, and return each epoch's mean loss.
+
+        It is what forward(), objective.add() and learn() do for every block
+        of `block` steps in turn. inputs and targets have a frame for each
+        step, and the last block of an epoch takes the steps that are left.
+        With fresh=False every block goes on from where the one before it
+        ended. objective is one of elisa_learn.objectives that compares
+        outputs with what they should have been. Stop after `patience`
+        epochs without improving the best loss by more than `min_delta`.
+        CPU only.
+        """
+        network, goal = self.network, objective._goal()
+        if network.device != "cpu" or not self._gateable:
+            raise ValueError("fit() takes blocks on the CPU that read nothing back")
+        epochs, block, patience, min_delta = index(epochs), index(block), _patience(patience), _min_delta(min_delta)
+        if min(epochs, block) < 1:
+            raise ValueError("epochs and block must be at least 1")
+        # The moments that the optimizer needs are there once the pace is known.
+        pace = dict(zip(PACE, self._pace(eta)))
+        layers, models = network._cpu_bindings(self._timing["dt"])
+        taken, losses = array("Q", (network._steps, network._adam_steps)), array("d", bytes(8 * epochs))
+        practice = {"goal": goal, "pace": pace,
+                    "timing": dict(self._timing, batch=self._batch, steps=block, elapsed=_NOTHING, gates=_NOTHING,
+                                   threads=self._threads, fresh=fresh and self._remembers),
+                    "decays": self._trace_decays if self._credit == "traces" else _NOTHING}
+        lessons = {"inputs": _frames_of(inputs, self._batch, self._inputs, "inputs"), "targets": flat(targets, "targets")}
+        completed = _cpu_backend().practise_blocks({"layers": layers, "models": models, "taken": taken}, practice, lessons,
+                                                   losses, patience or 0, min_delta)
+        network._steps, network._adam_steps = taken
+        network._block_learner.continues = False
+        if completed is None:
+            raise ValueError("inputs and targets must be whole steps that match the network and the objective, and every "
+                             "loss a number")
+        del losses[completed:]
+        return losses
 
     def learn(self, eta, signals=None):
         """Move every weight by its share of the block's signals, the trainer's own by default."""

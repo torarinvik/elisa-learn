@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from array import array
+from operator import index
 from random import Random
 from typing import TYPE_CHECKING, Any, Final
 
 from .._credit import RowTrainer, SlowCopy
 from .._credit._buffers import flat, frames_view, zeros
-from .._credit._row_trainer import _PACE
+from .._credit._signal_trainer import PACE
 from .._layers import _cpu_backend
 from ._critics import unit_interval
 
@@ -118,13 +119,15 @@ class QuantileCritic:
 
     def learn(self, eta: float, observations: _Rows, taken: Iterable[int], rewards: _Rows, following: _Rows, *,
               ended: Iterable[int] | None = None, elapsed: Iterable[float] | None = None,
-              then: Iterable[int] | None = None) -> float:
+              then: Iterable[int] | None = None, batches: SupportsIndex = 1) -> float:
         """Learn from transitions, and return how far off the quantiles were.
 
         Each row has an observation, the action taken, the reward and the
         observation that followed. ended marks the rows that nothing
         followed, elapsed gives how many discounted steps each took, and
-        `then` the action taken next where that was not the best one.
+        `then` the action taken next where that was not the best one. The
+        rows can be several equal batches, one after another. One native call
+        then learns from each in turn, and the answer is their mean.
         """
         trainer = self.trainer
         network, slow = trainer.network, self._slow.network
@@ -132,16 +135,17 @@ class QuantileCritic:
                     "rewards": flat(rewards, "rewards"), "following": self._rows(following, "following")[0],
                     "ended": _choices(ended), "elapsed": _NOTHING if elapsed is None else array("f", elapsed),
                     "next": _choices(then)}
-        pace = dict(zip(_PACE, trainer._pace(eta)))
+        pace = dict(zip(PACE, trainer._pace(eta)))
         if trainer._gradients is None:
             trainer._gradients = zeros(sum((layer.inputs + 1) * layer.outputs for layer in network._layers))
         descent = {"pace": pace, "decays": trainer._trace_decays if trainer._credit == "traces" else _NOTHING,
                    "gradients": trainer._gradients}
-        own, copy, loss = self._lent(network), self._lent(slow), array("d", (0.0,))
-        status = _cpu_backend().quantile_learn(*own, *copy, self._aims, descent, happened, loss)
+        own, copy, losses = self._lent(network), self._lent(slow), array("d", bytes(8 * max(index(batches), 0)))
+        status = _cpu_backend().quantile_learn(*own, *copy, self._aims, descent, happened, losses)
         self._ran(network, own[-1])
         self._ran(slow, copy[-1])
         if status:
             raise ValueError("the quantiles are no longer numbers" if status == _NONFINITE else
-                             "every row needs an observation, an action taken, a reward and what followed")
-        return loss[0]
+                             "every row needs an observation, an action taken, a reward and what followed, and "
+                             "batches must divide the rows")
+        return sum(losses) / len(losses)

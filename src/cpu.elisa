@@ -15,6 +15,8 @@ include "./objectives/representations.elisa"
 include "./reward/rollouts.elisa"
 include "./reward/rollout_calls.elisa"
 include "./reward/quantile_calls.elisa"
+include "./reward/environment_calls.elisa"
+include "./credit/block_practice.elisa"
 include "./estimation/averages.elisa"
 include "./estimation/planning.elisa"
 include "./estimation/progress.elisa"
@@ -341,6 +343,7 @@ export pymodule _cpu:
     fn actor_observe = ActorCalls::observe
     fn actor_choose = ActorCalls::choose
     fn actor_reward = ActorCalls::reward
+    fn actor_practise = EnvironmentCalls::act
     fn actor_learn_from = ActorCalls::learn_from
     fn actor_keep_activity = ActorCalls::keep_activity
     fn actor_show = ActorCalls::show
@@ -357,6 +360,7 @@ export pymodule _cpu:
     fn fit_contexts = DenseLayer::fit_contexts
     fn practise = DenseLayer::practise
     fn practise_until = DenseLayer::practise_until
+    fn practise_blocks = DenseLayer::practise_blocks_until
     fn add_sampled_objectives = Objectives::add_sampled
     fn decorrelate_blocks = Representations::decorrelate_blocks
     fn snapshot_replay = Grouping::snapshot_replay
@@ -446,6 +450,7 @@ export pymodule _cpu:
     fn rollout_ask = RolloutCalls::ask
     fn rollout_learn = RolloutCalls::learn
     fn rollout_finish = RolloutCalls::finish
+    fn rollout_practise = EnvironmentCalls::roll_out
     fn judge_rollout = Rollouts::judge
     fn teach_rollout = Rollouts::teach
     fn trust_targets = Amounts::trust_targets

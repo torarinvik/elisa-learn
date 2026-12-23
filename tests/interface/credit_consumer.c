@@ -217,11 +217,57 @@ static void practised(void) {
     free(other.cells);
 }
 
+/* Many blocks in one call end where the same blocks do that are run, compared with their targets, reversed and stepped one by one. */
+static void practised_blocks(void) {
+    enum { BLOCKS = 4, PASSES = 30, TAKEN = BLOCKS * STEPS - 2 };
+    Network network = begun(ROWS, 8), other = begun(ROWS, 8);
+    const ElisaLearnCreditRule rule = {.eta = 0.05};
+    ElisaLearnPractice practice = {.weight = 1};
+    float seen[TAKEN * ROWS * INPUTS], targets[TAKEN * ROWS * OUTPUTS], gradients[WEIGHTS] = {0}, signals[FRAMES * OUTPUTS];
+    double losses[PASSES];
+    uint64_t completed = 0;
+    fill(seen, TAKEN * ROWS * INPUTS);
+    for (int row = 0; row < TAKEN * ROWS; row++) {
+        targets[row * OUTPUTS] = 0.5f * seen[row * INPUTS];
+        targets[row * OUTPUTS + 1] = seen[row * INPUTS] - seen[row * INPUTS + 1];
+    }
+#define PRACTISE_BLOCKS(decays, count)                                                                                                    \
+    elisa_learn_credit_practise_blocks(WHOLE(network), (ElisaLearnCreditRule *)&rule, &block, &practice, NULL, 0, decays, count,   \
+                                       seen, TAKEN * ROWS * INPUTS, targets, TAKEN * ROWS * OUTPUTS, losses, PASSES, &completed, 1)
+    REQUIRE(PRACTISE_BLOCKS(NULL, 0) == 0 && completed == PASSES && losses[PASSES - 1] < 0.5 * losses[0]);
+    for (int number = 0; number < PASSES * BLOCKS; number++) {
+        const int first = number % BLOCKS * STEPS;
+        ElisaLearnCreditBlock part = block;
+        part.steps = number % BLOCKS == BLOCKS - 1 ? STEPS - 2 : STEPS;
+        const size_t rows = (size_t)part.steps * ROWS;
+        const float *shown = seen + first * ROWS * INPUTS, *answers = targets + first * ROWS * OUTPUTS;
+        REQUIRE(elisa_learn_credit_run(WHOLE(other), &part, shown, rows * INPUTS, NULL, 0, NULL, 0, rates, rows * NEURONS) == 0);
+        for (size_t place = 0; place < rows * OUTPUTS; place++) signals[place] = answers[place] - rates[rows * HIDDEN + place];
+        REQUIRE(elisa_learn_credit_reverse(WHOLE(other), &part, shown, rows * INPUTS, NULL, 0, NULL, 0, rates, rows * NEURONS, signals,
+                                           rows * OUTPUTS, gradients, WEIGHTS, NULL, 0, NULL, 0) == 0);
+        REQUIRE(elisa_learn_credit_step(WHOLE(other), (ElisaLearnCreditRule *)&rule, gradients, WEIGHTS, ROWS) == 0);
+    }
+    REQUIRE(memcmp(network.cells, other.cells, network.size * sizeof *network.cells) == 0);
+    REQUIRE(network.counts[2] == PASSES * TAKEN && other.counts[2] == PASSES * TAKEN);
+
+    /* Credit by traces, a round that betters nothing by so much, and examples that would have to be shuffled. */
+    const float keeps = 0.5f, wrong = 1.5f;
+    REQUIRE(PRACTISE_BLOCKS(&wrong, 1) == SETTING);
+    practice.patience = 1;
+    practice.margin = 1000;
+    REQUIRE(PRACTISE_BLOCKS(&keeps, 1) == 0 && completed == 2);
+    practice.shuffled = 1;
+    REQUIRE(PRACTISE_BLOCKS(NULL, 0) == SETTING);
+    free(network.cells);
+    free(other.cells);
+}
+
 int main(void) {
     REQUIRE(elisa_learn_abi_version() == 1);
     exact();
     traced();
     looped();
     practised();
+    practised_blocks();
     return 0;
 }

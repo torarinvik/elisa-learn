@@ -28,21 +28,22 @@ from ._planning import (ContingentDecision, ContingentPlan, ContingentSuccessorP
 from ._prediction import (AdaptiveForecast, ContextBelief, EncodedOutcomes, OutcomeReplay, OutcomeSuccessor,
                           SuccessorAdapter, SuccessorContextFilter, SuccessorEvent, SuccessorPredictor,
                           SuccessorSnapshot)
-from ._reward import (ActionDecision, ActorCritic, BatchActorCritic, Critic, PolicyReport, PolicyTrainer,
-                      QuantileCritic)
+from ._reward import (ActionDecision, ActorCritic, BatchActorCritic, Critic, EnvironmentTurn, NativeEnvironment,
+                      PolicyReport, PolicyTrainer, PythonEnvironment, QuantileCritic, RecordedEnvironment)
 
 __all__ = [
     "ActionDecision", "ActorCritic", "AdaptiveForecast", "BatchActorCritic", "BlockMemory", "BlockPause",
     "ContextBelief", "ContingentDecision", "ContingentPlan", "ContingentSuccessorPlanner", "Critic",
-    "DenseGLE", "DeviceChunk", "DeviceExamples", "EncodedOutcomes", "FitHistory", "GLEPopulation",
-    "HeldOutScore", "LoopTrainer", "MultilayerGLE", "ObservationBranch", "ObservationOutcome", "OutcomeReplay",
-    "OutcomeSuccessor", "PlannedSuccessor", "PolicyReport", "PolicyTrainer", "PopulationFitting",
-    "QuantileCritic", "ReplayBatches", "RowTrainer", "SignalTrainer", "SlowCopy", "SuccessorAdapter",
-    "SuccessorContextFilter", "SuccessorEvent", "SuccessorPlanner", "SuccessorPredictor", "SuccessorReplay",
-    "SuccessorSnapshot", "TwoLayerGLE", "accuracy", "available_devices", "balanced_accuracy",
-    "build_fingerprint", "class_scores", "confusion_matrix", "cosine_decay", "cosine_restarts",
-    "cross_entropy", "device_count", "encode_labels", "exponential_decay", "final_rates", "folds",
-    "linear_decay", "mean_absolute_error", "mean_rates", "mean_squared_error", "one_hot", "predicted_labels",
-    "present", "r2_score", "read_csv", "reduce_on_plateau", "rescale", "roc_auc", "sequence_batches",
-    "spirals", "split", "standardize", "step_decay", "top_k_accuracy", "two_moons", "unstandardize", "warmup",
+    "DenseGLE", "DeviceChunk", "DeviceExamples", "EncodedOutcomes", "EnvironmentTurn", "FitHistory",
+    "GLEPopulation", "HeldOutScore", "LoopTrainer", "MultilayerGLE", "NativeEnvironment", "ObservationBranch",
+    "ObservationOutcome", "OutcomeReplay", "OutcomeSuccessor", "PlannedSuccessor", "PolicyReport",
+    "PolicyTrainer", "PopulationFitting", "PythonEnvironment", "QuantileCritic", "RecordedEnvironment",
+    "ReplayBatches", "RowTrainer", "SignalTrainer", "SlowCopy", "SuccessorAdapter", "SuccessorContextFilter",
+    "SuccessorEvent", "SuccessorPlanner", "SuccessorPredictor", "SuccessorReplay", "SuccessorSnapshot",
+    "TwoLayerGLE", "accuracy", "available_devices", "balanced_accuracy", "build_fingerprint", "class_scores",
+    "confusion_matrix", "cosine_decay", "cosine_restarts", "cross_entropy", "device_count", "encode_labels",
+    "exponential_decay", "final_rates", "folds", "linear_decay", "mean_absolute_error", "mean_rates",
+    "mean_squared_error", "one_hot", "predicted_labels", "present", "r2_score", "read_csv",
+    "reduce_on_plateau", "rescale", "roc_auc", "sequence_batches", "spirals", "split", "standardize",
+    "step_decay", "top_k_accuracy", "two_moons", "unstandardize", "warmup",
 ]

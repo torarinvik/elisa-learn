@@ -30,7 +30,12 @@ for it, counted from 1, or 0 where that is 0. `filled` has a number for each inp
 `practise` learns from many examples in rows of `rows` for as many rounds as `losses`
 has room for, and stops after `patience` of them, where that is above 0, without a
 loss that is lower by more than `margin`. The network answers every row on its own.
-`completed` receives how many rounds it took. `follow` moves the weights and biases of
+`completed` receives how many rounds it took. `practise_blocks` learns the same way from
+blocks of `block.steps` steps in their order, as if each were run, judged by the aim of
+`practice`, reversed and stepped by hand: `inputs` and `targets` have a frame for every
+step, the last block takes what is left, and `count` is the number of rows. It reads
+neither `rows`, `count`, `seed` nor `threads` of `practice`, whose examples it does not
+shuffle. With `decays` the credit is by traces, and without it is exact. `follow` moves the weights and biases of
 one network a share of the way to those of another of the same shape.
 
 The rows of a block may be more or fewer than the network's batch where no step
@@ -39,6 +44,7 @@ depends on the one before. Refused arguments change nothing.
 include "../networks/lending.elisa"
 include "../credit/taught_network.elisa"
 include "../credit/loop.elisa"
+include "../credit/block_practice.elisa"
 
 # How a step moves the weights, as `ElisaLearnNetworkRule` describes. Backward weights and time constants do not learn here.
 struct ElisaLearnCreditRule layout(c):
@@ -225,6 +231,21 @@ module CreditInterface:
                 error reason:
                     refused(reason)
 
+        def practise_blocks(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnCreditRule&, block: ElisaLearnCreditBlock&, practice: ElisaLearnPractice&, precision: view[f32], decays: view[f32], inputs: view[f32], targets: view[f32], losses: mutable view[f64], completed: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Shape if completed.len != 1 or losses.len == 0
+            return Setting if practice.shuffled != 0 or not (practice.margin >= 0.0) or any decay in decays where not (decay >= 0.0 and decay <= 1.0)
+            catch DenseNetworks::checked(network(counts, cells), rule_of(rule)):
+                _: pass
+                error reason: return refused(reason)
+            catch lent(counts, cells, block):
+                own:
+                    aim = get goal(practice, precision) else return Setting
+                    blocks = DenseLayer::BlockPractice{goal: aim, pace: DenseNetworks::lent_pace(network(counts, cells), rule_of(rule)), timing: timing(counts, block, inputs[0:0], inputs[0:0]), decays: decays}
+                    completed[0] <- (get DenseLayer::practise_blocks_until(own, blocks, DenseLayer::BlockLessons{inputs: inputs, targets: targets}, losses, practice.patience.usize(), practice.margin) else return Shape).u64()
+                    Success
+                error reason:
+                    refused(reason)
+
         def follow(counts: mutable view[u64], cells: mutable view[f32], source_counts: mutable view[u64], source_cells: mutable view[f32], share: f64) -> i32 can[Abort.Panic, Memory.Allocate]:
             return Setting if not (share >= 0.0 and share <= 1.0)
             catch same_shape(network(counts, cells), network(source_counts, source_cells)):
@@ -241,4 +262,5 @@ export fn elisa_learn_credit_run_loop(counts: mutable view[u64], cells: mutable 
 export fn elisa_learn_credit_reverse_loop(counts: mutable view[u64], cells: mutable view[f32], block: ElisaLearnCreditBlock&, inputs: view[f32], elapsed: view[f32], partners: view[u32], filled: mutable view[u32], rates: view[f32], signals: mutable view[f32], gradients: mutable view[f32]) -> i32 = CreditInterface::reverse_loop
 export fn elisa_learn_credit_step(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnCreditRule&, gradients: mutable view[f32], count: u64) -> i32 = CreditInterface::step
 export fn elisa_learn_credit_practise(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnCreditRule&, practice: ElisaLearnPractice&, precision: view[f32], inputs: view[f32], targets: view[f32], losses: mutable view[f64], completed: mutable view[u64]) -> i32 = CreditInterface::practise
+export fn elisa_learn_credit_practise_blocks(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnCreditRule&, block: ElisaLearnCreditBlock&, practice: ElisaLearnPractice&, precision: view[f32], decays: view[f32], inputs: view[f32], targets: view[f32], losses: mutable view[f64], completed: mutable view[u64]) -> i32 = CreditInterface::practise_blocks
 export fn elisa_learn_credit_follow(counts: mutable view[u64], cells: mutable view[f32], source_counts: mutable view[u64], source_cells: mutable view[f32], share: f64) -> i32 = CreditInterface::follow

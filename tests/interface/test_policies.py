@@ -5,13 +5,13 @@ import tempfile
 import unittest
 from array import array
 from collections.abc import Mapping
-from ctypes import Structure
+from ctypes import Structure, c_uint64
 from pathlib import Path
 from random import Random
 from typing import Any
 
 from elisa_learn import MultilayerGLE, PolicyTrainer
-from elisa_learn._reward import _actor_batch
+from elisa_learn._reward import _actor_batch, _environment
 from elisa_learn.networks import (
     DenseNetwork,
     NetworkError,
@@ -25,7 +25,7 @@ KINDS = {
     "uint64_t *": "LP_c_ulong", "const uint64_t *": "LP_c_ulong", "size_t": "c_ulong", "float *": "LP_c_float",
     "const float *": "LP_c_float", "double *": "LP_c_double", "const double *": "LP_c_double",
     "const char *": "c_char_p", "ElisaLearnPolicyRule *": "LP_Rule", "ElisaLearnRolloutRule *": "LP_Rule",
-    "ElisaLearnRolloutAims *": "LP_Aims",
+    "ElisaLearnRolloutAims *": "LP_Aims", "ElisaLearnEnvironment *": "c_void_p",
 }
 ROWS, INPUTS, ACTIONS = 5, 3, 2
 WIDTHS, ACTIVATIONS = (INPUTS, 6, ACTIONS + 1), ("tanh", "linear")
@@ -52,6 +52,14 @@ class HeaderTest(unittest.TestCase):
         self.agrees("policy", _actor_batch.SIGNATURES, "ElisaLearnPolicyRule", _actor_batch.Rule)
         self.agrees("rollout", _rollout_learner.SIGNATURES, "ElisaLearnRolloutAims", _rollout_learner.Aims)
         self.agrees("rollout", _rollout_learner.SIGNATURES, "ElisaLearnRolloutRule", _rollout_learner.Rule)
+
+    def test_environments_have_the_fields_of_the_header(self) -> None:
+        for kind, name in ((_environment.EnvironmentTurn, "Turn"), (_environment._Environment, "Environment"),
+                           (_environment._Recording, "Recording")):
+            fields = re.search(rf"struct ElisaLearn{name} \{{(.*?)\n\}}", HEADER.read_text(), re.DOTALL).group(1)
+            declared = re.findall(r"^ +\w+ \(?(\**)(\w+)", fields, re.MULTILINE)
+            self.assertEqual([(field, bool(star)) for star, field in declared],
+                             [(field, letter is not c_uint64) for field, letter in kind._fields_])
 
 
 class RolloutTest(unittest.TestCase):

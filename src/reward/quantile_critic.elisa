@@ -104,6 +104,7 @@ module QuantileCritics:
                 DenseLayer::neuron_count(slow.layers) != DenseLayer::neuron_count(network.layers)
                 rows(network, happened.observations) != happened.taken.len or rows(slow, happened.following) != happened.taken.len
                 happened.rewards.len != happened.taken.len or (happened.next.len != 0 and happened.next.len != happened.taken.len)
+                (happened.ended.len != 0 and happened.ended.len != happened.taken.len) or (happened.elapsed.len != 0 and happened.elapsed.len != happened.taken.len)
             true
 
         # Take what the rows ask of the last layer to every weight, and step. A step divides by the network's batch, and the signals are those of all the rows.
@@ -118,6 +119,14 @@ module QuantileCritics:
             loss = Quantiles::teach(found, taken, aims.weights.len, targets, aims.knee, 1.0, signals)
             raise QuantileError.Nonfinite if loss != loss
             loss
+
+        # One batch of the COUNT that some transitions are divided into. What is empty for all of them is for each.
+        def batch_of(happened: Transitions, batch: usize, count: usize) -> Transitions can[Abort.Panic]:
+            Transitions{observations: share[f32](happened.observations, batch, count), taken: share[u32](happened.taken, batch, count), rewards: share[f32](happened.rewards, batch, count), following: share[f32](happened.following, batch, count), ended: share[u32](happened.ended, batch, count), elapsed: share[f32](happened.elapsed, batch, count), next: share[u32](happened.next, batch, count)}
+
+        def share[Value](values: view[Value], batch: usize, count: usize) -> view[Value] can[Abort.Panic]:
+            requires count > 0 and batch < count
+            values[batch * (values.len / count):(batch + 1) * (values.len / count)]
 
     public:
         # How much each of some quantiles counts where only the outcomes from LOW to HIGH do, on a scale from the worst, 0, to the best, 1.
@@ -172,6 +181,16 @@ module QuantileCritics:
                 try taught(quantiles(network, rates[:], happened.taken.len), happened.taken, aims, targets[:], signals[:])
             raise QuantileError.Shape if not moved(network, aims, descent, happened.observations, rates[:], signals[:]) or not TaughtNetworks::follow(slow.layers, network.layers, aims.pace)
             loss
+
+        """
+        Learn from as many equal batches of transitions as LOSSES has room for, one after
+        another, and note how far off the quantiles were before each. A refusal leaves
+        every weight as the batches before it did.
+        """
+        def learn_batches(network: TaughtNetwork, slow: TaughtNetwork, aims: QuantileAims, descent: QuantileDescent, happened: Transitions, losses: mutable view[f64]) -> void error[QuantileError] can[Abort.Panic, Memory.Allocate]:
+            raise QuantileError.Shape if losses.len == 0 or happened.taken.len % losses.len != 0 or not happened_fits(network, slow, aims, happened)
+            for batch in 0..<losses.len |losses|:
+                losses[batch] <- try learn(network, slow, aims, descent, batch_of(happened, batch, losses.len))
 
         # How a step moves the weights.
         struct QuantileDescent:

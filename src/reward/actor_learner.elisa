@@ -17,6 +17,7 @@ include "./actor_credit.elisa"
 include "./actor_batch.elisa"
 include "./hidden_credit.elisa"
 include "./policy_learner.elisa"
+include "./environment.elisa"
 
 # The network of one environment. An actor whose caller runs the networks gets none.
 struct ActorNetwork:
@@ -209,6 +210,15 @@ module Actors:
             reach(actor, environment, ActorStage::Seen if outcome.ending == ActorEnding.Open else ActorStage::Idle)
             error_value
 
+        # The action that an environment takes next: the one that waits for its reward, or a new one from MENU, after OBSERVATION where an episode begins.
+        def resumed(actor: Actor, network: ActorNetwork, environment: usize, observation: view[f32], menu: view[u32], shown: mutable view[u64]) -> u32 error[PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return actor.counts[ActorCount::Fixed + 2 * environment + 1].u32() if stage(actor, environment) == ActorStage::Pending
+            if stage(actor, environment) == ActorStage::Idle:
+                try observe(actor, network, environment, observation)
+                shown[environment] <- shown[environment] + 1
+            none = actor.values[0:0]
+            try choose(actor, network, environment, observation[0:0], menu, none)
+
     public:
         # How many cells and values an actor with these counts needs.
         def sizes(counts: view[u64]) -> (cells: usize, values: usize) error[PolicyError] can[Abort.Panic]:
@@ -388,3 +398,43 @@ module Actors:
                 kept = hidden(actor, environment)
                 Amounts::scale(kept.membrane, share.f32())
                 Amounts::scale(kept.prospective, share.f32())
+
+        """
+        Take as many turns as GAINED has rows of one number for each environment, which
+        receive the first critic's rewards. In each turn every environment that has no
+        pending action chooses one from all there are, ENVIRONMENT answers them together,
+        and then each learns in its turn. NETWORKS has one for every environment, and SHOWN
+        receives how many observations each of them read. TURNS receives how many turns
+        were learned from. False where the environment or a cancellation ended the call
+        before the last: the actions chosen last then still wait for their rewards.
+        """
+        def practise(actor: Actor, networks: darray[ActorNetwork], environment: ElisaLearnEnvironment&, gained: mutable view[f64], shown: mutable view[u64], turns: mutable view[u64]) -> bool error[PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Cancellation]:
+            try checked(actor, 0)
+            rows = ActorLayout::environments(actor.counts)
+            raise PolicyError.Shape if networks.count != rows or gained.len % rows != 0 or shown.len != rows or turns.len != 1 or networks[0].layers.count == 0
+            turns[0] <- 0
+            for index in 0..<rows |shown|:
+                shown[index] <- 0
+            critics = actor.counts[ActorCount::Critics].usize()
+            inputs =
+                first = networks[0].layers[0]
+                first.weights.len / first.bias.len
+            actions: mutable darray[u32] = [0 for _ in 0..<rows]
+            rewards: mutable darray[f64] = [0.0 for _ in 0..<rows * critics]
+            elapsed: mutable darray[f64] = [1.0 for _ in 0..<rows]
+            ended: mutable darray[u32] = [0 for _ in 0..<rows]
+            observations: mutable darray[f32] = [0.0 for _ in 0..<rows * inputs]
+            menu: darray[u32] = [action.u32() for action in 0..<actor.counts[ActorCount::Actions].usize()]
+            room = Environments::Room{actions: actions[:], rewards: rewards[:], elapsed: elapsed[:], ended: ended[:], observations: observations[:]}
+            if any index in 0..<rows where stage(actor, index) == ActorStage::Idle:
+                return false if not Environments::answered(environment, room, 0)
+            for turn in 0..<gained.len / rows |gained, shown, turns| -> true:
+                for index in 0..<rows |shown, chosen: mutable view[u32] = room.actions|:
+                    chosen[index] <- try resumed(actor, networks[index], index, room.observations[index * inputs:(index + 1) * inputs], menu[:], shown)
+                return false if not Environments::answered(environment, room, turn + 1)
+                for index in 0..<rows |gained, shown|:
+                    outcome = ActorOutcome{rewards: room.rewards[index * critics:(index + 1) * critics], elapsed: room.elapsed[index], ending: ActorEnding.Ended if room.ended[index] != 0 else ActorEnding.Open}
+                    _ = try reward(actor, networks[index], index, outcome, room.observations[index * inputs:(index + 1) * inputs])
+                    gained[turn * rows + index] <- outcome.rewards[0]
+                    shown[index] <- shown[index] + (0 if outcome.ending == ActorEnding.Ended else 1)
+                turns[0] <- (turn + 1).u64()

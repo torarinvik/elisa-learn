@@ -36,6 +36,7 @@ covers installing a prebuilt CPU wheel and running from a checkout.
 | Teach a network from objectives of your own | [Signals](docs/signals.md) |
 | Teach a policy with rewards | [Delayed rewards](docs/delayed_rewards.md) |
 | Teach a policy in many environments at once | [Rollouts](docs/rollouts.md) |
+| Act for thousands of turns without Python | [Many turns in one call](docs/environments.md) |
 | Learn what actions change | [Predictive learning](docs/predictive_learning.md) |
 | Learn how a whole world works, and plan in it | [World models](docs/world_models.md) |
 | Learn and plan around uncertain outcomes | [Outcome successors](docs/outcome_successors.md) |

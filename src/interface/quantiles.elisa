@@ -18,10 +18,11 @@ what came of some actions, seen just now or long ago: for each row an observatio
 action, its reward and what was observed next. `ended` is other than 0 where nothing
 followed, `elapsed` says how many discounted steps each action took, and `next` which
 action was taken then; each of the three may be empty, and the best action counts for
-`next`. `loss` receives how far off the quantiles were.
+`next`. The rows are learned from in as many equal batches as `losses` has room for,
+one after another, and it receives how far off the quantiles were before each.
 
 Status 2 says that the quantiles are no longer numbers. Then, and after any other
-refusal, the weights are as they were.
+refusal, the weights are as they were, or as the batches before left them.
 """
 include "../reward/quantile_calls.elisa"
 
@@ -109,9 +110,9 @@ module QuantileInterface:
                 error reason:
                     refused(reason)
 
-        def learn(network_counts: mutable view[u64], network_cells: mutable view[f32], slow_counts: mutable view[u64], slow_cells: mutable view[f32], aims: ElisaLearnQuantileAims&, rule: ElisaLearnRolloutRule&, observations: view[f32], taken: view[u32], rewards: view[f32], following: view[f32], ended: view[u32], elapsed: view[f32], next: view[u32], loss: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+        def learn(network_counts: mutable view[u64], network_cells: mutable view[f32], slow_counts: mutable view[u64], slow_cells: mutable view[f32], aims: ElisaLearnQuantileAims&, rule: ElisaLearnRolloutRule&, observations: view[f32], taken: view[u32], rewards: view[f32], following: view[f32], ended: view[u32], elapsed: view[f32], next: view[u32], losses: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
             return Setting if not settings_valid(aims)
-            return Shape if loss.len != 1 or any place in 4..<network_counts.len where network_counts.len != slow_counts.len or network_counts[place] != slow_counts[place]
+            return Shape if any place in 4..<network_counts.len where network_counts.len != slow_counts.len or network_counts[place] != slow_counts[place]
             network = catch lent(network_counts, network_cells):
                 own: own
                 error reason: return refused(reason)
@@ -123,9 +124,9 @@ module QuantileInterface:
             gradients: mutable darray[f32] = [0.0 for _ in 0..<DenseLayer::parameter_count(network.layers)]
             happened = Transitions{observations: observations, taken: taken, rewards: rewards, following: following, ended: ended, elapsed: elapsed, next: next}
             descent = QuantileCritics::QuantileDescent{pace: pace, decays: network_cells[0:0], gradients: gradients[:]}
-            QuantileCalls::learn(network.layers, network.models, network.taken, slow.layers, slow.models, slow.taken, aims_of(aims, weights[:]), descent, happened, loss)
+            QuantileCalls::learn(network.layers, network.models, network.taken, slow.layers, slow.models, slow.taken, aims_of(aims, weights[:]), descent, happened, losses)
 
 export fn elisa_learn_quantile_begin(network_counts: mutable view[u64], network_cells: mutable view[f32], slow_counts: mutable view[u64], slow_cells: mutable view[f32], draws: mutable view[f64], seed: u64) -> i32 = QuantileInterface::begin
 export fn elisa_learn_quantile_values(network_counts: mutable view[u64], network_cells: mutable view[f32], aims: ElisaLearnQuantileAims&, observations: view[f32], values: mutable view[f32]) -> i32 = QuantileInterface::value
 export fn elisa_learn_quantile_choose(network_counts: mutable view[u64], network_cells: mutable view[f32], draws: mutable view[f64], aims: ElisaLearnQuantileAims&, explore: f64, observations: view[f32], actions: mutable view[u32]) -> i32 = QuantileInterface::choose
-export fn elisa_learn_quantile_learn(network_counts: mutable view[u64], network_cells: mutable view[f32], slow_counts: mutable view[u64], slow_cells: mutable view[f32], aims: ElisaLearnQuantileAims&, rule: ElisaLearnRolloutRule&, observations: view[f32], taken: view[u32], rewards: view[f32], following: view[f32], ended: view[u32], elapsed: view[f32], next: view[u32], loss: mutable view[f64]) -> i32 = QuantileInterface::learn
+export fn elisa_learn_quantile_learn(network_counts: mutable view[u64], network_cells: mutable view[f32], slow_counts: mutable view[u64], slow_cells: mutable view[f32], aims: ElisaLearnQuantileAims&, rule: ElisaLearnRolloutRule&, observations: view[f32], taken: view[u32], rewards: view[f32], following: view[f32], ended: view[u32], elapsed: view[f32], next: view[u32], losses: mutable view[f64]) -> i32 = QuantileInterface::learn

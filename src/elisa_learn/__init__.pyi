@@ -14,7 +14,7 @@ else:
     from typing_extensions import NotRequired
 
 from ._credit import LoopTrainer as LoopTrainer, RowTrainer as RowTrainer, SignalTrainer as SignalTrainer, SlowCopy as SlowCopy
-from ._reward import ActionDecision as ActionDecision, ActorCritic as ActorCritic, BatchActorCritic as BatchActorCritic, Critic as Critic, PolicyReport as PolicyReport, PolicyTrainer as PolicyTrainer, QuantileCritic as QuantileCritic
+from ._reward import ActionDecision as ActionDecision, ActorCritic as ActorCritic, BatchActorCritic as BatchActorCritic, Critic as Critic, EnvironmentTurn as EnvironmentTurn, NativeEnvironment as NativeEnvironment, PolicyReport as PolicyReport, PolicyTrainer as PolicyTrainer, PythonEnvironment as PythonEnvironment, QuantileCritic as QuantileCritic, RecordedEnvironment as RecordedEnvironment
 from ._prediction._context_recognition import ContextBelief as ContextBelief, SuccessorContextFilter as SuccessorContextFilter
 from ._gpu_training._prediction_replay import ReplayBatches as ReplayBatches, SuccessorReplay as SuccessorReplay
 from ._held_out_score import HeldOutScore as HeldOutScore

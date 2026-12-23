@@ -205,6 +205,9 @@ follow the order of the offered menu. Both rules write probabilities in
 action-ID order and use the same sampler. The batched actor validates
 its full menu once and selects the separate-weight rule for every row.
 
+Where native code or a recording can answer the actions, `practise()` takes
+[many turns in one call](environments.md), for one environment or thousands.
+
 Packed inputs alone do not guarantee the 1% host CPU target. For a
 small CPU network with widths 2, 8, 4 and 1, a single worker and 4,096
 environments, the measured host share exceeded 1% for one and three

@@ -15,18 +15,20 @@ from ctypes import (
     c_size_t,
     c_uint32,
     c_uint64,
+    c_void_p,
 )
 from functools import lru_cache, partial
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from .. import _library_binding
 from .._arguments import _thread_count
-from .._library_calls import lend, quick
-from ._dense_network import NetworkError
+from .._library_calls import in_pieces, lend, quick
+from ._dense_network import _CANCELLED, NetworkError
 
 if TYPE_CHECKING:
     from collections.abc import Buffer, Iterable
 
+    from .._reward._environment import NativeEnvironment
     from ._dense_network import DenseNetwork
 
 _COUNTS: Final = (POINTER(c_uint64), c_size_t)
@@ -64,6 +66,8 @@ SIGNATURES: Final = {
     "start": (*_NETWORK, *_RECORD, POINTER(Rule), *_CELLS, *_CHOICES),
     "step": (*_NETWORK, *_RECORD, POINTER(Rule), *_CELLS, *_CELLS, *_CHOICES, *_CELLS, *_CHOICES),
     "learn": (*_NETWORK, *_RECORD, POINTER(Rule), c_uint64, POINTER(c_double), c_size_t),
+    "practise": (*_NETWORK, *_RECORD, POINTER(Rule), c_void_p, c_uint64, c_uint64, POINTER(c_double), c_size_t, *_COUNTS,
+                 POINTER(c_uint32)),
     "save": (*_RECORD, c_char_p),
     "saved": (c_char_p, *_COUNTS, *_COUNTS),
     "load": (*_RECORD, c_char_p),
@@ -206,9 +210,8 @@ class RolloutLearner:
         """
         if passes < 0:
             raise ValueError("passes is not negative")
-        moments = self.network._counts[4]
-        carried = (0.9 if moments else 0.0) if momentum is None else momentum
-        rule = Rule(*self._timing, eta, weight_decay, carried, second_decay, epsilon, nesterov, moments == 2, self._threads)
+        rule = self._rule(eta, weight_decay=weight_decay, momentum=momentum, nesterov=nesterov, second_decay=second_decay,
+                          epsilon=epsilon)
         report, frames = (c_double * 4)(), self._counts[_FRAMES]
         _call("learn", *self.network._network, *self._record, byref(rule), passes, report, 4)
         # Rollouts of one length learn without moving the rates together first where the record has room for no more.
@@ -216,6 +219,36 @@ class RolloutLearner:
             self._move(frames)
         self._before = frames
         return RolloutReport(*report)
+
+    def _rule(self, eta: float, *, weight_decay: float = 0.0, momentum: float | None = None, nesterov: bool = False,
+              second_decay: float = 0.999, epsilon: float = 1e-8) -> Rule:
+        moments = self.network._counts[4]
+        carried = (0.9 if moments else 0.0) if momentum is None else momentum
+        return Rule(*self._timing, eta, weight_decay, carried, second_decay, epsilon, nesterov, moments == 2, self._threads)
+
+    def practise(self, environment: NativeEnvironment, rollouts: int, *, steps: int, eta: float, passes: int = 1,
+                 **settings: Any) -> tuple[RolloutReport, ...]:
+        """Act for so many steps and learn from them, again and again, in the library. Returns every rollout's report.
+
+        `environment` answers the actions, as in `PolicyTrainer.practise`, and the settings are those of `learn`. There
+        are fewer reports where the environment ended a rollout.
+        """
+        if min(rollouts, steps, passes) < 1:
+            raise ValueError("rollouts, steps and passes must be positive")
+        if self._room != steps + 1 and self._counts[_FRAMES] <= steps + 1:
+            self._move(steps + 1)
+        rule, completed, reports = self._rule(eta, **settings), c_uint64(), array("d", bytes(32 * rollouts))
+
+        def piece(done: int, asked: int) -> int:
+            found = (c_double * (4 * asked)).from_buffer(reports, 32 * done)
+            status = _functions()["practise"](*self.network._network, *self._record, byref(rule), environment.address, steps,
+                                              passes, found, len(found), byref(completed), 1, None)
+            environment.raise_failure()
+            if status not in (0, _CANCELLED):
+                raise NetworkError(status, _library_binding.explained(status))
+            return completed.value
+
+        return tuple(RolloutReport(*reports[4 * turn:4 * turn + 4]) for turn in range(in_pieces(rollouts, piece)))
 
     def save(self, path: str | os.PathLike[str]) -> None:
         """Replace the file at `path` in one step with a checkpoint of the rollout. Save the network beside it."""

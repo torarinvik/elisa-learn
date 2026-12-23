@@ -164,6 +164,16 @@ def _min_delta(min_delta):
     return min_delta
 
 
+def _patience(patience):
+    """patience as a whole number of at least one, or None for no end to it."""
+    if patience is None:
+        return None
+    patience = index(patience)
+    if patience < 1:
+        raise ValueError("patience must be at least 1")
+    return patience
+
+
 class FitHistory(list):
     """Each pass's mean training loss, in order, as `fit` returns it.
 

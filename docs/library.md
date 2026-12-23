@@ -230,7 +230,7 @@ elisa_learn_credit_step(counts, 12, cells, size, &rule, gradients, lengths[1], r
 
 `_trace` gives credit by traces, `_run_loop` and `_reverse_loop` are for networks
 that read their own outputs back, `_practise` learns from many examples in one
-call, and `_follow` moves one network slowly toward another.
+call and `_practise_blocks` from many blocks of steps, and `_follow` moves one network slowly toward another.
 [`elisa_learn_credit.elisa`](../src/interface/elisa_learn_credit.elisa) is the
 contract, and [`credit_consumer.c`](../tests/interface/credit_consumer.c) a
 complete program.
@@ -274,6 +274,8 @@ as if it had never stopped.
 the contract, and [`policy_consumer.c`](../tests/interface/policy_consumer.c)
 a complete program. Elisa programs include
 `src/reward/policy_checkpoint.elisa` and lend `PolicyLearner` its arrays.
+`elisa_learn_policy_practise` takes many turns in one call, in which a function
+of yours or a recording [answers the actions](environments.md#from-a-simulator).
 In Python, [`BatchActorCritic`](delayed_rewards.md#step-many-environments-in-one-call)
 is the binding, so a checkout needs `make library`.
 

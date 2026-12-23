@@ -113,6 +113,12 @@ entry always continues after successful updates.
 
 Run `make test-native-rows` for a standalone example.
 
+`SignalTrainer.fit(inputs, targets, objective, eta=, block=)` does the same for
+networks with a memory, on the CPU: it runs, compares, reverses and steps one
+block of steps after another, just as `forward()`, `objective.add()` and
+`learn()` would, and returns each epoch's mean loss. The blocks keep their
+order. With `fresh=False` each goes on where the one before it ended.
+
 `LoopTrainer(network, feedback, ...)` takes a mapping from inputs to
 outputs. An input that is not a number is filled in with the output it is
 mapped to, as it was one step before. Give the network NaN for an input

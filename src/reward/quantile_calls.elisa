@@ -25,12 +25,10 @@ module QuantileCalls:
             return false if draws.len != Draws
             QuantileCritics::choose(network(layers, models, taken), aims, observations, explore, drawn(draws), chosen)
 
-        # LOSS receives how far off the quantiles were.
-        def learn(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], taken: mutable view[u64], slow_layers: darray[DenseLayer::LayerBuffers], slow_models: darray[DenseLayer::LayerModel], slow_taken: mutable view[u64], aims: QuantileAims, descent: QuantileCritics::QuantileDescent, happened: Transitions, loss: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
-            return 1 if loss.len != 1
-            catch QuantileCritics::learn(network(layers, models, taken), network(slow_layers, slow_models, slow_taken), aims, descent, happened):
-                missed:
-                    loss[0] <- missed
+        # LOSSES receives how far off the quantiles were for each of as many equal batches, which are learned from in turn.
+        def learn(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], taken: mutable view[u64], slow_layers: darray[DenseLayer::LayerBuffers], slow_models: darray[DenseLayer::LayerModel], slow_taken: mutable view[u64], aims: QuantileAims, descent: QuantileCritics::QuantileDescent, happened: Transitions, losses: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch QuantileCritics::learn_batches(network(layers, models, taken), network(slow_layers, slow_models, slow_taken), aims, descent, happened, losses):
+                _:
                     0
                 error reason:
                     match reason:

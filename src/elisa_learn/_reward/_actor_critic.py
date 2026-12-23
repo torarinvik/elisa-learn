@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from array import array
 from collections.abc import Callable, Iterable, Mapping
+from itertools import chain
 from math import isfinite
 from operator import index
 from random import Random
@@ -11,13 +12,17 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from .._arguments import _step_parameters, _thread_count
 from .._layers import _cpu_backend, _frozen_rates, _sequence_buffer
+from .._library_binding import explained
+from .._library_calls import in_pieces
 from .._network import MultilayerGLE
 from ._critics import Critic, CriticSet, elapsed_time, learning_rate, unit_interval
+from ._environment import turns_taken
 
 if TYPE_CHECKING:
     from typing import SupportsIndex
 
     from .. import Buffer, _Matrix
+    from ._environment import NativeEnvironment
 
     Observation = Iterable[_Matrix] | Buffer
     Scored = Callable[[tuple[float, ...], tuple[int, ...]], Iterable[Iterable[float]]]
@@ -30,7 +35,7 @@ _IDLE, _PENDING = 0, 2
 _OPEN, _ENDED, _BROKEN_OFF = 0, 1, 2
 # Those of the actor's parts that are read or written here.
 _WEIGHTS, _ERRORS, _RANDOM, _ACTOR, _CRITIC, _FEATURES, _PROBABILITIES = 4, 5, 6, 7, 8, 11, 13
-_DIVERGED = 31
+_CANCELLED, _DIVERGED = 5, 31
 
 
 class ActionDecision(NamedTuple):
@@ -415,6 +420,47 @@ class ActorCritic:
             raise ValueError("the learner must keep the shape it had when learning began")
         if ended:
             model.reset_state()
+
+    def practise(self, environment: NativeEnvironment, turns: SupportsIndex) -> memoryview:
+        """Take many turns in native code, and return the rewards, an array of shape (turns, environments).
+
+        In each turn every environment chooses one of all the actions, as
+        select_action() does, environment answers them together, and each
+        then learns, as report_reward() does. Where an episode ends, another
+        begins with what the environment shows then. There are fewer turns
+        where the environment ended them, and the actions chosen last then
+        still wait for their rewards. Needs CPU networks that the library
+        can run, and no callable action_features.
+        """
+        turns, rows = index(turns), len(self._models)
+        if turns < 1:
+            raise ValueError("turns must be positive")
+        if self._action_features is not None or not all(map(_lends_layers, self._models)):
+            raise ValueError("practise() needs networks and action features that the library can run")
+        bound = [model._cpu_bindings(self._timing["dt"]) for model in self._models]
+        # The layers that rewards teach have one set of weights, which only the first environment's network lends.
+        taught, lent = self._counts[_TAUGHT], {"weights": _NO_FRAMES, "bias": _NO_FRAMES}
+        borrowed, models = (list(chain.from_iterable(half)) for half in zip(*bound))
+        deep = len(borrowed) // rows
+        layers = [{**layer, **lent} if place >= deep and place % deep < taught else layer
+                  for place, layer in enumerate(borrowed)]
+        gained, shown, taken = array("d", bytes(8 * turns * rows)), array("Q", bytes(8 * rows)), array("Q", (0,))
+        rewards = memoryview(gained)
+
+        def piece(done: int, asked: int) -> int:
+            status = _cpu_backend().actor_practise(layers, models, self._threads, *self._actor, environment.address,
+                                                   rewards[done * rows:(done + asked) * rows], shown, taken)
+            for model, frames in zip(self._models, shown):
+                model._steps += frames
+                model._block_learner.continues = False
+            environment.raise_failure()
+            if status not in (0, _CANCELLED, _DIVERGED):
+                raise ValueError(f"the environments must match the agent and give finite rewards: {explained(status)}")
+            if status == _DIVERGED:
+                self._checked(status)
+            return taken[0]
+
+        return turns_taken(gained, in_pieces(turns, piece), rows)
 
     def _seen(self, environment: int) -> tuple[float, ...]:
         """The rates that the latest observation led to."""

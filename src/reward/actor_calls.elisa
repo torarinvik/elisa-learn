@@ -9,6 +9,7 @@ module ActorCalls:
     private:
         const Success: i32 = 0
         const Shape: i32 = 1
+        const Cancelled: i32 = 5
         const Setting: i32 = 11
 
         def network(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], threads: usize) -> ActorNetwork:
@@ -110,6 +111,12 @@ module ActorCalls:
                     Success
                 error reason:
                     refused(reason)
+
+        # Status 5 where the environment or a cancellation ended the call, after as many turns as TURNS says.
+        def practise(networks: darray[ActorNetwork], counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], environment: ElisaLearnEnvironment&, gained: mutable view[f64], shown: mutable view[u64], turns: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Cancellation]:
+            catch Actors::practise(actor(counts, cells, values), networks, environment, gained, shown, turns):
+                whole: Success if whole else Cancelled
+                error reason: refused(reason)
 
         def learn_from(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f64], environment: usize, errors: view[f64], elapsed: f64, ended: bool) -> i32 can[Abort.Panic]:
             catch Actors::learn_from(actor(counts, cells, values), network(layers, models, 1), environment, errors, elapsed, ended):
