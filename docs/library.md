@@ -470,6 +470,10 @@ saves, resumes and evaluates one. For networks, include
 `src/networks/network_checkpoint.elisa` and lend `DenseNetwork` its arrays;
 `src/networks/fitting.elisa` holds `NetworkFitting::fit`. Your own handler of
 the effect `Observation` runs between the passes of `NetworkFitting::observed`.
+To teach a network from signals of your own, include
+`src/credit/signal_trainer.elisa`: `SignalTrainers` runs a block, turns signals
+at its output into gradients and takes the steps, as
+[`signal_trainer.elisa`](../tests/credit/signal_trainer.elisa) shows.
 For an agent's own rewards in any number of contexts, include
 `src/exploration/contextual_curiosity.elisa`, and
 `src/exploration/horizon_choice.elisa` to learn which of several critics should

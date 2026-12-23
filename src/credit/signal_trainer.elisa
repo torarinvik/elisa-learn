@@ -1,0 +1,188 @@
+"""
+Teaching a network from any signals at its output, a block of steps at a time.
+
+A signal is how much better the block would have been for a little more of one of the
+last layer's rates, such as target less rate for half the squared error. `forward` runs
+a block, `backward` turns its signals into gradients, which several blocks may add to,
+and `step` moves the weights along them. The network stays the caller's, who lends it to
+every call; the trainer holds the settings, the latest block and the gradients.
+"""
+include "../networks/lending.elisa"
+include "./taught_network.elisa"
+include "./amounts.elisa"
+
+error SignalError:
+    # The arrays, the block or the network do not fit the trainer.
+    Shape
+    # A setting is outside its range.
+    Setting
+    # No block has run, or no signals have gone back since the last step.
+    Unrun
+
+# What a block shows the network.
+struct SignalBlock:
+    # Rows of inputs, those of one step after another.
+    inputs: view[f32]
+    # How many rows a step has, or 0 for the network's batch. Others will do where no step depends on the one before.
+    rows: usize
+    # How long each step lasts, or empty where all last as long as the rule says.
+    elapsed: view[f32]
+    # How much of each value the layers read, as `gates.elisa` lays it out, or empty for all of it.
+    gates: view[f32]
+    # Whether to start from rest, or else from where the network is.
+    fresh: bool
+
+struct SignalTrainer:
+    rule: NetworkRule
+    # What traces keep from step to step, one number or one for each neuron, or nothing where credit is exact.
+    decays: darray[f32]
+    # The latest block: how many rows a step of it has, and what it showed.
+    rows: mutable usize
+    inputs: mutable darray[f32]
+    elapsed: mutable darray[f32]
+    gates: mutable darray[f32]
+    # Every layer's rates over the block, the first layer's at all steps first.
+    rates: mutable darray[f32]
+    # What the latest signals ask of the gates, or of every layer's rates where credit is by traces.
+    asked: mutable darray[f32]
+    gradients: mutable darray[f32]
+    # How many blocks the gradients come from.
+    added: mutable usize
+
+module SignalTrainers:
+    private:
+        def refused(reason: NetworkError) -> SignalError:
+            match reason:
+                NetworkError.Shape: SignalError.Shape
+                NetworkError.Setting: SignalError.Setting
+
+        # One network that the rule fits, lent for teaching.
+        def lent(rule: NetworkRule, network: DenseNetwork) -> TaughtNetwork error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            catch DenseNetworks::checked(network, rule):
+                _: pass
+                error reason: raise refused(reason)
+            catch DenseNetworks::networks(network):
+                count:
+                    raise SignalError.Shape if count != 1
+                    pass
+                error reason: raise refused(reason)
+            own = DenseNetworks::lent(network)
+            TaughtNetwork{layers: own.layers, models: own.models, taken: network.counts[2:4]}
+
+        def width(network: DenseNetwork) -> usize can[Abort.Panic]:
+            NetworkLayout::width(network.counts, 0).usize()
+
+        # How many neurons all the layers have.
+        def neurons(network: DenseNetwork) -> usize can[Abort.Panic]:
+            (sum + NetworkLayout::width(network.counts, layer + 1).usize() for layer in 0..<NetworkLayout::layers(network.counts) with sum: usize = 0)
+
+        def lasting(span: f32) -> bool:
+            span > 0.0 and span - span == 0.0
+
+        def kept(share: f32) -> bool:
+            share >= 0.0 and share <= 1.0
+
+        # The latest block as it was shown.
+        def latest(trainer: SignalTrainer&) -> SignalBlock can[Abort.Panic]:
+            SignalBlock{inputs: trainer.inputs[:], rows: trainer.rows, elapsed: trainer.elapsed[:], gates: trainer.gates[:], fresh: false}
+
+        def rows_of(network: DenseNetwork, block: SignalBlock) -> usize can[Abort.Panic]:
+            block.rows if block.rows > 0 else network.counts[0].usize()
+
+        def timing(rule: NetworkRule, network: DenseNetwork, block: SignalBlock) -> DenseLayer::BlockTiming can[Abort.Panic]:
+            rows = rows_of(network, block)
+            DenseLayer::BlockTiming{batch: rows, steps: block.inputs.len / (rows * width(network)), dt: rule.dt.f32(), tau_m: rule.tau_m.f32(), tau_r: rule.tau_r.f32(), elapsed: block.elapsed, gates: block.gates, threads: rule.threads.usize() if rule.threads > 0 else 1, fresh: block.fresh}
+
+        # Whether a block is whole steps that a network of this shape can take.
+        def sound(trainer: SignalTrainer&, network: DenseNetwork, block: SignalBlock) -> void error[SignalError] can[Abort.Panic]:
+            raise SignalError.Shape if block.rows > block.inputs.len or block.inputs.len == 0 or block.inputs.len % (rows_of(network, block) * width(network)) != 0
+            raise SignalError.Shape if block.elapsed.len != 0 and block.elapsed.len != block.inputs.len / (rows_of(network, block) * width(network))
+            raise SignalError.Shape if block.gates.len != 0 and trainer.decays.count > 0
+            raise SignalError.Setting if any span in block.elapsed where not lasting(span)
+
+        # Every layer's rates over a block that the network runs through.
+        def ran(trainer: SignalTrainer&, network: DenseNetwork, block: SignalBlock) -> darray[f32] error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            rates: mutable darray[f32] = [0.0 for _ in 0..<block.inputs.len / width(network) * neurons(network)]
+            _ = |rates|
+                taught = try lent(trainer.rule, network)
+                raise SignalError.Shape if DenseLayer::parameter_count(taught.layers) != trainer.gradients.count or not TaughtNetworks::run(taught, block.inputs, rates[:], timing(trainer.rule, network, block))
+            rates
+
+        # Make room for as many numbers, and keep what is there where it is as many already.
+        def roomy(values: mutable darray[f32], count: usize) -> darray[f32] can[Abort.Panic, Memory.Allocate]:
+            return values if values.count == count
+            [0.0 for _ in 0..<count]
+
+        # Credit the block: by traces where there are decays for them, and otherwise exactly.
+        def credited(trainer: mutable SignalTrainer&, taught: TaughtNetwork, signals: mutable view[f32], input_signals: mutable view[f32], timing: DenseLayer::BlockTiming) -> bool can[Abort.Panic, Memory.Allocate]:
+            return input_signals.len == 0 and DenseLayer::trace_block(taught.layers, taught.models, trainer.inputs[:], trainer.rates[:], signals, trainer.gradients[:], trainer.decays[:], trainer.asked[:], timing) if trainer.decays.count > 0
+            DenseLayer::reverse_block(taught.layers, taught.models, trainer.inputs[:], trainer.rates[:], signals, trainer.gradients[:], input_signals, trainer.asked[:], timing)
+
+    public:
+        """
+        A trainer of networks like this one. RULE says how they integrate and learn, and has
+        to find the moments that it needs. DECAYS is empty for exact credit; otherwise credit
+        is by traces that keep that share of themselves from step to step, which needs no
+        reversal of the block, no gates and time constants that all layers share.
+        """
+        def begin(network: DenseNetwork, rule: NetworkRule, decays: view[f32]) -> SignalTrainer error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            parameters =
+                taught = try lent(rule, network)
+                raise SignalError.Setting if rule.time_rate != 0.0 or rule.feedback.eta != 0.0 or (any share in decays where not kept(share))
+                raise SignalError.Setting if decays.len > 0 and (any model in taught.models where model.tau_m.len != 0 or model.tau_r.len != 0)
+                DenseLayer::parameter_count(taught.layers)
+            raise SignalError.Shape if decays.len > 1 and decays.len != neurons(network)
+            SignalTrainer{rule: rule, decays: decays.clone(), rows: 0, inputs: [], elapsed: [], gates: [], rates: [], asked: [], gradients: [0.0 for _ in 0..<parameters], added: 0}
+
+        # Run a block, whose rates the trainer then has. A refused block leaves the network and the trainer as they were.
+        def forward(trainer: mutable SignalTrainer&, network: DenseNetwork, block: SignalBlock) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            try sound(trainer, network, block)
+            trainer.rates <- try ran(trainer, network, block)
+            trainer.rows <- rows_of(network, block)
+            trainer.inputs <- block.inputs.clone()
+            trainer.elapsed <- block.elapsed.clone()
+            trainer.gates <- block.gates.clone()
+
+        # The last layer's rates over the latest block, a row for each row of its inputs.
+        def answers(trainer: SignalTrainer&, network: DenseNetwork) -> view[f32] can[Abort.Panic]:
+            return trainer.rates[0:0] if trainer.rows == 0
+            count = trainer.inputs.count / width(network) * NetworkLayout::width(network.counts, NetworkLayout::layers(network.counts)).usize()
+            trainer.rates[trainer.rates.count - count:]
+
+        """
+        Add what SIGNALS, one for each of the answers, ask of the weights to the gradients:
+        summed over the steps and averaged over the rows. The network must have the weights
+        that the block ran with. INPUT_SIGNALS receives what they ask of the block's inputs,
+        or is empty; `asked` of the trainer then says what they ask of its gates, or of every
+        layer's rates where credit is by traces.
+        """
+        def backward(trainer: mutable SignalTrainer&, network: DenseNetwork, signals: view[f32], input_signals: mutable view[f32]) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            raise SignalError.Unrun if trainer.rows == 0
+            raise SignalError.Shape if signals.len != answers(trainer, network).len or (input_signals.len != 0 and input_signals.len != trainer.inputs.count)
+            trainer.asked <- roomy(trainer.asked, trainer.rates.count if trainer.decays.count > 0 else trainer.gates.count)
+            _ = |trainer, input_signals|
+                # A step divides by the network's batch.
+                share = Amounts::ratio(network.counts[0].f64(), trainer.rows.f64())
+                own: mutable darray[f32] = [signal * share for signal in signals]
+                raise SignalError.Shape if not credited(trainer, try lent(trainer.rule, network), own[:], input_signals, timing(trainer.rule, network, latest(trainer)))
+                if share != 1.0:
+                    Amounts::scale(input_signals, 1.0 / share)
+                    Amounts::scale(trainer.asked[:], 1.0 / share)
+            trainer.added <- trainer.added + 1
+
+        # Move every weight a step of ETA along the gradients added up since the last one, and clear them.
+        def step(trainer: mutable SignalTrainer&, network: DenseNetwork, eta: f64) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            raise SignalError.Unrun if trainer.added == 0
+            _ =
+                settings = trainer.rule
+                catch DenseNetworks::descend(network, NetworkRule{..settings, eta: eta}, trainer.gradients[:], network.counts[0].usize()):
+                    _: pass
+                    error reason: raise refused(reason)
+            trainer.added <- 0
+
+        # Teach the network from the latest block's signals alone, as `backward` and `step` do.
+        def learn(trainer: mutable SignalTrainer&, network: DenseNetwork, signals: view[f32], eta: f64) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            _ = |trainer|
+                nowhere: mutable darray[f32] = []
+                try backward(trainer, network, signals, nowhere[:])
+            try step(trainer, network, eta)

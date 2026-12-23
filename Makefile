@@ -79,6 +79,8 @@ test-native-rows:
 	mkdir -p build
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_practice tests/credit/practice.elisa
 	./build/test_practice
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_signal_trainer tests/credit/signal_trainer.elisa
+	./build/test_signal_trainer
 
 .PHONY: test-native-objectives
 test-native-objectives:
