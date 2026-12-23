@@ -63,7 +63,7 @@
 1 12 src/elisa_learn/experts/_growth.py
 22 133 src/elisa_learn/experts/_network.py
 7 17 src/elisa_learn/experts/_routes.py
-7 36 src/elisa_learn/experts/_team.py
+10 65 src/elisa_learn/experts/_team.py
 2 8 src/elisa_learn/exploration/_bandits.py
 5 18 src/elisa_learn/exploration/_curiosity.py
 1 4 src/elisa_learn/exploration/_horizons.py

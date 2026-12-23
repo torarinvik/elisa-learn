@@ -44,10 +44,10 @@ def actor(players: Players, index: usize) -> Actor can[Abort.Panic]:
     Actor{counts: players.counts[index * counts:(index + 1) * counts], cells: players.networks[0:0], values: players.values[index * values:(index + 1) * values]}
 
 def member(players: Players, index: usize) -> TeamMember can[Abort.Panic, Memory.Allocate]:
-    parts =
+    own =
         size = players.networks.len / MEMBERS
-        DenseNetworks::lent(DenseNetwork{counts: players.shape, cells: players.networks[index * size:(index + 1) * size]})
-    TeamMember{actor: actor(players, index), network: ActorNetwork{layers: parts.layers, models: parts.models, threads: 1}}
+        DenseNetwork{counts: players.shape, cells: players.networks[index * size:(index + 1) * size]}
+    TeamMember{actor: actor(players, index), own: own, network: ActorNetworks::shared(own, own, actor(players, index), 1)}
 
 # How many values each actor has, once its counts say that it has one environment, the six rates of the first layer, two
 # actions and one critic.
@@ -80,24 +80,24 @@ def lamp(turn: usize) -> darray[f32] can[Memory.Allocate]:
     [1.0 if place == color(turn) else 0.0 for place in 0..<2]
 
 # Whether the action is the one that pays.
-def chosen(players: Players, members: view[TeamMember], turn: usize) -> bool error[TeamError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+def chosen(players: Players, members: view[TeamMember], turn: usize) -> bool error[PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
     choice =
         nobody: darray[u32] = []
         seen = lamp(turn)
-        try ActorTeams::choose(players.team, members, 0, TeamScene{seen: seen[:], called: nobody[:], amounts: players.values[0:0]}, nobody[:])
+        try ActorTeams::choose(players.team, members, 0, TeamScene{seen: seen[:], called: nobody[:], amounts: players.values[0:0], charged: nobody[:]}, nobody[:])
     choice.action.usize() == color(turn)
 
 # Take a turn of an episode of three, and answer whether the action was right.
-def turned(players: Players, members: view[TeamMember], turn: usize) -> bool error[TeamError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+def turned(players: Players, members: view[TeamMember], turn: usize) -> bool error[PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
     right = try chosen(players, members, turn)
     _ =
         nobody: darray[u32] = []
         rewards: darray[f64] = [1.0 if right else -1.0]
         next = lamp(turn + 1)
-        try ActorTeams::reward(players.team, members, 0, TeamScene{seen: next[:], called: nobody[:], amounts: rewards[:], ending: ActorEnding.Ended if turn % 3 == 2 else ActorEnding.Open})
+        try ActorTeams::reward(players.team, members, 0, TeamScene{seen: next[:], called: nobody[:], amounts: rewards[:], charged: nobody[:], ending: ActorEnding.Ended if turn % 3 == 2 else ActorEnding.Open})
     right
 
-def practised(players: Players, first: usize, turns: usize) -> usize error[TeamError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+def practised(players: Players, first: usize, turns: usize) -> usize error[PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
     members: darray[TeamMember] = [member(players, index) for index in 0..<MEMBERS]
     for turn in first..<first + turns |right: usize = 0| -> right:
         right <- right + (1 if (try turned(players, members[:], turn)) else 0)
@@ -113,7 +113,7 @@ def same(left: view[f64], right: view[f64]) -> bool can[Abort.Panic]:
     left.len == right.len and not any place, value in left.enumerate() where value != right[place]
 
 # A second team, stopped in the middle of an episode, where somebody sleeps. Its networks are copies, and all else comes from files.
-def goes_on(players: Players) -> void error[Failure, TeamError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+def goes_on(players: Players) -> void error[Failure, PolicyError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     again: mutable Memory = Memory{networks: [cell for cell in players.networks], shape: [count for count in players.shape], counts: [0 for _ in players.counts], values: [0.0 for _ in players.values], cells: [0.0 for _ in players.team.cells]}
     others = lent(&again)
     try saved(players, others)

@@ -336,12 +336,17 @@ ways: darray[u32] = [SleepWay::Reset, SleepWay::Slow]
 prices: darray[f64] = [0.0, 0.0]
 try Teams::begin(team, ways[:], prices[:], 1, 10.0, 4.0)
 # `members` has the experts and then the router, whose actions are the experts.
-choice = try ActorTeams::choose(team, members[:], 0, TeamScene{seen: observation[:], called: nobody[:], amounts: nothing[:]}, nobody[:])
-found = try ActorTeams::reward(team, members[:], 0, TeamScene{seen: next[:], called: nobody[:], amounts: rewards[:]})
+choice = try ActorTeams::choose(team, members[:], 0, TeamScene{seen: observation[:], called: nobody[:], amounts: nothing[:], charged: nobody[:]}, nobody[:])
+found = try ActorTeams::reward(team, members[:], 0, TeamScene{seen: next[:], called: nobody[:], amounts: rewards[:], charged: nobody[:]})
 ```
 
+Each `TeamMember` has an actor, its network in this environment, whose steps are
+counted, and what `ActorNetworks::shared` lends the actor of it.
+
+`charged` names the critics beside the first that the price of an expert is taken from.
 `called` names the experts that an observation wakes. Where it names any, the
-router chooses among those.
+router chooses among those. An actor that refuses ends the call with its own
+`PolicyError`. What the others did before in that call remains.
 
 Learners of other kinds take part through the effect `Learners` in
 [`teams.elisa`](../src/experts/teams.elisa): write a handler that says how each

@@ -2,13 +2,14 @@
 A team of actors: experts and a router that are all `Actors`, each with networks
 of its own. `Teams` decides who acts and who learns from what.
 """
-include "../reward/actor_learner.elisa"
+include "../reward/actor_networks.elisa"
 include "./teams.elisa"
 
 # A member in the environment that a call is about.
 struct TeamMember:
     actor: Actor
-    # The network that the actor has for this environment.
+    # The network that the actor has for this environment, whose steps are counted, and what the actor reads of it.
+    own: DenseNetwork
     network: ActorNetwork
 
 # What the members of a team find in an environment. What a call has no use for is empty.
@@ -19,70 +20,90 @@ struct TeamScene:
     called: view[u32]
     # One number for each critic: the rewards of the latest action, or the errors that a learner outside the team found.
     amounts: view[f64]
+    # The critics beside the first whose rewards are the task's too, and which so pay for the expert that acted.
+    charged: view[u32]
     elapsed: f64 = 1.0
     ending: ActorEnding = ActorEnding.Open
 
-# What one member does when the team asks. A member that cannot do it answers nothing, or false.
+# What one member does when the team asks.
 module TeamMembers:
     private:
         def everything(actor: Actor) -> darray[u32] can[Abort.Panic, Memory.Allocate]:
             [action.u32() for action in 0..<actor.counts[ActorCount::Actions].usize()]
 
     public:
-        def choose(member: TeamMember, environment: usize, seen: view[f32], menu: view[u32]) -> u32? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def choose(member: TeamMember, environment: usize, seen: view[f32], menu: view[u32]) -> u32 error[PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             offered: darray[u32] = everything(member.actor) if menu.len == 0 else [action for action in menu]
             nothing: darray[f64] = []
             catch Actors::choose(member.actor, member.network, environment, seen, offered[:], nothing[:]):
-                action: action
-                error _: null
+                action:
+                    ActorNetworks::count_steps(member.own, seen)
+                    action
+                error reason:
+                    # The network has run where the policy was asked at all.
+                    ActorNetworks::count_steps(member.own, seen) if reason == PolicyError.Diverged
+                    raise reason
 
-        # COST is paid out of the first critic's reward.
-        def reward(member: TeamMember, environment: usize, cost: f64, scene: TeamScene) -> f64? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            rewards: darray[f64] = [reward - cost if critic == 0 else reward for critic, reward in scene.amounts.enumerate()]
-            catch Actors::reward(member.actor, member.network, environment, ActorOutcome{rewards: rewards[:], elapsed: scene.elapsed, ending: scene.ending}, scene.seen):
-                found: found
-                error _: null
+        # COST is paid out of the reward of the first critic and of those that SCENE charges.
+        def reward(member: TeamMember, environment: usize, cost: f64, scene: TeamScene) -> f64 error[PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            found =
+                rewards: darray[f64] = [reward - cost if critic == 0 or (any payer in scene.charged where payer.usize() == critic) else reward for critic, reward in scene.amounts.enumerate()]
+                try Actors::reward(member.actor, member.network, environment, ActorOutcome{rewards: rewards[:], elapsed: scene.elapsed, ending: scene.ending}, scene.seen)
+            ActorNetworks::count_steps(member.own, scene.seen) if scene.ending != ActorEnding.Ended
+            found
 
-        def learn(member: TeamMember, environment: usize, errors: view[f64], step: TeamStep) -> bool can[Abort.Panic]:
-            catch Actors::learn_from(member.actor, member.network, environment, errors, step.elapsed, step.ended):
-                _: true
-                error _: false
+        def watch(member: TeamMember, environment: usize, seen: view[f32]) -> void error[PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            try Actors::watch(member.actor, member.network, environment, seen)
+            ActorNetworks::count_steps(member.own, seen)
 
-        def watch(member: TeamMember, environment: usize, seen: view[f32]) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            catch Actors::watch(member.actor, member.network, environment, seen):
-                _: true
-                error _: false
-
-        def rest(member: TeamMember, environment: usize) -> bool can[Abort.Panic]:
-            catch Actors::rest(member.actor, environment):
-                _: true
-                error _: false
-
-        def keep(member: TeamMember, environment: usize, share: f64) -> bool can[Abort.Panic]:
-            catch Actors::keep_activity(member.actor, member.network, environment, share):
-                _: true
-                error _: false
+# Why the latest member refused.
+struct TeamRefusal:
+    reason: mutable PolicyError?
 
 # The experts come first and the router last, as `Learners` counts them.
-handler static MembersIn(members: view[TeamMember], scene: TeamScene) for Learners:
+handler static MembersIn(members: view[TeamMember], scene: TeamScene, refusal: mutable TeamRefusal&) for Learners:
     def chosen(learner: usize, environment: usize, menu: view[u32], fresh: bool) -> u32?:
-        TeamMembers::choose(members[learner], environment, scene.seen if fresh else scene.seen[0:0], menu)
+        catch TeamMembers::choose(members[learner], environment, scene.seen if fresh else scene.seen[0:0], menu):
+            action: action
+            error reason:
+                refusal.reason <- reason
+                null
 
     def rewarded(learner: usize, environment: usize, cost: f64, _step: TeamStep) -> f64?:
-        TeamMembers::reward(members[learner], environment, cost, scene)
+        catch TeamMembers::reward(members[learner], environment, cost, scene):
+            found: found
+            error reason:
+                refusal.reason <- reason
+                null
 
     def taught(learner: usize, teacher: usize, environment: usize, step: TeamStep) -> bool:
         errors = Actors::part(members[teacher].actor, ActorPart::Errors) if teacher < members.len else scene.amounts
-        TeamMembers::learn(members[learner], environment, errors, step)
+        catch Actors::learn_from(members[learner].actor, members[learner].network, environment, errors, step.elapsed, step.ended):
+            _: true
+            error reason:
+                refusal.reason <- reason
+                false
 
     def watched(learner: usize, environment: usize) -> bool:
-        TeamMembers::watch(members[learner], environment, scene.seen)
+        catch TeamMembers::watch(members[learner], environment, scene.seen):
+            _: true
+            error reason:
+                refusal.reason <- reason
+                false
 
     def rested(learner: usize, environment: usize) -> bool:
-        TeamMembers::rest(members[learner], environment)
+        catch Actors::rest(members[learner].actor, environment):
+            _: true
+            error reason:
+                refusal.reason <- reason
+                false
 
     def kept(learner: usize, environment: usize, share: f64) -> bool:
-        TeamMembers::keep(members[learner], environment, share)
+        catch Actors::keep_activity(members[learner].actor, members[learner].network, environment, share):
+            _: true
+            error reason:
+                refusal.reason <- reason
+                false
 
     def fading(learner: usize) -> f64?:
         Actors::fading(members[learner].actor)
@@ -90,40 +111,61 @@ handler static MembersIn(members: view[TeamMember], scene: TeamScene) for Learne
     def wanted(learner: usize, _environment: usize) -> bool?:
         any expert in scene.called where expert.usize() == learner
 
-# The calls of `Teams` for members that are actors.
+# The calls of `Teams` for members that are actors. One that refuses ends the call with a reason of its own, and what was
+# done before stays.
 module ActorTeams:
     private:
         # Whether every expert chooses among the same actions, the router among the experts, and all have such an environment.
-        def matched(team: Team, members: view[TeamMember], environment: usize) -> void error[TeamError] can[Abort.Panic]:
-            raise TeamError.Shape if not Teams::usable(team) or members.len != team.cells[TurnCell::Learners].usize() + 1
-            raise TeamError.Shape if any member in members where ActorLayout::environments(member.actor.counts) <= environment
-            raise TeamError.Shape if members[members.len - 1].actor.counts[ActorCount::Actions].usize() != members.len - 1
-            raise TeamError.Shape if any member in members[0:members.len - 1] where member.actor.counts[ActorCount::Actions] != members[0].actor.counts[ActorCount::Actions]
+        def matched(team: Team, members: view[TeamMember], environment: usize) -> void error[PolicyError] can[Abort.Panic]:
+            raise PolicyError.Shape if not Teams::usable(team) or members.len != team.cells[TurnCell::Learners].usize() + 1
+            raise PolicyError.Shape if any member in members where ActorLayout::environments(member.actor.counts) <= environment
+            raise PolicyError.Shape if members[members.len - 1].actor.counts[ActorCount::Actions].usize() != members.len - 1
+            raise PolicyError.Shape if any member in members[0:members.len - 1] where member.actor.counts[ActorCount::Actions] != members[0].actor.counts[ActorCount::Actions]
 
         def step_of(scene: TeamScene) -> TeamStep:
             TeamStep{elapsed: scene.elapsed, ended: scene.ending != ActorEnding.Open}
 
+        # What a team says of a call, as an actor says it of its own.
+        def in_words_of_actors(reason: TeamError) -> PolicyError:
+            match reason:
+                TeamError.Shape: PolicyError.Shape
+                TeamError.Setting: PolicyError.Setting
+                TeamError.Unstarted: PolicyError.Unstarted
+                TeamError.Refused: PolicyError.Shape
+
     public:
         # Choose an action from MENU, or from all there are where it is empty.
-        def choose(team: Team, members: view[TeamMember], environment: usize, scene: TeamScene, menu: view[u32]) -> TeamChoice error[TeamError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def choose(team: Team, members: view[TeamMember], environment: usize, scene: TeamScene, menu: view[u32]) -> TeamChoice error[PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             try matched(team, members, environment)
-            can Learners with MembersIn(members, scene):
-                return try Teams::choose(team, environment, menu)
+            refusal: mutable TeamRefusal = TeamRefusal{reason: null}
+            can Learners with MembersIn(members, scene, &refusal):
+                catch Teams::choose(team, environment, menu):
+                    answer: return answer
+                    error reason: raise get refusal.reason else in_words_of_actors(reason)
 
         # Learn from the rewards of the latest action. Answers the error that taught whoever chose it.
-        def reward(team: Team, members: view[TeamMember], environment: usize, scene: TeamScene) -> f64 error[TeamError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def reward(team: Team, members: view[TeamMember], environment: usize, scene: TeamScene) -> f64 error[PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             try matched(team, members, environment)
-            can Learners with MembersIn(members, scene):
-                return try Teams::reward(team, environment, step_of(scene))
+            refusal: mutable TeamRefusal = TeamRefusal{reason: null}
+            can Learners with MembersIn(members, scene, &refusal):
+                catch Teams::reward(team, environment, step_of(scene)):
+                    answer: return answer
+                    error reason: raise get refusal.reason else in_words_of_actors(reason)
 
         # Leave an episode to others for now.
-        def rest(team: Team, members: view[TeamMember], environment: usize, scene: TeamScene) -> void error[TeamError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def rest(team: Team, members: view[TeamMember], environment: usize, scene: TeamScene) -> void error[PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             try matched(team, members, environment)
-            can Learners with MembersIn(members, scene):
-                try Teams::rest(team, environment)
+            refusal: mutable TeamRefusal = TeamRefusal{reason: null}
+            can Learners with MembersIn(members, scene, &refusal):
+                catch Teams::rest(team, environment):
+                    _: return
+                    error reason: raise get refusal.reason else in_words_of_actors(reason)
 
         # Learn from the errors that a learner outside the team found.
-        def learn(team: Team, members: view[TeamMember], environment: usize, scene: TeamScene) -> void error[TeamError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def learn(team: Team, members: view[TeamMember], environment: usize, scene: TeamScene) -> void error[PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             try matched(team, members, environment)
-            can Learners with MembersIn(members, scene):
-                try Teams::learn(team, environment, step_of(scene))
+            refusal: mutable TeamRefusal = TeamRefusal{reason: null}
+            can Learners with MembersIn(members, scene, &refusal):
+                catch Teams::learn(team, environment, step_of(scene)):
+                    _: return
+                    error reason: raise get refusal.reason else in_words_of_actors(reason)

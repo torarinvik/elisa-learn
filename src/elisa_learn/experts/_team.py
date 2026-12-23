@@ -8,14 +8,17 @@ from ctypes import CFUNCTYPE, POINTER, Structure, byref, c_double, c_int32, c_ui
 from operator import index
 from typing import TYPE_CHECKING, Any, Final, Literal, SupportsIndex, Union
 
+from .._arguments import _thread_count
+from .._layers import _sequence_buffer
 from .._library_calls import lend, quick, sizing, whole
+from .._reward._actor_critic import ActionDecision, ActorCritic, refusal
+from .._reward._critics import CriticSet, elapsed_time
 from ..estimation._saved import named, room_for, settled
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
-    from .._reward._actor_critic import ActionDecision, ActorCritic
-    from .._types import FilePath, NetworkFrames
+    from .._types import FilePath, Floats, NetworkFrames
 
     Learner = Union[ActorCritic, "ExpertTeam"]
     Sleep = Literal["freeze", "reset", "decay", "slow"]
@@ -132,6 +135,9 @@ class ExpertTeam:
                              else "the next observation was already reported")
         if inputs is not None:
             self._seen[place] = inputs
+        members = self._members(place)
+        if members is not None:
+            return self._chosen(place, members, available_actions)
         call = _Call(self, environment, self._seen[place])
         call.available_actions = available_actions
         call.make("choose", place, (), lend(array("I", (0, 0))))
@@ -142,11 +148,69 @@ class ExpertTeam:
                       elapsed: float = 1.0) -> float:
         """Teach the expert that acted, the router, and through their traces the experts that sleep."""
         place, ended = self._place(environment), terminated or truncated
+        members = self._members(place)
+        if members is not None and (terminated or next_inputs is not None):
+            ending = 1 if terminated else 2 if truncated else 0
+            rewards = self.router._critics.rewards(reward, streams)
+            return self._rewarded(place, members, rewards, next_inputs, elapsed_time(elapsed), ending)
         call = _Call(self, environment, next_inputs)
         call.reward, call.report = reward, {"streams": streams, "terminated": terminated, "truncated": truncated}
         delta = array("d", (0.0,))
         call.make("reward", place, (c_double(elapsed), c_uint32(ended)), lend(delta))
         self._seen[place] = None if ended else next_inputs
+        return delta[0]
+
+    def _members(self, place: int) -> array[int] | None:
+        """The library's numbers for the experts and the router in a call that runs them, or None where it has to ask each.
+
+        That is so where one is no plain ActorCritic on the CPU, where two share a network, and where their critics differ.
+        """
+        actors: list[Any] = [*self.experts, self.router]
+        numbers = array("Q")
+        for actor in actors:
+            lent = actor._lent(place) if type(actor) is ActorCritic and place < len(actor._models) else None
+            if lent is None or actor._critics.streams != actors[0]._critics.streams or actor._critics.names != actors[0]._critics.names or not set(lent).isdisjoint(numbers):
+                return None
+            numbers.extend(lent)
+            actor._ran_elsewhere(place)
+        return numbers
+
+    def _shown(self, inputs: NetworkFrames | None) -> Floats:
+        """An observation as all the learners read it."""
+        if inputs is None:
+            return array("f")
+        frames = _sequence_buffer(inputs, 1, self.router._models[0]._layers[0].inputs, "inputs", borrow=True)
+        if not len(frames):
+            raise ValueError("inputs must contain at least one frame")
+        return frames
+
+    def _chosen(self, place: int, members: array[int], available_actions: Iterable[SupportsIndex] | None) -> ActionDecision:
+        """What the library lets the team do where all of it lies there."""
+        seen, found = self._seen[place], array("I", (0, 0))
+        # Only an episode that has begun is asked about.
+        called = array("I", (position for position, wants in self._wake.items() if seen is not None and wants(seen)))
+        first = self.experts[0]
+        assert isinstance(first, ActorCritic)  # as every member is that the library has
+        status = quick("actor_teams_choose")(*lend(self._cells), whole(place), *lend(members), c_uint32(_thread_count(None)),
+                                             *lend(self._shown(seen)), *lend(called),
+                                             *lend(first._available(available_actions)), *lend(found))
+        if status:
+            raise refusal(status, "choose")
+        actor = self.experts[found[0]]
+        assert isinstance(actor, ActorCritic)
+        return actor._decided(place)
+
+    def _rewarded(self, place: int, members: array[int], rewards: array[float], seen: NetworkFrames | None, elapsed: float,
+                  ending: int) -> float:
+        # Every critic of the task's own reward pays for the expert that acted.
+        streams, delta = self.router._critics.streams, array("d", (0.0,))
+        charged = array("I", (critic for critic in range(1, len(streams)) if streams[critic] == CriticSet.OWN))
+        status = quick("actor_teams_reward")(*lend(self._cells), whole(place), *lend(members), c_uint32(_thread_count(None)),
+                                             *lend(self._shown(None if ending == 1 else seen)), *lend(rewards), *lend(charged),
+                                             c_double(elapsed), c_uint32(ending), *lend(delta))
+        if status:
+            raise refusal(status, "reward")
+        self._seen[place] = None if ending else seen
         return delta[0]
 
     def rest(self, *, environment: int = 0) -> None:
