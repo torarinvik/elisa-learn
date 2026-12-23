@@ -218,8 +218,13 @@ class Budget:
             self.worker_tasks = clock.learn_worker_tasks
             self.worker_elapsed.restype = self.worker_tasks.restype = ctypes.c_uint64
 
-    def check(self, name: str, entry: str, run: Callable[[], object], repeats: int, *, expected_calls: int | dict[str, int] = 1) -> None:
-        """Time `run`, which must enter the library as often as expected, and `entry` last, every time."""
+    def check(self, name: str, entry: str, run: Callable[[], object], repeats: int, *, expected_calls: int | dict[str, int] = 1,
+              own_thread: bool = False) -> None:
+        """Time `run`, which must enter the library as often as expected, and `entry` last, every time.
+
+        With `own_thread` the native work runs on a thread that `run` starts and waits for, so the time outside is that of
+        the whole process less the native time.
+        """
         schedule = expected_calls if isinstance(expected_calls, dict) else {}
         counters = {}
         if isinstance(expected_calls, dict):
@@ -273,7 +278,7 @@ class Budget:
                 if extra < 0 or tasks < 0 or (not tasks and extra) or (extra and overclaimed):
                     raise RuntimeError(f"inconsistent worker CPU accounting {tasks=} {native=} {extra=} {thread_total=} {total=}")
                 workers.append((tasks, extra, float(caller)))
-            samples.append(thread_outside_percent(thread_total, native, total, extra))
+            samples.append(caller if own_thread else thread_outside_percent(thread_total, native, total, extra))
         if schedule:
             print(f"  {name} verified crossings per sample {schedule}")
         if workers:

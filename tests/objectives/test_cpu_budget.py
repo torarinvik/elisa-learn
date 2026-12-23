@@ -258,6 +258,24 @@ class ObjectiveBudget(unittest.TestCase):
         with self.assertRaises(ValueError):
             budget.check("single", "apply", lambda: None, 1)
 
+    def test_work_on_a_thread_of_its_own_is_compared_with_the_process(self) -> None:
+        clock = Mock()
+        clock.learn_elapsed.side_effect = [0, 90, 90, 180]
+        clock.learn_calls.side_effect = [0, 1, 1, 2]
+        clock.learn_entry.return_value = b"fit"
+
+        def check(own_thread: bool) -> str:
+            printed = StringIO()
+            with patch("benchmarks._cpu_budget.process_time_ns", side_effect=[0, 100, 100, 200]), \
+                    patch("benchmarks._cpu_budget.thread_time_ns", side_effect=[0, 5, 5, 10]), redirect_stdout(printed):
+                Budget(clock, resolution=0).check("example", "fit", lambda: None, 2, own_thread=own_thread)
+            return printed.getvalue()
+
+        self.assertIn("outside 10.000–10.000%", check(own_thread=True))
+        clock.learn_elapsed.side_effect, clock.learn_calls.side_effect = [0, 90, 90, 180], [0, 1, 1, 2]
+        with self.assertRaisesRegex(RuntimeError, "invalid CPU sample"):
+            check(own_thread=False)
+
     def test_wrong_backend_entry_fails(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "expected apply"):
             self.reported(9999, b"other")
