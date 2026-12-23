@@ -1,0 +1,147 @@
+"""
+An actor made, trained, copied, kept in a file and loaded by a program in Elisa. A
+light says which action will pay some steps later, in two environments whose rewards
+teach one hidden layer.
+"""
+include "../../src/dense.elisa"
+include "../../src/networks/owned_copies.elisa"
+include "../../src/reward/actor_checkpoint.elisa"
+include "../../src/reward/actor_networks.elisa"
+
+const ACTOR_PATH: cstr = "build/test_owned_actor.checkpoint"
+const MISSING_PATH: cstr = "build/test_owned_actor.missing"
+const ROOMS: usize = 2
+const LIGHTS: usize = 3
+const EPISODES: usize = 700
+
+error Failure:
+    Case(number: i32)
+
+def require(sound: bool, number: i32) -> void error[Failure]:
+    raise Failure.Case(number) if not sound
+
+def plan() -> ActorPlan:
+    ActorPlan{environments: ROOMS.u64(), actions: LIGHTS.u64(), critics: 2, layer: 0, taught: true}
+
+def rule() -> PolicyRule:
+    PolicyRule{dt: 0.125, tau_m: 0.125, tau_r: 0.125, actor_rate: 0.1, actor_decay: 0.9, hidden_rate: 0.02, hidden_decay: 0.8, hidden_limit: 0.5}
+
+# The second critic looks less far ahead, and only watches.
+def critics() -> darray[f64] can[Memory.Allocate]:
+    [0.95, 0.9, 0.05, 1.0, 0.5, 0.99, 0.05, 0.0]
+
+def networks_made() -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+    layers: LayerPlan[2] = [LayerPlan{outputs: 8, activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: 1}]
+    try DenseNetworks::made_together(ROOMS, 1, LIGHTS.u64(), layers[:], Descent.Plain, 7)
+
+def actor_made(networks: DenseNetwork) -> OwnedActor error[NetworkError, PolicyError] can[Abort.Panic, Memory.Allocate]:
+    try ActorNetworks::alike(networks, (try ActorNetworks::described(networks.counts, plan()))[:])
+    counts = try ActorNetworks::described(networks.counts, plan())
+    numbers = critics()
+    try OwnedActors::begun(counts[:], rule(), numbers[:], 1)
+
+def light_of(turn: usize) -> usize:
+    (turn * 7 + turn / 5) % LIGHTS
+
+# What an environment shows: one light, or none past the last of them.
+def shining(light: usize) -> darray[f32] can[Memory.Allocate]:
+    [1.0 if place == light else 0.0 for place in 0..<LIGHTS]
+
+# The action chosen among the first COUNT, after an observation where an episode begins.
+def chosen(actor: Actor, network: ActorNetwork, room: usize, seen: view[f32], count: usize) -> usize error[PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    nothing: darray[f64] = []
+    menu: darray[u32] = [action.u32() for action in 0..<count]
+    (try Actors::choose(actor, network, room, seen, menu[:], nothing[:])).usize()
+
+def paid(actor: Actor, network: ActorNetwork, room: usize, reward: f64, ending: ActorEnding) -> void error[PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    rewards: darray[f64] = [reward, reward]
+    dark = shining(LIGHTS)
+    _ = try Actors::reward(actor, network, room, ActorOutcome{rewards: rewards[:], elapsed: 1.0, ending: ending}, dark[:] if ending == ActorEnding.Open else dark[0:0])
+
+# Whether the action chosen by the light was the one that pays, after a dark step in between.
+def episode(actor: Actor, network: ActorNetwork, room: usize, light: usize) -> bool error[PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    right =
+        seen = shining(light)
+        (try chosen(actor, network, room, seen[:], LIGHTS)) == light
+    try paid(actor, network, room, 0.0, ActorEnding.Open)
+    _ =
+        nothing: darray[f32] = []
+        _ = try chosen(actor, network, room, nothing[:], 1)
+    try paid(actor, network, room, 1.0 if right else -1.0, ActorEnding.Ended)
+    right
+
+def practised(actor: Actor, networks: DenseNetwork, first: usize, episodes: usize) -> usize error[NetworkError, PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    lent = try ActorNetworks::every(networks, actor, 1)
+    for turn in first..<first + episodes |right: usize = 0| -> right:
+        right <- right + (1 if (try episode(actor, lent[turn % ROOMS], turn % ROOMS, light_of(turn))) else 0)
+
+def same(left: Actor, right: Actor) -> bool can[Abort.Panic]:
+    return false if left.counts.len != right.counts.len or left.cells.len != right.cells.len or left.values.len != right.values.len
+    not (any place, count in left.counts.enumerate() where count != right.counts[place]) and not (any place, cell in left.cells.enumerate() where cell != right.cells[place]) and not (any place, value in left.values.enumerate() where value != right.values[place])
+
+# Whether an actor with a copy of the networks goes on to do as well as RIGHT says, and ends as EXPECTED did.
+def follows(actor: Actor, networks: DenseNetwork, right: usize, expected: Actor) -> bool error[NetworkError, PolicyError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    (try practised(actor, networks, EPISODES, 60)) == right and same(actor, expected)
+
+# A copy and one from a file go on as the first does, each with networks of its own.
+def goes_on(actor: Actor, networks: DenseNetwork) -> void error[Failure, NetworkError, PolicyError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    copy: mutable OwnedActor = try OwnedActors::copied(actor)
+    try ActorCheckpoints::save(actor, ACTOR_PATH)
+    loaded: mutable OwnedActor = try ActorCheckpoints::load(ACTOR_PATH)
+    try require(same(actor, OwnedActors::lent(&copy)) and same(actor, OwnedActors::lent(&loaded)), 2)
+    others: mutable OwnedNetwork = try DenseNetworks::cloned(networks)
+    more: mutable OwnedNetwork = try DenseNetworks::cloned(networks)
+    _ =
+        right = try practised(actor, networks, EPISODES, 60)
+        # What the first one learns now is no concern of the other two.
+        try require(not same(actor, OwnedActors::lent(&copy)), 3)
+        try require(try follows(OwnedActors::lent(&copy), DenseNetworks::views(&others), right, actor), 4)
+        try require(try follows(OwnedActors::lent(&loaded), DenseNetworks::views(&more), right, actor), 5)
+
+def refused(networks: DenseNetwork, wrong: ActorPlan) -> bool can[Abort.Panic, Memory.Allocate]:
+    catch ActorNetworks::described(networks.counts, wrong):
+        _: false
+        error _: true
+
+def refuses_plans(networks: DenseNetwork) -> void error[Failure] can[Abort.Panic, Memory.Allocate]:
+    sound = plan()
+    try require(refused(networks, ActorPlan{..sound, environments: 0}) and refused(networks, ActorPlan{..sound, layer: 1}), 7)
+    try require(refused(networks, ActorPlan{..sound, features: 2}) and refused(networks, ActorPlan{..sound, shows: 1}), 8)
+
+# An actor whose settings no actor has cannot be copied.
+def refuses_settings(actor: Actor) -> void error[Failure, PolicyError] can[Abort.Panic, Memory.Allocate]:
+    broken: mutable OwnedActor = try OwnedActors::copied(actor)
+    lent = OwnedActors::lent(&broken)
+    lent.values[PolicySetting::ActorDecay] <- 1.5
+    catch OwnedActors::copied(lent):
+        _: raise Failure.Case(9)
+        error reason: try require(reason == PolicyError.Setting, 10)
+
+# A file that is not there, and one of something else.
+def refuses_files(networks: DenseNetwork) -> void error[Failure, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    catch ActorCheckpoints::load(MISSING_PATH):
+        _: raise Failure.Case(11)
+        error reason: try require(reason == CheckpointError.Storage, 12)
+    try NetworkCheckpoints::save(networks, ACTOR_PATH)
+    catch ActorCheckpoints::load(ACTOR_PATH):
+        _: raise Failure.Case(14)
+        error reason: try require(reason == CheckpointError.Format, 15)
+
+def run() -> void error[Failure, NetworkError, PolicyError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    owned: mutable OwnedNetwork = try networks_made()
+    networks = DenseNetworks::views(&owned)
+    try refuses_plans(networks)
+    try refuses_files(networks)
+    made: mutable OwnedActor = try actor_made(networks)
+    actor = OwnedActors::lent(&made)
+    # The watching critic's traces last longer than the policy's from step to step, but its discount shortens them.
+    try require(Actors::fading(actor) == 0.95 * 0.9, 13)
+    _ = try practised(actor, networks, 0, EPISODES - 100)
+    try require((try practised(actor, networks, EPISODES - 100, 100)) > 90, 1)
+    try goes_on(actor, networks)
+    try refuses_settings(actor)
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    catch run():
+        _: 0
+        error _: 1

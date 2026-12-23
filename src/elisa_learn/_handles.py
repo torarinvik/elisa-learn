@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from array import array
-from ctypes import c_char_p, c_uint64
+from ctypes import c_char_p, c_double, c_float, c_uint64
 from os import fsencode
-from typing import TYPE_CHECKING, Any, NoReturn
+from typing import TYPE_CHECKING, Any, Final, NoReturn
 
 from ._library_binding import explained
 from ._library_calls import lend, quick, whole
@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from ._types import FilePath
 
 _STORAGE, _NO_MEMORY = 6, 52
+_KINDS: Final = {"Q": c_uint64, "f": c_float, "d": c_double}
 
 
 def done(status: int) -> None:
@@ -33,7 +34,7 @@ class Handle:
     `kind` names the library's functions for it: `open`, or another that `how` names, takes `settings`, and `close` gives the learner back.
     """
 
-    __slots__ = ("number", "_kind", "_close")
+    __slots__ = ("key", "number", "_kind", "_close")
 
     def __init__(self, kind: str, *settings: Any, how: str = "open") -> None:  # noqa: ANN401 - what ctypes passes as it is
         self._hold(kind, how, *settings)
@@ -48,9 +49,24 @@ class Handle:
     def _hold(self, kind: str, how: str, *settings: Any) -> None:  # noqa: ANN401 - what ctypes passes as it is
         number = array("Q", (0,))
         done(quick(f"{kind}_{how}")(*settings, *lend(number)))
-        self.number: c_uint64 = whole(number[0])
+        # The number itself, and as `quick` functions take it.
+        self.key = number[0]
+        self.number: c_uint64 = whole(self.key)
         self._kind = kind
         self._close: Callable[..., int] = quick(f"{kind}_close")
+
+    def lent(self, formats: str) -> list[memoryview[Any]]:
+        """Live views of the arrays that the library's `lend` tells of, one of each of these formats. They keep the learner."""
+        places = array("Q", bytes(16 * len(formats)))
+        done(quick(f"{self._kind}_lend")(self.number, *lend(places)))
+        return [self._view(letter, *places[2 * position:2 * position + 2]) for position, letter in enumerate(formats)]
+
+    def _view(self, letter: str, place: int, length: int) -> memoryview[Any]:
+        if not length:
+            return memoryview(array(letter))
+        memory = (_KINDS[letter] * length).from_address(place)
+        memory.learner = self
+        return memoryview(memory).cast("B").cast(letter)  # type: ignore[call-overload]  # one of the letters of a view
 
     def save(self, path: FilePath) -> None:
         """Keep the learner in a file, which is replaced in one step."""

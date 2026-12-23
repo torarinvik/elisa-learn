@@ -1,0 +1,52 @@
+"""
+An actor that owns its memory, for programs that make one in Elisa and for handles.
+What acts and learns are the functions of `Actors`, which take the views that
+`OwnedActors::lent` gives. The networks stay apart, as `ActorNetworks` lends them.
+"""
+include "./actor_learner.elisa"
+
+# The arrays of an actor, freed with it. It can be moved but not copied, so no two actors share what they learn.
+struct OwnedActor:
+    memory: owned region
+    counts: mutable darray[u64] @memory
+    cells: mutable darray[f32] @memory
+    values: mutable darray[f64] @memory
+
+module OwnedActors:
+    private:
+        # Memory for an actor with these counts, whose cells and values are zero.
+        def holding(counts: view[u64], cells: usize, values: usize) -> OwnedActor can[Abort.Panic, Memory.Allocate]:
+            region memory(4096)
+            own_counts: mutable darray[u64] @memory = counts.clone()
+            own_cells: mutable darray[f32] @memory = [0.0 for _ in 0..<cells]
+            own_values: mutable darray[f64] @memory = [0.0 for _ in 0..<values]
+            OwnedActor{memory: move memory, counts: move own_counts, cells: move own_cells, values: move own_values}
+
+    public:
+        # The actor's arrays, for as long as it stays where it is.
+        def lent(owned: mutable OwnedActor&) -> Actor can[Abort.Panic]:
+            Actor{counts: owned.counts[:], cells: owned.cells[:], values: owned.values[:]}
+
+        # Memory for an actor with these counts, for a caller that fills it in.
+        def empty(counts: view[u64]) -> OwnedActor error[PolicyError] can[Abort.Panic, Memory.Allocate]:
+            sizes = try Actors::sizes(counts)
+            holding(counts, sizes.cells, sizes.values)
+
+        # An actor that has learned nothing yet. COUNTS is what `Actors::describe` or `ActorNetworks::described` fills in.
+        def begun(counts: view[u64], rule: PolicyRule, critics: view[f64], seed: u64) -> OwnedActor error[PolicyError] can[Abort.Panic, Memory.Allocate]:
+            owned: mutable OwnedActor = try empty(counts)
+            try Actors::begin(lent(&owned), rule, critics, seed)
+            move owned
+
+        # An actor of its own that goes on where another one is.
+        def copied(source: Actor) -> OwnedActor error[PolicyError] can[Abort.Panic, Memory.Allocate]:
+            try Actors::checked(source, 0)
+            raise PolicyError.Setting if not Actors::usable(source)
+            owned: mutable OwnedActor = try empty(source.counts)
+            _ =
+                own = lent(&owned)
+                for index, cell in source.cells.enumerate():
+                    own.cells[index] <- cell
+                for index, value in source.values.enumerate():
+                    own.values[index] <- value
+            move owned

@@ -5,7 +5,7 @@ networks are saved on their own, and all together carry on as if nothing had
 stopped.
 """
 include "../checkpoints/files.elisa"
-include "./actor_learner.elisa"
+include "./owned_actor.elisa"
 
 module ActorCheckpoints:
     private:
@@ -44,6 +44,19 @@ module ActorCheckpoints:
                     raise CheckpointError.Format
             raise CheckpointError.Format if not Actors::usable(actor)
 
+        def fitting(actor: Actor, needed: (counts: usize, cells: usize, values: usize)) -> bool:
+            actor.counts.len == needed.counts and actor.cells.len == needed.cells and actor.values.len == needed.values
+
+        # Read the arrays from a file's bytes, whose lengths are known to be theirs.
+        def fill(actor: Actor, bytes: view[u8]) -> void error[CheckpointError] can[Abort.Panic, Unsafe.PointerCast]:
+            _ =
+                first = CheckpointFiles::MagicBytes + 8 * actor.counts.len
+                _ = memcpy((&actor.counts[0]).cast[mutable void&], (&bytes[CheckpointFiles::MagicBytes]).cast[void&], 8 * actor.counts.len)
+                _ = memcpy((&actor.values[0]).cast[mutable void&], (&bytes[first]).cast[void&], 8 * actor.values.len)
+                if actor.cells.len > 0:
+                    _ = memcpy((&actor.cells[0]).cast[mutable void&], (&bytes[first + 8 * actor.values.len]).cast[void&], 4 * actor.cells.len)
+            try sound(actor)
+
     public:
         # How long the arrays of the actor saved at PATH are.
         def sizes(path: cstr) -> (counts: usize, cells: usize, values: usize) error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
@@ -63,11 +76,19 @@ module ActorCheckpoints:
         def resume(actor: Actor, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             _ =
                 bytes = try CheckpointFiles::read(path)
+                raise CheckpointError.Format if not fitting(actor, try lengths(bytes[:]))
+                try fill(actor, bytes[:])
+
+        # The actor saved at PATH, in memory of its own.
+        def load(path: cstr) -> OwnedActor error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            bytes = try CheckpointFiles::read(path)
+            counts: darray[u64] =
                 needed = try lengths(bytes[:])
-                raise CheckpointError.Format if actor.counts.len != needed.counts or actor.cells.len != needed.cells or actor.values.len != needed.values
-                first = CheckpointFiles::MagicBytes + 8 * needed.counts
-                _ = memcpy((&actor.counts[0]).cast[mutable void&], (&bytes[CheckpointFiles::MagicBytes]).cast[void&], 8 * needed.counts)
-                _ = memcpy((&actor.values[0]).cast[mutable void&], (&bytes[first]).cast[void&], 8 * needed.values)
-                if needed.cells > 0:
-                    _ = memcpy((&actor.cells[0]).cast[mutable void&], (&bytes[first + 8 * needed.values]).cast[void&], 4 * needed.cells)
-            try sound(actor)
+                [CheckpointFiles::word(bytes[:], CheckpointFiles::MagicBytes + 8 * index) for index in 0..<needed.counts]
+            catch OwnedActors::empty(counts[:]):
+                made:
+                    owned: mutable OwnedActor = move made
+                    try fill(OwnedActors::lent(&owned), bytes[:])
+                    return move owned
+                error _:
+                    raise CheckpointError.Format

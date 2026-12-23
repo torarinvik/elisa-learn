@@ -9,7 +9,7 @@
 #include "elisa_learn_policies.h"
 
 enum { ROOMS = 3, INPUTS = 3, HIDDEN = 8, ACTIONS = 3, CRITICS = 2, LAYERS = 2, WAIT = 3, EPISODES = 900, TURNS = 600 };
-enum { SHAPE = 1, NONFINITE = 2, CANCELLED = 5, FORMAT = 7, SETTING = 11, UNSTARTED = 30, EARLY = 33 };
+enum { SHAPE = 1, NONFINITE = 2, CANCELLED = 5, STORAGE = 6, FORMAT = 7, SETTING = 11, UNSTARTED = 30, EARLY = 33 };
 enum { ON = 0, ENDED = 1, BROKEN_OFF = 2 };
 
 #define REQUIRE(condition)                                            \
@@ -137,6 +137,55 @@ static int same(const Agent *first, const Agent *second) {
            memcmp(first->values, second->values, first->value_count * sizeof *first->values) == 0;
 }
 
+/* An actor that the library owns, in the place of these arrays. */
+static uint64_t handed_over(Agent *agent, uint64_t owned) {
+    uint64_t places[6];
+    if (owned == 0) REQUIRE(elisa_learn_agent_open(ACTOR(*agent), &owned, 1) == 0 && owned != 0);
+    REQUIRE(elisa_learn_agent_lend(owned, places, 5) == SHAPE);
+    REQUIRE(elisa_learn_agent_lend(owned, places, 6) == 0);
+    REQUIRE(places[1] == agent->length && places[3] == agent->cell_count && places[5] == agent->value_count);
+    agent->counts = (uint64_t *)(uintptr_t)places[0];
+    agent->cells = (float *)(uintptr_t)places[2];
+    agent->values = (double *)(uintptr_t)places[4];
+    return owned;
+}
+
+/* One that the library owns, and one that it loads, go on as the caller's own does. */
+static void owned(const Agent *agent, const char *path) {
+    Agent first = resumed(agent, path), kept = resumed(agent, path), loaded = resumed(agent, path);
+    Agent spare_kept = kept, spare_loaded = loaded;
+    uint64_t numbers[2] = {0};
+    numbers[0] = handed_over(&kept, 0);
+    REQUIRE(same(&first, &kept) && kept.values != spare_kept.values);
+    for (int turn = 0; turn < 20; turn++) REQUIRE(episode(&first, 1, light_of(turn)) == episode(&kept, 1, light_of(turn)));
+    REQUIRE(same(&first, &kept) && !same(&kept, &loaded));
+    /* The slowest traces are the policy's and the first critic's. */
+    REQUIRE(elisa_learn_agent_fading(numbers[0]) == 0.95 * 0.9 && elisa_learn_agent_fading(0) < 0);
+
+    REQUIRE(elisa_learn_agent_save(numbers[0], path) == 0 && elisa_learn_agent_load(path, &numbers[1], 1) == 0);
+    handed_over(&loaded, numbers[1]);
+    memcpy(loaded.network, kept.network, kept.network_length * sizeof *kept.network);
+    memcpy(loaded.weights, kept.weights, kept.size * sizeof *kept.weights);
+    for (int turn = 0; turn < 20; turn++) REQUIRE(episode(&loaded, 0, light_of(turn)) == episode(&kept, 0, light_of(turn)));
+    REQUIRE(same(&loaded, &kept));
+
+    /* No actor has a decay over 1, and a file that is cut short is none. */
+    const double decay = first.values[4];
+    uint64_t none = 0;
+    first.values[4] = 1.5;
+    REQUIRE(elisa_learn_agent_open(ACTOR(first), &none, 1) == SETTING && none == 0);
+    first.values[4] = decay;
+    first.value_count -= 1;
+    REQUIRE(elisa_learn_agent_open(ACTOR(first), &none, 1) == SHAPE && none == 0);
+    first.value_count += 1;
+    REQUIRE(elisa_learn_agent_load("build/no_such_actor", &none, 1) == STORAGE && none == 0);
+    REQUIRE(elisa_learn_agent_save(0, path) == SHAPE && elisa_learn_agent_lend(0, numbers, 2) == SHAPE);
+    REQUIRE(elisa_learn_agent_close(numbers[0]) == 0 && elisa_learn_agent_close(numbers[1]) == 0 && elisa_learn_agent_close(0) == 0);
+    released(&first);
+    released(&spare_kept);
+    released(&spare_loaded);
+}
+
 /* A caller that runs its network itself, with two features for each of two actions that it works out too. */
 static void shown(void) {
     const uint64_t widths[LAYERS + 1] = {1, 2, 1}, kinds[LAYERS] = {0, 0};
@@ -246,6 +295,8 @@ int main(int count, char **arguments) {
     REQUIRE(paid(&agent, 1, 1, BROKEN_OFF, seen) == 0 && paid(&again, 1, 1, BROKEN_OFF, seen) == 0);
     for (int turn = 0; turn < 30; turn++) REQUIRE(episode(&agent, 1, light_of(turn)) == episode(&again, 1, light_of(turn)));
     REQUIRE(same(&agent, &again));
+    REQUIRE(elisa_learn_actor_save(ACTOR(agent), arguments[1]) == 0);
+    owned(&agent, arguments[1]);
 
     /* Watching, resting, fading, and errors that another learner found. */
     const double errors[CRITICS] = {0.5, -0.5};
