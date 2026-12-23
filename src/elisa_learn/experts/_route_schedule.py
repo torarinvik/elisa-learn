@@ -5,10 +5,17 @@ from __future__ import annotations
 from array import array
 from enum import IntFlag
 from operator import index
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple, SupportsIndex
 
 from .._credit._buffers import flat, zeros
 from .._layers import _cpu_backend
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from .._types import LayerRecord, LentRecord, Numbers
+    from ._bindings import TeamLayout
+    from ._network import ExpertNetwork
 
 
 class RouteFlags(IntFlag):
@@ -30,8 +37,8 @@ _DEFAULT_FLAG = bytes([_UPDATE])
 class PackedRouteResult(NamedTuple):
     """Flat answers in route order and input signals for requesting routes."""
 
-    answers: array
-    input_signals: array | None
+    answers: array[float]
+    input_signals: array[float] | None
 
 
 class PackedTrainingRoutes:
@@ -46,7 +53,8 @@ class PackedTrainingRoutes:
     __slots__ = ("_batch_size", "_batches", "_flags", "_inputs", "_largest",
                  "_requested_input_signals", "_signals", "_updates", "_rates")
 
-    def __init__(self, inputs, signals, batches, *, batch_size, flags=None, rates=None):
+    def __init__(self, inputs: Numbers, signals: Numbers, batches: Iterable[int], *, batch_size: SupportsIndex,
+                 flags: Iterable[SupportsIndex] | None = None, rates: Iterable[float] | None = None) -> None:
         batch_size = index(batch_size)
         if batch_size <= 0:
             raise ValueError("batch_size must be positive")
@@ -72,7 +80,7 @@ class PackedTrainingRoutes:
         else:
             self._updates = sum(map(encoded.count, _UPDATE_FLAGS))
             self._requested_input_signals = sum(map(encoded.count, _BACKWARD_FLAGS))
-        self._rates = None
+        self._rates: memoryview[float] | None = None
         if rates is not None:
             # Validate the immutable snapshot that the native call will read.
             if type(rates) is not array or rates.typecode != "f":
@@ -83,10 +91,10 @@ class PackedTrainingRoutes:
                 raise ValueError("supply one finite learning rate per packed route update")
             self._rates = snapshot.cast("f")
 
-    def __len__(self):
+    def __len__(self) -> int:
         return len(self._flags)
 
-    def _bind(self, inputs, outputs):
+    def _bind(self, inputs: int, outputs: int) -> tuple[int, LentRecord, int, int, PackedRouteResult]:
         input_size = self._batch_size * inputs
         answer_size = self._batch_size * outputs
         catalog_size, tail = divmod(len(self._inputs), input_size)
@@ -106,7 +114,7 @@ class PackedTrainingRoutes:
 class _ExpertBindingRevision:
     __slots__ = ("mark", "__weakref__")
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.mark = 0
 
 
@@ -115,24 +123,25 @@ class _NestedRoute:
 
     __slots__ = ("owner", "generation")
 
-    def __init__(self, owner):
+    def __init__(self, owner: ExpertNetwork) -> None:
         self.owner = owner
-        self.generation = None
+        # The owner's step count after that pass.
+        self.generation: int | None = None
 
 
 class _PendingUpdates:
     """Reusable native schedule for credit spanning several forward passes."""
 
-    def __init__(self, count):
+    def __init__(self, count: int) -> None:
         self.starts = array("I", [0]) * (count + 1)
-        self.records = []
+        self.records: list[LayerRecord] = []
         self.depths = array("I", [0]) * count
-        self.layout = dict(starts=self.starts)
+        self.layout: TeamLayout = {"starts": self.starts, "depths": self.depths, "threads": 1}
         self.active = memoryview(array("I", [0]) * count)
         self.nested = memoryview(array("I", [0]) * count)
-        self.counts = None
+        self.counts: LentRecord = None
 
-    def remember(self, team, gradients):
+    def remember(self, team: TeamLayout, gradients: bool) -> None:
         backend = _cpu_backend()
         schedule = backend.schedule_team if gradients else backend.schedule_routers
         counts = schedule(team["depths"], team["starts"], self.counts is None,

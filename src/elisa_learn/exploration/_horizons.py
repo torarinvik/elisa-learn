@@ -2,7 +2,15 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from ._bandits import Bandit, ThompsonSampling, Tuner
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from .._reward._actor_critic import ActorCritic
+    from ._bandits import Decision
 
 
 class HorizonChooser:
@@ -14,15 +22,17 @@ class HorizonChooser:
     the start of an episode, reward() for each reward, and end() at its end.
     """
 
-    def __init__(self, learner, names=None, *, gamma: float = 0.99, bandit: Bandit | None = None):
+    def __init__(self, learner: ActorCritic, names: Iterable[str] | None = None, *, gamma: float = 0.99,
+                 bandit: Bandit | None = None) -> None:
         self._learner, self._gamma = learner, gamma
-        self.names = tuple(learner.critic_mix if names is None else names)
+        self.names: tuple[str, ...] = tuple(learner.critic_mix if names is None else names)
         unknown = [name for name in self.names if name not in learner.critic_mix]
         if not self.names or unknown:
             raise ValueError("names must be some of the learner's critics")
         bandit = ThompsonSampling(len(self.names), discount=0.98) if bandit is None else bandit
-        self.tuner = Tuner({name: {other: float(other == name) for other in self.names} for name in self.names}, bandit)
-        self._decision = None
+        self.tuner: Tuner[str, dict[str, float]] = Tuner(
+            {name: {other: float(other == name) for other in self.names} for name in self.names}, bandit)
+        self._decision: Decision[str, dict[str, float]] | None = None
 
     def begin(self) -> str:
         """Choose a critic for the next episode and return its name."""

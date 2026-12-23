@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from array import array
 from operator import add, index
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Final, SupportsIndex
 
 from .._arguments import _finite_fp32
 from .._credit import RowTrainer
@@ -16,10 +16,10 @@ from ..networks._mixture_learner import Step
 from ..networks._native_fit import _extras
 
 if TYPE_CHECKING:
-    from collections.abc import Buffer
-    from typing import Self
+    from typing_extensions import Self
 
     from .._network import MultilayerGLE
+    from .._types import Floats, Numbers
     from ..objectives._objective import Objective
     from ._network import ExpertNetwork
 
@@ -57,16 +57,17 @@ class Loan:
     """
 
     def __init__(self, owner: ExpertNetwork, batch: int, eta: float, competing: int = 0) -> None:
-        if not all(type(expert) is RowTrainer for expert in owner.experts):
+        trainers = [expert for expert in owner.experts if type(expert) is RowTrainer]
+        if len(trainers) != len(owner.experts):
             raise ValueError("fit() takes experts that are networks, and not mixtures")
-        if any(trainer._credit != "reverse" for trainer in (owner.router, *owner.experts)):
+        if any(trainer._credit != "reverse" for trainer in (owner.router, *trainers)):
             raise ValueError("fit() reverses its blocks, so it takes credit='reverse'")
         owner._check_layout_change()
         momentum, nesterov, adam = owner.router._rule
         self._owner, self._wanted, self._competing = owner, _wanted_moments(momentum, adam), competing > 0
         self.step = Step(_finite_fp32(eta, "eta"), owner.router._weight_decay, momentum, adam["second_decay"], adam["epsilon"],
                          nesterov, adam["stepping"], owner.router._threads)
-        self._networks = [owner.router.network, *(expert.network for expert in owner.experts)]
+        self._networks = [owner.router.network, *(expert.network for expert in trainers)]
         if len(set(map(id, self._networks))) != len(self._networks):
             raise ValueError("fit() takes experts and a router that are networks of their own")
         self._natives = [_lent(network, batch, self._wanted) for network in self._networks]
@@ -80,10 +81,11 @@ class Loan:
         self._every(_AWAKE)[:] = array("d", owner._awake)
         self._every(_STEPS)[:] = array("d", (network._adam_steps for network in self._networks[1:]))
 
-    def _every(self, part: int) -> memoryview:
+    def _every(self, part: int) -> memoryview[float]:
         """What the state says of every expert."""
         count = len(self._owner.experts)
-        return memoryview(self.mixture._state)[_FIXED + part * count:_FIXED + (part + 1) * count]
+        first, last = _FIXED + part * count, _FIXED + (part + 1) * count
+        return memoryview(self.mixture._state)[first:last]  # type: ignore[return-value]  # its numbers are FP64
 
     def _scale_velocities(self, factor: float) -> None:
         """Bring the velocities of the router's copy from one measure to another."""
@@ -126,7 +128,7 @@ class Loan:
         network._block_learner.continues = False
 
 
-def rows_of(owner: ExpertNetwork, inputs: Buffer, batch: int) -> tuple[Any, int, int]:
+def rows_of(owner: ExpertNetwork, inputs: Numbers, batch: SupportsIndex) -> tuple[Floats, int, int]:
     """The examples' inputs, flat, how many examples there are, and how many of them a batch takes."""
     seen, batch = flat(inputs, "inputs"), index(batch)
     examples, left = divmod(len(seen), owner._inputs)
@@ -135,9 +137,9 @@ def rows_of(owner: ExpertNetwork, inputs: Buffer, batch: int) -> tuple[Any, int,
     return seen, examples, min(batch, examples)
 
 
-def fit(self: ExpertNetwork, inputs: Buffer, targets: Buffer, objective: Objective, *, eta: float, epochs: int = 1,
-        batch: int = 32, explore: bool = False, shuffled: bool = True, seed: int = 0, patience: int | None = None,
-        min_delta: float = 0.0) -> array[float]:
+def fit(self: ExpertNetwork, inputs: Numbers, targets: Numbers, objective: Objective, *, eta: float, epochs: int = 1,
+        batch: SupportsIndex = 32, explore: bool = False, shuffled: bool = True, seed: int = 0,
+        patience: int | None = None, min_delta: float = 0.0) -> array[float]:
     """Learn from many examples in one call, and return each epoch's mean loss.
 
     It is what rows() and learn() do with `batch` of the rows in `inputs` at a
