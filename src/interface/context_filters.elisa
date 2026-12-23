@@ -9,7 +9,9 @@ learned, but a call works inside their values, so calls on one correction must n
 
 `follow` takes a stretch of steps the agent really made: rows of the rates of the
 predictor's last hidden layer and of its last layer before each step, the action, counted
-from 0, and the features it led to. `chances` receives a row for each step, a number for
+from 0, and the features it led to. Each kind of rows is given in single precision or, as
+the `wide` argument after it, in double, and the other of the two is empty. Status 11 says
+that there is no such action, and then no step was taken in. `chances` receives a row for each step, a number for
 each context and the unknown one's last. Status 2 says that no context can explain a
 step, and the belief stays as it was before that one.
 
@@ -39,18 +41,18 @@ extend ContextInterface:
             return 0 if belief.len < ContextSetting::Count + 4 or belief.len % 2 != 0
             ContextBeliefs::pairs(belief).u64()
 
-        def follow(belief: mutable view[f64], corrections: view[ElisaLearnCorrection], hidden: view[f64], rates: view[f64], actions: view[u64], features: view[f64], chances: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def follow(belief: mutable view[f64], corrections: view[ElisaLearnCorrection], hidden: view[f32], wide_hidden: view[f64], rates: view[f32], wide_rates: view[f64], actions: view[u64], features: view[f32], wide_features: view[f64], chances: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             owned = lent_all(corrections)
-            catch ContextFilters::follow(belief, owned[:], ContextStretch{hidden: hidden, rates: rates, actions: actions, features: features}, chances):
+            catch ContextFilters::follow(belief, owned[:], ContextStretch{hidden: RecordedRows{singles: hidden, doubles: wide_hidden}, rates: RecordedRows{singles: rates, doubles: wide_rates}, actions: actions, features: RecordedRows{singles: features, doubles: wide_features}}, chances):
                 _: Success
                 error reason: refused(reason)
 
-        def probe(belief: view[f64], corrections: view[ElisaLearnCorrection], hidden: view[f64], actions: view[u64], kept: mutable view[f64], scores: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def probe(belief: view[f64], corrections: view[ElisaLearnCorrection], hidden: view[f32], wide_hidden: view[f64], actions: view[u64], kept: mutable view[f64], scores: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             owned = lent_all(corrections)
-            catch ContextFilters::probe(belief, owned[:], hidden, actions, kept, scores):
+            catch ContextFilters::probe(belief, owned[:], RecordedRows{singles: hidden, doubles: wide_hidden}, actions, kept, scores):
                 _: Success
                 error reason: refused(reason)
 
 export fn elisa_learn_context_pairs(belief: view[f64]) -> u64 = ContextInterface::pairs
-export fn elisa_learn_context_follow(belief: mutable view[f64], corrections: view[ElisaLearnCorrection], hidden: view[f64], rates: view[f64], actions: view[u64], features: view[f64], chances: mutable view[f64]) -> i32 = ContextInterface::follow
-export fn elisa_learn_context_probe(belief: view[f64], corrections: view[ElisaLearnCorrection], hidden: view[f64], actions: view[u64], kept: mutable view[f64], scores: mutable view[f64]) -> i32 = ContextInterface::probe
+export fn elisa_learn_context_follow(belief: mutable view[f64], corrections: view[ElisaLearnCorrection], hidden: view[f32], wide_hidden: view[f64], rates: view[f32], wide_rates: view[f64], actions: view[u64], features: view[f32], wide_features: view[f64], chances: mutable view[f64]) -> i32 = ContextInterface::follow
+export fn elisa_learn_context_probe(belief: view[f64], corrections: view[ElisaLearnCorrection], hidden: view[f32], wide_hidden: view[f64], actions: view[u64], kept: mutable view[f64], scores: mutable view[f64]) -> i32 = ContextInterface::probe

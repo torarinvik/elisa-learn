@@ -397,7 +397,7 @@ a file that `elisa_learn_correction_load` reads. With one correction for each
 context an agent may be in, `elisa_learn_context_observe` works out which holds,
 and `elisa_learn_context_spread` which action would tell.
 `elisa_learn_context_follow` and `elisa_learn_context_probe` ask the corrections
-themselves, for a whole stretch of steps at once, as
+themselves, for a whole stretch of steps at once and in either precision, as
 [`SuccessorContextFilter`](context_recognition.md) does.
 
 A [`WorldModel`](world_models.md) learns how a world goes on that is seen in

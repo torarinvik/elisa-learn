@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from array import array
+from functools import partial
 from math import exp
 from typing import TYPE_CHECKING, Any
 import unittest
@@ -106,6 +107,26 @@ class ContextRecognition(unittest.TestCase):
             with self.assertRaises(FloatingPointError):
                 whole.follow(moment.hidden * 2, moment.rates * 2, [0, 0], [0.1, float("inf")])
             self.assertEqual(whole.belief, single.observe(moment, 0, (0.1,)))
+
+    def test_a_stretch_is_read_in_whatever_its_numbers_are_kept(self) -> None:
+        adapter, states, moment = bank({"left": (-1.0, 0.5), "right": (1.0, 0.5)}, hidden_indices=None)
+        rows = [value / 8 for value in range(3 * len(moment.hidden))], [value / 4 for value in range(3 * len(moment.rates))], [0.25, -0.5, 1.0]
+        actions, answers = [0, 1, 0], []
+        for numbers in (list, tuple, iter, partial(array, "f"), partial(array, "d"), lambda row: memoryview(array("f", row)).toreadonly(),
+                        lambda row: memoryview(array("d", row)).cast("B").cast("d", (1, len(row))), lambda row: memoryview(array("d", (part for value in row for part in (value, 9.0))))[::2]):
+            for indices in (list, iter, partial(array, "B"), partial(array, "q"), partial(array, "Q"), lambda row: memoryview(array("Q", row)).toreadonly()):
+                known = SuccessorContextFilter(adapter, states)
+                answers.append((known.follow(numbers(rows[0]), numbers(rows[1]), indices(actions), numbers(rows[2])).tolist(), known.belief))
+        self.assertEqual(answers, [answers[0]] * len(answers))
+        before = known.belief
+        for wrong in ([0, 1, 2], [0, -1, 0], array("q", [0, -1, 0])):
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                known.follow(*rows[:2], wrong, rows[2])
+        with self.assertRaises(ValueError):
+            known.probe_scores(moment, actions=[0, 2])
+        with self.assertRaises(TypeError):
+            known.follow(*rows[:2], [0.0, 1.0, 0.0], rows[2])
+        self.assertEqual(known.belief, before)
 
     def test_novel_evidence_abstains_and_does_not_rewrite_the_bank(self) -> None:
         adapter, states, moment = bank({"left": (-1.0,), "right": (1.0,)})
