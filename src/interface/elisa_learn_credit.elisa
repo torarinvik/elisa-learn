@@ -258,6 +258,8 @@ module CreditInterface:
                 error reason:
                     refused(reason)
 
+include "./protection.elisa"
+
 export fn elisa_learn_credit_sizes(counts: view[u64], lengths: mutable view[u64]) -> i32 = CreditInterface::sizes
 export fn elisa_learn_credit_run(counts: mutable view[u64], cells: mutable view[f32], block: ElisaLearnCreditBlock&, inputs: view[f32], elapsed: view[f32], gates: view[f32], rates: mutable view[f32]) -> i32 = CreditInterface::run
 export fn elisa_learn_credit_reverse(counts: mutable view[u64], cells: mutable view[f32], block: ElisaLearnCreditBlock&, inputs: view[f32], elapsed: view[f32], gates: view[f32], rates: view[f32], signals: mutable view[f32], gradients: mutable view[f32], input_signals: mutable view[f32], gate_signals: mutable view[f32]) -> i32 = CreditInterface::reverse

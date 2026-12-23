@@ -39,7 +39,9 @@ class FeatureGates:
 
     def settled(self):
         """The gates without noise."""
-        return array("f", (min(1.0, max(0.0, score)) for score in self.scores))
+        gates = zeros(len(self.scores))
+        _cpu_backend().settle_gates(self.scores, gates)
+        return gates
 
     def draw(self, rows):
         """Gates for rows to learn from, flat."""

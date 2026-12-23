@@ -203,7 +203,8 @@ elisa_learn_bandit_learn(bandit, size, option, reward, cost, NULL, 0);
 ```
 
 The same header has Thompson sampling, linear bandits, whole tables of outcomes,
-checkpoints, exploration rates, learning progress, expected information and
+checkpoints, exploration rates, learning progress and how large a step it calls
+for, expected information and
 rewards for finding out. The contracts are
 [`bandits.elisa`](../src/interface/bandits.elisa) and
 [`curiosity.elisa`](../src/interface/curiosity.elisa), and

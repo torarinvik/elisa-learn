@@ -27,6 +27,10 @@ module Noise:
         def fraction(key: u32, index: u32) -> f32:
             (mix(key ^ mix(index + GOLDEN_RATIO)) >> 8).f32() * UNIT_PER_COUNT
 
+        # The uniform draw of row `row` at step `step` of a run seeded with `seed`.
+        def chance(seed: usize, step: usize, row: usize) -> f64:
+            fraction(key(seed.u32(), step.u32(), 0), row.u32()).f64()
+
     private:
         # One count of a 24-bit draw as a share of the unit interval: 2^-24.
         const UNIT_PER_COUNT: f32 = 5.9604644775390625e-08

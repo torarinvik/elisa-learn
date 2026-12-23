@@ -27,8 +27,8 @@ class PlasticityRegulator:
     def observe(self, errors, key=None) -> float:
         """Take in errors made before learning from what they were made on, and return the share of a step to take."""
         self.progress.observe(errors, key)
-        share = self._shares.get(key, 1.0)
-        self._shares[key] = share + self._speed * (self._targets[self.verdict(key)] - share)
+        self._shares[key] = self.progress._regulated(key, self._low, self._targets["preserve"], self._targets["doubt"],
+                                                     self._speed, self.share(key))
         return self._shares[key]
 
     def observe_into(self, errors, shares, key=None) -> None:

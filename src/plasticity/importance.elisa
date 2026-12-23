@@ -4,6 +4,7 @@ it, sample by sample, as squares or as sizes. Squares of what the network's
 own likelihood asks are the diagonal of its Fisher information, and sizes of
 what longer outputs ask are how sensitive those are to the weight.
 """
+include "../credit/rows.elisa"
 
 extend DenseLayer:
     public:
@@ -30,7 +31,7 @@ extend DenseLayer:
             return false if width == 0 or rates.len % width != 0 or signals.len != rates.len
             if choices:
                 for row in 0..<rates.len / width:
-                    draw_choice(rates[row * width:(row + 1) * width], actor_draw(seed, step, row).f32(), signals[row * width:(row + 1) * width])
+                    draw_choice(rates[row * width:(row + 1) * width], Noise::chance(seed, step, row).f32(), signals[row * width:(row + 1) * width])
             else:
                 draw_signs(Noise::key(seed.u32(), step.u32(), 0), signals)
             true

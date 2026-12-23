@@ -109,9 +109,9 @@ class PathImportance:
     @property
     def values(self):
         """The importance of each weight and bias so far: what it gained over the square of how far it went."""
-        now = read_parameters(self._trainer)
-        return array("f", (max(0.0, gained) / ((end - start) ** 2 + self._damping)
-                           for gained, start, end in zip(self._path, self._start, now)))
+        values = zeros(len(self._path))
+        _cpu_backend().path_importance(self._path, self._start, read_parameters(self._trainer), self._damping, values)
+        return values
 
 
 class Protection:
@@ -159,7 +159,8 @@ class Protection:
 
     def shield(self):
         """Let each weight take a share of every step from now on that is the smaller the more important it is."""
-        shares = array("f", (1.0 / (1.0 + self._strength * value) for value in self.importance))
+        shares = zeros(len(self.importance))
+        _cpu_backend().guarded_shares(self.importance, self._strength, shares)
         first = 0
         for position, layer in enumerate(self._trainer.network._layers):
             size = (layer.inputs + 1) * layer.outputs

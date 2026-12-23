@@ -1,0 +1,126 @@
+"""
+The part of the C interface that keeps what a network learned while it learns
+something else. `elisa_learn_credit.elisa` includes it and has the rules for all
+of it.
+
+A buffer of parameters, or of anything there is one of for each, lists every
+layer's weights and then its biases, the first layer's first, as gradients do.
+`elisa_learn_parameters_read` writes a network's.
+
+How much each one matters comes from examples or from learning itself. For
+examples, `run` a block and let `elisa_learn_importance_draw` say what answers
+drawn from the network's predictions ask of its outputs: of scores with `choices`,
+and else of means. `elisa_learn_importance_add` then adds each row's squared
+gradient to `importance`, or its size with `sizes`; divide by the rows in the end.
+From learning, `elisa_learn_importance_follow` adds to `path` what a step gained,
+given the parameters before it and the gradients of `count` rows, and
+`elisa_learn_importance_path` makes importance of that. `damping` is above zero.
+
+`elisa_learn_parameters_pull` draws every parameter toward its anchor as hard as it
+is important; `strength` includes the learning rate. `elisa_learn_parameters_shares`
+instead writes which share of each step an important one takes, for a network's
+plasticity. `elisa_learn_parameters_limit` shortens a step that moved all parameters
+together by more than `limit`, and `moved` receives how far it went.
+
+`elisa_learn_rehearsal_keep` takes rows into a store that holds as many as fit, so
+that every row ever seen is as likely to be there as any other; `seen` counts them.
+`elisa_learn_rehearsal_draw` draws some of them, others at each `step`.
+
+A gate for each value that a network reads learns whether it is worth its `price`.
+`elisa_learn_gates_draw` draws rows of gates around their scores with noise of the
+deviation `spread`, and `elisa_learn_gates_learn` moves the scores by what
+`elisa_learn_credit_reverse` says the rows asked of those gates.
+`elisa_learn_gates_settle` writes one row of gates without noise.
+"""
+include "../plasticity/parameters.elisa"
+include "../plasticity/importance.elisa"
+include "../plasticity/rehearsal.elisa"
+include "../plasticity/feature_gates.elisa"
+
+extend CreditInterface:
+    private:
+        def fitting(fits: bool) -> i32:
+            Success if fits else Shape
+
+        # The layers of the caller's network, once it is known to be whole.
+        def whole(counts: mutable view[u64], cells: mutable view[f32]) -> darray[DenseLayer::LayerBuffers] error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            raise NetworkError.Shape if cells.len != (try DenseNetworks::cells(counts))
+            DenseNetworks::lent_layers(network(counts, cells))
+
+    public:
+        def read(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch whole(counts, cells):
+                layers: fitting(DenseLayer::read_parameters(layers, values))
+                error reason: refused(reason)
+
+        def pull(counts: mutable view[u64], cells: mutable view[f32], anchors: view[f32], importance: view[f32], strength: f64) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Setting if not (strength >= 0.0 and strength < 1.0 / 0.0)
+            catch whole(counts, cells):
+                layers: fitting(DenseLayer::pull_parameters(layers, anchors, importance, strength.f32()))
+                error reason: refused(reason)
+
+        def shares(importance: view[f32], strength: f64, shares: mutable view[f32]) -> i32 can[Abort.Panic]:
+            return Setting if not (strength >= 0.0 and strength < 1.0 / 0.0)
+            fitting(DenseLayer::guarded_shares(importance, strength, shares))
+
+        def limit(counts: mutable view[u64], cells: mutable view[f32], before: view[f32], limit: f64, moved: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Setting if not (limit > 0.0)
+            return Shape if moved.len != 1
+            catch whole(counts, cells):
+                layers:
+                    return Shape if before.len != DenseLayer::parameter_count(layers)
+                    moved[0] <- DenseLayer::limit_change(layers, before, limit.f32())
+                    Success
+                error reason:
+                    refused(reason)
+
+        def draw_answers(rates: view[f32], width: u64, choices: u32, seed: u64, step: u64, signals: mutable view[f32]) -> i32 can[Abort.Panic]:
+            fitting(DenseLayer::draw_signals(rates, width.usize(), choices != 0, seed.usize(), step.usize(), signals))
+
+        def add_importance(counts: mutable view[u64], cells: mutable view[f32], block: ElisaLearnCreditBlock&, inputs: view[f32], rates: view[f32], signals: mutable view[f32], sizes: u32, importance: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch lent(counts, cells, block):
+                own: fitting(DenseLayer::weigh_parameters(own.layers, own.models, inputs, rates, signals, importance, sizes != 0, timing(counts, block, inputs[0:0], inputs[0:0])))
+                error reason: refused(reason)
+
+        def follow_path(counts: mutable view[u64], cells: mutable view[f32], before: view[f32], gradients: view[f32], count: u64, path: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch whole(counts, cells):
+                layers: fitting(DenseLayer::follow_path(layers, before, gradients, count.usize(), path))
+                error reason: refused(reason)
+
+        def path_importance(path: view[f32], start: view[f32], now: view[f32], damping: f64, importance: mutable view[f32]) -> i32 can[Abort.Panic]:
+            return Setting if not (damping > 0.0)
+            fitting(DenseLayer::path_importance(path, start, now, damping, importance))
+
+        def keep(store: mutable view[f32], width: u64, seen: mutable view[u64], rows: view[f32], seed: u64) -> i32 can[Abort.Panic]:
+            return Shape if seen.len != 1 or width == 0 or store.len.u64() < width or store.len.u64() % width != 0 or rows.len.u64() % width != 0
+            seen[0] <- Rehearsal::keep(store, width.usize(), seen[0].usize(), rows, seed.usize()).u64()
+            Success
+
+        def draw_kept(store: view[f32], width: u64, seen: u64, seed: u64, step: u64, rows: mutable view[f32]) -> i32 can[Abort.Panic]:
+            return Shape if width == 0
+            capacity = store.len.u64() / width
+            fitting(Rehearsal::draw(store, width.usize(), (seen if seen < capacity else capacity).usize(), seed.usize(), step.usize(), rows))
+
+        def draw_gates(scores: mutable view[f32], spread: f64, seed: u64, step: u64, gates: mutable view[f32]) -> i32 can[Abort.Panic]:
+            fitting(DenseLayer::draw_gates(DenseLayer::GateScores{scores: scores, spread: spread.f32()}, seed.usize(), step.usize(), gates))
+
+        def learn_gates(scores: mutable view[f32], spread: f64, gates: view[f32], signals: view[f32], price: f64, eta: f64) -> i32 can[Abort.Panic]:
+            return Setting if not (spread > 0.0 and price >= 0.0)
+            fitting(DenseLayer::learn_gates(DenseLayer::GateScores{scores: scores, spread: spread.f32()}, gates, signals, price.f32(), eta.f32()))
+
+        def settle_gates(scores: view[f32], gates: mutable view[f32]) -> i32 can[Abort.Panic]:
+            fitting(DenseLayer::settle_gates(scores, gates))
+
+export fn elisa_learn_parameters_read(counts: mutable view[u64], cells: mutable view[f32], values: mutable view[f32]) -> i32 = CreditInterface::read
+export fn elisa_learn_parameters_pull(counts: mutable view[u64], cells: mutable view[f32], anchors: view[f32], importance: view[f32], strength: f64) -> i32 = CreditInterface::pull
+export fn elisa_learn_parameters_shares(importance: view[f32], strength: f64, shares: mutable view[f32]) -> i32 = CreditInterface::shares
+export fn elisa_learn_parameters_limit(counts: mutable view[u64], cells: mutable view[f32], before: view[f32], limit: f64, moved: mutable view[f64]) -> i32 = CreditInterface::limit
+export fn elisa_learn_importance_draw(rates: view[f32], width: u64, choices: u32, seed: u64, step: u64, signals: mutable view[f32]) -> i32 = CreditInterface::draw_answers
+export fn elisa_learn_importance_add(counts: mutable view[u64], cells: mutable view[f32], block: ElisaLearnCreditBlock&, inputs: view[f32], rates: view[f32], signals: mutable view[f32], sizes: u32, importance: mutable view[f32]) -> i32 = CreditInterface::add_importance
+export fn elisa_learn_importance_follow(counts: mutable view[u64], cells: mutable view[f32], before: view[f32], gradients: view[f32], count: u64, path: mutable view[f32]) -> i32 = CreditInterface::follow_path
+export fn elisa_learn_importance_path(path: view[f32], start: view[f32], now: view[f32], damping: f64, importance: mutable view[f32]) -> i32 = CreditInterface::path_importance
+export fn elisa_learn_rehearsal_keep(store: mutable view[f32], width: u64, seen: mutable view[u64], rows: view[f32], seed: u64) -> i32 = CreditInterface::keep
+export fn elisa_learn_rehearsal_draw(store: view[f32], width: u64, seen: u64, seed: u64, step: u64, rows: mutable view[f32]) -> i32 = CreditInterface::draw_kept
+export fn elisa_learn_gates_draw(scores: mutable view[f32], spread: f64, seed: u64, step: u64, gates: mutable view[f32]) -> i32 = CreditInterface::draw_gates
+export fn elisa_learn_gates_learn(scores: mutable view[f32], spread: f64, gates: view[f32], signals: view[f32], price: f64, eta: f64) -> i32 = CreditInterface::learn_gates
+export fn elisa_learn_gates_settle(scores: view[f32], gates: mutable view[f32]) -> i32 = CreditInterface::settle_gates

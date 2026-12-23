@@ -2,6 +2,10 @@
 
 module Amounts:
     public:
+        @inline(always)
+        def between(value: f32, least: f32, most: f32) -> f32:
+            least if value < least else (most if value > most else value)
+
         def scale(values: mutable view[f32], factor: f32) -> void:
             for position in 0..<values.len:
                 values[position] <- values[position] * factor

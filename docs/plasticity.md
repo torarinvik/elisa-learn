@@ -4,7 +4,8 @@ A network that learns something new tends to lose what it knew. One that
 is held back too hard learns nothing new. The tools in
 `elisa_learn.plasticity` set how freely which weights may
 change. They work with a [`SignalTrainer` or
-`RowTrainer`](signals.md#choose-a-trainer) on the CPU.
+`RowTrainer`](signals.md#choose-a-trainer) on the CPU. C programs have
+[the same tools](library.md#signals-from-c).
 
 | You want to | Use |
 | --- | --- |

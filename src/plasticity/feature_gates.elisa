@@ -4,6 +4,8 @@ through as much as the score, plus noise of its own for every row, bounded to
 between nothing and all. Noise keeps the weights behind a gate from making up
 for one that is nearly shut, so a price on open gates shuts the idle ones.
 """
+include "../credit/rows.elisa"
+include "../credit/scaling.elisa"
 
 extend DenseLayer:
     public:
@@ -18,6 +20,12 @@ extend DenseLayer:
             for place in 0..<gates.len:
                 gates[place] <- Amounts::between(scores.scores[place % scores.scores.len] + scores.spread * normal_draw(seed, step, place), 0.0, 1.0)
             true
+
+        # The gates without noise. A score that is not a number shuts its gate.
+        def settle_gates(scores: view[f32], gates: mutable view[f32]) -> bool:
+            return false if scores.len == 0 or gates.len != scores.len
+            for gate, score in scores.enumerate() |gates| -> true:
+                gates[gate] <- Amounts::between(score, 0.0, 1.0) if score > 0.0 else 0.0
 
         """
         Moves the scores along what each row asked of its gates, where those were
@@ -37,9 +45,9 @@ extend DenseLayer:
         # A draw from the standard normal distribution.
         def normal_draw(seed: usize, step: usize, place: usize) -> f32:
             length: f64 =
-                draw: f64 = actor_draw(seed, step, 2 * place)
+                draw: f64 = Noise::chance(seed, step, 2 * place)
                 sqrt(0.0 - 2.0 * log(1.0 - draw))
-            (length * cos(6.283185307179586 * actor_draw(seed, step, 2 * place + 1))).f32()
+            (length * cos(6.283185307179586 * Noise::chance(seed, step, 2 * place + 1))).f32()
 
         # What the rows asked of one score, on average.
         def gate_signal(gates: view[f32], signals: view[f32], gate: usize, width: usize) -> f32:

@@ -12,10 +12,6 @@ extend Amounts:
         def finite_fp32_bits(words: view[u32]) -> bool:
             not (any word in words where (word & 0x7F800000) == 0x7F800000)
 
-        @inline(always)
-        def between(value: f32, least: f32, most: f32) -> f32:
-            least if value < least else (most if value > most else value)
-
         """
         Replaces each target that is a number by the rate plus the share of its
         miss that its feature's `precision` trusts. A plain squared error toward
@@ -86,7 +82,7 @@ extend Amounts:
         def withhold(values: mutable view[f32], width: usize, spared: usize, share: f32, seed: usize, step: usize) -> bool:
             return false if width == 0 or values.len % width != 0
             for row in spared..<values.len / width:
-                if DenseLayer::actor_draw(seed, step, row).f32() < share:
+                if Noise::chance(seed, step, row).f32() < share:
                     Matrices::fill(values[row * width:(row + 1) * width], 0.0 / 0.0)
             true
 

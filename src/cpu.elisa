@@ -582,6 +582,10 @@ export pymodule _cpu:
     fn pull_parameters = DenseLayer::pull_parameters
     fn follow_path = DenseLayer::follow_path
     fn limit_change = DenseLayer::limit_change
+    fn path_importance = DenseLayer::path_importance
+    fn guarded_shares = DenseLayer::guarded_shares
+    fn settle_gates = DenseLayer::settle_gates
+    fn regulated_share = Progress::regulated
     fn weigh_neurons = Neurons::weigh
     fn weigh_parameters = DenseLayer::weigh_parameters
     fn draw_signals = DenseLayer::draw_signals

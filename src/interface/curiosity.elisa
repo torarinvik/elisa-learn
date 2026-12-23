@@ -10,6 +10,11 @@ that is not a number is passed over. `made` answers how far the errors have
 fallen of late beyond `confidence` times what noise alone would show. `quick` and
 `slow` are the averages' rates, 0 < slow < quick <= 1.
 
+`elisa_learn_progress_share` answers which share of a step to take after those
+errors: all of it while they fall or fewer than `settle` were seen, `preserve`
+once they are at most `low`, and `doubt` where they stay above it. It goes the
+part `speed` of the way there from `share`, the answer before, at first one.
+
 An exploration rate is 6 doubles, which `elisa_learn_exploration_rate_begin`
 fills in; the last is the rate. `update` takes in one step and `run` many, whose
 `progress` and `changed` may be empty. `mix` also mixes each step's rate into a
@@ -51,6 +56,9 @@ module CuriosityInterface:
         def made(track: view[f64], quick: f64, slow: f64, confidence: f64) -> f64:
             Progress::made(track, quick, slow, confidence)
 
+        def share(track: view[f64], quick: f64, slow: f64, confidence: f64, settle: u64, low: f64, preserve: f64, doubt: f64, speed: f64, share: f64) -> f64:
+            Progress::regulated(track, quick, slow, confidence, settle.f64(), low, preserve, doubt, speed, share)
+
         def begin_rate(cells: mutable view[f64], low: f64, high: f64, speed: f64, patience: u64) -> i32 can[Abort.Panic]:
             fitting(ExplorationRates::begin(cells, low, high, speed, patience.f64()))
 
@@ -80,6 +88,7 @@ module CuriosityInterface:
 
 export fn elisa_learn_progress_follow(track: mutable view[f64], errors: view[f32], quick: f64, slow: f64) -> i32 = CuriosityInterface::follow
 export fn elisa_learn_progress_made(track: view[f64], quick: f64, slow: f64, confidence: f64) -> f64 = CuriosityInterface::made
+export fn elisa_learn_progress_share(track: view[f64], quick: f64, slow: f64, confidence: f64, settle: u64, low: f64, preserve: f64, doubt: f64, speed: f64, share: f64) -> f64 = CuriosityInterface::share
 export fn elisa_learn_exploration_rate_begin(cells: mutable view[f64], low: f64, high: f64, speed: f64, patience: u64) -> i32 = CuriosityInterface::begin_rate
 export fn elisa_learn_exploration_rate_update(cells: mutable view[f64], uncertainty: f64, progress: f64, changed: u32) -> i32 = CuriosityInterface::update_rate
 export fn elisa_learn_exploration_rate_run(cells: mutable view[f64], uncertainty: view[f64], progress: view[f64], changed: view[u8], rates: mutable view[f64]) -> i32 = CuriosityInterface::run_rate

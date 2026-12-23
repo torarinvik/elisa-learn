@@ -3,6 +3,7 @@ What keeps a network's parameters in check between its steps. A buffer of
 parameters, or of anything there is one of for each, lists every layer's
 weights and then its biases, the first layer's first.
 """
+include "../credit/rows.elisa"
 
 extend DenseLayer:
     public:
@@ -29,6 +30,19 @@ extend DenseLayer:
             for position in 0..<layers.count |first: usize = 0|:
                 first <- first + follow_layer(layers[position], before[first:before.len], gradients[first:gradients.len], count, path[first:path.len])
             true
+
+        # How much each parameter matters by its path: what its moves gained over the square of how far it went from START, plus DAMPING.
+        def path_importance(path: view[f32], start: view[f32], now: view[f32], damping: f64, importance: mutable view[f32]) -> bool:
+            return false if start.len != path.len or now.len != path.len or importance.len != path.len
+            for place, gained in path.enumerate() |importance| -> true:
+                away: f64 = now[place].f64() - start[place].f64()
+                importance[place] <- ((gained.f64() if gained > 0.0 else 0.0) / (pow(away, 2.0) + damping)).f32()
+
+        # The share of each step that a parameter takes, which is the smaller the more important it is.
+        def guarded_shares(importance: view[f32], strength: f64, shares: mutable view[f32]) -> bool:
+            return false if shares.len != importance.len
+            for place, value in importance.enumerate() |shares| -> true:
+                shares[place] <- (1.0 / (1.0 + strength * value.f64())).f32()
 
         # Shortens the parameters' move since `before` to `limit` where it is longer, and returns how long it was.
         def limit_change(layers: darray[LayerBuffers], before: view[f32], limit: f32) -> f64:

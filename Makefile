@@ -239,7 +239,8 @@ NETWORK_SOURCES := src/interface/elisa_learn_networks.elisa $(wildcard src/netwo
 POLICY_SOURCES := src/interface/elisa_learn_policies.elisa $(wildcard src/reward/*.elisa) $(wildcard src/credit/*.elisa) \
 	src/interface/rollouts.elisa src/interface/actors.elisa src/interface/quantiles.elisa src/objectives/quantiles.elisa \
 	src/exploration/random_numbers.elisa src/plasticity/parameters.elisa src/objectives/outcomes.elisa $(NETWORK_SOURCES)
-CREDIT_SOURCES := src/interface/elisa_learn_credit.elisa $(wildcard src/credit/*.elisa) $(wildcard src/objectives/*.elisa) \
+CREDIT_SOURCES := src/interface/elisa_learn_credit.elisa src/interface/protection.elisa \
+	$(patsubst %,src/plasticity/%.elisa,parameters importance rehearsal feature_gates) $(wildcard src/credit/*.elisa) $(wildcard src/objectives/*.elisa) \
 	$(NETWORK_SOURCES)
 # Exploration fuses as the module Python loads does.
 EXPLORATION_SOURCES := src/interface/elisa_learn_exploration.elisa src/interface/bandits.elisa src/interface/curiosity.elisa \
@@ -355,6 +356,7 @@ LIBRARY_TESTS := build/ridge_direct \
 	build/block_consumer \
 	build/device_fit_consumer \
 	build/credit_consumer \
+	build/protection_consumer \
 	build/policy_consumer \
 	build/actor_consumer \
 	build/quantile_consumer \
@@ -387,6 +389,7 @@ test-library: library $(LIBRARY_TESTS)
 	./build/block_consumer build/library_test/block $(if $(wildcard src/elisa_learn/_metal.dylib),metal src/elisa_learn)
 	./build/device_fit_consumer $(if $(wildcard src/elisa_learn/_metal.dylib),metal src/elisa_learn)
 	./build/credit_consumer
+	./build/protection_consumer
 	./build/policy_consumer build/library_test/policy
 	./build/actor_consumer build/library_test/actor
 	./build/quantile_consumer

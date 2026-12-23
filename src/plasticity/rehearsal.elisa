@@ -2,6 +2,8 @@
 Examples kept for rehearsal. Each one ever seen is as likely to be among
 those kept as any other, however many there were.
 """
+include "../matrices/rows.elisa"
+include "../noise.elisa"
 
 module Rehearsal:
     public:
@@ -18,7 +20,7 @@ module Rehearsal:
         def draw(store: view[f32], width: usize, filled: usize, seed: usize, step: usize, rows: mutable view[f32]) -> bool:
             return false if width == 0 or filled == 0 or filled * width > store.len or rows.len % width != 0
             for row in 0..<rows.len / width:
-                place: usize = (DenseLayer::actor_draw(seed, step, row) * filled.f64()).usize()
+                place: usize = (Noise::chance(seed, step, row) * filled.f64()).usize()
                 Matrices::copy_row(store[place * width:(place + 1) * width], rows[row * width:(row + 1) * width])
             true
 
@@ -27,5 +29,5 @@ module Rehearsal:
         def place_for(count: usize, capacity: usize, seed: usize) -> usize:
             return count if count < capacity
             # Two draws, since one has only so many values.
-            fine: f64 = DenseLayer::actor_draw(seed, count, 1) / 16777216.0
-            ((DenseLayer::actor_draw(seed, count, 0) + fine) * (count + 1).f64()).usize()
+            fine: f64 = Noise::chance(seed, count, 1) / 16777216.0
+            ((Noise::chance(seed, count, 0) + fine) * (count + 1).f64()).usize()

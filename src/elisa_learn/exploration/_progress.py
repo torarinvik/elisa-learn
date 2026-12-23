@@ -36,6 +36,11 @@ class LearningProgress:
         _cpu_backend().follow_progress(self._tracks[key], values, *self._rates)
         return self.progress(key)
 
+    def _regulated(self, key, low, preserve, doubt, speed, share):
+        """The share of a step to take next, from the errors taken in so far and the share before."""
+        return _cpu_backend().regulated_share(self._tracks[key], *self._rates, self._confidence, _SETTLE,
+                                              low, preserve, doubt, speed, share)
+
     def _regulate_into(self, errors, shares, key, low, preserve, doubt, speed, initial):
         values = flat(errors, "errors")
         output = memoryview(shares)

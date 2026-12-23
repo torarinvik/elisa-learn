@@ -43,16 +43,17 @@ module Progress:
             for index, value in errors.enumerate() |track, shares, current: f64 = initial| -> true:
                 if value == value:
                     follow_one(track, value.f64(), quick, slow)
-                current <-
-                    target =
-                        if track[3] < settle.f64() or made(track, quick, slow, confidence) > 0.0:
-                            1.0
-                        elif track[0] <= low:
-                            preserve
-                        else:
-                            doubt
-                    current + speed * (target - current)
+                current <- regulated(track, quick, slow, confidence, settle.f64(), low, preserve, doubt, speed, current)
                 shares[index] <- current
+
+        # The share of a step to take after errors that TRACK has taken in: a part SPEED of the way from the share so far to what the errors call for.
+        def regulated(track: view[f64], quick: f64, slow: f64, confidence: f64, settle: f64, low: f64, preserve: f64, doubt: f64, speed: f64, share: f64) -> f64:
+            target =
+                match verdict(track, quick, slow, confidence, low, settle):
+                    0: 1.0
+                    1: preserve
+                    _: doubt
+            share + speed * (target - share)
 
         struct ExplorationState:
             remaining: usize

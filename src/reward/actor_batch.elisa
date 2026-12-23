@@ -57,7 +57,7 @@ extend DenseLayer:
 
         # The uniform draw that row `row` selects with at step `step` of a batch seeded with `seed`.
         def actor_draw(seed: usize, step: usize, row: usize) -> f64:
-            Noise::fraction(Noise::key(seed.u32(), step.u32(), 0), row.u32()).f64()
+            Noise::chance(seed, step, row)
 
     private:
         # Every shape and reward is checked before any activity or weight moves.
