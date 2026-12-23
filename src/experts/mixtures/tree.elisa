@@ -102,8 +102,7 @@ extend ExpertMixtures:
             return if shape.kept == 1
             wanted: mutable darray[f32] = [0.0 for _ in 0..<below.len]
             try teach_router(mixture, shape, threads, wanted[:], (1.0 / (mixture.router.counts[0].f64() / over)).f32())
-            for place, value in wanted[:].enumerate() |below|:
-                below[place] <- below[place] + value
+            below[0:wanted.len] += [value for value in wanted[:]]
 
         def reward_at(mixtures: view[ExpertMixture], number: usize, threads: u32, over: f64, rewards: view[f32]) -> f64 error[MixtureError] can[Abort.Panic, Memory.Allocate]:
             own = try member_at(mixtures, number)

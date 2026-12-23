@@ -206,8 +206,7 @@ module Routing:
 
         # Lists the places where each expert was chosen, as a Choice has them.
         def list_places(chosen: view[u32], starts: mutable view[u32], places: mutable view[u32]) -> void:
-            for position in 0..<starts.len:
-                starts[position] <- 0
+            starts[:] <- [0 for _ in starts]
             for place in 0..<chosen.len:
                 starts[chosen[place].usize() + 1] <- starts[chosen[place].usize() + 1] + 1
             for position in 1..<starts.len:

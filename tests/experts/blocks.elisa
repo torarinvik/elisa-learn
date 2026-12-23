@@ -223,8 +223,7 @@ def controlled(stop: usize, max_active: u32, share: f32 = 0.5, reject_share: boo
 
 handler static EchoSignals() for Experts::SupplySignals:
     def request(answers: view[f32], signals: mutable view[f32]) -> bool:
-        for index, answer in answers.enumerate() |signals|:
-            signals[index] <- answer
+        signals[0:answers.len] <- answers
         true
 
 struct RefusingBlock:

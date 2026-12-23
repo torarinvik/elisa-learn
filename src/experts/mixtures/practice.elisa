@@ -102,8 +102,7 @@ extend ExpertMixtures:
         def begin_round(contest: MixtureContest, round: usize) -> void can[Abort.Panic]:
             contest.losses[round] <- 0.0
             if round == 0:
-                for place in 0..<contest.order.len:
-                    contest.order[place] <- place.u32()
+                contest.order[:] <- [place.u32() for place in 0..<contest.order.len]
             if contest.shuffled:
                 DenseLayer::shuffle(contest.order, contest.seed, round)
 
