@@ -241,8 +241,9 @@ with the copy. What else a copy can do is spread over these files:
 | [`copy_rollouts.elisa`](../src/reward/copy_rollouts.elisa) | acts in an environment and learns from the rewards |
 
 From C, `elisa_learn_device_network_open` answers a number for the copy, which the
-functions of the same prefix take. They cover the first six files;
-[`device_networks.elisa`](../src/interface/device_networks.elisa) and, for practice,
-[`device_signals.elisa`](../src/interface/device_signals.elisa) are their contract, and
+functions of the same prefix take. They cover all but the history that is kept there.
+[`device_networks.elisa`](../src/interface/device_networks.elisa) is their contract, with
+[`device_signals.elisa`](../src/interface/device_signals.elisa) for practice and
+[`device_rollouts.elisa`](../src/interface/device_rollouts.elisa) for rollouts, and
 [`device_network_consumer.c`](../tests/interface/device_network_consumer.c) a complete
 program.

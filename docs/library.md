@@ -367,7 +367,8 @@ yours and stays a network: predict with it or save it as before. The record of
 the rollout is three more arrays, which can be saved in the middle of a rollout
 and moved to arrays with more room when they are full, or with less when they
 are not. `_practise_device` acts and learns with the network on a GPU that
-`elisa_learn_device_open` opened.
+`elisa_learn_device_open` opened, and `elisa_learn_device_network_rollout_practise`
+and `_learn` with a copy that is there already.
 
 [`rollouts.elisa`](../src/interface/rollouts.elisa) is the contract, and
 [`rollout_consumer.c`](../tests/interface/rollout_consumer.c) a complete
