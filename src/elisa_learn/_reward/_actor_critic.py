@@ -21,10 +21,12 @@ from ._environment import turns_taken
 if TYPE_CHECKING:
     from typing import SupportsIndex
 
-    from .. import Buffer, _Matrix
+    from typing_extensions import TypeGuard
+
+    from .._layers import DenseGLE
+    from .._types import Dynamics, Floats, LentRecord, NetworkFrames
     from ._environment import NativeEnvironment
 
-    Observation = Iterable[_Matrix] | Buffer
     Scored = Callable[[tuple[float, ...], tuple[int, ...]], Iterable[Iterable[float]]]
 
 _NOTHING: Final = array("d")
@@ -45,7 +47,7 @@ class ActionDecision(NamedTuple):
     probabilities: tuple[float, ...]
 
 
-def _lends_layers(model: Any) -> bool:
+def _lends_layers(model: object) -> TypeGuard[MultilayerGLE]:
     """Whether the library may run the network itself, instead of a method that it has of its own or on a GPU."""
     return (type(model) is MultilayerGLE and model.device == "cpu"
             and "run" not in vars(model) and "reset_state" not in vars(model))
@@ -94,7 +96,7 @@ class ActorCritic:
             if block < 1 or model.device == "cpu":
                 raise ValueError("block must be positive and requires a GPU backend")
         _step_parameters(1, dt, tau_m, tau_r, 0.0)
-        self._timing = {"dt": dt, "tau_m": tau_m, "tau_r": tau_r}
+        self._timing: Dynamics = {"dt": dt, "tau_m": tau_m, "tau_r": tau_r}
         self._block, self._threads = block, _thread_count(None)
         self._record_layer = record_layer % layer_count
         self._width, self._actions = model._layers[record_layer].outputs, actions
@@ -109,7 +111,7 @@ class ActorCritic:
         hidden_rate = learning_rate(hidden_learning_rate, "hidden_learning_rate")
         limit = learning_rate(hidden_update_limit, "hidden_update_limit")
         hidden_decay = unit_interval(lambda_hidden, "lambda_hidden")
-        taught: tuple[Any, ...] = ()
+        taught: tuple[DenseGLE, ...] = ()
         if hidden_rate:
             read = self._record_layer if self._effect_layer is None else self._effect_layer
             taught = model._layers[:read + 1]
@@ -146,7 +148,7 @@ class ActorCritic:
             raise ValueError("the action feature layer must emit one equal-width vector per action")
         return layer % count, None, shown
 
-    def _begin(self, environments: int, taught: tuple[Any, ...], settings: array[float], source: Random) -> None:
+    def _begin(self, environments: int, taught: tuple[DenseGLE, ...], settings: array[float], source: Random) -> None:
         backend = _cpu_backend()
         counts, cells, values = array("Q", bytes(8 * backend.actor_counts(environments))), array("Q", (0,)), array("Q", (0,))
         shape = array("Q", (environments, self._width, self._actions, self._shown, len(self._critics), self._record_layer,
@@ -168,12 +170,12 @@ class ActorCritic:
         self._features, self._probabilities = self._part(_FEATURES), self._part(_PROBABILITIES)
         self._chosen, self._delta = array("I", (0,)), array("d", (0.0,))
 
-    def _part(self, number: int) -> memoryview:
+    def _part(self, number: int) -> memoryview[float]:
         """The live values of one of the actor's parts, as the library numbers them."""
         found = array("Q", (0, 0))
         if _cpu_backend().actor_place(self._counts, number, found):
             raise ValueError("there is no such part")
-        return memoryview(self._actor[2])[found[0]:found[0] + found[1]]
+        return memoryview(self._actor[2])[found[0]:found[0] + found[1]]  # type: ignore[return-value]  # its values are FP64
 
     def __getstate__(self) -> dict[str, Any]:
         state = dict(self.__dict__)
@@ -304,19 +306,19 @@ class ActorCritic:
         self._checked(_cpu_backend().actor_weigh(*self._actor, features, available, shown, probabilities))
         return tuple(probabilities)
 
-    def _frames(self, model: MultilayerGLE, inputs: Observation) -> array[float] | memoryview:
+    def _frames(self, model: MultilayerGLE, inputs: NetworkFrames) -> Floats:
         frames = _sequence_buffer(inputs, 1, model._layers[0].inputs, "inputs")
         if not len(frames):
             raise ValueError("inputs must contain at least one frame")
         return frames
 
     @staticmethod
-    def _ran(model: MultilayerGLE, frames: array[float] | memoryview) -> None:
+    def _ran(model: MultilayerGLE, frames: Floats) -> None:
         """Note that the library has run the network."""
         model._steps += len(frames) // model._layers[0].inputs
         model._block_learner.continues = False
 
-    def _run(self, model: MultilayerGLE, inputs: Observation) -> tuple[array[float], array[float]]:
+    def _run(self, model: MultilayerGLE, inputs: NetworkFrames) -> tuple[array[float], array[float]]:
         """Run a network that the library cannot, and return the rates it reads and what a layer shows of the actions."""
         if model.device == "cpu":
             _frozen_rates(model, inputs, None, **self._timing)
@@ -328,7 +330,7 @@ class ActorCritic:
             rates = model.run_blocks(inputs, block=self._block, record_layer=self._record_layer, **self._timing)
         return array("d", memoryview(rates).cast("B").cast("f")[-self._width:]), _NOTHING
 
-    def _observe(self, environment: int, inputs: Observation) -> None:
+    def _observe(self, environment: int, inputs: NetworkFrames) -> None:
         """Show an environment the first observation of an episode."""
         backend, model = _cpu_backend(), self._models[environment]
         if _lends_layers(model):
@@ -340,7 +342,7 @@ class ActorCritic:
         else:
             self._checked(backend.actor_show(*self._actor, environment, *self._run(model, inputs)))
 
-    def select_action(self, inputs: Observation | None = None, *,
+    def select_action(self, inputs: NetworkFrames | None = None, *,
                       available_actions: Iterable[SupportsIndex] | None = None,
                       environment: SupportsIndex = 0) -> ActionDecision:
         """Sample an action after advancing over the first observation or from cached next activity."""
@@ -375,7 +377,7 @@ class ActorCritic:
         first = environment * self._actions
         return ActionDecision(self._chosen[0], tuple(self._probabilities[first:first + self._actions]))
 
-    def watch(self, inputs: Observation, *, environment: SupportsIndex = 0) -> None:
+    def watch(self, inputs: NetworkFrames, *, environment: SupportsIndex = 0) -> None:
         """Let the network see an observation that calls for no action here."""
         environment = self._place(environment)
         if self._stage(environment) != _IDLE:
@@ -421,7 +423,7 @@ class ActorCritic:
         if ended:
             model.reset_state()
 
-    def practise(self, environment: NativeEnvironment, turns: SupportsIndex) -> memoryview:
+    def practise(self, environment: NativeEnvironment, turns: SupportsIndex) -> memoryview[float]:
         """Take many turns in native code, and return the rewards, an array of shape (turns, environments).
 
         In each turn every environment chooses one of all the actions, as
@@ -442,7 +444,7 @@ class ActorCritic:
         taught, lent = self._counts[_TAUGHT], {"weights": _NO_FRAMES, "bias": _NO_FRAMES}
         borrowed, models = (list(chain.from_iterable(half)) for half in zip(*bound))
         deep = len(borrowed) // rows
-        layers = [{**layer, **lent} if place >= deep and place % deep < taught else layer
+        layers: list[LentRecord] = [{**layer, **lent} if place >= deep and place % deep < taught else layer
                   for place, layer in enumerate(borrowed)]
         gained, shown, taken = array("d", bytes(8 * turns * rows)), array("Q", bytes(8 * rows)), array("Q", (0,))
         rewards = memoryview(gained)
@@ -472,7 +474,7 @@ class ActorCritic:
         first = self._pending(environment) * (self._width + 1)
         return tuple(self._features[first:first + self._width])
 
-    def report_reward(self, reward: float, next_inputs: Observation | None = None, *, terminated: bool = False,
+    def report_reward(self, reward: float, next_inputs: NetworkFrames | None = None, *, terminated: bool = False,
                       truncated: bool = False, environment: SupportsIndex = 0,
                       streams: Mapping[str, float] | None = None, elapsed: float = 1.0) -> float:
         """Apply one TD update and return the error that taught the policy. Advance only when bootstrapping.
@@ -489,13 +491,13 @@ class ActorCritic:
         ending = _ENDED if terminated else _BROKEN_OFF if truncated else _OPEN
         backend, model = _cpu_backend(), self._models[environment]
         if _lends_layers(model):
-            frames = _NO_FRAMES if terminated else self._frames(model, next_inputs)
+            frames = _NO_FRAMES if next_inputs is None or terminated else self._frames(model, next_inputs)
             status = backend.actor_reward(*model._cpu_bindings(self._timing["dt"]), self._threads, *self._actor, environment,
                                           rewards, elapsed, ending, frames, self._delta)
             if not status:
                 self._ran(model, frames)
         else:
-            activity = (_NOTHING, _NOTHING) if terminated else self._run(model, next_inputs)
+            activity = (_NOTHING, _NOTHING) if next_inputs is None or terminated else self._run(model, next_inputs)
             status = backend.actor_reward_shown(*self._actor, environment, rewards, elapsed, ending, *activity, self._delta)
             if not status and ending != _OPEN:
                 model.reset_state()

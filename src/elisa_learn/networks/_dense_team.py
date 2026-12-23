@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from array import array
 from ctypes import c_uint64
-from typing import TYPE_CHECKING, Any, overload
+from typing import TYPE_CHECKING, overload
 
 from .. import _library_binding
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
 
+    from .._types import Borrowed
     from ._dense_network import DenseNetwork
 
 
@@ -23,7 +24,7 @@ class DenseTeam:
     """
 
     def __init__(self, networks: Iterable[DenseNetwork]) -> None:
-        self.networks = tuple(networks)
+        self.networks: tuple[DenseNetwork, ...] = tuple(networks)
         if not self.networks or len(set(map(id, self.networks))) != len(self.networks):
             raise ValueError("a team needs networks, each of them once")
         self._counts = array("Q", (count for network in self.networks for count in network._counts))
@@ -48,11 +49,11 @@ class DenseTeam:
     def __getitem__(self, place: int | slice) -> DenseNetwork | tuple[DenseNetwork, ...]:
         return self.networks[place]
 
-    def part(self, network: int, layer: int, name: str) -> memoryview:
+    def part(self, network: int, layer: int, name: str) -> memoryview[float]:
         """The live float32 values of a layer's part in one network, as `DenseNetwork.part` gives them."""
         return self.networks[network].part(layer, name)
 
-    def _lent_counts(self) -> tuple[Any, int]:
+    def _lent_counts(self) -> tuple[Borrowed, int]:
         return _library_binding.lent(self._counts, c_uint64, "Q")
 
     @property

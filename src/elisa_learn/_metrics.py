@@ -1,11 +1,22 @@
 """Targets for classification and measures of how well rates match them."""
+
+from __future__ import annotations
+
 from ctypes import c_double, c_int64, c_uint64
 from operator import index
+from typing import TYPE_CHECKING, SupportsIndex
 
 from ._scored_values import call, integers, one_score, packed, row_labels, score
 
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+    from ctypes import Array
 
-def _rates(rates):
+    from ._scored_values import Values
+    from ._types import ClassScore, Labels, Rates
+
+
+def _rates(rates: Rates) -> Values:
     """Rows of one rate per class, from the last step where there are several."""
     values = packed(rates, "rates")
     if values.dimensions < 2:
@@ -13,20 +24,20 @@ def _rates(rates):
     return values.last_frame()
 
 
-def one_hot(labels, classes):
+def one_hot(labels: Labels, classes: SupportsIndex) -> list[list[float]]:
     """One row per label with 1 at the label's class and 0 elsewhere."""
     classes = index(classes)
     if classes < 1:
         raise ValueError("classes must be positive")
-    labels = integers(labels)
-    if not len(labels):
+    whole = integers(labels)
+    if not len(whole):
         return []
-    cells = (c_double * (len(labels) * classes))()
-    call("one_hot", labels, len(labels), classes, cells, len(cells), labels=labels, classes=classes)
+    cells = (c_double * (len(whole) * classes))()
+    call("one_hot", whole, len(whole), classes, cells, len(cells), labels=whole, classes=classes)
     return [cells[start:start + classes] for start in range(0, len(cells), classes)]
 
 
-def predicted_labels(rates):
+def predicted_labels(rates: Rates) -> list[int]:
     """Each row's class: the column with the largest rate, the first of equal ones.
 
     Takes the same shapes as `accuracy`.
@@ -37,7 +48,7 @@ def predicted_labels(rates):
     return labels[:]
 
 
-def accuracy(rates, labels):
+def accuracy(rates: Rates, labels: Labels) -> float:
     """The fraction of rows whose largest rate is at the row's label.
 
     rates is a (batch, classes) matrix, or a (steps, batch, classes) view
@@ -46,7 +57,7 @@ def accuracy(rates, labels):
     return top_k_accuracy(rates, labels, 1)
 
 
-def top_k_accuracy(rates, labels, k):
+def top_k_accuracy(rates: Rates, labels: Labels, k: SupportsIndex) -> float:
     """The fraction of rows whose label is among the row's `k` largest rates.
 
     Takes the same shapes as `accuracy`, which is top_k_accuracy with k=1.
@@ -59,7 +70,7 @@ def top_k_accuracy(rates, labels, k):
     return one_score("top", values, values.width, labels, len(labels), k)
 
 
-def confusion_matrix(rates, labels):
+def confusion_matrix(rates: Rates, labels: Labels) -> list[list[int]]:
     """Counts of each label against each predicted class, as rows by label and columns by prediction.
 
     Takes the same shapes as `accuracy`; the prediction is the class with
@@ -69,7 +80,7 @@ def confusion_matrix(rates, labels):
     return [counts[start:start + classes] for start in range(0, len(counts), classes)]
 
 
-def _confusion(rates, labels):
+def _confusion(rates: Rates, labels: Labels) -> tuple[Array[c_uint64], int]:
     """The counts row after row, and how many classes there are."""
     values = _rates(rates)
     labels, classes = row_labels(values, labels), values.width
@@ -78,7 +89,7 @@ def _confusion(rates, labels):
     return counts, classes
 
 
-def class_scores(matrix):
+def class_scores(matrix: Iterable[Iterable[SupportsIndex]]) -> list[ClassScore]:
     """Each class's precision, recall, F1 score and support from a `confusion_matrix`.
 
     Precision is the share of predictions of the class that were right,
@@ -98,7 +109,7 @@ def class_scores(matrix):
              "support": support[label]} for label in range(classes)]
 
 
-def cross_entropy(rates, labels, *, floor=1e-12):
+def cross_entropy(rates: Rates, labels: Labels, *, floor: float = 1e-12) -> float:
     """The mean negative log of the rate each row gives its label, for softmax outputs.
 
     Takes the same shapes as `accuracy`. Rates below floor count as floor,
@@ -109,7 +120,7 @@ def cross_entropy(rates, labels, *, floor=1e-12):
     return one_score("cross_entropy", values, values.width, labels, len(labels), floor, labels=labels)
 
 
-def balanced_accuracy(rates, labels):
+def balanced_accuracy(rates: Rates, labels: Labels) -> float:
     """The mean over the classes among the labels of the share of each class's rows predicted as it.
 
     Takes the same shapes as `accuracy`. Every class that occurs counts the
@@ -122,7 +133,7 @@ def balanced_accuracy(rates, labels):
     return share.value
 
 
-def roc_auc(rates, labels):
+def roc_auc(rates: Rates, labels: Labels) -> float:
     """The area under the ROC curve: the chance a row of a class outranks a row outside it.
 
     Takes the same shapes as `accuracy`. With two classes it is the area of

@@ -19,7 +19,7 @@ from ctypes import (
 from dataclasses import dataclass
 from functools import cache, lru_cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, Generic
+from typing import TYPE_CHECKING, Final, Generic
 
 from .. import _library_binding
 from ._dense_network import (
@@ -40,9 +40,12 @@ from ._dense_network import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Buffer, Sequence
+    from collections.abc import Callable, Sequence
+
+    from typing_extensions import Buffer, Unpack
 
     from .._library_binding import Cancellation
+    from .._types import Borrowed, LibraryRule
 
 _PROGRESS: Final = 8
 # How long a device's words for a refusal may be.
@@ -72,12 +75,12 @@ SIGNATURES: Final = {
 
 
 @lru_cache(maxsize=1)
-def _functions() -> dict[str, Any]:
+def _functions() -> dict[str, Callable[..., int]]:
     return _library_binding.functions("blocks_", SIGNATURES, c_int32)
 
 
 @lru_cache(maxsize=1)
-def _values() -> Any:
+def _values() -> Callable[..., int]:
     return _library_binding.functions("blocks_", {"values": (*_COUNTS, c_uint64, POINTER(BlockPlan))}, c_uint64)["values"]
 
 
@@ -88,7 +91,7 @@ def _call(name: str, *arguments: object) -> None:
 
 
 @lru_cache(maxsize=1)
-def _open() -> Any:
+def _open() -> Callable[..., int]:
     return _library_binding.functions("device_", {"open": (c_char_p, c_char_p, *_COUNTS, c_char_p, c_size_t)}, c_int32)["open"]
 
 
@@ -158,7 +161,7 @@ class BlockLearner(Generic[Loss]):
         self._progress, self._kept = array("Q", bytes(8 * _PROGRESS)), array("d", bytes(8 * count))
         _call("begin", *self._lent(), byref(self._plan))
 
-    def _lent(self) -> tuple[Any, ...]:
+    def _lent(self) -> tuple[Borrowed | int, ...]:
         address, length = self._progress.buffer_info()
         return (*self.network._network, (c_uint64 * length).from_address(address), length, *_reals(self._kept))
 
@@ -177,8 +180,8 @@ class BlockLearner(Generic[Loss]):
         """How many steps the trust region kept, and how many it took back."""
         return self._progress[2], self._progress[3]
 
-    def train(self, inputs: Buffer, targets: Buffer, *, rates: Sequence[float],
-              cancelled: Cancellation | None = None, **rule: Any) -> Fitted[Loss]:
+    def train(self, inputs: Buffer, targets: Buffer, *, rates: Sequence[float], cancelled: Cancellation | None = None,
+              **rule: Unpack[LibraryRule]) -> Fitted[Loss]:
         """Take one pass over the lessons for each of `rates`, the passes' learning rates, in one call.
 
         The rule's settings are those of `DenseNetwork.train`, without its `eta`. A pass's loss is the mean over its
@@ -192,7 +195,7 @@ class BlockLearner(Generic[Loss]):
                                        *_reals(array("d", rates)), *_frames(inputs), *_frames(targets),
                                        *_reals(losses), *_reals(seconds), self._device, message, _MESSAGE,
                                        _library_binding.flag(cancelled))
-        self.times = BlockTimes(*seconds)
+        self.times: BlockTimes = BlockTimes(*seconds)
         fitted = Fitted(self.network._entries(losses, networks), self.network._entries(array("d"), networks),
                         seconds[:1], None)
         if status in (_CANCELLED, _DIVERGED):

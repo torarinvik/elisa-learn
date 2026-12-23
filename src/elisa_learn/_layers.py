@@ -1,14 +1,28 @@
 """Dense FP32 latent-equilibrium layers and the buffers they share with the backends."""
 
+from __future__ import annotations
+
 import sys
 from array import array
 from itertools import count
 from operator import attrgetter, index
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, SupportsIndex, overload
 from weakref import ref
 
 from ._arguments import (_ZERO, _buffer, _check_time_constants, _eta_scale, _matrix, _plasticity, _step_parameters,
                          _time_constants)
 from ._initialization import InitializedLayer
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable
+    from weakref import ReferenceType
+
+    from typing_extensions import Self, Unpack
+
+    from ._network import MultilayerGLE
+    from ._types import (Activation, Dynamics, Floats, LayerModel, LayerParts, LayerRecord,
+                         LayerState, Matrix, ModelOptions, NetworkFrames, StateBuffers)
 
 _STATE_FIELDS = ("weights", "bias", "soma", "error_state", "rates", "errors", "feedback")
 _STATE = attrgetter(*_STATE_FIELDS)
@@ -20,7 +34,7 @@ _ACTIVATIONS = ("linear", "tanh", "logistic", "relu", "softmax", "leaky_relu", "
 _cpu = None
 
 
-def _cpu_backend():
+def _cpu_backend():  # noqa: ANN202 - a checker finds the module itself, whose stub types every call
     global _cpu
     if _cpu is None:
         try:
@@ -31,14 +45,14 @@ def _cpu_backend():
     return _cpu
 
 
-def _shuffle_words(magnitude):
+def _shuffle_words(magnitude: int) -> array[int]:
     words = array("I", magnitude.to_bytes(4 * ((magnitude.bit_length() + 31) // 32), "little"))
     if sys.byteorder != "little":
         words.byteswap()
     return words
 
 
-def _shuffle_state(seed):
+def _shuffle_state(seed: int) -> array[int]:
     """Seed the native shuffle with all words of a Python integer."""
     magnitude = abs(seed)
     bits = magnitude.bit_length()
@@ -88,11 +102,39 @@ class DenseGLE(InitializedLayer):
     all of them take whole steps.
     """
 
+    batch: int
+    inputs: int
+    outputs: int
+    weights: Floats
+    bias: Floats
+    soma: Floats
+    error_state: Floats
+    rates: Floats
+    errors: Floats
+    feedback: Floats
+    activation: Activation
+    tau_m: Floats | None
+    tau_r: Floats | None
+    backward_weights: Floats | None
+    error_slope: Floats | None
+    aligned_weights: Floats | None
+    eta_scale: float
+    plasticity: Floats
+    velocity: Floats
+    second_moment: Floats
+    time_state: Floats | None
+    time_moments: Floats | None
+    _revision: int
+    _layout_revision: int
+    _binding_owners: tuple[ReferenceType[MultilayerGLE], ...]
+
     __slots__ = ("_revision", "_layout_revision", "_binding_owners")
 
-    def __init__(self, batch, inputs, outputs, weights, *, bias=None, activation="linear",
-                 tau_m=None, tau_r=None, backward_weights=None, aligned_weights=None, eta_scale=1.0,
-                 learns_time_constants=False, plasticity=None):
+    def __init__(self, batch: SupportsIndex, inputs: SupportsIndex, outputs: SupportsIndex, weights: Matrix, *,
+                 bias: Iterable[float] | None = None, activation: Activation = "linear",
+                 tau_m: Iterable[float] | None = None, tau_r: Iterable[float] | None = None,
+                 backward_weights: Matrix | None = None, aligned_weights: Matrix | None = None, eta_scale: float = 1.0,
+                 learns_time_constants: bool = False, plasticity: float | Iterable[float] | None = None) -> None:
         batch, inputs, outputs = map(index, (batch, inputs, outputs))
         if min(batch, inputs, outputs) < 1:
             raise ValueError("layer dimensions must be positive")
@@ -124,29 +166,29 @@ class DenseGLE(InitializedLayer):
             plasticity=_plasticity(plasticity, outputs, inputs))
         self._changed()
 
-    def __setattr__(self, name, value):
+    def __setattr__(self, name: str, value: object) -> None:
         views = self.__dict__.get("_packed_views")
         if views is not None and views.get(name) is not value:
             views.pop(name, None)
         object.__setattr__(self, name, value)
         self._changed()
 
-    def _changed(self):
+    def _changed(self) -> None:
         self._bindings_changed()
         object.__setattr__(self, "_layout_revision", self._revision)
 
-    def _install_packed_views(self, views):
+    def _install_packed_views(self, views: dict[str, memoryview[float]]) -> None:
         self.__dict__.update(views, _packed_views={**self.__dict__.get("_packed_views", {}), **views})
         self._changed()
 
-    def _owns_packed_view(self, name, value):
+    def _owns_packed_view(self, name: str, value: object) -> bool:
         views = self.__dict__.get("_packed_views")
         return type(value) is memoryview and views is not None and views.get(name) is value
 
     def _slot_values(self) -> dict[str, object]:
         return {name: getattr(self, name) for name in DenseGLE.__slots__ if hasattr(self, name)}
 
-    def __copy__(self) -> "DenseGLE":
+    def __copy__(self) -> Self:
         """A layer that shares this one's buffers."""
         layer = type(self).__new__(type(self))
         layer.__dict__.update(self.__dict__)
@@ -160,14 +202,14 @@ class DenseGLE(InitializedLayer):
         state.update((name, array("f", view)) for name, view in state.pop("_packed_views", {}).items())
         return state, self._slot_values()
 
-    def _moment_buffers(self, size, velocity, second):
+    def _moment_buffers(self, size: int, velocity: bool, second: bool) -> tuple[Floats, Floats]:
         """Keep existing moments and prepare zero storage for the missing ones."""
         zeros = _ZERO * size
         if velocity and second:
             return zeros, zeros[:]
         return (zeros if velocity else self.velocity, zeros if second else self.second_moment)
 
-    def _install_moments(self, velocity, second):
+    def _install_moments(self, velocity: Floats, second: Floats) -> None:
         # Fresh arrays cannot alias state. Invalidate native records while
         # retaining the constructor's checks on dimensions and state storage.
         views = self.__dict__.get("_packed_views")
@@ -178,20 +220,20 @@ class DenseGLE(InitializedLayer):
         self.__dict__["velocity"], self.__dict__["second_moment"] = velocity, second
         self._bindings_changed()
 
-    def _allocate_moments(self, size, velocity, second):
+    def _allocate_moments(self, size: int, velocity: bool, second: bool) -> None:
         self._install_moments(*self._moment_buffers(size, velocity, second))
 
-    def _watch_network_bindings(self, network):
+    def _watch_network_bindings(self, network: MultilayerGLE) -> None:
         owner = ref(network)
         owners = tuple(active for active in getattr(self, "_binding_owners", ()) if active() is not None)
         object.__setattr__(self, "_binding_owners", owners if owner in owners else (*owners, owner))
 
-    def _unwatch_network_bindings(self, network):
+    def _unwatch_network_bindings(self, network: MultilayerGLE) -> None:
         owners = tuple(active for active in getattr(self, "_binding_owners", ())
                        if (owner := active()) is not None and owner is not network)
         object.__setattr__(self, "_binding_owners", owners)
 
-    def _bindings_changed(self):
+    def _bindings_changed(self) -> None:
         change = next(_CHANGES)
         object.__setattr__(self, "_revision", change)
         for owner in getattr(self, "_binding_owners", ()):
@@ -200,47 +242,49 @@ class DenseGLE(InitializedLayer):
                 network._publish_expert_binding_change(change)
         _latest_change[0] = change
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return (f"DenseGLE(batch={self.batch}, inputs={self.inputs}, outputs={self.outputs}, "
                 f"activation={self.activation!r})")
 
     @property
-    def is_plain(self):
+    def is_plain(self) -> bool:
         """Whether the layer is linear, shares the call's time constants, and has no backward weights."""
         return (self.activation == "linear" and self.tau_m is None and self.tau_r is None
                 and self.backward_weights is None)
 
     @property
-    def learns_time_constants(self):
+    def learns_time_constants(self) -> bool:
         """Whether a call's eta_tau moves the layer's time constants."""
         return self.time_state is not None
 
-    def _model(self, dt, eta_tau=0.0):
+    def _model(self, dt: float, eta_tau: float = 0.0) -> LayerModel:
         """What sets the layer apart from a plain one, as the CPU backend takes it."""
         empty = array("f")
         _check_time_constants(self, dt)
-        learns = self.time_state is not None
+        state, moments = self.time_state, self.time_moments
         return {"activation": _ACTIVATIONS.index(self.activation),
                 "tau_m": empty if self.tau_m is None else self.tau_m,
                 "tau_r": empty if self.tau_r is None else self.tau_r,
                 "backward": empty if self.backward_weights is None else self.backward_weights,
                 "error_slope": empty if self.error_slope is None else self.error_slope,
                 "aligned": empty if self.aligned_weights is None else self.aligned_weights,
-                "time_rate": eta_tau if learns else 0.0,
-                "time_state": self.time_state if learns else empty,
-                "time_moments": self.time_moments if learns else empty}
+                "time_rate": 0.0 if state is None else eta_tau,
+                "time_state": empty if state is None else state,
+                "time_moments": empty if state is None or moments is None else moments}
 
     @property
-    def rates_view(self):
+    def rates_view(self) -> memoryview[float]:
         """Live, read-only FP32 matrix of shape (batch, outputs)."""
-        return memoryview(self.rates).cast("B").cast("f", (self.batch, self.outputs)).toreadonly()
+        shape = self.batch, self.outputs
+        return memoryview(self.rates).cast("B").cast("f", shape).toreadonly()  # type: ignore[return-value]  # FP32, as cast
 
     @property
-    def feedback_view(self):
+    def feedback_view(self) -> memoryview[float]:
         """Live, read-only FP32 matrix of shape (batch, inputs)."""
-        return memoryview(self.feedback).cast("B").cast("f", (self.batch, self.inputs)).toreadonly()
+        shape = self.batch, self.inputs
+        return memoryview(self.feedback).cast("B").cast("f", shape).toreadonly()  # type: ignore[return-value]  # FP32, as cast
 
-    def reset_state(self):
+    def reset_state(self) -> None:
         """Start a new trajectory with the current weights and bias."""
         backend = globals().get("_cpu")
         for field in (self.soma, self.error_state, self.rates, self.errors, self.feedback, self.error_slope,
@@ -252,11 +296,11 @@ class DenseGLE(InitializedLayer):
             else:
                 backend.fill_values(field, 0.0)
 
-    def _state_sizes(self):
+    def _state_sizes(self) -> tuple[int, ...]:
         rows = self.batch * self.outputs
         return self.inputs * self.outputs, self.outputs, rows, rows, rows, rows, self.batch * self.inputs
 
-    def _state_buffers(self, seen=None, position=None):
+    def _state_buffers(self, seen: set[int] | None = None, position: int | None = None) -> StateBuffers:
         """Use one identity set for the entire chain when validating a network."""
         state = _STATE(self)
         if seen is None:
@@ -277,7 +321,8 @@ class DenseGLE(InitializedLayer):
             seen.add(identity)
         return state
 
-    def advance(self, inputs, signals, *, steps=1, dt, tau_m, tau_r, eta):
+    def advance(self, inputs: Matrix, signals: Matrix, *, steps: SupportsIndex = 1, dt: float, tau_m: float,
+                tau_r: float, eta: float) -> None:
         """Advance with fixed inputs and incoming errors. Eta is the SGD gain per step.
 
         Inputs have shape (batch, inputs) and signals have shape (batch, outputs).
@@ -285,29 +330,28 @@ class DenseGLE(InitializedLayer):
         Contiguous FP32 views backed by independent Python arrays can be borrowed
         for this call. Inputs sharing layer state are snapshotted before stepping.
         """
-        *timing, eta = _step_parameters(steps, dt, tau_m, tau_r, eta)
+        steps, dt, tau_m, tau_r, eta = _step_parameters(steps, dt, tau_m, tau_r, eta)
         if len(self.plasticity):
             raise ValueError("a layer with plasticity gates learns in a MultilayerGLE")
-        parameters = (*timing, eta * self.eta_scale)
         b, i, o = self.batch, self.inputs, self.outputs
         state = self._state_buffers()
         input_values = _matrix(inputs, b, i, "inputs", state=state, borrow=True)
         signal_values = _matrix(signals, b, o, "signals", state=state, borrow=True)
         if not _cpu_backend().advance(*state, input_values, signal_values,
-                            b, i, o, *parameters):
+                            b, i, o, steps, dt, tau_m, tau_r, eta * self.eta_scale):
             raise ValueError("state buffers must match the layer dimensions")
 
 
-def _sequence_buffer(values, rows, columns, name, *, borrow=False):
+def _sequence_buffer(values: NetworkFrames, rows: int, columns: int, name: str, *, borrow: bool = False) -> Floats:
     """Normalize matrices to native FP32. Only synchronous readers may borrow mutable storage."""
     view = None
     if type(values) is not list and type(values) is not tuple:
         try:
-            view = memoryview(values)
+            view = memoryview(values)  # type: ignore[arg-type]  # a TypeError says that it is no buffer
         except TypeError:
             pass
     if view is not None and view.ndim == 3:
-        if view.shape[1:] != (rows, columns):
+        if view.shape[1:] != (rows, columns):  # type: ignore[index]  # every view has a shape
             raise ValueError(f"{name} expects shape (steps, {rows}, {columns}), received {view.shape}")
         if view.format != "f":
             raise TypeError(f"{name} expects native FP32, received format {view.format!r}; convert to float32")
@@ -323,7 +367,7 @@ def _sequence_buffer(values, rows, columns, name, *, borrow=False):
     frame_size = rows * columns
     shapes = ((frame_size,), (rows, columns))
     extend = packed.extend
-    for frame in values:
+    for frame in values:  # type: ignore[union-attr]  # a buffer without an iterator is refused as Python says it
         if type(frame) is array and frame.typecode == "f" and len(frame) == frame_size:
             extend(frame)
             continue
@@ -342,7 +386,13 @@ def _sequence_buffer(values, rows, columns, name, *, borrow=False):
     return packed
 
 
-def _frozen_rates(model, inputs, record_layer, **timing):
+@overload
+def _frozen_rates(model: MultilayerGLE, inputs: NetworkFrames, record_layer: None, **timing: Unpack[Dynamics]) -> None: ...
+@overload
+def _frozen_rates(model: MultilayerGLE, inputs: NetworkFrames, record_layer: SupportsIndex,
+                  **timing: Unpack[Dynamics]) -> memoryview[float]: ...
+def _frozen_rates(model: MultilayerGLE, inputs: NetworkFrames, record_layer: SupportsIndex | None,
+                  **timing: Unpack[Dynamics]) -> memoryview[float] | None:
     """Record a layer with silent signals and bulk-packed inputs."""
     first, last = model._layers[0], model._layers[-1]
     frames = _sequence_buffer(inputs, first.batch, first.inputs, "inputs")
@@ -358,6 +408,13 @@ def _frozen_rates(model, inputs, record_layer, **timing):
     return model.run(frames, silence, eta=0.0, record_layer=record_layer, **timing)
 
 
+def _templates(layers: Iterable[DenseGLE]) -> tuple[DenseGLE, ...]:
+    """What the host keeps of layers whose state a GPU holds: their shapes and what never changes."""
+    return tuple(SimpleNamespace(batch=layer.batch, inputs=layer.inputs, outputs=layer.outputs, activation=layer.activation,
+                                 tau_m=layer.tau_m, tau_r=layer.tau_r, eta_scale=layer.eta_scale)
+                 for layer in layers)  # type: ignore[misc]  # they stand in for the layers
+
+
 _MODEL_FIELDS = ("activation", "tau_m", "tau_r", "backward_weights", "aligned_weights", "eta_scale",
                  "learns_time_constants", "plasticity")
 # How many values a layer that learns its time constants keeps for each sample and neuron, and for each neuron.
@@ -367,20 +424,25 @@ _MODEL_PARTS = ("tau_m", "tau_r", "backward_weights", "error_slope", "aligned_we
                 "time_state", "time_moments", "plasticity")
 
 
-def _borrowed(buffer):
+def _model_options(state: LayerState) -> ModelOptions:
+    """What a checkpoint entry says of its layer's model, by the names that the constructor takes."""
+    return {name: state[name] for name in _MODEL_FIELDS if name in state}  # type: ignore  # both have a field for each name
+
+
+def _borrowed(buffer: Floats) -> Floats:
     """The buffer itself, for a checkpoint that a constructor, which copies every buffer, takes at once."""
     return buffer
 
 
-def _layer_checkpoint(layer, parts, detach=list):
+def _layer_checkpoint(layer: DenseGLE, parts: LayerParts, detach: Callable[[Floats], object] = list) -> LayerState:
     """One layer's checkpoint entry from its buffers followed by its model parts, None where absent.
 
     detach turns each buffer into the entry's value: a list, the entry's
     own copy, for a checkpoint that may be kept or written out, or
     `_borrowed` for one that only builds another network.
     """
-    entry = {"batch": layer.batch, "inputs": layer.inputs, "outputs": layer.outputs,
-             **{name: detach(buffer) for name, buffer in zip(_STATE_FIELDS, parts)}}
+    entry: dict[str, object] = {"batch": layer.batch, "inputs": layer.inputs, "outputs": layer.outputs,
+             **{name: detach(buffer) for name, buffer in zip(_STATE_FIELDS, parts) if buffer is not None}}
     model = dict(zip(_MODEL_PARTS, parts[len(_STATE_FIELDS):]))
     # A plain layer adds nothing, so its checkpoint reads the same as before layers had models.
     if layer.activation != "linear" or any(part is not None for part in model.values()):
@@ -390,10 +452,10 @@ def _layer_checkpoint(layer, parts, detach=list):
         entry["eta_scale"] = layer.eta_scale
     if model["time_state"] is not None:
         entry["learns_time_constants"] = True
-    return entry
+    return entry  # type: ignore[return-value]  # built by the names of LayerState
 
 
-def _record(layer, state):
+def _record(layer: DenseGLE, state: tuple[Floats, ...]) -> LayerRecord:
     """A CPU layer's buffers, learning-rate scale and moments, as the CPU backend takes them."""
     weights, bias, soma, error_state, rates, errors, feedback = state
     return {"weights": weights, "bias": bias, "soma": soma, "error_state": error_state,
@@ -401,12 +463,12 @@ def _record(layer, state):
             "velocity": layer.velocity, "second_moment": layer.second_moment, "plasticity": layer.plasticity}
 
 
-def _model_part(layer, name):
+def _model_part(layer: DenseGLE, name: str) -> Floats | None:
     """A layer's part `name` of _MODEL_PARTS, or None where it has none, as moments have until used."""
     part = getattr(layer, name)
     return None if part is None or not len(part) else part
 
 
-def _host_parts(layer, state):
+def _host_parts(layer: DenseGLE, state: tuple[Floats, ...]) -> LayerParts:
     """A CPU layer's buffers followed by its model parts."""
     return (*state, *(_model_part(layer, name) for name in _MODEL_PARTS))

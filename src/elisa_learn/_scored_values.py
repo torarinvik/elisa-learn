@@ -7,6 +7,7 @@ floats, such as `predict` returns, is lent without a copy.
 from __future__ import annotations
 
 from array import array
+from collections.abc import Iterable
 from ctypes import (
     POINTER,
     c_double,
@@ -24,8 +25,14 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 from . import _library_binding
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
-    from typing import SupportsIndex
+    from collections.abc import Callable, Sequence
+    from ctypes import Array
+    from typing import Union
+
+    from ._types import Labels, Measurable
+
+    # Labels that integers() has gone through.
+    Whole = Union[Sequence[int], Array[c_int64]]
 
 _KINDS: Final = {"f": c_float, "d": c_double}
 _NO_SUCH_LABEL: Final = 8
@@ -48,7 +55,7 @@ _OF_RATES: Final = {
 class Values(NamedTuple):
     """Rows of one width in one piece."""
 
-    flat: memoryview
+    flat: memoryview[float]
     dimensions: int
     rows: int
     width: int
@@ -63,50 +70,51 @@ class Values(NamedTuple):
 
 
 @lru_cache(maxsize=1)
-def _functions() -> dict[str, Any]:
-    signatures = {f"{name}_{suffix}": (POINTER(kind), c_size_t, *rest)
-                  for name, rest in _OF_RATES.items() for suffix, kind in (("f32", c_float), ("f64", c_double))}
+def _functions() -> dict[str, Callable[..., int]]:
+    signatures: dict[str, tuple[Any, ...]] = {
+        f"{name}_{suffix}": (POINTER(kind), c_size_t, *rest)
+        for name, rest in _OF_RATES.items() for suffix, kind in (("f32", c_float), ("f64", c_double))}
     signatures["class_scores"] = (*_COUNTS, *_SCORES, *_COUNTS)
     signatures["balanced_accuracy"] = (*_COUNTS, c_uint64, *_SCORES)
     signatures["one_hot"] = (*_LABELS, c_uint64, *_SCORES)
     return _library_binding.functions("", signatures, c_int32)
 
 
-def call(name: str, *arguments: Any, labels: Any = None, classes: int = 0) -> None:
+def call(name: str, *arguments: object, labels: Whole | None = None, classes: int = 0) -> None:
     """Call a function without rates; `labels` and `classes` say which label a refusal is about."""
     status = _functions()[name](*arguments)
     if not status:
         return
-    if status == _NO_SUCH_LABEL:
+    if status == _NO_SUCH_LABEL and labels is not None:
         position = next(place for place, label in enumerate(labels) if not 0 <= label < classes)
         raise ValueError(f"labels[{position}] is {labels[position]}, outside 0 to {classes - 1}")
     raise ValueError(_library_binding.explained(status))
 
 
-def score(name: str, values: Values, *arguments: Any, labels: Any = None) -> None:
+def score(name: str, values: Values, *arguments: object, labels: Whole | None = None) -> None:
     """Call the form of a function for the precision of `values`."""
     letter = values.flat.format
     pointer, count = _library_binding.lent(values.flat, _KINDS[letter], letter)
     call(f"{name}_f{8 * sizeof(_KINDS[letter])}", pointer, count, *arguments, labels=labels, classes=values.width)
 
 
-def one_score(name: str, values: Values, *arguments: Any, labels: Any = None) -> float:
+def one_score(name: str, values: Values, *arguments: object, labels: Whole | None = None) -> float:
     """What a function that gives one number answers."""
     answer = c_double()
     score(name, values, *arguments, answer, 1, labels=labels)
     return answer.value
 
 
-def integers(labels: Iterable[SupportsIndex]) -> Any:
+def integers(labels: Labels) -> Array[c_int64]:
     """Labels as the library reads them: a contiguous buffer of 64-bit integers without a copy."""
     try:
-        view = memoryview(labels)
+        view = memoryview(labels)  # type: ignore[arg-type]  # a TypeError says that it is no buffer
     except TypeError:
         view = None
     if view is not None and _lendable(view):
         whole = c_int64 * len(view)
         return whole.from_buffer_copy(view) if view.readonly else whole.from_buffer(view)
-    listed = [index(label) for label in labels]
+    listed = [index(label) for label in labels]  # type: ignore[union-attr]  # other buffers are iterable too
     return (c_int64 * len(listed))(*listed)
 
 
@@ -116,7 +124,7 @@ def _lendable(view: memoryview) -> bool:
     return whole and view.nbytes > 0 and view.ndim == 1 and view.c_contiguous
 
 
-def row_labels(values: Values, labels: Iterable[SupportsIndex]) -> Any:
+def row_labels(values: Values, labels: Labels) -> Array[c_int64]:
     """One label for each row."""
     whole = integers(labels)
     if len(whole) != values.rows:
@@ -124,21 +132,22 @@ def row_labels(values: Values, labels: Iterable[SupportsIndex]) -> Any:
     return whole
 
 
-def packed(values: Any, name: str) -> Values:
+def packed(values: Measurable, name: str) -> Values:
     """A row, a matrix or a sequence of matrices, from a buffer or from nested iterables."""
     try:
-        view = memoryview(values)
+        view = memoryview(values)  # type: ignore[arg-type]  # a TypeError says that it is no buffer
     except TypeError:
         return _packed_lists(values, name)
+    shape: tuple[int, ...] = view.shape or ()
     if view.format not in _KINDS or not view.c_contiguous or not 1 <= view.ndim <= 3 or not view.nbytes:
         return _packed_lists(view.tolist(), name)
-    width = view.shape[-1] if view.ndim > 1 else 1
+    width = shape[-1] if len(shape) > 1 else 1
     rows = view.nbytes // view.itemsize // width
-    flat = view if view.ndim == 1 else view.cast("B").cast(view.format)
-    return Values(flat, view.ndim, rows, width, view.shape[-2] if view.ndim > 1 else rows)
+    flat: Any = view if view.ndim == 1 else view.cast("B").cast(view.format)  # type: ignore[call-overload]  # FP32 or FP64
+    return Values(flat, view.ndim, rows, width, shape[-2] if len(shape) > 1 else rows)
 
 
-def _packed_lists(values: Any, name: str) -> Values:
+def _packed_lists(values: Measurable, name: str) -> Values:
     listed = _listed(values)
     dimensions, first = 0, listed
     while isinstance(first, list) and first:
@@ -154,6 +163,6 @@ def _packed_lists(values: Any, name: str) -> Values:
     return Values(memoryview(flat), dimensions, len(rows), width, len(frames[-1]))
 
 
-def _listed(values: Any) -> Any:
+def _listed(values: object) -> Any:  # noqa: ANN401 - lists as deep as the values are nested
     """Nested iterables as nested lists."""
-    return [_listed(value) for value in values] if hasattr(values, "__iter__") else values
+    return [_listed(value) for value in values] if isinstance(values, Iterable) else values

@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from .._held_out_score import HeldOutScore
 from .._schedules import foreseeable, self_contained
-from .._workflow import FitHistory
+from .._history import FitHistory
 from ._observed_fit import (
     BEGINS,
     ENDED,
@@ -21,8 +21,13 @@ from ._observed_fit import (
 if TYPE_CHECKING:
     import os
     from collections.abc import Callable, Sequence
+    from ctypes import _Pointer, c_double
 
-    from ._native_fit import NativeFit
+    from .._types import Checkpoint
+    from ._native_fit import LibraryFit
+    from ._observed_fit import FitArrays
+
+    Answer = TypeVar("Answer")
 
 
 @dataclass
@@ -52,7 +57,7 @@ class BetweenPasses:
 
     def __post_init__(self) -> None:
         self._asks = self.schedule is not None and not foreseeable(self.schedule)
-        self._foreign = self._asks and not self_contained(self.schedule)
+        self._foreign = self.schedule is not None and self._asks and not self_contained(self.schedule)
         self._observe = getattr(self.schedule, "observe", None)
         self._begun = False
 
@@ -67,7 +72,7 @@ class BetweenPasses:
         return (BEGINS * self._asks + FINISHED * after
                 + SCORES * (self.score is not None and not isinstance(self.score, HeldOutScore)))
 
-    def observation(self, fit: NativeFit) -> Observation | None:
+    def observation(self, fit: LibraryFit) -> Observation | None:
         """What the library is to do and to ask between the passes of `fit`."""
         if self.idle:
             return None
@@ -77,11 +82,18 @@ class BetweenPasses:
                                         self.checkpoint, self.resume, fit.text)
         return self._observation
 
-    def best_states(self, history: FitHistory) -> list[dict[str, Any]] | None:
+    def best_states(self, history: FitHistory) -> list[Checkpoint] | None:
         """A checkpoint of each network as it was after the best pass, where the fit kept them."""
-        return self._fit.best_states(history.best_epoch, self._observation.arrays)
+        return self._fit.best_states(history.best_epoch, self._arrays)
 
-    def _watch(self, number: int, stage: int, values: Any) -> int:
+    @property
+    def _arrays(self) -> FitArrays:
+        """What the library has written of the fit, once it has begun."""
+        arrays = self._observation.arrays
+        assert arrays is not None
+        return arrays
+
+    def _watch(self, number: int, stage: int, values: _Pointer[c_double]) -> int:
         if stage == BEGINS:
             values[0] = self._fit.checked_rate(self._rate(number))
         elif stage == SCORES:
@@ -91,7 +103,7 @@ class BetweenPasses:
             return self._finished(number)
         return ONWARD
 
-    def _theirs(self, work: Callable[..., Any], *arguments: Any) -> Any:
+    def _theirs(self, work: Callable[..., Answer], *arguments: object) -> Answer:
         """Call code of the caller's with the networks up to date, and take over what it changes in them."""
         self._fit.give_back()
         answer = work(*arguments)
@@ -101,22 +113,24 @@ class BetweenPasses:
         return answer
 
     def _rate(self, number: int) -> float:
+        schedule = self.schedule
+        assert schedule is not None  # the library asks for a rate where there is a schedule
         if not self._begun:
             self._begun = True
             # A fit that goes on tells the schedule what it would have heard.
             for earlier in range(number):
-                self.schedule(earlier)
+                schedule(earlier)
                 self._heard(earlier)
-        return self._theirs(self.schedule, number) if self._foreign else self.schedule(number)
+        return self._theirs(schedule, number) if self._foreign else schedule(number)
 
     def _heard(self, number: int) -> None:
         if self._observe is not None:
             held_out = self._entry("validation", number)
             self._observe(self.mean(self._entry("losses", number) if held_out is None else held_out))
 
-    def _entry(self, name: str, number: int) -> Any:
+    def _entry(self, name: str, number: int) -> Any:  # noqa: ANN401 - a float for a network and a tuple for a population
         """A pass's losses or scores as the history holds them, or None where there are none."""
-        entries = self._fit._native._entries(self._observation.arrays.of_pass(name, number), self._observation.arrays.everyone)
+        entries = self._fit._native._entries(self._arrays.of_pass(name, number), self._arrays.everyone)
         return entries[0] if len(entries) else None
 
     def _finished(self, number: int) -> int:
@@ -144,5 +158,5 @@ class BetweenPasses:
         history.append(self._entry("losses", number))
         history.validation, history.scores = ([] if entry is None else [entry] for entry in (
             self._entry("validation", number), self._entry("scores", number)))
-        history.seconds.append(self._observation.arrays.seconds[number])
+        history.seconds.append(self._arrays.seconds[number])
         return history

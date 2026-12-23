@@ -4,13 +4,21 @@ Host memory crosses as a view, a pointer and a length, so the backend
 checks every copy against the length the view carries; the room for a
 failure's message, every entry point's last parameter, is a view too.
 """
+
+from __future__ import annotations
+
 from ctypes import c_char_p, c_float, c_int, c_size_t, c_uint, c_ulonglong, c_void_p
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from ctypes import CDLL
+    from types import SimpleNamespace
 
 # The C parameters of an exported function's view parameter: where its values start, and how many there are.
 _VIEW = [c_void_p, c_size_t]
 
 
-def _declare(native):
+def _declare(native: CDLL) -> None:
     """Give the entry points every backend exports their C signatures."""
     native.elisa_gpu_create.argtypes = [c_char_p, *_VIEW, *_VIEW]
     native.elisa_gpu_create.restype = c_void_p
@@ -50,7 +58,7 @@ def _declare(native):
     _declare_choices(native)
 
 
-def _declare_choices(native):
+def _declare_choices(native: CDLL) -> None:
     """Give the entry points that open a numbered device, count the devices and report the block buffer their C
     signatures, where the backend was built with them."""
     # The device's number, then what the entry point without a number takes.
@@ -66,7 +74,7 @@ def _declare_choices(native):
             getattr(native, name).argtypes, getattr(native, name).restype = arguments, result
 
 
-def _declare_blocks(native):
+def _declare_blocks(native: CDLL | SimpleNamespace) -> None:
     """Give the entry points of block learning their C signatures. Metal compiles its block kernels; CUDA and ROCm
     load theirs."""
     if hasattr(native, "elisa_gpu_compile_blocks"):

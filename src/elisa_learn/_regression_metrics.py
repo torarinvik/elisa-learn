@@ -1,11 +1,21 @@
 """Measures of how far predicted values lie from real-valued targets."""
+
+from __future__ import annotations
+
 from array import array
 from ctypes import c_double
+from typing import TYPE_CHECKING
 
 from ._scored_values import one_score, packed
 
+if TYPE_CHECKING:
+    from ctypes import Array
 
-def _paired(predictions, targets):
+    from ._scored_values import Values
+    from ._types import Measurable
+
+
+def _paired(predictions: Measurable, targets: Measurable) -> tuple[Values, Array[c_double], int]:
     """Predicted rows, the targets as doubles, and their count, as the measures compare them.
 
     A (steps, batch, width) prediction against a (batch, width) target uses
@@ -23,7 +33,7 @@ def _paired(predictions, targets):
     return predicted, (c_double * len(truths)).from_buffer_copy(truths), len(truths)
 
 
-def mean_squared_error(predictions, targets):
+def mean_squared_error(predictions: Measurable, targets: Measurable) -> float:
     """The mean of the squared differences over every value.
 
     predictions and targets are matrices of one row per sample. A
@@ -34,12 +44,12 @@ def mean_squared_error(predictions, targets):
     return one_score("squared_error", *_paired(predictions, targets))
 
 
-def mean_absolute_error(predictions, targets):
+def mean_absolute_error(predictions: Measurable, targets: Measurable) -> float:
     """The mean of the absolute differences over every value, for the shapes `mean_squared_error` takes."""
     return one_score("absolute_error", *_paired(predictions, targets))
 
 
-def r2_score(predictions, targets):
+def r2_score(predictions: Measurable, targets: Measurable) -> float:
     """The coefficient of determination, averaged over the outputs with equal weight.
 
     Each output scores 1 minus its squared error over its targets' spread

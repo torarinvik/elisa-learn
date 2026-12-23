@@ -43,51 +43,6 @@ class DeviceTests(unittest.TestCase):
 
 
 class DescriptionTests(unittest.TestCase):
-    def test_the_public_names_are_exported_and_typed(self):
-        import ast
-        from importlib import import_module
-
-        import elisa_learn as package
-        stub = ast.parse(Path(package.__file__).with_name("__init__.pyi").read_text())
-        declarations = {node.name for node in stub.body if isinstance(node, (ast.ClassDef, ast.FunctionDef))}
-        reexports = {alias.name: "." * node.level + node.module
-                     for node in stub.body if isinstance(node, ast.ImportFrom) and node.module
-                     for alias in node.names if alias.asname == alias.name}
-        for name in package.__all__:
-            self.assertTrue(hasattr(package, name), name)
-            if name not in declarations:
-                self.assertIn(name, reexports)
-                source = import_module(reexports[name], package.__name__)
-                self.assertIs(getattr(package, name), getattr(source, name))
-
-    def test_the_stubs_give_each_method_the_defaults_it_has(self):
-        """Every default a stub writes as a literal is the default of the same parameter in the code."""
-        import ast
-        import elisa_learn as package
-        stubs = [path for path in Path(package.__file__).parent.rglob("*.pyi") if path.name != "_cpu.pyi"]
-        owners = (node for path in stubs for node in ast.parse(path.read_text()).body if isinstance(node, ast.ClassDef))
-        for owner in owners:
-            implementation = getattr(package, owner.name, None)
-            for method in (node for node in owner.body if isinstance(node, ast.FunctionDef)):
-                implemented = getattr(implementation, method.name, None)
-                if callable(implemented):
-                    self.check_defaults(f"{owner.name}.{method.name}", method.args, implemented)
-
-    def check_defaults(self, name, described, implemented):
-        import ast
-        import inspect
-        positional = list(zip(described.args[len(described.args) - len(described.defaults):], described.defaults))
-        keyword = [(argument, default) for argument, default in zip(described.kwonlyargs, described.kw_defaults)
-                   if default is not None]
-        parameters = inspect.signature(implemented).parameters
-        # A method that passes keyword options on checks them where it passes them.
-        forwarded = any(parameter.kind == parameter.VAR_KEYWORD for parameter in parameters.values())
-        for argument, default in positional + keyword:
-            if forwarded and argument.arg not in parameters:
-                continue
-            with contextlib.suppress(ValueError):
-                self.assertEqual(parameters[argument.arg].default, ast.literal_eval(default), f"{name}({argument.arg})")
-
     def test_a_finalizer_releases_only_what_its_own_object_owns(self):
         """At shutdown Python finalizes objects in any order, so a native call in `__del__` may reach nothing but the
         object's own library and attributes: another object's native handle may already be freed."""

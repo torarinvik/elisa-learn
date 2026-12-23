@@ -1,7 +1,10 @@
 """GPU-resident history replay with compact action targets."""
 
+from __future__ import annotations
+
 from array import array
 from operator import index
+from typing import TYPE_CHECKING, Any, SupportsIndex, TypeVar
 from weakref import proxy, ref
 
 from .._arguments import _step_parameters
@@ -12,11 +15,26 @@ from ._examples import _UINT_MAX, _examples_of, _Gathered, _numbers
 from ._prediction import prediction_mode
 from ._sequences import _device_call, _Schedule, _Time
 
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable, Sequence
+    from weakref import ReferenceType
+
+    from .._network import MultilayerGLE
+    from .._prediction._successor import SuccessorPredictor
+    from .._types import Actions, AdamRule, Batches, Codes, Device, EventSchema, Examples, Floats, MatrixPrecision
+    from ._examples import DeviceExamples
+    from ._gpu import BlockPlan, DeviceFrames, GPUTraining
+
+    Made = TypeVar("Made")
+    # A submission's first batch, its examples, their shares, and what it lends the device from call to call.
+    Submission = tuple[int, _Gathered, array[float], dict[str, Any]]
+
 # The dense values one submission may gather by default: 64 MiB of FP32 scratch.
 _SCRATCH_VALUES = 2**24
 _NO_DAMPING = array("f", [0.0])
 _SCHEDULE = _Schedule()
 _ZERO_SCALE = array("d", [0.0])
+_NO_FEATURES = array("f")
 
 
 class SuccessorReplay:
@@ -25,22 +43,25 @@ class SuccessorReplay:
     Shape is (examples, steps, observation width, successor feature width).
     Kept buffers own their device memory independently of the predictor.
     """
+    shape: tuple[int, int, int, int]
 
-    def __init__(self, device, shape, actions, catalog, kept, observed):
+    def __init__(self, device: Device, shape: tuple[int, int, int, int], actions: int,
+                 catalog: Sequence[Sequence[float]] | None, kept: tuple[DeviceFrames, DeviceFrames],
+                 observed: array[int]) -> None:
         self.device, self.shape = device, shape
         self._actions, self._catalog = actions, catalog
         self._kept, self._observed = kept, observed
-        self._checked = None
-        self._schedule_buffers = {}
+        self._checked: ReplayBatches | None = None
+        self._schedule_buffers: dict[str, tuple[memoryview | None, array[float]]] = {}
         features = shape[-1]
         self._signal_width = actions * features if catalog is None else features + len(catalog[0])
         self._sequence_coordinates = shape[1] * self._signal_width
 
-    def __len__(self):
+    def __len__(self) -> int:
         return self.shape[0]
 
     @property
-    def device_bytes(self):
+    def device_bytes(self) -> int:
         """Bytes of the packed observations and compact target data."""
         return 4 * sum(map(len, self._kept))
 
@@ -50,10 +71,11 @@ class _ScheduleStorage:
 
     __slots__ = ("history", "indices", "scales")
 
-    def __init__(self, history, indices, scales):
+    def __init__(self, history: ReferenceType[SuccessorReplay], indices: memoryview | None,
+                 scales: array[float]) -> None:
         self.history, self.indices, self.scales = history, indices, scales
 
-    def __del__(self):
+    def __del__(self) -> None:
         replay = self.history()
         if replay is not None:
             replay._schedule_buffers["spare"] = self.indices, self.scales
@@ -66,18 +88,21 @@ class ReplayBatches:
     the history nor a network alive.
     """
 
-    def __init__(self, replay, batch, numbers, counts=None):
+    def __init__(self, replay: SuccessorReplay, batch: int, numbers: bytes | Iterable[int],
+                 counts: Sequence[int] | None = None) -> None:
         # Direct callers may supply the old counts argument. Derive the
         # normalization from the history even when given a count hint.
         if type(numbers) is not bytes:
             numbers = bytearray(array("I", numbers))
         self._initialize(replay, batch, numbers, counts)
 
-    def _initialize(self, replay, batch, numbers, counts=None):
-        borrowed = type(numbers) is memoryview
+    def _initialize(self, replay: SuccessorReplay, batch: int, numbers: bytes | bytearray | memoryview,
+                    counts: Sequence[int] | None = None) -> None:
+        borrowed = isinstance(numbers, memoryview)
+        numbers = memoryview(numbers)
         wide = borrowed and numbers.format == "Q"
         if not wide:
-            numbers = memoryview(numbers).cast("I") if not borrowed else numbers.cast("I")
+            numbers = numbers.cast("I")
         if batch < 1 or not numbers or len(numbers) % batch:
             raise ValueError("replay must contain whole batches")
         features = replay.shape[-1]
@@ -109,25 +134,28 @@ class ReplayBatches:
         if counts is not None and (len(counts) != len(scales) or any(
                 n <= 0 or coordinates / (n * features) != scale for n, scale in zip(counts, scales))):
             raise ValueError("observation counts must match the selected replay batches")
-        self._replay, self._batch, self._numbers = ref(replay), batch, snapshot if borrowed else numbers
-        self._scales, self._shared = scales, None
+        self._replay, self._batch = ref(replay), batch
+        self._numbers = numbers if snapshot is None or not borrowed else snapshot
+        self._scales = scales
+        self._shared: tuple[ReferenceType[MultilayerGLE], tuple[float, str], Any] | None = None
         # Only private snapshots compete with scales for spare space.
         remaining = 4 * _SCRATCH_VALUES - scales.itemsize * blocks
         if remaining >= 0:
-            spare = snapshot if borrowed and snapshot.nbytes <= remaining else None
+            spare = snapshot if borrowed and snapshot is not None and snapshot.nbytes <= remaining else None
             self._storage = _ScheduleStorage(self._replay, spare, scales)
         else:
             self._storage = None
-        self._gathered = None
+        self._gathered: dict[int, list[Submission]] | None = None
 
-    def _call(self, model, eta, matrix_precision, make):
+    def _call(self, model: MultilayerGLE, eta: float, matrix_precision: MatrixPrecision,
+              make: Callable[[], Made]) -> Made:
         """The plan, timing and signal width of a call, made again only for another network, rate or precision."""
         shared = self._shared
         if shared is None or shared[0]() is not model or shared[1] != (eta, matrix_precision):
             shared = self._shared = ref(model), (eta, matrix_precision), make()
         return shared[2]
 
-    def _chunks(self, limit):
+    def _chunks(self, limit: int) -> list[Submission]:
         """Each submission's first batch, gathered examples, shares and what it lends the device, when a
         submission holds `limit` batches."""
         limit = min(limit, len(self._scales))
@@ -140,9 +168,9 @@ class ReplayBatches:
             if self._numbers.readonly:
                 self._numbers = memoryview(bytearray(self._numbers)).cast("I")
             batch, numbers = self._batch, self._numbers
-            history = proxy(self._replay())
+            history: DeviceExamples = proxy(self._replay())  # type: ignore[assignment]  # which has what a gather reads
 
-            def submission(start):
+            def submission(start: int) -> _Gathered:
                 return _Gathered(history, numbers[start * batch:(start + limit) * batch], batch, self._storage)
 
             chunks = self._gathered[limit] = [
@@ -151,11 +179,11 @@ class ReplayBatches:
                 for start in range(0, len(self._scales), limit)]
         return chunks
 
-    def __len__(self):
+    def __len__(self) -> int:
         return len(self._scales)
 
 
-def replay_batches(predictor, replay, batches):
+def replay_batches(predictor: SuccessorPredictor, replay: SuccessorReplay, batches: Batches) -> ReplayBatches:
     if not isinstance(replay, SuccessorReplay):
         raise TypeError("replay must be the SuccessorReplay returned by keep_replay()")
     batch = predictor.network._layers[0].batch
@@ -166,7 +194,7 @@ def replay_batches(predictor, replay, batches):
     # bytes equality with a memoryview compares elements in Python.
     # Equal lengths turn the buffer-based prefix check into an exact match.
     wide = type(indices) is memoryview and indices.format == "Q"
-    if not wide:
+    if last is not None and not wide:
         if type(previous) is bytes and type(indices) is memoryview:
             if len(previous) == indices.nbytes and previous.startswith(indices):
                 return last
@@ -174,15 +202,14 @@ def replay_batches(predictor, replay, batches):
             return last
     checked = ReplayBatches.__new__(ReplayBatches)
     checked._initialize(replay, batch, indices)
-    if wide and previous == checked._numbers.obj:
+    if last is not None and wide and previous == checked._numbers.obj:
         return last
     replay._checked = checked
     return checked
 
 
-def _trainer(predictor):
-    gpu = predictor.network._gpu
-    _check_learns_blocks(gpu)
+def _trainer(predictor: SuccessorPredictor) -> GPUTraining:
+    gpu = _check_learns_blocks(predictor.network._gpu)
     composed = predictor._coefficients is not None
     if not gpu.keeps_frames() or not gpu.trains_sequences or (
             not composed and not hasattr(gpu._library, "elisa_gpu_train_prediction_replay")):
@@ -191,20 +218,23 @@ def _trainer(predictor):
     return gpu
 
 
-def target_buffer(stored, scratch):
+def target_buffer(stored: int, scratch: Floats | None) -> Floats:
     if scratch is None or len(scratch) < stored:
         return memoryview(bytearray(4 * stored)).cast("f")
-    return scratch if len(scratch) == stored else memoryview(scratch)[:stored]
+    return scratch if len(scratch) == stored else memoryview(scratch)[:stored]  # type: ignore[return-value]  # FP32
 
 
-def release_targets(predictor, scratch, packed):
+def release_targets(predictor: SuccessorPredictor, scratch: Floats | None,
+                    packed: Floats) -> None:
     """Keep one bounded host buffer after a synchronous upload or training call."""
     if len(packed) <= _SCRATCH_VALUES:
         predictor._replay_staging = scratch if scratch is not None and len(scratch) >= len(packed) else packed
 
 
-def _compact_targets(actions, features, count, steps, width, choices, catalog, *, encoded_actions=False,
-                     scratch=None, events=None, event_schema=None):
+def _compact_targets(actions: Actions, features: Floats, count: int, steps: int, width: int, choices: int,
+                     catalog: array[float], *, encoded_actions: bool = False, scratch: Floats | None = None,
+                     events: Codes | None = None,
+                     event_schema: EventSchema | None = None) -> tuple[Floats, array[int]]:
     if choices <= 0 or len(catalog) % choices:
         raise ValueError("replay coefficients must have one row per action")
     groups = len(catalog) // choices
@@ -218,14 +248,14 @@ def _compact_targets(actions, features, count, steps, width, choices, catalog, *
                                      shape_error="actions must hold one executed action or None per example and step")
     else:
         # OutcomeSuccessor already checked and flattened both columns together.
-        if len(actions) != count * steps or len(events) != len(actions):
+        executed: Codes = actions  # type: ignore[assignment]  # codes come with codes
+        if len(executed) != count * steps or len(events) != len(executed):
             raise ValueError("replay events must align with the observed histories")
-        executed = actions
     observed = array("I", [0]) * count
     backend = _cpu_backend()
     try:
         if events is None and (scratch is None or len(scratch) < stored):
-            result = []
+            result: list[bytearray] = []
             backend.fresh_replay_targets(executed, features, choices, catalog, observed, stored, result)
             return memoryview(result[0]).cast("f"), observed
         packed = target_buffer(stored, scratch)
@@ -243,23 +273,25 @@ def _compact_targets(actions, features, count, steps, width, choices, catalog, *
             "Shape": "replay targets must match the predictor dimensions",
             "Schema": "observed event is outside the action's event schema",
         }
-        raise ValueError(messages[error.variant]) from error
+        raise ValueError(messages[error.variant]) from error  # type: ignore[index]  # each refusal says which it is
     return packed, observed
 
 
-def keep_replay(predictor, observations, actions, next_features, *, encoded_actions=False, events=None, event_steps=None,
-                event_schema=None):
+def keep_replay(predictor: SuccessorPredictor, observations: Examples, actions: Actions, next_features: Examples | None,
+                *, encoded_actions: bool = False, events: Codes | None = None, event_steps: int | None = None,
+                event_schema: EventSchema | None = None) -> SuccessorReplay:
     gpu = _trainer(predictor)
     inputs = predictor.network._layers[0].inputs
     width = predictor._feature_width
     choices, catalog = predictor._actions, predictor._coefficients
     # A reentrant upload gets separate snapshot storage.
-    inputs_scratch = predictor.__dict__.pop("_replay_input_staging", None)
+    inputs_scratch: list[bytearray | None] | None = predictor.__dict__.pop("_replay_input_staging", None)
     if inputs_scratch is None:
         inputs_scratch = [None, None]
     frames, (count, steps) = _examples_of(
         observations, inputs, "observations", immutable_snapshot=True, scratch=inputs_scratch)
     if events is None:
+        assert next_features is not None  # a caller gives them or events
         features, shape = _examples_of(
             next_features, width, "next_features", immutable_snapshot=True, scratch=inputs_scratch, slot=1)
         if shape != (count, steps):
@@ -267,7 +299,7 @@ def keep_replay(predictor, observations, actions, next_features, *, encoded_acti
     else:
         if steps != event_steps:
             raise ValueError("observations and events must hold the same examples and steps")
-        features = None
+        features = _NO_FEATURES
     if len(frames) > _UINT_MAX:
         raise ValueError("predictive replay exceeds the GPU indexing limit")
     # Remove staging storage while in use. Nested uploads cannot alias it.
@@ -282,7 +314,8 @@ def keep_replay(predictor, observations, actions, next_features, *, encoded_acti
     return SuccessorReplay(predictor.network.device, (count, steps, inputs, width), choices, catalog, kept, observed)
 
 
-def _constants(predictor, replay, eta, matrix_precision, steps, features, composed):
+def _constants(predictor: SuccessorPredictor, replay: SuccessorReplay, eta: float, matrix_precision: MatrixPrecision,
+               steps: int, features: int, composed: bool) -> tuple[BlockPlan, _Time, int]:
     """What every submission of one schedule shares while the learning rate and precision stay the same."""
     model = predictor.network
     _trainer(predictor)
@@ -294,7 +327,7 @@ def _constants(predictor, replay, eta, matrix_precision, steps, features, compos
     return plan, _Time(dt, tau_m, tau_r, eta, 1.0), signal_width
 
 
-def _submission_limit(max_batches, dense_stride):
+def _submission_limit(max_batches: SupportsIndex | None, dense_stride: int) -> int:
     """How many batches one submission gathers: the caller's bound, or as many as fit the default scratch."""
     limit = _SCRATCH_VALUES // dense_stride or 1 if max_batches is None else index(max_batches)
     if limit < 1:
@@ -305,7 +338,9 @@ def _submission_limit(max_batches, dense_stride):
     return limit
 
 
-def train_replay(predictor, replay, batches, eta, optimizer, matrix_precision, max_batches):
+def train_replay(predictor: SuccessorPredictor, replay: SuccessorReplay, batches: Batches | ReplayBatches, eta: float,
+                 optimizer: str, matrix_precision: MatrixPrecision,
+                 max_batches: SupportsIndex | None) -> tuple[float, ...]:
     if not isinstance(replay, SuccessorReplay):
         raise TypeError("replay must be the SuccessorReplay returned by keep_replay()")
     model = predictor.network
@@ -317,7 +352,7 @@ def train_replay(predictor, replay, batches, eta, optimizer, matrix_precision, m
         raise ValueError("optimizer must be 'adam' or 'sgd'")
     batch, steps = first.batch, replay.shape[1]
     if type(batches) is not ReplayBatches:
-        batches = replay_batches(predictor, replay, batches)
+        batches = replay_batches(predictor, replay, batches)  # type: ignore[arg-type]  # not yet checked
     elif batches._replay() is not replay or batches._batch != batch:
         raise ValueError("replay batches must be checked against this replay and the predictor's batch")
     features = predictor._feature_width
@@ -333,10 +368,10 @@ def train_replay(predictor, replay, batches, eta, optimizer, matrix_precision, m
     model._start_moments(_wanted_moments(momentum, adam))
     for _, source, shares, lent in chunks:
         if adam["stepping"]:
-            adam = dict(adam, first_step=min(model._adam_steps, _ADAM_STEP_LIMIT))
+            adam: AdamRule = {**adam, "first_step": min(model._adam_steps, _ADAM_STEP_LIMIT)}
         descent = momentum, nesterov, adam
         chunk = source, batch, steps * source.count, timing
-        _device_call(model._gpu, chunk, plan, (shares, _SCHEDULE, _NO_DAMPING), descent,
+        _device_call(_check_learns_blocks(model._gpu), chunk, plan, (shares, _SCHEDULE, _NO_DAMPING), descent,
                      replay_width=None if composed else features, lent=lent, collect=raw)
         model._steps += steps * source.count
         if descent[2]["stepping"]:

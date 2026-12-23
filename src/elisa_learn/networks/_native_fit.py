@@ -39,11 +39,19 @@ from ._dense_network import (
 from ._observed_fit import GIVEN_UP, Observation
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Sequence
+    from collections.abc import Callable, Iterator, Mapping, Sequence
+    from typing import TypeVar
+
+    from typing_extensions import Buffer, Unpack
 
     from .._network import MultilayerGLE
+    from .._types import Checkpoint, FitPlan, FitRule, Timing, Trained
     from ._between_passes import BetweenPasses
     from ._dense_network import Fitted
+    from ._observed_fit import FitArrays, Question
+
+    # What a call of the library makes.
+    Made = TypeVar("Made")
 
 # The settings of `train` the library has. A fit with any other one is taken in Python.
 _SETTINGS: Final = frozenset({"weight_decay", "momentum", "nesterov", "optimizer", "betas", "epsilon", "threads",
@@ -57,8 +65,8 @@ class LibraryFit(ABC):
     lends it the networks from where they live, and gives them back what became of them.
     """
 
-    def __init__(self, owner: Any, native: DenseNetwork | DensePopulation, rates: list[float],
-                 rule: dict[str, Any]) -> None:
+    def __init__(self, owner: Trained, native: DenseNetwork | DensePopulation, rates: list[float],
+                 rule: FitRule) -> None:
         self._owner, self._native, self._rates, self._rule = owner, native, rates, rule
         # How the library writes a checkpoint as `save` does.
         self.text = 2 if isinstance(native, DensePopulation) else 1
@@ -81,8 +89,8 @@ class LibraryFit(ABC):
         """What the library makes of the networks it was lent."""
         return self._native.fit(**arguments, observation=observation)
 
-    def run(self, inputs: Any, targets: Any, validation: tuple[Any, Any] | None, *,
-            between: BetweenPasses | None = None, **plan: Any) -> Fitted[Any]:
+    def run(self, inputs: Buffer, targets: Buffer, validation: tuple[Buffer, Buffer] | None, *,
+            between: BetweenPasses | None = None, **plan: Unpack[FitPlan]) -> Fitted[Any]:
         """Train, and leave the networks as the last pass did, or as the best one where the plan asks for it."""
         observation = None if between is None else between.observation(self)
         self.lend()
@@ -111,10 +119,10 @@ class LibraryFit(ABC):
     def checked_rate(self, rate: float) -> float:
         """A pass's learning rate, once `train` would take it."""
         _, _, _, _, fine = _step_parameters(1, self._rule["dt"], self._rule["tau_m"], self._rule["tau_r"], rate)
-        _weight_keep(fine, self._rule["weight_decay"])
+        _weight_keep(fine, self._rule["weight_decay"])  # type: ignore[typeddict-item]  # settled() names it in every rule
         return rate
 
-    def best_states(self, best_epoch: int | None, arrays: Any) -> list[dict[str, Any]] | None:
+    def best_states(self, best_epoch: int | None, arrays: FitArrays) -> list[Checkpoint] | None:
         """A checkpoint of each network as it was after the best pass, where the fit kept them."""
         if best_epoch is None or not len(arrays.best_cells):
             return None
@@ -125,8 +133,9 @@ class LibraryFit(ABC):
 class NativeFit(LibraryFit):
     """The fit of networks on the CPU, which `members` gives."""
 
-    def __init__(self, owner: Any, members: Callable[[], Sequence[MultilayerGLE]], native: DenseNetwork | DensePopulation,
-                 moments: tuple[str, ...], rates: list[float], rule: dict[str, Any]) -> None:
+    def __init__(self, owner: Trained, members: Callable[[], Sequence[MultilayerGLE]],
+                 native: DenseNetwork | DensePopulation, moments: tuple[str, ...], rates: list[float],
+                 rule: FitRule) -> None:
         super().__init__(owner, native, rates, rule)
         self._members, self._moments, self._begun = members, moments, owner._steps
         # The parts each layer has, or will have once it has taken a step. The scale is a number of its own.
@@ -136,7 +145,7 @@ class NativeFit(LibraryFit):
         self._structure = self.structure()
         # The change after which the buffers were last looked up, and what was found.
         self._seen: int | None = None
-        self._paired: list[tuple[memoryview, Any]] = []
+        self._paired: list[tuple[memoryview[float], Any]] = []
 
     def kept_structure(self) -> bool:
         return self._seen == _latest_change[0] or self._structure == self.structure()
@@ -152,7 +161,7 @@ class NativeFit(LibraryFit):
             for position, layer in enumerate(member._layers):
                 yield network, position, layer
 
-    def _parts(self) -> list[tuple[memoryview, Any]]:
+    def _parts(self) -> list[tuple[memoryview[float], Any]]:
         """Each buffer the networks keep, after its place among the library's cells."""
         # Every new layer, and every new buffer of one, counts as a change.
         if self._seen != _latest_change[0]:
@@ -191,7 +200,7 @@ class NativeFit(LibraryFit):
         self._current = True
 
 
-def _interruptible(work: Callable[[Cancellation | None], Fitted[Any]], observation: Observation | None) -> Fitted[Any]:
+def _interruptible(work: Callable[[Cancellation | None], Made], observation: Observation | None) -> Made:
     """Do `work`, and cancel it when a signal such as Ctrl-C or what observes it raises.
 
     In the main thread the work goes to a thread of its own, since the library would keep signals waiting. The
@@ -199,12 +208,14 @@ def _interruptible(work: Callable[[Cancellation | None], Fitted[Any]], observati
     """
     if threading.current_thread() is not threading.main_thread():
         return _guarded(work, observation)
-    requests: SimpleQueue[tuple[Any, ...] | None] = SimpleQueue()
+    requests: SimpleQueue[Question | None] = SimpleQueue()
     replies: SimpleQueue[int] = SimpleQueue()
-    cancelled, closing, results, errors = Cancellation(), threading.Event(), [], []
+    cancelled, closing = Cancellation(), threading.Event()
+    results: list[Made] = []
+    errors: list[BaseException] = []
     watch = None if observation is None else observation.watch
 
-    def asked(*question: Any) -> int:
+    def asked(*question: Unpack[Question]) -> int:
         if closing.is_set():
             return GIVEN_UP
         requests.put(question)
@@ -218,13 +229,13 @@ def _interruptible(work: Callable[[Cancellation | None], Fitted[Any]], observati
         finally:
             requests.put(None)
 
-    if watch is not None:
+    if observation is not None and watch is not None:
         observation.watch = asked
     thread = threading.Thread(target=worker, name="elisa-learn-fit")
     thread.start()
     try:
         while (question := requests.get()) is not None:
-            replies.put(watch(*question))
+            replies.put(watch(*question))  # type: ignore[misc]  # nothing asks but what is watched
         thread.join()
     except BaseException:
         closing.set()
@@ -237,13 +248,14 @@ def _interruptible(work: Callable[[Cancellation | None], Fitted[Any]], observati
     return results[0]
 
 
-def _guarded(work: Callable[[Cancellation | None], Fitted[Any]], observation: Observation | None) -> Fitted[Any]:
+def _guarded(work: Callable[[Cancellation | None], Made], observation: Observation | None) -> Made:
     """Do `work` in this thread, and raise what its observation raised once the library has returned."""
     if observation is None or observation.watch is None:
         return work(None)
-    watch, errors = observation.watch, []
+    watch = observation.watch
+    errors: list[BaseException] = []
 
-    def careful(*question: Any) -> int:
+    def careful(*question: Unpack[Question]) -> int:
         try:
             return watch(*question)
         except BaseException as error:  # noqa: BLE001 - raised again in the thread that asked
@@ -264,9 +276,9 @@ def _extras(layer: DenseGLE) -> list[str]:
     return extras + ["plasticity"] * (len(layer.plasticity) > 0) + ["learns_time_constants"] * layer.learns_time_constants
 
 
-def settled(owner: Any, layers: Sequence[Any], epochs: int, schedule: Callable[[int], float] | None, seed: int, steps: int,
-            timing: tuple[float, float, float, float], settings: dict[str, Any],
-            threads: int = 1) -> tuple[list[float], dict[str, Any], tuple[str, ...]] | None:
+def settled(owner: Trained, layers: Sequence[DenseGLE], epochs: int, schedule: Callable[[int], float] | None, seed: int,
+            steps: int, timing: Timing, settings: Mapping[str, Any],
+            threads: int = 1) -> tuple[list[float], FitRule, tuple[str, ...]] | None:
     """The learning rates of a fit's passes of `steps` steps, the rule of its steps, and the moments that descent needs.
 
     `owner` counts the steps behind the networks whose `layers` learn. None says that the library cannot take the fit:
@@ -288,32 +300,32 @@ def settled(owner: Any, layers: Sequence[Any], epochs: int, schedule: Callable[[
             _weight_keep(fine, settings.get("weight_decay", 0.0))
         for layer in layers:
             _check_time_constants(layer, step)
-        momentum, nesterov, adam = _descent(*(settings.get(name, default) for name, default in (
-            ("optimizer", "sgd"), ("momentum", 0.0), ("nesterov", False), ("betas", None), ("epsilon", None))),
-            owner._adam_steps)
-        rule = {"dt": dt, "tau_m": tau_m, "tau_r": tau_r, "weight_decay": settings.get("weight_decay", 0.0),
+        momentum, nesterov, adam = _descent(
+            settings.get("optimizer", "sgd"), settings.get("momentum", 0.0), settings.get("nesterov", False),
+            settings.get("betas"), settings.get("epsilon"), owner._adam_steps)
+        rule: FitRule = {"dt": dt, "tau_m": tau_m, "tau_r": tau_r, "weight_decay": settings.get("weight_decay", 0.0),
                 "momentum": momentum, "nesterov": nesterov, "threads": threads,
                 "vectorized": bool(settings.get("vectorized", False))}
-        alignment = _alignment(*(settings.get(name, default) for name, default in (
-            ("pal_noise", 0.0), ("pal_rate", 0.0), ("pal_decay", None), ("pal_seed", 0))), owner._steps)
-        rule |= {"eta_backward": _finite_fp32(settings.get("eta_backward", 0.0), "eta_backward"),
-                 "eta_tau": _eta_scale(settings.get("eta_tau", 0.0), "eta_tau"), "pal_noise": alignment["deviation"],
-                 "pal_rate": alignment["rate"], "pal_decay": alignment["decay"], "pal_seed": alignment["seed"]}
+        alignment = _alignment(settings.get("pal_noise", 0.0), settings.get("pal_rate", 0.0), settings.get("pal_decay"),
+                               settings.get("pal_seed", 0), owner._steps)
+        rule["eta_backward"] = _finite_fp32(settings.get("eta_backward", 0.0), "eta_backward")
+        rule["eta_tau"] = _eta_scale(settings.get("eta_tau", 0.0), "eta_tau")
+        rule["pal_noise"], rule["pal_rate"] = alignment["deviation"], alignment["rate"]
+        rule["pal_decay"], rule["pal_seed"] = alignment["decay"], alignment["seed"]
         if adam["stepping"]:
-            rule |= {"second_decay": adam["second_decay"], "epsilon": adam["epsilon"]}
+            rule["second_decay"], rule["epsilon"] = adam["second_decay"], adam["epsilon"]
         return rates, rule, _wanted_moments(momentum, adam)
     except (TypeError, ValueError, OverflowError):
         return None
 
 
-def native_fit(owner: Any, members: Callable[[], Sequence[MultilayerGLE]], epochs: int,
+def native_fit(owner: Trained, current: Callable[[], Sequence[MultilayerGLE]], epochs: int,
                schedule: Callable[[int], float] | None, seed: int, steps: int, threads: int,
-               timing: tuple[float, float, float, float], settings: dict[str, Any], *,
+               timing: Timing, settings: Mapping[str, Any], *,
                population: bool = False) -> NativeFit | None:
     """How the library would take these passes of networks on the CPU, or None where Python has to, as `settled` says."""
-    reference = members
-    members = reference()
-    first: Sequence[DenseGLE] = members[0]._layers
+    members = current()
+    first = members[0]._layers
     layers = [layer for member in members for layer in member._layers]
     if population and "vectorized" in settings:
         # Only `MultilayerGLE.train` has the setting.
@@ -342,7 +354,7 @@ def native_fit(owner: Any, members: Callable[[], Sequence[MultilayerGLE]], epoch
                                  activations, extras, len(moments))
     except (TypeError, ValueError, OverflowError):
         return None
-    return NativeFit(owner, reference, native, moments, rates, rule)
+    return NativeFit(owner, current, native, moments, rates, rule)
 
 
 def dense_network_of(model: MultilayerGLE, *, moments: bool = True) -> DenseNetwork:

@@ -1,16 +1,30 @@
 """Epoch loops for a population: every network trains on its own sequence, pass after pass."""
+
+from __future__ import annotations
+
 from functools import partial
 from math import isfinite
 from operator import index
 from time import perf_counter
+from typing import TYPE_CHECKING, SupportsIndex
 
 from ._held_out_score import HeldOutScore
 from .networks._between_passes import BetweenPasses
-from ._workflow import (FitHistory, _chunk, _min_delta, _repeat, _sets_best, _shuffle_order, _shuffled_chunk,
-                        _waited)
+from ._history import FitHistory, _min_delta, _sets_best, _waited
+from ._workflow import _chunk, _repeat, _shuffle_order, _shuffled_chunk
+
+if TYPE_CHECKING:
+    from array import array
+    from collections.abc import Callable, Iterable, Sequence
+
+    from typing_extensions import Self, Unpack
+
+    from ._types import (Checkpoint, Dynamics, EvaluationSettings, FilePath, LayerShape, ObservedPlan, Floats,
+                         PopulationFrames, PopulationStep, PopulationTraining, Schedule, Timing)
+    from ._workflow import Between
 
 
-def _spread(epoch, epochs, history):
+def _spread(epoch: int, epochs: int, history: FitHistory[tuple[float, ...]]) -> str:
     """One line with a pass's lowest, mean and highest loss, its mean validation loss and score, and its time."""
     losses = history[-1]
     line = (f"epoch {epoch + 1}/{epochs}: loss {min(losses):.6g} lowest, {sum(losses) / len(losses):.6g} mean, "
@@ -20,7 +34,7 @@ def _spread(epoch, epochs, history):
     return line + f", {history.seconds[-1]:.3g} s"
 
 
-def _mean(losses):
+def _mean(losses: tuple[float, ...]) -> float:
     return sum(losses) / len(losses)
 
 
@@ -48,12 +62,34 @@ class PopulationFitting:
     BetweenPasses, says so with `_library_observes`.
     """
 
+    if TYPE_CHECKING:
+        _count: int
+        _shape: Sequence[LayerShape]
+
+        def train(self, inputs: PopulationFrames, targets: PopulationFrames,
+                  **settings: Unpack[PopulationTraining]) -> tuple[float, ...]: ...
+        def evaluate(self, inputs: PopulationFrames, targets: PopulationFrames,
+                     **settings: Unpack[EvaluationSettings]) -> tuple[float, ...]: ...
+        def predict(self, inputs: PopulationFrames, **settings: Unpack[EvaluationSettings]) -> list[memoryview[float]]: ...
+        def reset_state(self) -> None: ...
+        def state_dicts(self) -> list[Checkpoint]: ...
+        def load_state_dicts(self, checkpoints: Iterable[Checkpoint]) -> None: ...
+        def save(self, path: FilePath) -> None: ...
+        def _sequences(self, inputs: PopulationFrames,
+                       targets: PopulationFrames) -> tuple[Sequence[Floats], Sequence[Floats], int]: ...
+
     _library_observes = False
 
-    def fit(self, inputs, targets, *, epochs, dt, tau_m, tau_r, eta, chunk_steps=None, schedule=None,
-            reset_each_epoch=True, callback=None, validation=None, score=None, patience=None, restore_best=False,
-            min_delta=0.0, shuffle=False, hold=1, seed=0, verbose=False, checkpoint=None, resume=None, repeat=1,
-            **settings):
+    def fit(self, inputs: PopulationFrames, targets: PopulationFrames, *, epochs: SupportsIndex, dt: float,
+            tau_m: float, tau_r: float, eta: float, chunk_steps: SupportsIndex | None = None,
+            schedule: Schedule | None = None, reset_each_epoch: bool = True,
+            callback: Callable[[int, tuple[float, ...]], object] | None = None,
+            validation: tuple[PopulationFrames, PopulationFrames] | None = None,
+            score: Callable[[Self], Iterable[float]] | HeldOutScore | None = None,
+            patience: SupportsIndex | None = None, restore_best: bool = False, min_delta: float = 0.0,
+            shuffle: bool = False, hold: SupportsIndex = 1, seed: SupportsIndex = 0, verbose: bool = False,
+            checkpoint: FilePath | None = None, resume: FilePath | None = None, repeat: SupportsIndex = 1,
+            **settings: Unpack[PopulationStep]) -> FitHistory[tuple[float, ...]]:
         """Train every network for `epochs` passes over its sequence and return each pass's mean losses.
 
         The arguments work as MultilayerGLE.fit describes, with one sequence
@@ -95,18 +131,21 @@ class PopulationFitting:
         length = given * repeat if chunk_steps is None else index(chunk_steps)
         if length < 1:
             raise ValueError("chunk_steps must be at least 1")
-        timing = {"dt": dt, "tau_m": tau_m, "tau_r": tau_r}
+        timing: Dynamics = {"dt": dt, "tau_m": tau_m, "tau_r": tau_r}
         if isinstance(score, HeldOutScore):
             score.prepare(self._count, *self._shape[0][:2], self._shape[-1][2])
         between = self._between(epochs, schedule, callback, score, checkpoint, resume, verbose)
-        history = best_state = None
+        history: FitHistory[tuple[float, ...]] | None = None
+        best_state: list[Checkpoint] | None = None
         if self._library_observes or between.idle:
-            plan = {"between": between} if self._library_observes else {}
+            plan: ObservedPlan = {
+                "patience": index(patience or 0), "restore_best": bool(restore_best), "min_delta": min_delta,
+                "chunk_steps": min(length, given * repeat), "repeat": repeat, "shuffle": bool(shuffle), "hold": hold,
+                "seed": index(seed), "reset_each_epoch": bool(reset_each_epoch)}
+            if self._library_observes:
+                plan["between"] = between
             history = self._native_fit((inputs, targets), (sources, wanted), given * repeat, epochs, schedule,
-                                       (dt, tau_m, tau_r, eta), validation, settings, patience=index(patience or 0),
-                                       restore_best=bool(restore_best), min_delta=min_delta,
-                                       chunk_steps=min(length, given * repeat), repeat=repeat, shuffle=bool(shuffle),
-                                       hold=hold, seed=index(seed), reset_each_epoch=bool(reset_each_epoch), **plan)
+                                       (dt, tau_m, tau_r, eta), validation, settings, **plan)
         if history is None:
             if resume is not None:
                 raise ValueError("resume needs a fit that the library takes")
@@ -117,13 +156,13 @@ class PopulationFitting:
             return history
         if isinstance(score, HeldOutScore):
             score = partial(score.of_population, repeat=repeat, threads=settings.get("threads"), **timing)
-        waited = _waited(history)
+        waited, limit = _waited(history), None if patience is None else index(patience)
         observe = getattr(schedule, "observe", None)
         for epoch in range(len(history), 0 if between.ended else epochs):
-            if patience is not None and waited >= patience:
+            if limit is not None and waited >= limit:
                 break
             started = perf_counter()
-            settings_now = dict(settings, eta=eta if schedule is None else schedule(epoch), **timing)
+            settings_now: PopulationTraining = {**settings, "eta": eta if schedule is None else schedule(epoch), **timing}
             if reset_each_epoch:
                 self.reset_state()
             order = _shuffle_order(given // hold, index(seed) + epoch) if shuffle else None
@@ -154,19 +193,23 @@ class PopulationFitting:
             self.load_state_dicts(best_state)
         return history
 
-    def _between(self, *between):
+    def _between(self, *between: Unpack[Between]) -> BetweenPasses:
         """What a fit does between its passes, as the library's side of it takes it."""
         return BetweenPasses(*between, scores=self._scores, mean=_mean, line=_spread, report=self._report)
 
-    def _native_fit(self, lessons, sequences, steps, epochs, schedule, timing, validation, settings, **plan):
+    def _native_fit(self, lessons: tuple[PopulationFrames, PopulationFrames],
+                    sequences: tuple[Sequence[Floats], Sequence[Floats]], steps: int, epochs: int,
+                    schedule: Schedule | None, timing: Timing,
+                    validation: tuple[PopulationFrames, PopulationFrames] | None, settings: PopulationStep,
+                    **plan: Unpack[ObservedPlan]) -> FitHistory[tuple[float, ...]] | None:
         """The history of every pass, taken in one call to the library, or None where Python has to take them."""
         return None
 
-    def _report(self, line):
+    def _report(self, line: str) -> None:
         """Show one line of what `verbose` asks for."""
         print(line)
 
-    def _scores(self, score):
+    def _scores(self, score: Callable[[Self], Iterable[float]]) -> tuple[float, ...]:
         """The scores `score` gives this population, one number per network."""
         scores = tuple(map(float, score(self)))
         if len(scores) != self._count:
@@ -174,13 +217,16 @@ class PopulationFitting:
         return scores
 
     @staticmethod
-    def _shuffled_training(sources, targets, order, start, stop, batch, widths, hold, repeat):
+    def _shuffled_training(sources: Sequence[Floats], targets: Sequence[Floats], order: array[int], start: int,
+                           stop: int, batch: int, widths: tuple[int, int], hold: int,
+                           repeat: int) -> tuple[PopulationFrames, PopulationFrames]:
         """Preserve per-network sequences for trainers that do not accept a packed population."""
         pairs = [_shuffled_chunk(source, target, order, start, stop, batch, widths, hold, repeat)
                  for source, target in zip(sources, targets)]
         return [frames for frames, _ in pairs], [wanted for _, wanted in pairs]
 
-    def _fit_pass(self, sources, wanted, steps, length, repeat, settings, order, hold):
+    def _fit_pass(self, sources: Sequence[Floats], wanted: Sequence[Floats], steps: int, length: int, repeat: int,
+                  settings: PopulationTraining, order: array[int] | None, hold: int) -> tuple[float, ...]:
         """Train every network on its sequence in chunks of `length` steps and return each one's mean loss."""
         batch, width, outputs = *self._shape[0][:2], self._shape[-1][2]
         totals = [0.0] * self._count

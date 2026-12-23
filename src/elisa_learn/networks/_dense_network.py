@@ -28,10 +28,13 @@ from .._layers import _ACTIVATIONS, _shuffle_words
 from ._observed_fit import FitArrays, Observation, Observer
 
 if TYPE_CHECKING:
-    from collections.abc import Buffer, Callable, Collection, Sequence
-    from typing import Self
+    from collections.abc import Callable, Collection, Sequence
+    from ctypes import Array, c_char, _CArgObject
+
+    from typing_extensions import Buffer, Self, Unpack
 
     from .._library_binding import Cancellation
+    from .._types import Activation, Borrowed, LibraryRule
 
 # What a pass's loss is: one number, or one for each network of a population.
 Loss = TypeVar("Loss")
@@ -152,6 +155,8 @@ class Elsewhere:
 
     Without them the fit stays on the CPU, and may still say more than its rule and plan have room for.
     """
+    place: FitPlace
+    message: Array[c_char]
 
     def __init__(self, place: FitPlace | None = None, runs: array[int] | None = None) -> None:
         self.place, self.message = FitPlace() if place is None else place, create_string_buffer(1024)
@@ -163,18 +168,18 @@ class Elsewhere:
         self.place.seed_above, self.place.seed_words = _library_binding.lent(above, c_uint32, "I")
         self.place.vectorized = vectorized
 
-    def lent(self) -> tuple[Any, ...]:
+    def lent(self) -> tuple[object, ...]:
         """The trainer, the runs and the room for a refusal, as the library takes them."""
         return byref(self.place), *self._runs, self.message, len(self.message)
 
 
 @lru_cache(maxsize=1)
-def _functions() -> dict[str, Any]:
+def _functions() -> dict[str, Callable[..., int]]:
     return _library_binding.functions("network_", SIGNATURES, c_int32)
 
 
 @lru_cache(maxsize=1)
-def _sizes() -> dict[str, Any]:
+def _sizes() -> dict[str, Callable[..., int]]:
     return _library_binding.functions("network_", {"counts": (c_uint64,), "cells": _COUNTS}, c_uint64)
 
 
@@ -184,15 +189,15 @@ def _call(name: str, *arguments: object) -> None:
         raise NetworkError(status, _library_binding.explained(status))
 
 
-def _frames(values: Buffer) -> tuple[Any, int]:
+def _frames(values: Buffer) -> tuple[Borrowed, int]:
     return _library_binding.lent(values, c_float, "f")
 
 
-def _reals(values: Buffer) -> tuple[Any, int]:
+def _reals(values: Buffer) -> tuple[Borrowed, int]:
     return _library_binding.lent(values, c_double, "d")
 
 
-def _numbers(values: Sequence[int]) -> tuple[Any, int]:
+def _numbers(values: Sequence[int]) -> tuple[Borrowed, int]:
     return (c_uint64 * len(values))(*values), len(values)
 
 
@@ -252,7 +257,7 @@ class NetworkArrays(Generic[Loss]):
         network._describe(count, batch, widths, activations, extras, moments)
         return network
 
-    def _lent_counts(self) -> tuple[Any, int]:
+    def _lent_counts(self) -> tuple[Borrowed, int]:
         return _library_binding.lent(self._counts, c_uint64, "Q")
 
     def _keep_in(self, counts: array[int] | memoryview, cells: array[float] | memoryview) -> None:
@@ -291,19 +296,19 @@ class NetworkArrays(Generic[Loss]):
         return tuple(self._counts[5:6 + self._counts[1]])
 
     @property
-    def activations(self) -> tuple[str, ...]:
+    def activations(self) -> tuple[Activation, ...]:
         return tuple(_ACTIVATIONS[number] for number in self._counts[6 + self._counts[1]:6 + 2 * self._counts[1]])
 
     @cached_property
     def _networks(self) -> int:
         return len(self._cells) // _sizes()["cells"](*self._lent_counts())
 
-    def _part(self, network: int, layer: int, name: str) -> memoryview:
+    def _part(self, network: int, layer: int, name: str) -> memoryview[float]:
         """The live float32 values of a layer's part in one of the networks."""
         first, length = self._places.get((layer, name)) or self._place(layer, name)
         networks = self._networks
         first += range(networks)[network] * (len(self._cells) // networks)
-        return memoryview(self._cells)[first:first + length]
+        return memoryview(self._cells)[first:first + length]  # type: ignore[return-value]  # its cells are FP32
 
     def _place(self, layer: int, name: str) -> tuple[int, int]:
         found = (c_uint64 * 2)()
@@ -316,10 +321,9 @@ class NetworkArrays(Generic[Loss]):
         raise NotImplementedError
 
     def _rule(self, dt: float, tau_m: float, tau_r: float, eta: float = 0.0, weight_decay: float = 0.0,
-              momentum: float | None = None, nesterov: bool = False, second_decay: float = 0.999,
-              epsilon: float = 1e-8, eta_backward: float = 0.0, pal_noise: float = 0.0, pal_rate: float = 0.0,
-              pal_decay: float | None = None, pal_seed: int = 0, eta_tau: float = 0.0,
-              threads: int | None = None) -> Any:
+              momentum: float | None = None, nesterov: bool = False, second_decay: float = 0.999, epsilon: float = 1e-8,
+              eta_backward: float = 0.0, pal_noise: float = 0.0, pal_rate: float = 0.0, pal_decay: float | None = None,
+              pal_seed: int = 0, eta_tau: float = 0.0, threads: int | None = None) -> _CArgObject:
         """How to integrate and learn. `momentum` is 0.9 by default where moments are kept."""
         moments = self._counts[4]
         carried = (0.9 if moments else 0.0) if momentum is None else momentum
@@ -332,12 +336,12 @@ class NetworkArrays(Generic[Loss]):
         """Start a new trajectory with the weights as they are."""
         _call("rest", *self._network)
 
-    def _measured(self, name: str, inputs: Buffer, targets: Buffer, rule: dict[str, Any]) -> Loss:
+    def _measured(self, name: str, inputs: Buffer, targets: Buffer, rule: LibraryRule) -> Loss:
         losses = array("d", bytes(8 * self._networks))
         _call(name, *self._network, self._rule(**rule), *_frames(inputs), *_frames(targets), *_reals(losses))
         return self._entries(losses, self._networks)[0]
 
-    def train(self, inputs: Buffer, targets: Buffer, **rule: Any) -> Loss:
+    def train(self, inputs: Buffer, targets: Buffer, **rule: Unpack[LibraryRule]) -> Loss:
         """Learn from every step in turn and return the mean squared error before each step's update.
 
         dt, tau_m, tau_r and eta are required. weight_decay, momentum, nesterov, second_decay, epsilon, threads,
@@ -345,11 +349,11 @@ class NetworkArrays(Generic[Loss]):
         """
         return self._measured("train", inputs, targets, rule)
 
-    def evaluate(self, inputs: Buffer, targets: Buffer, **rule: Any) -> Loss:
+    def evaluate(self, inputs: Buffer, targets: Buffer, **rule: Unpack[LibraryRule]) -> Loss:
         """The mean squared error from rest. Nothing changes."""
         return self._measured("evaluate", inputs, targets, rule)
 
-    def _predicted(self, inputs: Buffer, rule: dict[str, Any]) -> memoryview:
+    def _predicted(self, inputs: Buffer, rule: LibraryRule) -> memoryview[float]:
         """The last layer's rates from rest, of shape (networks, steps, batch, outputs)."""
         lent, count = _frames(inputs)
         networks, widths = self._networks, self.widths
@@ -363,7 +367,7 @@ class NetworkArrays(Generic[Loss]):
             restore_best: bool = False, chunk_steps: int = 0, repeat: int = 1, shuffle: bool = False, hold: int = 1,
             seed: int = 0, reset_each_epoch: bool = True, cancelled: Cancellation | None = None,
             companions: Companions | None = None, observation: Observation | None = None,
-            elsewhere: Elsewhere | None = None, vectorized: bool = False, **rule: Any) -> Fitted[Loss]:
+            elsewhere: Elsewhere | None = None, vectorized: bool = False, **rule: Unpack[LibraryRule]) -> Fitted[Loss]:
         """Take one pass over the frames for each of `rates`, the passes' learning rates, in one call.
 
         The other settings mean what they do in `MultilayerGLE.fit`, and the losses are the same. chunk_steps is
@@ -411,7 +415,7 @@ class NetworkArrays(Generic[Loss]):
                      *record, *best_counts, *_frames(arrays.best_cells))
             status = (_functions()["fit_observed"](*asked, stop) if elsewhere is None
                       else _functions()["fit_observed_on"](*asked, *elsewhere.lent(), stop))
-        if status == _DEVICE:
+        if status == _DEVICE and elsewhere is not None:
             raise RuntimeError(elsewhere.message.value.decode(errors="replace"))
         if status not in (0, _CANCELLED, _DIVERGED):
             raise NetworkError(status, companions.explained(status))
@@ -458,7 +462,7 @@ class DenseNetwork(NetworkArrays[float]):
             raise ValueError(f"the checkpoint holds a population of {network._networks} networks")
         return network
 
-    def part(self, layer: int, name: str) -> memoryview:
+    def part(self, layer: int, name: str) -> memoryview[float]:
         """The live float32 values of a layer's part, which is empty where the layer has none.
 
         The parts are those of `DenseGLE`, among them "weights", "bias", "eta_scale" (one value), "tau_m", "tau_r",
@@ -466,10 +470,10 @@ class DenseNetwork(NetworkArrays[float]):
         """
         return self._part(0, layer, name)
 
-    def predict(self, inputs: Buffer, **rule: Any) -> memoryview:
+    def predict(self, inputs: Buffer, **rule: Unpack[LibraryRule]) -> memoryview[float]:
         """The last layer's rates from rest, of shape (steps, batch, outputs). The network stays as it is."""
         rates = self._predicted(inputs, rule)
-        return rates.cast("B").cast("f", rates.shape[1:])
+        return rates.cast("B").cast("f", rates.shape[1:])  # type: ignore[index]  # every view has a shape
 
     def _entries(self, losses: array[float], networks: int) -> Sequence[float]:
         return losses
@@ -504,11 +508,11 @@ class DensePopulation(NetworkArrays[tuple[float, ...]]):
         """As many networks of this shape at rest, whose weights are zero until the library fills them in."""
         return DensePopulation._described(len(members), 1, self.widths, self.activations, [()] * len(self.activations), moments)
 
-    def part(self, network: int, layer: int, name: str) -> memoryview:
+    def part(self, network: int, layer: int, name: str) -> memoryview[float]:
         """The live float32 values of a layer's part in one network, as `DenseNetwork.part` gives them."""
         return self._part(network, layer, name)
 
-    def predict(self, inputs: Buffer, **rule: Any) -> memoryview:
+    def predict(self, inputs: Buffer, **rule: Unpack[LibraryRule]) -> memoryview[float]:
         """The last layers' rates from rest, of shape (networks, steps, batch, outputs). Nothing changes."""
         return self._predicted(inputs, rule)
 

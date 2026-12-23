@@ -10,7 +10,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 if TYPE_CHECKING:
-    from collections.abc import Buffer, Mapping
+    from collections.abc import Callable, Mapping
+    from ctypes import _CArgObject, _SimpleCData
+
+    from typing_extensions import Buffer
+
+    from ._types import Borrowed
 
 ABI_VERSION: Final = 1
 
@@ -31,7 +36,7 @@ def library() -> ctypes.CDLL:
     return loaded
 
 
-def functions(prefix: str, signatures: Mapping[str, tuple[type, ...]], answer: type) -> dict[str, Any]:
+def functions(prefix: str, signatures: Mapping[str, tuple[type, ...]], answer: type) -> dict[str, Callable[..., Any]]:
     """The library's functions named `elisa_learn_` and `prefix`, by the rest of their names.
 
     `signatures` gives each one's parameters, and all of them return `answer`.
@@ -53,12 +58,12 @@ class Cancellation:
         self._flag.value = 1
 
 
-def flag(cancelled: Cancellation | None) -> Any:
+def flag(cancelled: Cancellation | None) -> _CArgObject | None:
     """What a cancellable function takes for `cancelled`."""
     return None if cancelled is None else ctypes.byref(cancelled._flag)
 
 
-def lent(values: Buffer, kind: type, letter: str) -> tuple[Any, int]:
+def lent(values: Buffer, kind: type[_SimpleCData[Any]], letter: str) -> tuple[Borrowed, int]:
     """Lend a contiguous buffer of numbers `letter` without copying it, and copy one that ctypes cannot lend."""
     view = memoryview(values)
     if view.format != letter or not view.c_contiguous:
