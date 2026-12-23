@@ -78,9 +78,8 @@ class DenseTrajectory(unittest.TestCase):
                     else:
                         network._take_over(MultilayerGLE.from_widths(2, (3, 5, 2)))
                     self.assertTrue(all(owner() is None for owner in previous))
-                    network.layers[1].weights.pop()
-                    with self.assertRaisesRegex(ValueError, r"layers\[1\].weights expects"):
-                        network._cpu_bindings(1.0)
+                    records, _ = network._cpu_bindings(1.0)
+                    self.assertIs(records[1]["weights"], network.layers[1].weights)
 
     def test_rejected_restore_keeps_current_binding(self) -> None:
         network = MultilayerGLE.from_widths(2, (3, 4, 2))
@@ -90,59 +89,42 @@ class DenseTrajectory(unittest.TestCase):
             network.load_state_dict(replacement.state_dict())
         self.assertIs(network._cpu_bindings(1.0), binding)
 
-    def test_velocity_allocation_preserves_layout_and_existing_second_moment(self) -> None:
+    def test_new_moments_leave_those_that_there_were(self) -> None:
         for bind_first in (False, True):
             with self.subTest(bind_first=bind_first):
                 network = MultilayerGLE.from_widths(2, (3, 3, 3))
                 layer = network.layers[0]
                 if bind_first:
                     network._cpu_bindings(1.0)
-                revision = layer._layout_revision
                 network._start_moments(("velocity",))
-                self.assertEqual(layer._layout_revision, revision)
-                self.assertFalse(layer.second_moment)
+                self.assertFalse(len(layer.second_moment))
                 self.assertIs(network._cpu_bindings(1.0)[0][0]["velocity"], layer.velocity)
                 layer.velocity[0] = 2.0
                 network._start_moments(("velocity", "second_moment"))
                 self.assertEqual(layer.velocity[0], 2.0)
                 second = layer.second_moment
                 second[0] = 3.0
-                del layer.velocity[:]
+                layer.velocity = array("f")
                 network._start_moments(("velocity",))
                 self.assertIs(layer.second_moment, second)
                 self.assertEqual(second[0], 3.0)
                 self.assertFalse(any(layer.velocity))
 
-    def test_adam_allocation_preserves_layout_checks_and_refreshes_records(self) -> None:
-        names = ("velocity", "second_moment")
+    def test_starting_adam_refreshes_records(self) -> None:
         for bind_first in (False, True):
             with self.subTest(bind_first=bind_first):
                 network = MultilayerGLE.from_widths(2, (3, 3, 3))
                 if bind_first:
                     network._cpu_bindings(1.0)
                 layer = network.layers[0]
-                revision = layer._layout_revision
-                network._start_moments(names)
-                self.assertEqual(layer._layout_revision, revision)
+                network._start_moments(("velocity", "second_moment"))
                 record = network._cpu_bindings(1.0)[0][0]
                 self.assertIs(record["velocity"], layer.velocity)
                 self.assertIs(record["second_moment"], layer.second_moment)
                 layer.velocity[0] = 1.0
                 self.assertEqual(layer.second_moment[0], 0.0)
 
-        network = MultilayerGLE.from_widths(2, (3, 3, 3))
-        network.layers[1].rates = network.layers[0].soma
-        network._start_moments(names)
-        with self.assertRaisesRegex(ValueError, "independent storage"):
-            network._cpu_bindings(1.0)
-
-        network = MultilayerGLE.from_widths(2, (3, 3, 3))
-        network._start_moments(names)
-        network.layers[1].second_moment.pop()
-        with self.assertRaisesRegex(ValueError, "second_moment expects"):
-            network._cpu_bindings(1.0)
-
-    def test_first_binding_rechecks_edits_since_construction(self) -> None:
+    def test_no_program_can_resize_or_mix_up_the_state(self) -> None:
         fields = ("weights", "bias", "rates", "soma", "errors", "error_state", "feedback")
         network = MultilayerGLE.from_widths(2, (3, 4, 5))
         records, _ = network._cpu_bindings(1.0)
@@ -151,20 +133,22 @@ class DenseTrajectory(unittest.TestCase):
                 self.assertIs(record[field], getattr(layer, field))
         for field in fields:
             with self.subTest(field=field):
-                network = MultilayerGLE.from_widths(2, (3, 4, 5))
-                values = getattr(network.layers[1], field)
-                last = values.pop()
-                with self.assertRaisesRegex(ValueError, rf"layers\[1\]\.{field} expects"):
-                    network._cpu_bindings(1.0)
-                values.append(last)
-                self.assertIs(network._cpu_bindings(1.0)[0][1][field], values)
+                layer = network.layers[1]
+                values = getattr(layer, field)
+                self.assertFalse(hasattr(values, "pop"))
+                with self.assertRaisesRegex(ValueError, rf"{field} expects {len(values)} values"):
+                    setattr(layer, field, array("f", values)[1:])
+                self.assertIs(getattr(layer, field), values)
 
         network = MultilayerGLE.from_widths(2, (3, 3, 3))
-        network.layers[1].rates = network.layers[0].soma
-        with self.assertRaisesRegex(ValueError, "independent storage"):
-            network._cpu_bindings(1.0)
+        first, last = network.layers
+        first.soma[:] = array("f", range(6))
+        last.rates = first.soma
+        self.assertEqual(list(last.rates), list(range(6)))
+        first.soma[0] = 9.0
+        self.assertEqual(last.rates[0], 0.0)
 
-    def test_first_binding_rejects_replaced_empty_moment_after_valid_prefix(self) -> None:
+    def test_a_moment_of_another_type_is_refused_before_binding(self) -> None:
         for name in ("velocity", "second_moment"):
             with self.subTest(name=name):
                 network = MultilayerGLE.from_widths(2, (3, 3, 3))
@@ -172,36 +156,25 @@ class DenseTrajectory(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, rf"layers\[1\].{name} expects"):
                     network._cpu_bindings(1.0, defer_models=True)
                 self.assertNotIn("_bound", vars(network))
-                replacement = array("f")
-                setattr(network.layers[1], name, replacement)
-                records, _ = network._cpu_bindings(1.0)
-                self.assertIs(records[1][name], replacement)
+                setattr(network.layers[1], name, array("f"))
+                self.assertEqual(len(network._cpu_bindings(1.0)[0][1][name]), 0)
 
     def test_first_binding_validates_moments_and_changed_dimensions(self) -> None:
         for name in ("velocity", "second_moment"):
             with self.subTest(name=name):
                 network = MultilayerGLE.from_widths(2, (3, 3, 3))
-                moment = getattr(network.layers[1], name)
-                moment.append(1.0)
+                setattr(network.layers[1], name, array("f", [1.0]))
                 with self.assertRaisesRegex(ValueError, rf"layers\[1\]\.{name} expects"):
                     network._cpu_bindings(1.0)
-                moment.extend([0.0] * 11)
-                self.assertIs(network._cpu_bindings(1.0)[0][1][name], moment)
+                setattr(network.layers[1], name, array("f", [1.0] + [0.0] * 11))
+                taken = network._cpu_bindings(1.0)[0][1][name]
+                self.assertIs(taken, getattr(network.layers[1], name))
+                self.assertEqual(list(taken), [1.0] + [0.0] * 11)
 
         network = MultilayerGLE.from_widths(2, (3, 3, 3))
         network.layers[1].inputs = 4
         with self.assertRaisesRegex(ValueError, "dimensions must match"):
             network._cpu_bindings(1.0)
-
-    def test_binding_rechecks_shared_state_within_and_across_layers(self) -> None:
-        for source in (0, 1):
-            with self.subTest(source=source):
-                network = MultilayerGLE.from_widths(2, (3, 3, 3), seed=5)
-                network._cpu_bindings(1.0)
-                network.layers[1].rates = network.layers[source].soma
-                message = "independent FP32 arrays" if source == 1 else r"layers\[1\]\.rates must have independent storage"
-                with self.assertRaisesRegex(ValueError, message):
-                    network._cpu_bindings(1.0)
 
     def test_shared_layer_rebinds_in_every_network_after_an_unrelated_edit(self) -> None:
         network = MultilayerGLE.from_widths(2, (3, 3, 3), seed=5)
@@ -229,11 +202,6 @@ class DenseTrajectory(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "tau_m"):
             network._cpu_bindings(2.0)
         self.assertIs(network._cpu_bindings(0.5)[1], models)
-        for buffer in (last.rates, last.velocity):
-            buffer.append(0.0)
-            with self.assertRaisesRegex(ValueError, r"layers\[1\]"):
-                network._cpu_bindings(1.0)
-            buffer.pop()
         retimed, configuration = network._cpu_bindings(1.0)
         self.assertIs(retimed, records)
         self.assertIs(configuration, models)

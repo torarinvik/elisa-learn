@@ -9,9 +9,7 @@ from __future__ import annotations
 from array import array
 from dataclasses import dataclass
 from functools import reduce
-from math import sqrt
 from operator import add
-from random import Random
 from typing import TYPE_CHECKING, Any, NamedTuple, Union
 
 from elisa_learn import RowTrainer, _cpu
@@ -110,13 +108,13 @@ class ReferenceExperts:
     def wake(self, expert: int) -> None:
         self._awake[expert] = 1
 
-    def split(self, expert: int, *, nudge: float, seed: int) -> None:
-        source, random = self.experts[expert], Random(seed)
+    def split(self, expert: int, drawn: MultilayerGLE) -> None:
+        """Add a copy of an expert with the weights drawn for it. The test of growth looks at how they are drawn."""
+        source = self.experts[expert]
         assert isinstance(source, RowTrainer)
         network = source.network.copy()
-        for layer in network.layers:
-            size = nudge * sqrt(sum(weight * weight for weight in layer.weights) / len(layer.weights))
-            layer.weights[:] = array("f", (weight + random.gauss(0, 1) * size for weight in layer.weights))
+        for layer, other in zip(network.layers, drawn.layers):
+            layer.weights[:] = array("f", other.weights)
         self._regroup([*range(len(self.experts)), expert])
         self.experts[-1], self.usage[-1], self._awake[-1] = source.on(network), 0, 1
 

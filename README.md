@@ -46,6 +46,7 @@ covers installing a prebuilt CPU wheel and running from a checkout.
 | Divide work among several networks | [Experts](docs/experts.md) |
 | Keep what was learned while learning on | [Plasticity](docs/plasticity.md) |
 | Call it from C, or train without Python | [The native library](docs/library.md) |
+| Update a program written for an older version | [Migration notes](docs/migration.md) |
 | Use a GPU or build from source | [Installation and backends](docs/quickstart.md#build-from-source) |
 
 Elisa Learn supports the latent-equilibrium family, phaseless alignment

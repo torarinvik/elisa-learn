@@ -173,6 +173,7 @@ class NetworkWorkflow:
         @classmethod
         def from_state_dict(cls, checkpoint: Checkpoint, *, device: Device = "cpu") -> Self: ...
         def _replace_cpu_layers(self, other: NetworkWorkflow) -> None: ...
+        def _duplicate(self) -> Self | None: ...
 
     @classmethod
     def from_widths(cls, batch: SupportsIndex, widths: Iterable[SupportsIndex], *, activation: Activation = "tanh",
@@ -205,6 +206,9 @@ class NetworkWorkflow:
         """An independent network with the same parameters and state, on `device` or this one's."""
         from . import _borrowed
         target = self.device if device is None else device
+        copied = self._duplicate() if target == "cpu" else None
+        if copied is not None:
+            return copied
         return type(self).from_state_dict(self._checkpoint(_borrowed), device=target)
 
     def with_batch(self, batch: SupportsIndex, *, device: Device | None = None) -> Self:

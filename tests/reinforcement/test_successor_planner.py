@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from array import array
 from itertools import product
 from typing import TYPE_CHECKING
 import unittest
@@ -106,7 +107,7 @@ class SuccessorSearch(unittest.TestCase):
         model = SuccessorPredictor(1, 5, (5,), 2, 5, dt=0.125, tau_m=0.125, tau_r=0.125)
         hidden, output = model.network.layers
         for coordinate in range(5):
-            hidden.weights[5 * coordinate:5 * (coordinate + 1)] = type(hidden.weights)("f", frame(coordinate))
+            hidden.weights[5 * coordinate:5 * (coordinate + 1)] = array("f", frame(coordinate))
         for action, cell, feature in product(range(2), range(5), range(5)):
             output.weights[(action * 5 + feature) * 5 + cell] = (
                 1.0 / tanh(1.0) if transition(cell, action) == feature else 0.0)

@@ -1,27 +1,29 @@
 """
-Making a copy of a network differ a little from it, with the random numbers of
-Python's `random.Random`.
+Making a copy of a network differ a little from it. The seed decides every draw,
+whatever the order.
 """
-include "../estimation/linear.elisa"
-include "../exploration/random_numbers.elisa"
+include "../noise.elisa"
+
+# Which random numbers a copy takes: those of a seed, and apart from the other copies that are made with it.
+struct NudgeDraw:
+    seed: u64
+    copy: usize
 
 module Nudges:
-    private:
-        # Not fused with a sum that takes it.
-        @inline(never)
-        def product(left: f64, right: f64) -> f64:
-            left * right
+    public:
+        # Add to every weight of a layer a draw from a normal distribution, SHARE of the weights' own size wide.
+        def nudge(weights: mutable view[f32], share: f64, draw: NudgeDraw, layer: usize) -> void can[Abort.Panic]:
+            return if weights.len == 0
+            deviation = share * size(weights)
+            for place in 0..<weights.len |weights, key: u32 = Noise::key(draw.seed.u32(), (draw.seed >> 32).u32(), ((draw.copy << 16) + layer).u32())|:
+                weights[place] <- (weights[place].f64() + normal(key, place.u32()) * deviation).f32()
 
+    private:
         # The root of the mean of the squares.
         def size(weights: view[f32]) -> f64 can[Abort.Panic]:
-            squares = for weight in weights |sum: (high: f64, low: f64) = (high: 0.0, low: 0.0)| -> Linear::settled(sum):
-                sum <- Linear::accumulate(sum, product(weight.f64(), weight.f64()))
-            sqrt(squares / weights.len.f64())
+            sqrt((sum + weight.f64() * weight.f64() for weight in weights with sum: f64 = 0.0) / weights.len.f64())
 
-    public:
-        # Add to every weight a draw from a normal distribution, SHARE of the weights' own size wide.
-        def nudge(weights: mutable view[f32], share: f64, state: KeptRandom::KeptState) -> void can[Abort.Panic]:
-            return if weights.len == 0
-            deviation = product(share, size(weights))
-            for place in 0..<weights.len |weights|:
-                weights[place] <- (weights[place].f64() + product(KeptRandom::normal(state), deviation)).f32()
+        # Draw INDEX of a stream from the standard normal distribution, by the way of Box and Muller.
+        def normal(key: u32, index: u32) -> f64:
+            length = sqrt(-2.0 * log(1.0 - Noise::fraction(key, 2 * index).f64()))
+            length * cos(6.283185307179586 * Noise::fraction(key, 2 * index + 1).f64())

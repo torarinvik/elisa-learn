@@ -171,7 +171,7 @@ class History:
         elif kind == "split" and not isinstance(self.team.experts[expert], ExpertNetwork):
             seed = draw.randrange(1 << 64)
             self.test.assertEqual(self.team.split(expert, nudge=0.1, seed=seed), count)
-            self.slow.split(expert, nudge=0.1, seed=seed)
+            self.slow.split(expert, self.team.experts[-1].network)
 
 
 class ReferenceTest(unittest.TestCase):
@@ -197,8 +197,8 @@ class ReferenceTest(unittest.TestCase):
             with self.subTest(seed=seed):
                 history = History(self, seed, nested=False)
                 team, slow, draw = history.team, history.slow, history.draw
-                wanted, first = draw.choice((None, 1, 2)), draw.randrange(100)
-                learner = SpecialisingExperts(team, candidates=wanted, most=6, settle=4, gain=0.2, idle=0.1, nudge=0.2, seed=first)
+                wanted = draw.choice((None, 1, 2))
+                learner = SpecialisingExperts(team, candidates=wanted, most=6, settle=4, gain=0.2, idle=0.1, nudge=0.2, seed=seed)
                 state = learner._state[:]
                 for _ in range(30):
                     rows, count = draw.choice((1, 5, 8)), len(slow.experts)
@@ -211,8 +211,7 @@ class ReferenceTest(unittest.TestCase):
                     if advice[0] == REMOVE:
                         slow.remove(advice[1])
                     elif advice[0] == SPLIT:
-                        first += 1
-                        slow.split(advice[1], nudge=0.2, seed=first)
+                        slow.split(advice[1], team.experts[-1].network)
                     if advice[0]:
                         self.assertEqual(quick("specialists_restart")(*lend(state), c_uint64(len(slow.experts))), 0)
                     sizes.add(len(slow.experts))

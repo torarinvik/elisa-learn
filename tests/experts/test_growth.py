@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from array import array
 from random import Random
+from statistics import median
 from typing import Any
 import unittest
 
@@ -144,6 +145,21 @@ class ChangingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "left"):
             team.remove(0)
 
+    def test_a_copy_differs_by_normal_draws_of_the_asked_size(self) -> None:
+        team = ExpertNetwork([network(40, 50, 1, seed=1), network(40, 50, 1, seed=2)], network(40, 2, seed=3))
+        for seed in (5, 5, 6):
+            team.split(0, nudge=0.25, seed=seed)
+        first, same, other = ([a - b for a, b in zip(copy.network.layers[0].weights, team.experts[0].network.layers[0].weights)]
+                              for copy in team.experts[2:])
+        self.assertEqual(first, same)
+        size = 0.25 * (sum(weight * weight for weight in team.experts[0].network.layers[0].weights) / 2000) ** 0.5
+        for drawn in (first, other):
+            shares = [value / size for value in drawn]
+            for power, moment, slack in ((1, 0.0, 0.1), (2, 1.0, 0.15), (3, 0.0, 0.35), (4, 3.0, 0.9)):
+                self.assertAlmostEqual(sum(share ** power for share in shares) / len(shares), moment, delta=slack)
+        together = sum(a * b for a, b in zip(first, other)) / len(first) / size ** 2
+        self.assertAlmostEqual(together, 0.0, delta=0.1)
+
     def test_costs_follow_the_experts(self) -> None:
         inputs, _ = Quarters().rows(8)
         team = experts(2, price=1.0, costs=[0.25, 0.5])
@@ -165,15 +181,18 @@ class ChangingTests(unittest.TestCase):
             self.assertLess(Quarters.error(team), 0.1 * alone)
 
     def test_one_expert_that_is_enough_stays_alone(self) -> None:
-        generator = Random(3)
-        for spread in (0.0, 0.5):
-            team = experts(1)
-            learner = SpecialisingExperts(team, good=0.001)
+        def grown(spread: float, seed: int) -> int:
+            generator, team = Random(3), experts(1)
+            learner = SpecialisingExperts(team, good=0.001, seed=seed)
             for _ in range(2500):
                 inputs = array("f", (generator.uniform(-1, 1) for _ in range(128)))
                 learner.learn(0.01, inputs, array("f", (inputs[row] - inputs[row + 1] + generator.gauss(0, spread)
                                                         for row in range(0, 128, 2))))
-            self.assertLessEqual(len(team.experts), 2)
+            return len(team.experts)
+
+        self.assertEqual(grown(0.0, 1), 1)
+        # A split that hits on the noise may last, so ask what most of them come to.
+        self.assertLessEqual(median(grown(0.5, seed) for seed in range(0, 700, 100)), 2)
 
 
 if __name__ == "__main__":

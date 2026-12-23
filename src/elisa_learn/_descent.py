@@ -97,34 +97,6 @@ def _is_moment_buffer(layer: DenseGLE, name: str, value: object) -> bool:
     )
 
 
-def _start_layer_moments(layer: DenseGLE, names: tuple[str, ...]) -> None:
-    """Give a host layer zero moments `names` where it keeps none yet."""
-    adam = names == _MOMENTS
-    if adam or names == _VELOCITY:
-        first, square = layer.velocity, layer.second_moment
-        if not _is_moment_buffer(layer, "velocity", first):
-            raise ValueError("velocity expects an FP32 array")
-        if adam and not _is_moment_buffer(layer, "second_moment", square):
-            raise ValueError("second_moment expects an FP32 array")
-        velocity = not first
-        second = adam and not square
-        if not (velocity or second):
-            return
-        size = _moment_count(layer)
-        if adam and velocity != second:
-            # Validate the retained half before publishing its replacement partner.
-            retained = square if velocity else first
-            if len(retained) != size:
-                name = "second_moment" if velocity else "velocity"
-                raise ValueError(f"{name} expects none or {size} FP32 values")
-        if type(layer) is DenseGLE:
-            layer._allocate_moments(size, velocity, second)
-            return
-    for name in names:
-        if not len(getattr(layer, name)):
-            setattr(layer, name, _ZERO * _moment_count(layer))
-
-
 def _start_entry_moments(entry: LayerState, names: tuple[str, ...]) -> None:
     """Give a checkpoint entry zero moments `names` where it keeps none yet."""
     for name in names:
