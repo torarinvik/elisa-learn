@@ -1,0 +1,35 @@
+"""
+The numbers by which programs without Elisa's enums say how a GPU takes its blocks, as
+`ElisaLearnPassPlan` in `blocks.elisa` lists them. This file exports nothing, so that
+every part of the library may include it.
+"""
+include "../blocks/block_rule.elisa"
+
+module PassNumbers:
+    private:
+        def passes_of(number: u32) -> BlockHost::Passes:
+            match number:
+                1: BlockHost::Passes.Layers
+                2: BlockHost::Passes.Spans
+                3: BlockHost::Passes.Wavefronts
+                _: BlockHost::Passes.Fastest
+
+        def products_of(number: u32) -> BlockHost::Products:
+            match number:
+                1: BlockHost::Products.Half
+                2: BlockHost::Products.PlainHalf
+                _: BlockHost::Products.Single
+
+        def input_halves_of(number: u32) -> BlockHost::InputHalves:
+            match number:
+                1: BlockHost::InputHalves.Kept
+                2: BlockHost::InputHalves.Shared
+                _: BlockHost::InputHalves.Fastest
+
+    public:
+        # Whether there is a choice for each of the numbers.
+        def known(passes: u32, products: u32, input_halves: u32) -> bool:
+            passes <= 3 and products <= 2 and input_halves <= 2
+
+        def rule(passes: u32, products: u32, input_halves: u32, half_rates: u32) -> PassRule:
+            PassRule{passes: passes_of(passes), products: products_of(products), input_halves: input_halves_of(input_halves), rates: ScanGroups::Rates.Half if half_rates != 0 else ScanGroups::Rates.Single}

@@ -12,10 +12,13 @@ networks on a GPU do, and `learn_live` what `elisa_learn_rollout_learn` does. `l
 `ranges` describe the trainer as `live_trainer.elisa` says, and `network_counts` its
 network, whose steps they go on counting.
 
+`elisa_learn_device_network_rollout_practise` and `_rollout_learn` do the two on a COPY that
+`elisa_learn_device_network_open` made, which goes on from there.
+
 A device is quick at many environments and wide layers. It takes every step of a few
 narrow ones more slowly than the processor.
 """
-include "../reward/device_rollouts.elisa"
+include "../reward/copy_rollouts.elisa"
 include "../blocks/live_trainer.elisa"
 
 extend RolloutInterface:
@@ -41,6 +44,19 @@ extend RolloutInterface:
             Device if status != Device and not GpuBlocks::finish(work) else status
 
     public:
+        def practise_copy(copy: u64, counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnRolloutRule&, environment: ElisaLearnEnvironment&, steps: u64, passes: u64, reports: mutable view[f64], completed: mutable view[u64], message: mutable view[u8], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if copy == 0
+            can Cancellation with Flagged(cancelled):
+                catch DeviceNetworks::practised_rollouts(DeviceNetworks::lying_at(copy), rule_of(rule), learner(counts, choices, cells), environment, steps, passes, reports, completed, message):
+                    whole: Success if whole else Cancelled
+                    error reason: RolloutCalls::refused(reason)
+
+        def learn_copy(copy: u64, counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnRolloutRule&, passes: u64, report: mutable view[f64], message: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if copy == 0
+            catch DeviceNetworks::learned_rollout(DeviceNetworks::lying_at(copy), rule_of(rule), learner(counts, choices, cells), passes, report, message):
+                _: Success
+                error reason: RolloutCalls::refused(reason)
+
         def practise_device(network_counts: mutable view[u64], network_cells: mutable view[f32], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnRolloutRule&, environment: ElisaLearnEnvironment&, steps: u64, passes: u64, reports: mutable view[f64], completed: mutable view[u64], device: u64, message: mutable view[u8], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             return Shape if device == 0 or steps >= 0xffffffff or not LentNetworks::fits(network_counts)
             catch lent(network_counts, network_cells, rule):

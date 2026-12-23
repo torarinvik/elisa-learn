@@ -98,7 +98,8 @@ that read their own outputs back, `_practise` learns from many examples in one
 call, `_practise_blocks` from many blocks of steps and `_practise_loop` from those
 of a network that reads its own outputs, until a flag cancels it, and
 `_follow` moves one network slowly toward another. `_practise_device` takes the
-blocks on a GPU that `elisa_learn_device_open` opened, each from rest.
+blocks on a GPU that `elisa_learn_device_open` opened, each from rest, and
+`elisa_learn_device_network_practise` on a copy that is there already.
 [`elisa_learn_credit.elisa`](../src/interface/elisa_learn_credit.elisa) is the
 contract, and [`credit_consumer.c`](../tests/interface/credit_consumer.c) a
 complete program.
@@ -370,7 +371,8 @@ yours and stays a network: predict with it or save it as before. The record of
 the rollout is three more arrays, which can be saved in the middle of a rollout
 and moved to arrays with more room when they are full, or with less when they
 are not. `_practise_device` acts and learns with the network on a GPU that
-`elisa_learn_device_open` opened.
+`elisa_learn_device_open` opened, and `elisa_learn_device_network_rollout_practise`
+and `_learn` with a copy that is there already.
 
 [`rollouts.elisa`](../src/interface/rollouts.elisa) is the contract, and
 [`rollout_consumer.c`](../tests/interface/rollout_consumer.c) a complete
@@ -416,6 +418,13 @@ with its reward and whether it ended the episode, and `elisa_learn_outcomes_enco
 finds the numbers of what followed. `elisa_learn_successor_chances` then turns a forecast into probabilities,
 as [`OutcomeSuccessor`](outcome_successors.md) does. Save the network with
 `elisa_learn_network_save`.
+
+`elisa_learn_device_replay_keep` leaves a whole history on a GPU, and
+`elisa_learn_device_replay_train` teaches a network's copy there from batches of it that
+are picked by number. [`device_replays.elisa`](../src/interface/device_replays.elisa) is
+the contract, and
+[`device_replay_consumer.c`](../tests/interface/device_replay_consumer.c) a complete
+program.
 
 To plan ahead, `elisa_learn_successor_imagine` moves copies of the network's
 state on by one observation each, all in one call, while the network stays

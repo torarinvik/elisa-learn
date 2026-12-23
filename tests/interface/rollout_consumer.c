@@ -1,4 +1,5 @@
 /* Teaches a network to act from whole rollouts, stops in the middle of one and carries on, through the headers alone. */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -183,6 +184,73 @@ static void practised_on_a_device(const char *kind, const char *folder) {
     free(network.cells);
 }
 
+static double furthest(const Network *network, uint64_t owned) {
+    uint64_t found[4];
+    double most = 0;
+    REQUIRE(elisa_learn_network_lend(owned, found, 4) == 0 && found[3] == network->size);
+    const float *cells = (const float *)(uintptr_t)found[2];
+    for (size_t cell = 0; cell < network->size; cell++) most = fmax(most, fabs((double)cells[cell] - network->cells[cell]));
+    return most;
+}
+
+/* The same rollouts on a copy that stays on the GPU: many in one call, and one that was taken here and is learned there. */
+static void practised_on_a_copy(const char *kind, const char *folder) {
+    static double reports[4 * ROLLOUTS], expected[4 * ROLLOUTS];
+    Network network = begun();
+    Record record = recorded(&network, ROOM), again = recorded(&network, ROOM);
+    World world = {.draw = 5}, same = {.draw = 5};
+    ElisaLearnEnvironment environment = {.context = &world, .answer = lit}, other = {.context = &same, .answer = lit};
+    ElisaLearnRolloutRule *paced = (ElisaLearnRolloutRule *)&rule;
+    uint64_t completed = 9, device = 0, owned = 0, copy = 0;
+    uint32_t cancelled = 0, actions[ROWS];
+    uint8_t message[256] = "";
+    double report[4], wanted[4];
+#define PRACTISE_THERE(copy)                                                                                               \
+    elisa_learn_device_network_rollout_practise(copy, WHOLE(record), paced, &environment, ROOM - 1, 1, reports, 4 * ROLLOUTS, \
+                                                &completed, 1, message, sizeof message, &cancelled)
+#define LEARN_THERE() elisa_learn_device_network_rollout_learn(copy, WHOLE(again), paced, 1, report, 4, message, sizeof message)
+    REQUIRE(PRACTISE_THERE(0) == SHAPE);
+    REQUIRE(elisa_learn_device_open(kind, folder, &device, 1, message, sizeof message) == 0);
+    REQUIRE(elisa_learn_network_own(NET(network), &owned, 1) == 0);
+    REQUIRE(elisa_learn_device_network_open(owned, device, &copy, 1, message, sizeof message) == 0);
+    REQUIRE(LEARN_THERE() == UNSTARTED);
+    cancelled = 1;
+    REQUIRE(PRACTISE_THERE(copy) == CANCELLED && completed == 0 && furthest(&network, owned) == 0);
+    cancelled = 0;
+    world = same;
+    released(&record);
+    record = recorded(&network, ROOM);
+    REQUIRE(PRACTISE_THERE(copy) == 0 && completed == ROLLOUTS && message[0] == 0);
+    REQUIRE(elisa_learn_rollout_practise_device(NET(network), WHOLE(again), paced, &other, ROOM - 1, 1, expected, 4 * ROLLOUTS, &completed, 1,
+                                                device, message, sizeof message, &cancelled) == 0);
+    for (int number = 0; number < 4 * ROLLOUTS; number++) REQUIRE(fabs(reports[number] - expected[number]) < 1e-6);
+    REQUIRE(furthest(&network, owned) < 1e-6);
+
+    static const float seen[ROWS * INPUTS] = {1, 0, 1, 0, 1, 1}, pays[ROWS] = {1, 0, 0, 1};
+    REQUIRE(elisa_learn_rollout_start(NET(network), WHOLE(again), paced, seen, ROWS * INPUTS, actions, ROWS) == 0);
+    for (int step = 1; step < ROOM; step++) REQUIRE(stepped(&network, &again, pays, NULL, seen, actions) == 0);
+    memcpy(record.counts, again.counts, sizeof record.counts);
+    memcpy(record.choices, again.choices, record.choice_count * sizeof *record.choices);
+    memcpy(record.cells, again.cells, record.cell_count * sizeof *record.cells);
+    REQUIRE(LEARN_THERE() == 0 && learned(&network, &record, wanted) == 0);
+    for (int number = 0; number < 4; number++) REQUIRE(fabs(report[number] - wanted[number]) < 1e-5);
+    /* Without the activity that the last steps left, which was here in one of them, the two are the same. */
+    uint64_t found[4];
+    REQUIRE(elisa_learn_network_lend(owned, found, 4) == 0);
+    elisa_learn_network_rest((uint64_t *)(uintptr_t)found[0], found[1], (float *)(uintptr_t)found[2], found[3]);
+    elisa_learn_network_rest(NET(network));
+    REQUIRE(furthest(&network, owned) < 1e-4);
+#undef PRACTISE_THERE
+#undef LEARN_THERE
+    elisa_learn_device_network_close(copy);
+    REQUIRE(elisa_learn_network_disown(owned) == 0);
+    elisa_learn_device_close(device);
+    released(&record);
+    released(&again);
+    free(network.counts);
+    free(network.cells);
+}
+
 int main(int count, char **values) {
     REQUIRE((count == 3 || count == 5) && elisa_learn_abi_version() == 1);
     Network network = begun();
@@ -251,5 +319,6 @@ int main(int count, char **values) {
     free(resumed.cells);
     practised();
     practised_on_a_device(count == 5 ? values[3] : NULL, count == 5 ? values[4] : NULL);
+    if (count == 5) practised_on_a_copy(values[3], values[4]);
     return 0;
 }

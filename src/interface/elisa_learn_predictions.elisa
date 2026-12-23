@@ -5,6 +5,7 @@ same library as `elisa_learn.elisa`, whose rules on ownership, buffers, errors,
 threads and compatibility hold here too.
 """
 include "./successors.elisa"
+include "./device_replays.elisa"
 include "./outcomes.elisa"
 include "./corrections.elisa"
 include "./searches.elisa"
