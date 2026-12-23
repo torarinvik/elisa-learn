@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import unittest
 from contextlib import redirect_stdout
 from ctypes import c_uint64
@@ -34,6 +35,8 @@ class LibraryClocks(unittest.TestCase):
             budget = Budget(clocks)
             with _library_budget.timed(clocks):
                 self.assertEqual({teams.measure(3, form, "adam", 0.0, True, budget) for form in teams.FORMS}, expected)
+            # The networks that called the functions with clocks give their memory back through them.
+            gc.collect()
             clocks.learn_calls.restype = c_uint64
             counted = clocks.learn_calls()
             # What is made after the clocks calls the library itself again.
