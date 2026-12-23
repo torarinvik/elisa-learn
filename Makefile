@@ -103,7 +103,7 @@ sanitize-cuda: cuda
 .PHONY: metal
 metal: src/elisa_learn/_metal.dylib
 
-METAL_HOST_SOURCES := src/gpu/metal/metal.elisa src/gpu/passes.elisa src/objectives/grouping.elisa src/control/cancellation.elisa src/gpu/metal/metal_host.elisa src/gpu/metal/metal_kernels.elisa src/gpu/metal/metal_schedule.elisa src/gpu/metal/metal_commands.elisa src/gpu/metal/metal_matrices.elisa src/gpu/metal/metal_spans.elisa src/gpu/metal/metal_halves.elisa src/gpu/metal/metal_blocks.elisa src/gpu/metal/metal_newton.elisa src/gpu/metal/metal_newton_halves.elisa src/gpu/metal/metal_newton_covers.elisa src/gpu/metal/metal_newton_inverse.elisa src/gpu/metal/metal_newton_lapack.elisa src/gpu/metal/metal_kept.elisa src/gpu/metal/metal_examples.elisa src/gpu/metal/metal_sequences.elisa src/gpu/metal/metal_segments.elisa src/gpu/newton/newton_layout.elisa src/matrices/newton_blocks.elisa src/gpu/blocks/sequence_plan.elisa src/gpu/blocks/block_examples.elisa src/gpu/blocks/span_plan.elisa src/gpu/blocks/half_places.elisa src/gpu/blocks/half_narrowings.elisa src/gpu/blocks/half_layout.elisa src/gpu/blocks/block_host.elisa src/gpu/blocks/block_layout.elisa src/gpu/metal/objc_runtime.elisa src/gpu/host_views.elisa src/gpu/layout.elisa src/noise.elisa src/adam.elisa
+METAL_HOST_SOURCES := src/gpu/metal/metal.elisa src/gpu/passes.elisa src/gpu/pass_plan.elisa src/objectives/grouping.elisa src/control/cancellation.elisa src/gpu/metal/metal_host.elisa src/gpu/metal/metal_kernels.elisa src/gpu/metal/metal_schedule.elisa src/gpu/metal/metal_commands.elisa src/gpu/metal/metal_matrices.elisa src/gpu/metal/metal_spans.elisa src/gpu/metal/metal_halves.elisa src/gpu/metal/metal_blocks.elisa src/gpu/metal/metal_newton.elisa src/gpu/metal/metal_newton_halves.elisa src/gpu/metal/metal_newton_covers.elisa src/gpu/metal/metal_newton_inverse.elisa src/gpu/metal/metal_newton_lapack.elisa src/gpu/metal/metal_kept.elisa src/gpu/metal/metal_examples.elisa src/gpu/metal/metal_sequences.elisa src/gpu/metal/metal_segments.elisa src/gpu/newton/newton_layout.elisa src/matrices/newton_blocks.elisa src/gpu/blocks/sequence_plan.elisa src/gpu/blocks/block_examples.elisa src/gpu/blocks/span_plan.elisa src/gpu/blocks/half_places.elisa src/gpu/blocks/half_narrowings.elisa src/gpu/blocks/half_layout.elisa src/gpu/blocks/block_host.elisa src/gpu/blocks/block_layout.elisa src/gpu/metal/objc_runtime.elisa src/gpu/host_views.elisa src/gpu/layout.elisa src/noise.elisa src/adam.elisa
 # The Metal kernels of training, which share the work of training with the CUDA and ROCm kernels.
 METAL_KERNEL_SOURCES := src/gpu/metal/metal_training_kernels.elisa src/gpu/metal/metal_segments.elisa src/gpu/training.elisa src/gpu/layout.elisa src/noise.elisa src/adam.elisa
 # The kernels of block learning, which every GPU backend compiles from the same source.
@@ -129,7 +129,7 @@ build/block_kernels.metal: $(BLOCK_KERNEL_SOURCES)
 
 # The GPU host and kernels the CUDA and ROCm backends share. The block kernels are compiled apart, and a trainer
 # loads them the first time it learns in blocks.
-GPU_HOST_SOURCES := src/gpu/gpu_session.elisa src/gpu/passes.elisa src/objectives/grouping.elisa src/control/cancellation.elisa src/gpu/gpu_copies.elisa src/gpu/host_views.elisa src/gpu/gpu_sequences.elisa src/gpu/blocks/sequence_plan.elisa src/gpu/blocks/block_examples.elisa src/gpu/gpu_host.elisa src/gpu/gpu_matrices.elisa src/gpu/gpu_blocks.elisa src/gpu/gpu_spans.elisa src/gpu/blocks/span_plan.elisa src/gpu/gpu_halves.elisa src/gpu/blocks/half_places.elisa src/gpu/blocks/half_narrowings.elisa src/gpu/blocks/half_layout.elisa src/gpu/newton/newton_host.elisa src/gpu/newton/newton_lanes.elisa src/gpu/newton/newton_layout.elisa src/matrices/newton_blocks.elisa src/gpu/blocks/block_host.elisa src/gpu/blocks/block_layout.elisa src/gpu/layout.elisa src/noise.elisa src/adam.elisa
+GPU_HOST_SOURCES := src/gpu/gpu_session.elisa src/gpu/passes.elisa src/gpu/pass_plan.elisa src/objectives/grouping.elisa src/control/cancellation.elisa src/gpu/gpu_copies.elisa src/gpu/host_views.elisa src/gpu/gpu_sequences.elisa src/gpu/blocks/sequence_plan.elisa src/gpu/blocks/block_examples.elisa src/gpu/gpu_host.elisa src/gpu/gpu_matrices.elisa src/gpu/gpu_blocks.elisa src/gpu/gpu_spans.elisa src/gpu/blocks/span_plan.elisa src/gpu/gpu_halves.elisa src/gpu/blocks/half_places.elisa src/gpu/blocks/half_narrowings.elisa src/gpu/blocks/half_layout.elisa src/gpu/newton/newton_host.elisa src/gpu/newton/newton_lanes.elisa src/gpu/newton/newton_layout.elisa src/matrices/newton_blocks.elisa src/gpu/blocks/block_host.elisa src/gpu/blocks/block_layout.elisa src/gpu/layout.elisa src/noise.elisa src/adam.elisa
 GPU_KERNEL_SOURCES := src/gpu/gpu_kernels.elisa src/gpu/training.elisa src/gpu/layout.elisa src/noise.elisa src/adam.elisa
 
 # Where the CUDA toolkit keeps cuBLAS.
@@ -356,6 +356,9 @@ build/sample_consumer: tests/interface/sample_consumer.c build/libelisa_learn.a 
 build/block_consumer: tests/interface/block_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
 	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
 
+build/device_fit_consumer: tests/interface/device_fit_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
+	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
+
 build/policy_consumer: tests/interface/policy_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
 	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
 
@@ -403,6 +406,7 @@ LIBRARY_TESTS := build/ridge_direct \
 	build/network_consumer \
 	build/observed_fit_consumer \
 	build/block_consumer \
+	build/device_fit_consumer \
 	build/credit_consumer \
 	build/policy_consumer \
 	build/actor_consumer \
@@ -427,6 +431,7 @@ test-library: library $(LIBRARY_TESTS)
 	./build/network_consumer build/library_test/network
 	./build/observed_fit_consumer build/library_test/best build/library_test/fit
 	./build/block_consumer build/library_test/block $(if $(wildcard src/elisa_learn/_metal.dylib),metal src/elisa_learn)
+	./build/device_fit_consumer $(if $(wildcard src/elisa_learn/_metal.dylib),metal src/elisa_learn)
 	./build/credit_consumer
 	./build/policy_consumer build/library_test/policy
 	./build/actor_consumer build/library_test/actor

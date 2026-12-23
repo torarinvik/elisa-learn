@@ -1,0 +1,60 @@
+"""
+What a GPU host is told of a pass of training and what it hands back, laid out
+alike for the hosts and for whoever calls them.
+"""
+include "./layout.elisa"
+
+module Passes:
+    public:
+        # One network's frames and their targets, one step after another.
+        struct Lesson:
+            inputs: view[f32]
+            targets: view[f32]
+
+        # How the weights move, and the time constants the layers share.
+        struct Rule:
+            dt: f32
+            tau_m: f32
+            tau_r: f32
+            eta: f32
+            eta_backward: f32
+            weight_keep: f32
+            alignment: Layout::AlignmentPlan
+            # How many Adam steps the networks have taken before the pass.
+            adam_steps: u64
+
+        """
+        What a pass trains on, a lesson for each network, and which steps a
+        chunk takes. Every frame lasts `repeat` steps, and a
+        chunk has at most `length` of them. `order` numbers the groups of
+        `hold` frames in the order they come in, or is empty where they stay
+        in their own.
+        """
+        struct Course:
+            length: u64
+            repeat: u64
+            hold: u64
+            order: view[u64]
+            lessons: view[Lesson]
+
+        """
+        Where chunks are gathered, with room for the longest one's inputs and
+        targets of all networks, or for none where one network takes its
+        frames as they are, and for each network's loss.
+        """
+        struct Room:
+            inputs: mutable view[f32]
+            targets: mutable view[f32]
+            losses: mutable view[f32]
+
+        # What a pass hands back: each network's mean loss, how many steps were taken, and the seconds and memory that the last chunk took on the device.
+        struct Account:
+            losses: mutable view[f64]
+            steps: mutable u64
+            seconds: mutable f64
+            memory: mutable u64
+
+        # What a call came to, as its caller reads it.
+        const Failed: i32 = 0
+        const Taken: i32 = 1
+        const Cancelled: i32 = 2

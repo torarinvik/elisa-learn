@@ -71,6 +71,10 @@ module NetworkLayout:
         def extras(counts: view[u64], layer: usize) -> u64 can[Abort.Panic]:
             counts[Fixed + 2 * layers(counts) + 1 + layer]
 
+        # Whether only forward weights and biases learn. Layers may still have time constants of their own.
+        def learns_weights_alone(counts: view[u64]) -> bool can[Abort.Panic]:
+            all layer in 0..<layers(counts) where extras(counts, layer) & ~(NetworkExtra::MembraneTimes | NetworkExtra::ProspectiveTimes) == 0
+
         def shape(counts: view[u64], layer: usize) -> LayerShape can[Abort.Panic]:
             LayerShape{inputs: width(counts, layer).f64(), outputs: width(counts, layer + 1).f64(), batch: counts[0].f64(), extras: extras(counts, layer), moments: counts[4]}
 

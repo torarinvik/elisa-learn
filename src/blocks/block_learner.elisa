@@ -52,9 +52,6 @@ module BlockLearners:
             value - value == 0.0
 
         # Block learning carries credit through the forward weights of layers that learn nothing else.
-        def network_valid(network: DenseNetwork) -> bool can[Abort.Panic]:
-            all layer in 0..<NetworkLayout::layers(network.counts) where NetworkLayout::extras(network.counts, layer) & ~(NetworkExtra::MembraneTimes | NetworkExtra::ProspectiveTimes) == 0
-
         def networks_of(network: DenseNetwork) -> usize error[BlockError] can[Abort.Panic]:
             catch DenseNetworks::networks(network):
                 count: count
@@ -98,7 +95,7 @@ module BlockLearners:
         # Start with nothing learned besides the network.
         def begin(learner: BlockLearner, rule: BlockRule) -> void error[BlockError] can[Abort.Panic]:
             networks = try networks_of(learner.network)
-            raise BlockError.Setting if not network_valid(learner.network) or (BlockRules::divides(rule.curvature) and learner.network.counts[4] != 0)
+            raise BlockError.Setting if not NetworkLayout::learns_weights_alone(learner.network.counts) or (BlockRules::divides(rule.curvature) and learner.network.counts[4] != 0)
             raise BlockError.Shape if learner.progress.len != BlockProgress::Count or learner.values.len != (try values(learner.network.counts, networks, rule))
             for index in 0..<learner.progress.len |learner|:
                 learner.progress[index] <- 0
@@ -113,7 +110,7 @@ module BlockLearners:
         # Whether the arrays fit each other and hold a learner. Answers how many networks it has.
         def shaped(learner: BlockLearner) -> usize error[BlockError] can[Abort.Panic]:
             networks = try networks_of(learner.network)
-            raise BlockError.Shape if learner.progress.len != BlockProgress::Count or not network_valid(learner.network)
+            raise BlockError.Shape if learner.progress.len != BlockProgress::Count or not NetworkLayout::learns_weights_alone(learner.network.counts)
             raise BlockError.Shape if learner.values.len != networks * stride(learner.network.counts, curved(learner))
             networks
 

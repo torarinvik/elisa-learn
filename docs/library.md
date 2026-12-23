@@ -10,9 +10,9 @@ The ridge learner fits a linear map to rows of features and responses, a few
 rows at a time. Learners and networks can stop, save what they have learned,
 and carry on later in another process or another language.
 
-Everything else this documentation describes is still called from Python:
-networks on a GPU, other ways to train a network, other ways to learn from
-rewards, and estimators.
+Everything else this documentation describes is still called from Python, such as
+single steps on a GPU, and learned feedback, plasticity and learned time
+constants there.
 
 ## Build and test
 
@@ -152,6 +152,16 @@ almost nothing, so keep a `step_bound`.
 
 A layer may have time constants of its own, but not learned ones, plasticity or
 backward weights.
+
+`elisa_learn_network_fit_on` is `elisa_learn_network_fit` on such a device, for a
+network or a population, with the same choices: shuffled and repeated frames,
+held-out frames, patience, the best network, and a flag to cancel it. Every pass
+is one call to the device, after which the network is back in the caller's
+arrays. On Metal its losses and weights are those of `fit` on a Python model
+there, bit for bit. [`device_fits.elisa`](../src/interface/device_fits.elisa) is
+the contract, and
+[`device_fit_consumer.c`](../tests/interface/device_fit_consumer.c) a program that
+compares both devices.
 
 ## Signals from C
 
@@ -498,7 +508,8 @@ library then runs the loop, scores a `HeldOutScore` and writes `checkpoint` and
 `resume` files itself. It calls back into Python only for a `callback`, for a
 `score` or schedule of your own, for `reduce_on_plateau` and for `verbose=True`,
 and it does so on the thread that called `fit`. What a callback raises ends the
-fit after that pass and comes out of `fit`. Python still runs the loop on a GPU,
+fit after that pass and comes out of `fit`. On a GPU the backend takes each pass
+in one call and Python goes from pass to pass. Python also runs the loop
 for subclasses, with `vectorized=True` and when shuffling from a negative seed or
 one past 64 bits. The results are the same either way.
 

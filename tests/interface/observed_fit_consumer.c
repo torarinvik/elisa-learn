@@ -53,7 +53,7 @@ static void released(Fit *fit) {
     free(fit->best_cells);
 }
 
-static int32_t watched(void *context, uintptr_t pass, uint32_t stage, double *values, uintptr_t count) {
+static int32_t watched(void *context, uint64_t pass, uint32_t stage, double *values, uint64_t count) {
     Seen *seen = context;
     if (stage == 1) {
         REQUIRE(count == 1 && values[0] == 0.0);

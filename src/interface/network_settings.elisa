@@ -50,6 +50,7 @@ module NetworkSettings:
         const Setting: i32 = 11
         const Diverged: i32 = 12
         const Parted: i32 = 13
+        const Device: i32 = 21
 
     public:
         def status(reason: FitError) -> i32:
@@ -60,6 +61,7 @@ module NetworkSettings:
                 FitError.Cancelled: Cancelled
                 FitError.Parted: Parted
                 FitError.Refused: Cancelled
+                FitError.Device: Device
 
         def plan_of(plan: ElisaLearnFitPlan&, rates: view[f64]) -> NetworkFitting::FitPlan:
             NetworkFitting::FitPlan{rates: rates, chunk: plan.chunk.usize(), copies: plan.copies.usize(), shuffled: plan.shuffled != 0, hold: plan.hold.usize(), seed: plan.seed, rested: plan.rested != 0, patience: plan.patience, margin: plan.margin, restored: plan.restored != 0}

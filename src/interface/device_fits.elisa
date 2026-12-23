@@ -1,0 +1,41 @@
+"""
+Fits of `elisa_learn_networks.elisa`'s C interface on a GPU. DEVICE is a handle from
+`elisa_learn_device_open`, and MESSAGE receives why the device refused. With a DEVICE of
+0 the networks learn on the processor. The rest is as `elisa_learn_network_fit` takes
+it, and the losses are those of a fit on the processor but for rounding. On a GPU,
+layers have at most time constants of their own, which do not learn.
+"""
+include "./flag.elisa"
+include "./network_settings.elisa"
+include "../networks/gpu_fit.elisa"
+
+module DeviceFits:
+    private:
+        const Success: i32 = 0
+
+        def on_gpu(network: DenseNetwork, rule: NetworkRule, plan: NetworkFitting::FitPlan, lessons: NetworkFitting::Lessons, held_out: NetworkFitting::Lessons, record: NetworkFitting::FitRecord, device: u64, message: mutable view[u8], flag: uintptr) -> void error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, Cancellation, Companions]:
+            gpu = try GpuFits::begin(device.uintptr(), network, flag, message)
+            defer block:
+                GpuFits::finish(gpu)
+            can FitDevice with GpuFits::OnGpu(gpu):
+                try NetworkFitting::fit_there(network, rule, plan, lessons, held_out, record)
+
+        def on_device(network: DenseNetwork, rule: NetworkRule, plan: NetworkFitting::FitPlan, lessons: NetworkFitting::Lessons, held_out: NetworkFitting::Lessons, record: NetworkFitting::FitRecord, device: u64, message: mutable view[u8], flag: uintptr) -> void error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, Cancellation, Companions]:
+            if device == 0:
+                try NetworkFitting::fit(network, rule, plan, lessons, held_out, record)
+            else:
+                try on_gpu(network, rule, plan, lessons, held_out, record, device, message, flag)
+
+        def address_of(flag: u32&?) -> uintptr can[Unsafe.PointerCast]:
+            place: u32& = get flag else return 0
+            place.cast[uintptr]
+
+    public:
+        def fit(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, plan: ElisaLearnFitPlan&, rates: view[f64], inputs: view[f32], targets: view[f32], held_inputs: view[f32], held_targets: view[f32], losses: mutable view[f64], validation: mutable view[f64], seconds: mutable view[f64], passes: mutable view[u64], device: u64, message: mutable view[u8], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            can Cancellation with Flagged(cancelled):
+                can Companions with Alone():
+                    catch on_device(DenseNetwork{counts: counts, cells: cells}, NetworkSettings::rule_of(rule), NetworkSettings::plan_of(plan, rates), NetworkFitting::Lessons{inputs: inputs, targets: targets}, NetworkFitting::Lessons{inputs: held_inputs, targets: held_targets}, NetworkFitting::FitRecord{losses: losses, validation: validation, seconds: seconds, passes: passes}, device, message, address_of(cancelled)):
+                        _: Success
+                        error reason: NetworkSettings::status(reason)
+
+export fn elisa_learn_network_fit_on(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, plan: ElisaLearnFitPlan&, rates: view[f64], inputs: view[f32], targets: view[f32], held_inputs: view[f32], held_targets: view[f32], losses: mutable view[f64], validation: mutable view[f64], seconds: mutable view[f64], passes: mutable view[u64], device: u64, message: mutable view[u8], cancelled: u32&?) -> i32 = DeviceFits::fit

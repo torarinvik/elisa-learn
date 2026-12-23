@@ -1,0 +1,154 @@
+"""
+Fits on a GPU. Every pass uploads the networks' cells, which the device takes as
+its model state, trains there in one call, and brings the cells back, so what
+happens between the passes finds them where a fit on the processor leaves them.
+"""
+include "./fitting.elisa"
+include "./gpu_state.elisa"
+include "../blocks/gpu_library.elisa"
+include "../gpu/pass_plan.elisa"
+
+# A trainer with room for the cells of the networks that fit.
+struct GpuFit:
+    # What `GpuLibrary::open` answered, and the trainer on it.
+    device: uintptr
+    trainer: uintptr
+    # The flag that ends a pass between its chunks, or zero.
+    cancelled: uintptr
+    message: mutable view[u8]
+
+module GpuFits:
+    private:
+        # The most steps a block of a network that does not learn has.
+        const ForwardBlock: usize = 64
+
+        def device_of(fit: GpuFit) -> GpuDevice& can[Unsafe.PointerCast]:
+            fit.device.cast[GpuDevice&] can Unsafe.PointerCast
+
+        # Whether the device took CELLS as its model state.
+        def written(fit: GpuFit, cells: view[f32]) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            GpuLibrary::entry(device_of(fit), "elisa_gpu_write").call_as[fn(uintptr, uintptr, usize, u32, uintptr, usize) -> i32](fit.trainer, Views::address(cells), cells.len, 0, GpuLibrary::text_address(fit.message), fit.message.len) != 0
+
+        # Whether CELLS received the device's model state.
+        def read(fit: GpuFit, cells: mutable view[f32]) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            GpuLibrary::entry(device_of(fit), "elisa_gpu_read").call_as[fn(uintptr, uintptr, usize, uintptr, usize) -> i32](fit.trainer, Views::address(cells), cells.len, GpuLibrary::text_address(fit.message), fit.message.len) != 0
+
+        # The same settings for every layer of every network, whose first step is the one after those the network counts.
+        def layout_of(network: DenseNetwork, rule: NetworkRule) -> darray[Layout::LayerLayout] can[Abort.Panic, Memory.Allocate]:
+            [Layout::LayerLayout{..layer, descent: GpuStates::descent_of(rule, layer.descent.velocity, layer.descent.second_moment, layer.descent.eta_scale, network.counts[3])} for layer in GpuStates::layout_of(network)]
+
+        def lessons_of(lessons: NetworkFitting::Lessons, count: usize) -> darray[Passes::Lesson] can[Abort.Panic, Memory.Allocate]:
+            inputs = lessons.inputs.len / count
+            targets = lessons.targets.len / count
+            [Passes::Lesson{inputs: lessons.inputs[index * inputs:(index + 1) * inputs], targets: lessons.targets[index * targets:(index + 1) * targets]} for index in 0..<count]
+
+        def rule_of(network: DenseNetwork, rule: NetworkRule) -> Passes::Rule can[Abort.Panic]:
+            Passes::Rule{dt: rule.dt.f32(), tau_m: rule.tau_m.f32(), tau_r: rule.tau_r.f32(), eta: rule.eta.f32(), eta_backward: 0.0, weight_keep: DenseNetworks::lent_keep(rule), alignment: Layout::AlignmentPlan{deviation: 0.0, rate: 0.0, decay: 0.0, seed: 0, first_step: 0}, adam_steps: network.counts[3]}
+
+        # How many rows a pass gathers at a time, or none where the device takes the one lesson as it is.
+        def gathered(network: DenseNetwork, course: Passes::Course, steps: usize) -> usize can[Abort.Panic]:
+            return 0 if course.lessons.len == 1 and course.repeat == 1 and course.order.len == 0
+            course.lessons.len * network.counts[0].usize() * (steps if steps < course.length.usize() else course.length.usize())
+
+        # Take a pass of STEPS steps on the device from the cells it holds. Answers what it came to and how many steps it took.
+        def ran(fit: GpuFit, network: DenseNetwork, rule: NetworkRule, course: Passes::Course, steps: usize, losses: mutable view[f64]) -> (status: i32, steps: u64) can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            inputs: mutable darray[f32] = [0.0 for _ in 0..<gathered(network, course, steps) * NetworkLayout::width(network.counts, 0).usize()]
+            targets: mutable darray[f32] = [0.0 for _ in 0..<gathered(network, course, steps) * NetworkLayout::width(network.counts, NetworkLayout::layers(network.counts)).usize()]
+            found: mutable darray[f32] = [0.0 for _ in losses]
+            layout: mutable darray[Layout::LayerLayout] = layout_of(network, rule)
+            own: mutable Passes::Rule = rule_of(network, rule)
+            asked: mutable Passes::Course = course
+            room: mutable Passes::Room = Passes::Room{inputs: inputs[:], targets: targets[:], losses: found[:]}
+            account: mutable Passes::Account = Passes::Account{losses: losses, steps: 0, seconds: 0.0, memory: 0}
+            status = GpuLibrary::entry(device_of(fit), "elisa_gpu_train_pass").call_as[fn(uintptr, uintptr, u32, u32, uintptr, uintptr, uintptr, uintptr, uintptr, uintptr, usize) -> i32](fit.trainer, (&layout[0]).cast[uintptr], layout.count.u32(), network.counts[0].u32(), (&own).cast[uintptr], (&asked).cast[uintptr], (&room).cast[uintptr], fit.cancelled, (&account).cast[uintptr], GpuLibrary::text_address(fit.message), fit.message.len)
+            (status: status, steps: account.steps)
+
+        # Train on LESSONS from the network's cells, bring back what became of them, and count the steps.
+        def trained(fit: GpuFit, network: DenseNetwork, rule: NetworkRule, plan: NetworkFitting::FitPlan, lessons: NetworkFitting::Lessons, order: view[u64], steps: usize, losses: mutable view[f64]) -> void error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            raise FitError.Device if not written(fit, network.cells)
+            for index in 0..<losses.len |losses|:
+                losses[index] <- 0.0
+            taken: (status: i32, steps: u64) =
+                own: darray[Passes::Lesson] = lessons_of(lessons, losses.len)
+                ran(fit, network, rule, Passes::Course{length: (plan.chunk if plan.chunk > 0 else steps).u64(), repeat: plan.copies.u64(), hold: plan.hold.u64(), order: order, lessons: own[:]}, steps, losses)
+            raise FitError.Device if taken.status == Passes::Failed or not read(fit, network.cells)
+            network.counts[2] <- network.counts[2] + taken.steps
+            network.counts[3] <- network.counts[3] + taken.steps if rule.adam
+            raise FitError.Cancelled if taken.status == Passes::Cancelled
+
+        # Whether a network that does not learn runs forward a block of steps at a time, as on Metal, the one backend that
+        # compiles its kernels here. The others keep the one launch their kernels were shaped for.
+        def answers_in_blocks(fit: GpuFit) -> bool can[Unsafe.PointerCast]:
+            device_of(fit).compiled != 0
+
+        # Phases that only take the rates of every block, with errors heard from above as in training.
+        def forward_plan(steps: usize, layers: usize) -> BlockHost::Plan:
+            BlockHost::Plan{
+                length: (steps if steps < ForwardBlock else ForwardBlock).u32(), phases: BlockPhases::TAPES, boundary: BlockLayout::Boundary.Zero, probing: 0, seed: 0,
+                continues: 0, feeds_back: 1, supervised: 1, record_layer: layers.u32(), passes: BlockHost::Passes.Fastest, forgetting: 0.0,
+                whitening: BlockLayout::Whitening{strength: 0.0, cut: 1.0, band: 0.0}, products: BlockHost::Products.Single, input_halves: BlockHost::InputHalves.Fastest,
+                first_sample: 0, whole_batch: 0, rates: ScanGroups::Rates.Single
+            }
+
+        # The losses over STEPS steps from the cells the device holds, taken in blocks. The frames already last as long as they should.
+        def answered(fit: GpuFit, network: DenseNetwork, rule: NetworkRule, inputs: view[f32], targets: view[f32], steps: usize, losses: mutable view[f64]) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            found: mutable darray[f32] = [0.0 for _ in losses]
+            layout: mutable darray[Layout::LayerLayout] = layout_of(network, rule)
+            plan: mutable BlockHost::Plan = forward_plan(steps, layout.count)
+            passes: mutable BlockHost::Passes = BlockHost::Passes.Fastest
+            return false if GpuLibrary::entry(device_of(fit), "elisa_gpu_run_blocks").call_as[fn(uintptr, uintptr, u32, u32, uintptr, uintptr, u32, u32, f32, f32, f32, f32, f32, uintptr, uintptr, uintptr, uintptr, uintptr, usize) -> i32](fit.trainer, (&layout[0]).cast[uintptr], layout.count.u32(), losses.len.u32(), Views::address(inputs), Views::address(targets), network.counts[0].u32(), steps.u32(), rule.dt.f32(), rule.tau_m.f32(), rule.tau_r.f32(), 0.0, 1.0, (&plan).cast[uintptr], (&found[0]).cast[uintptr], 0, (&passes).cast[uintptr], GpuLibrary::text_address(fit.message), fit.message.len) == 0
+            for index, loss in found.enumerate() |losses|:
+                losses[index] <- loss.f64()
+            true
+
+        # `answered` for lessons whose frames last COPIES steps each.
+        def answered_repeated(fit: GpuFit, network: DenseNetwork, rule: NetworkRule, copies: usize, lessons: NetworkFitting::Lessons, frames: usize, losses: mutable view[f64]) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return answered(fit, network, rule, lessons.inputs, lessons.targets, frames, losses) if copies == 1
+            inputs: mutable darray[f32] = [0.0 for _ in 0..<lessons.inputs.len * copies]
+            targets: mutable darray[f32] = [0.0 for _ in 0..<lessons.targets.len * copies]
+            _ =
+                steps = losses.len * frames * copies
+                return false if not (Grouping::repeat_frames(lessons.inputs, 0, steps, copies, inputs.count / steps, inputs[:]) and Grouping::repeat_frames(lessons.targets, 0, steps, copies, targets.count / steps, targets[:]))
+            answered(fit, network, rule, inputs[:], targets[:], frames * copies, losses)
+
+        # The losses of a copy of the networks that starts from rest and does not learn.
+        def tested(fit: GpuFit, network: DenseNetwork, rule: NetworkRule, plan: NetworkFitting::FitPlan, lessons: NetworkFitting::Lessons, losses: mutable view[f64]) -> void error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            counts: mutable darray[u64] = network.counts.clone()
+            cells: mutable darray[f32] = network.cells.clone()
+            copy = DenseNetwork{counts: counts[:], cells: cells[:]}
+            catch DenseNetworks::rest(copy):
+                _: pass
+                error _: raise FitError.Shape
+            quiet = NetworkRule{..rule, eta: 0.0, weight_decay: 0.0, momentum: 0.0, nesterov: false, adam: false}
+            frames = lessons.inputs.len / (losses.len * network.counts[0].usize() * NetworkLayout::width(network.counts, 0).usize())
+            if answers_in_blocks(fit):
+                raise FitError.Device if not written(fit, copy.cells) or not answered_repeated(fit, copy, quiet, plan.copies, lessons, frames, losses)
+            else:
+                in_turn: darray[u64] = []
+                try trained(fit, copy, quiet, NetworkFitting::FitPlan{..plan, chunk: 0}, lessons, in_turn[:], frames * plan.copies, losses)
+
+    public:
+        # A trainer for fits of a network, or of a population, on the device that HANDLE stands for. MESSAGE receives why there is none.
+        def begin(handle: uintptr, network: DenseNetwork, cancelled: uintptr, message: mutable view[u8]) -> GpuFit error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            catch DenseNetworks::networks(network):
+                _: pass
+                error _: raise FitError.Shape
+            raise FitError.Setting if not NetworkLayout::learns_weights_alone(network.counts)
+            device: GpuDevice& = handle.cast[GpuDevice&] can Unsafe.PointerCast
+            if not GpuLibrary::offers(device, "elisa_gpu_train_pass"):
+                GpuLibrary::say(message, "the backend's library is older than its passes; build it again")
+                raise FitError.Device
+            catch GpuLibrary::trainer(device, network.cells, message):
+                trainer: GpuFit{device: handle, trainer: trainer, cancelled: cancelled, message: message}
+                error _: raise FitError.Device
+
+        def finish(fit: GpuFit) -> void can[Unsafe.PointerCast, Unsafe.IndirectCall]:
+            GpuLibrary::released(device_of(fit), fit.trainer)
+
+        # The networks learn on a GPU.
+        handler static OnGpu(fit: GpuFit) for FitDevice:
+            def passed(network: DenseNetwork, rule: NetworkRule, plan: NetworkFitting::FitPlan, lessons: NetworkFitting::Lessons, order: view[u64], steps: usize, means: mutable view[f64]) -> void error[FitError] can[Cancellation]:
+                (try trained(fit, network, rule, plan, lessons, order, steps, means)) can Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall
+
+            def examined(network: DenseNetwork, rule: NetworkRule, plan: NetworkFitting::FitPlan, lessons: NetworkFitting::Lessons, losses: mutable view[f64]) -> void error[FitError]:
+                (try tested(fit, network, rule, plan, lessons, losses)) can Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall
