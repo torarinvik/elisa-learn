@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from array import array
+from pathlib import Path
 from random import Random
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 import unittest
 
@@ -233,7 +235,7 @@ class RehearsalTests(unittest.TestCase):
             for number in range(0, 100, 7):
                 kept.add(value=[float(value) for value in range(number, min(100, number + 7))])
             self.assertEqual((len(kept), kept.seen), (10, 100))
-            for value in kept._parts["value"]:
+            for value in set(kept.sample(300)["value"]):
                 counts[int(value)] += 1
         for first in range(0, 100, 10):
             self.assertAlmostEqual(sum(counts[first:first + 10]) / 4000, 0.1, delta=0.02)
@@ -248,6 +250,19 @@ class RehearsalTests(unittest.TestCase):
             self.assertEqual(list(drawn["inputs"][2 * row:2 * row + 2]), [number, -number])
         self.assertEqual(len(set(drawn["target"])), 5)
         self.assertNotEqual(list(kept.sample(30)["target"]), list(drawn["target"]))
+
+    def test_examples_go_on_from_a_file(self) -> None:
+        kept = Rehearsal(5, seed=3, inputs=2, target=1)
+        for number in range(12):
+            kept.add(inputs=[number, -number], target=[10.0 * number])
+        with TemporaryDirectory() as folder:
+            kept.save(Path(folder, "kept"))
+            other = Rehearsal.load(Path(folder, "kept"), "inputs", "target")
+            with self.assertRaisesRegex(ValueError, "2 parts"):
+                Rehearsal.load(Path(folder, "kept"), "inputs")
+        for store in (kept, other):
+            store.add(inputs=[99, -99], target=[990.0])
+        self.assertEqual((len(other), other.seen, other.sample(20)), (len(kept), kept.seen, kept.sample(20)))
 
     def test_bad_examples_are_refused(self) -> None:
         kept = Rehearsal(5, inputs=2, target=1)

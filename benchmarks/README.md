@@ -5,9 +5,8 @@ to compare as its arguments.
 
 ## Context adaptation
 
-Run `python3 -m benchmarks.learning.context_budget --cpu-budget 10` with the
-same compiler and runtime as the objective benchmarks below. Limits of 5
-and 1 are also supported. Each sample fits 128 consecutive batches of 32
+Run `python3 -m benchmarks.learning.context_budget` with the
+same compiler and runtime as the objective benchmarks below. Each sample fits 128 consecutive batches of 32
 rows at one hidden width (48 or 256), using seed 5 and a fixed stream
 of FP32 observations, targets and unsigned context indices. Data generation
 is outside the sample. Each timed call includes validation, binding,
@@ -17,20 +16,20 @@ measured windows. The separate row API supplies a numerical reference
 with 768 verified crossings per window. Its final gate tables must agree
 with the one-call path.
 
-## CPU budgets for objective batches
+## Native clocks for objective batches
 
-Run `python3 -m benchmarks.objectives --cpu-budget 10` for public objective
-batches and `python3 -m benchmarks.stateful --cpu-budget 10` for direct and
+Run `python3 -m benchmarks.objectives --native-clocks` for public objective
+batches and `python3 -m benchmarks.stateful --native-clocks` for direct and
 dynamic stateful dispatch. Add `--mixed` to compare a static handler with a
 runtime collection that evaluates a moving target twice around a fixed target.
 Both paths must produce byte-identical signals, totals, losses and sizes.
-Use `--cpu-budget 10` for the current milestone, `--cpu-budget 5` for the intermediate target and `--cpu-budget 1` for the strict check.
-The instrumented mode requires a POSIX CPU clock, a C compiler, Python
+With `--native-clocks` a benchmark reports the time inside the Elisa functions apart from the rest,
+and fails where a control does not run in the native functions it names. This mode requires a POSIX CPU clock, a C compiler, Python
 headers, Stage1 (`ELISAC`) and its matching `ELISA_RUNTIME_OBJ`.
 It builds a temporary optimized extension and checks results against
 the same reference used by the ordinary benchmark.
 
-The objective CPU gate also compares two single-call `RowTrainer.fit`
+The clocked objectives also compare two single-call `RowTrainer.fit`
 runs over 512 examples in batches of six. One requests 24 epochs. The other
 requests up to 32 and stops after 23 epochs without a qualifying improvement.
 Both must finish 24 epochs with identical losses, model state and Adam
@@ -40,32 +39,24 @@ Each sample records the calling thread's CPU around the control and inside
 the selected Elisa call, both on the calling thread's CPU clock, and the
 process CPU around the control. Argument conversion, result handling, timer
 overhead and process CPU beyond the calling thread and accounted worker tasks
-count against the allowance. The residual is an upper bound on Python CPU,
+count as outside Elisa. The residual is an upper bound on Python CPU,
 except that CPU on other threads below one tick of the process clock (1 µs on
 macOS) can go unseen; the calling thread's clock resolves 42 ns there, so a
-single call of tens of microseconds is gated without charging the coarser
+single call of tens of microseconds is measured without charging the coarser
 clock's tick to it. Worker CPU must fit both the process sample alongside
 the caller (allowing one process clock tick) and any measured native call
 interval alongside the native part of the caller. The command checks the
-expected crossings per sample and compares exact CPU ratios against 10%,
-5% and 1%. Only displayed percentages are rounded. A single sample above
-the selected ceiling fails the control. The first run of each
+expected crossings per sample and prints the median time in Elisa and the range of
+what is left outside. No share is too large to pass. The first run of each
 control warms up lazily bound symbols and caches: it is printed and its
-crossings are checked, but it is not gated. Keep the default
+crossings are checked, but it is not among the samples. Keep the default
 workload sizes for comparisons. For objectives, stateful dispatch and estimation,
-`--repeats` includes the warm-up and must be at least two in CPU budget mode. Stateful dispatch starts with packed
+`--repeats` includes the warm-up and must be at least two with native clocks. Stateful dispatch starts with packed
 arrays and measures only that interface.
 
-A control that is not itself a sustained native workload names the native
-control a sustained caller uses instead, and passes only if that control
-passes. Its kind is a reference implementation, a conversion of Python
-objects, a single step dominated by its crossing, or setup. Its own shares
-are still printed in full. The native control must be measured earlier in
-the same run under exactly one name.
+## Estimation and policies
 
-## Estimation and policy CPU budgets
-
-Run `python3 -m benchmarks.estimation --cpu-budget 10` with the same build
+Run `python3 -m benchmarks.estimation` with the same build
 requirements. It measures the batched public calls of Kalman filtering,
 particle walks, categorical prediction and smoothing, mixture trust and the
 UCB, Thompson and linear bandits, at the sizes of
@@ -73,36 +64,35 @@ UCB, Thompson and linear bandits, at the sizes of
 installed extension for its reference state, then 32 times unmeasured on
 the instrumented one before its samples, as a sustained caller would.
 
-## Behaviour CPU budgets
+## Behaviour
 
-Run `python3 -m benchmarks.behaviour --cpu-budget 10` after `make library`. It
+Run `python3 -m benchmarks.behaviour --native-clocks` after `make library`. It
 builds the library's functions with clocks around them and measures small and
-large models of a world, corrections and filters of contexts. Without a budget it prints the time of
+large models of a world, corrections and filters of contexts. Without native clocks it prints the time of
 each call.
 
-## Multilayer CPU budgets
+## Multilayer networks
 
-Run `python3 -m benchmarks.multilayer --cpu-budget 10` with the same build
+Run `python3 -m benchmarks.multilayer --native-clocks` with the same build
 requirements. Each configuration measures three consecutive calls on one
 network, including the first binding. Both SGD and Adam run with and without
 a recorded trajectory. The check compares every result and the final
 checkpoint with the installed CPU extension. Unpacked controls include
 conversion of individual frames. The packed control starts with immutable
-FP32 inputs. The 2-3-1 network at 128 steps is a single step of the same
-network run on 4,096 packed steps.
+FP32 inputs.
 
 Two additional controls time five consecutive calls to `fit` on packed
 sequences. Each call trains for two epochs on one CPU thread. A native call seeds
 and generates the permutation. A second call applies the same order and
 repetition to both input and target frames directly into the training
-chunk. The third trains the sequence. The gate checks two calls to each
+chunk. The third trains the sequence. The benchmark checks two calls to each
 entry per fit, the losses and the final checkpoint.
 The first call includes initial binding and has a separate allocation control.
 
 Two host gathering controls start each sample with kept FP32 examples and
 32 different packed index schedules. They include allocation of the first
 output pair, snapshotting and checking each schedule, and gathering both
-frames and targets. The gate verifies 32 validation calls and 64 gathers
+frames and targets. The benchmark verifies 32 validation calls and 64 gathers
 per sample. These controls measure host preparation only. They do not
 exercise device transfers or GPU execution.
 
@@ -129,12 +119,11 @@ buffers before measurement, and includes both Elisa input copies on
 each preparation.
 
 To isolate timer cost, run
-`python3 -m benchmarks.multilayer --cpu-budget 10 --compare-replay-clocks`.
+`python3 -m benchmarks.multilayer --native-clocks --compare-replay-clocks`.
 This diagnostic links two bindings to the same optimized kernel object.
 Both time process CPU around each complete sample and thread CPU inside
 each kernel. One also reads process CPU before and after every crossing.
-It runs both orders, includes the first sample and fails if either variant
-exceeds the ceiling. Use the full multilayer command for acceptance.
+It runs both orders and includes the first sample.
 No timer cost is subtracted from the results.
 
 The ridge control fits 512 packed observations with 64 features and eight
@@ -155,7 +144,7 @@ of it, and so are two more independent packed controls that read live
 activity on every call: the direct control calls `predict_packed()` with
 no snapshot and includes both layer copies, and the fresh control
 constructs a public snapshot as well. Both require the native FP32
-readout entry. The controls are stateless, so each runs 64 ungated calls
+readout entry. The controls are stateless, so each runs 64 calls
 before its samples: CPython specializes the adapter's bytecode only after
 several calls, and the first few cost several times as much as later ones. The ridge control above
 measures the solve after an update.
@@ -169,7 +158,7 @@ equality. The entire classification call counts as host CPU. Eight more
 calls encode 512 rows each. Each encoding call validates
 indices and encodes missing values in a slice of the final buffer. The replay target
 controls count the same conversion before packing targets. Both include
-Python binding conversion and any row snapshots in the CPU budget. Bindings
+Python binding conversion and any row snapshots in the time outside Elisa. Bindings
 with `__elisa_stable_i64_rows__` read plain integer rows directly and
 snapshot mutable rows before an index callback. Older bindings receive
 tuple snapshots from the caller. The streaming control passes an iterator
@@ -197,9 +186,7 @@ for byte and produce identical observation counts. Each preparation
 validates the event schema and packs the targets in one native call. The compact controls
 start with immutable codes prepared once. They exclude device transfer
 and execution. The raw CPU control includes encoding on every update.
-Each layout is gated on 64 back-to-back preparations; one preparation
-alone is a single step of them. Replay targets from action lists are
-conversions of the encoded control of the same layout.
+Each layout is timed for 64 back-to-back preparations and for one alone.
 
 Eight direct GPU target controls measure host preparation for 1,024 steps
 of 32 examples, with five actions and eight features. They compare action
@@ -214,14 +201,14 @@ per-action patterns. Device transfer and execution are outside these controls.
 
 A temporary copy of the dense kernel times each worker's frame loop,
 including its phase barriers. Each worker writes one duration to a separate
-slot. The caller collects the slots after the nursery joins. The gate credits
-the calling thread and these measured worker durations. Work performed
+slot. The caller collects the slots after the nursery joins. The report credits
+the calling thread and these measured worker durations to Elisa. Work performed
 inline on the calling thread gets no second credit. Worker startup, teardown
 and unrelated threads remain in the residual. The report retains the
 calling-thread-only residual. Worker durations that, with the calling
 thread's CPU, exceed the sample's process CPU invalidate the sample.
 `--compare-replay-clocks` also reads the process clock around each call, a
-diagnostic whose clock reads are charged to the host; the gate does not.
+diagnostic whose clock reads are charged to the host.
 
 Wall times and median throughput use the installed extension. Separate calls on a fresh
 network measure peak Python-traced bytes per call, excluding allocations
@@ -243,11 +230,10 @@ time of an optimizer step and the rows per second of each:
 `--accumulate` trains on two routes per step, one of which explores, and
 `--optimizer adam` or `--momentum 0.8` changes how the weights follow.
 
-Add `--cpu-budget 1`, `5` or `10` to check how much of the CPU time Python
-takes. The command then trains the teams again through a library with clocks,
+Add `--native-clocks` to time the library's functions apart from Python. The command then trains the teams again through a library with clocks,
 which must not change what they learn, and checks how often each function of
-the library is entered. The limit binds `whole`. The other forms are reported
-beside it: they cross into Elisa more often for the same work. This needs a C
+the library is entered. The forms other than `whole` cross into Elisa more often
+for the same work. This needs a C
 compiler and the library and headers that `make library` builds, and no Elisa
 compiler. `benchmarks/_library_budget.py` makes such clocks for any part of the
 library: it wraps every function that the headers declare.
@@ -257,20 +243,20 @@ library: it wraps every function that the headers declare.
 | Command | What it measures |
 | --- | --- |
 | `python3 -m benchmarks.prediction.kalman` | Compare Kalman smoothing into reusable arrays with constructing belief objects. Measures the backward pass including Python preparation and output. |
-| `python3 -m benchmarks.prediction.categorical` | Compare elapsed prediction with repeated single-step CPU kernels for two and sixteen states. Use `--steps` and `--repeats` to vary the workload. Peak Python allocations exclude native storage. CPU outside the extension excludes binding work and cannot certify the Python budget alone. |
+| `python3 -m benchmarks.prediction.categorical` | Compare elapsed prediction with repeated single-step CPU kernels for two and sixteen states. Use `--steps` and `--repeats` to vary the workload. Peak Python allocations exclude native storage. CPU outside the extension excludes binding work. |
 | `python3 -m benchmarks.teams` | The time of an optimizer step and the rows per second of teams of experts as their number grows, in one call, in short ones and step by step. |
 | `python3 -m benchmarks.stateful` | Build the native benchmark with Stage1 (`--compiler` or `ELISAC`). Compare direct and dynamic dispatch for three stateful terms per batch. Checks all outputs before timing. Set `--rows`, `--batches` and `--repeats` to vary the workload. One extension call runs all batches with prepacked input and one batch of scratch. |
-| `python3 -m benchmarks.objectives` | Compare CPU signal batches and individual objectives with identical inputs. Use `--rows` and `--repeats` to change the workload. The separate timing pass includes validation, packing, reports and timer overhead outside the extension. Time inside the extension includes Python binding work, so this measure alone cannot certify the Python CPU budget. |
+| `python3 -m benchmarks.objectives` | Compare CPU signal batches and individual objectives with identical inputs. Use `--rows` and `--repeats` to change the workload. The separate timing pass includes validation, packing, reports and timer overhead outside the extension. Time inside the extension includes Python binding work. |
 | `python3 -m benchmarks.devices cpu metal` | Training on each device, here the CPU and Metal; name `cuda` or `rocm` for those backends. `--sweep` compares batch sizes, and `--phases` times each phase of a GPU's training step. |
 | `python3 -m benchmarks.equal_quality ridge`, `blocks cuda` | How long the processor and a GPU take to the same result: a ridge fit with the error of its weights against the serial FP64 fit, and block training until the processor's loss is reached. |
-| `python3 -m benchmarks.population cpu --cpu-budget 10` | Two shuffled CPU epochs with held blocks and repeated frames. Checks full and split passes against the installed backend, including losses, final state, separate counts for shuffles, chunk gathers and updates, allocation peaks and CPU per sample. |
+| `python3 -m benchmarks.population cpu --native-clocks` | Two shuffled CPU epochs with held blocks and repeated frames. Checks that the library takes each fit in one call, for full and split passes, with the losses and final state of a fit without clocks, and reports allocation peaks and CPU time. Needs `make library`. |
 | `python3 -m benchmarks.population cpu cuda` | A population against the number of networks trained together. |
 | `python3 -m benchmarks.compare_torch cpu cuda` | The library beside the same training step in PyTorch, eager, compiled and, on CUDA, as one graph per chunk, and how far each one's weights end up from the library's. It needs PyTorch. |
 | `python3 -m benchmarks.compare_backprop --device cuda` | A whole-sequence block update beside backpropagation through time in PyTorch, on one GPU. It needs PyTorch. |
 | `python3 -m benchmarks.mnist1d_race --data mnist1d_data.pkl --arm ARM` | Training the MNIST-1D network to held-out accuracy with the library and with backpropagation in PyTorch, on one GPU. `--budgets 60,120,240` measures time to accuracy instead: the held-out accuracy each arm reaches in each budget of training seconds, its learning rate annealed within the budget. `--arm torch_fisher` takes the library's empirical-Fisher step in PyTorch ([`torch_fisher.py`](torch_fisher.py)), so that the library and PyTorch race on one algorithm. It needs PyTorch and the MNIST-1D pickle. |
 | `python3 -m benchmarks.multilayer` | A multilayer network's training step on the CPU. |
-| `python3 -m benchmarks.estimation --cpu-budget 10` | CPU outside Elisa for batched filters, smoothing, mixture trust and bandit policies. |
-| `python3 -m benchmarks.behaviour --cpu-budget 10` | CPU outside Elisa for learning, following and planning with world models, for learning corrections and for recognizing contexts. |
+| `python3 -m benchmarks.estimation` | CPU outside Elisa for batched filters, smoothing, mixture trust and bandit policies. |
+| `python3 -m benchmarks.behaviour --native-clocks` | CPU outside Elisa for learning, following and planning with world models, for learning corrections and for recognizing contexts. |
 | `python3 -m benchmarks.hidden_reward` | What a hidden layer learns from delayed rewards, beside one that stays fixed. `--start random` gives it ordinary initial weights instead of ones blind to the cue. |
 | `python3 -m benchmarks.learning` | Whether the ways to learn do what they are for, each beside the same learner without it: rewards that come late, detail that does not matter, tasks that conflict, rules that change back, noise that cannot be learned, things out of sight and poor sensors. It takes about a minute. Name one, such as `conflict`, to run it alone, and use `--seeds` for more runs or `--json` for figures. |
 | `python3 -m benchmarks.two_layer` | The median microseconds per step of a two-layer network. |

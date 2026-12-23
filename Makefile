@@ -21,6 +21,10 @@ test-native-estimation:
 	./build/test_estimation
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_trust tests/estimation/trust.elisa
 	./build/test_trust
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_watching tests/estimation/watching.elisa
+	./build/test_watching
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_keeping tests/estimation/keeping.elisa
+	./build/test_keeping
 	"$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit exe -o build/test_centered_fit tests/estimation/centered_fit.elisa
 	./build/test_centered_fit
 	"$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit exe -o build/test_prototypes tests/estimation/prototypes.elisa
@@ -47,6 +51,12 @@ test-native-estimation:
 	./build/test_plan_scores
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_bandits tests/exploration/bandits.elisa
 	./build/test_bandits
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_curiosity tests/exploration/curiosity.elisa
+	./build/test_curiosity
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_learning_on tests/plasticity/learning_on.elisa
+	./build/test_learning_on
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_learning_on_checkpoints tests/plasticity/learning_on_checkpoints.elisa
+	./build/test_learning_on_checkpoints
 
 .PHONY: test-native-matrices
 test-native-matrices:
@@ -66,6 +76,12 @@ test-native-experts:
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_expert_mixtures tests/experts/mixtures.elisa
 	./build/test_expert_mixtures
 
+.PHONY: test-native-blocks
+test-native-blocks:
+	mkdir -p build
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_block_pauses tests/training/block_pauses.elisa
+	./build/test_block_pauses
+
 .PHONY: test-native-networks
 test-native-networks:
 	mkdir -p build
@@ -73,12 +89,33 @@ test-native-networks:
 	./build/test_owned_networks
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_network_handles tests/networks/handles.elisa
 	./build/test_network_handles
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_scored_fit tests/networks/scored_fit.elisa
+	./build/test_scored_fit
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_populations tests/networks/populations.elisa
+	./build/test_populations
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_coupled_layers tests/networks/coupled.elisa
+	./build/test_coupled_layers
+
+# Networks on the GPU whose backend was built.
+.PHONY: test-native-devices
+test-native-devices:
+	mkdir -p build
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_device_networks tests/training/device_networks.elisa
+	./build/test_device_networks $(BUILT_GPU)
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_device_replay tests/training/device_replay.elisa
+	./build/test_device_replay $(BUILT_GPU)
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_device_practice tests/training/device_practice.elisa
+	./build/test_device_practice $(BUILT_GPU)
 
 .PHONY: test-native-rows
 test-native-rows:
 	mkdir -p build
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_practice tests/credit/practice.elisa
 	./build/test_practice
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_signal_trainer tests/credit/signal_trainer.elisa
+	./build/test_signal_trainer
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_guarded_steps tests/plasticity/guarded_steps.elisa
+	./build/test_guarded_steps
 
 .PHONY: test-native-objectives
 test-native-objectives:
@@ -250,12 +287,12 @@ LIBRARY_SOURCES := src/interface/elisa_learn.elisa src/estimation/ridge_checkpoi
 	src/interface/schedules.elisa src/training/schedules.elisa src/interface/evaluation.elisa $(wildcard src/evaluation/*.elisa) src/interface/samples.elisa src/interface/tables.elisa $(wildcard src/samples/*.elisa) src/estimation/exact_sum.elisa src/objectives/grouping.elisa src/checkpoints/files.elisa \
 	src/interface/flag.elisa src/control/cancellation.elisa
 # The networks may fuse a product and a sum, as in the module Python loads. The rest must not.
-NETWORK_SOURCES := src/interface/elisa_learn_networks.elisa $(wildcard src/networks/*.elisa) src/checkpoints/files.elisa \
+NETWORK_SOURCES := src/interface/elisa_learn_networks.elisa $(wildcard src/networks/*.elisa) $(wildcard src/evaluation/*.elisa) src/checkpoints/files.elisa \
 	src/interface/flag.elisa src/interface/owned_networks.elisa src/interface/network_settings.elisa src/interface/observed_fits.elisa src/control/cancellation.elisa src/objectives/grouping.elisa \
 	$(filter-out src/cpu.elisa src/python_buffer.elisa src/python_signals.elisa,$(wildcard src/*.elisa)) \
 	src/interface/capacity.elisa src/interface/neurons.elisa $(patsubst %,src/plasticity/%.elisa,capacity picking neurons) src/estimation/linear.elisa src/estimation/progress.elisa src/checkpoints/doubles.elisa \
 	src/matrices/system_library.elisa src/matrices/products.elisa src/matrices/matrices.elisa src/matrices/rows.elisa \
-	src/interface/blocks.elisa src/interface/processor.elisa src/interface/live_blocks.elisa src/interface/device_fits.elisa $(wildcard src/blocks/*.elisa) src/matrices/curvature.elisa src/matrices/double_products.elisa \
+	src/interface/blocks.elisa src/interface/processor.elisa src/interface/live_blocks.elisa src/interface/device_networks.elisa src/interface/device_fits.elisa $(wildcard src/blocks/*.elisa) src/matrices/curvature.elisa src/matrices/double_products.elisa \
 	src/matrices/newton_blocks.elisa src/matrices/pivoted.elisa \
 	$(wildcard src/gpu/*.elisa src/gpu/blocks/*.elisa src/gpu/newton/*.elisa)
 # The policies step networks, and fuse as they do.
@@ -267,10 +304,13 @@ CREDIT_SOURCES := src/interface/elisa_learn_credit.elisa src/interface/protectio
 	$(NETWORK_SOURCES)
 # Exploration fuses as the module Python loads does.
 EXPLORATION_SOURCES := src/interface/elisa_learn_exploration.elisa src/interface/bandits.elisa src/interface/curiosity.elisa \
-	$(wildcard src/exploration/*.elisa) $(wildcard src/checkpoints/*.elisa) \
+	$(patsubst %,src/interface/%.elisa,contextual_learners horizons owned_learners) $(wildcard src/exploration/*.elisa) $(wildcard src/checkpoints/*.elisa) \
+	src/handles/handles.elisa $(patsubst %,src/plasticity/%.elisa,contextual_plasticity learning_on_checkpoints rehearsal rehearsal_store) \
+	src/prediction/key_tables.elisa src/matrices/rows.elisa src/noise.elisa \
 	$(patsubst %,src/estimation/%.elisa,bandits beliefs kalman linear progress)
 ESTIMATION_SOURCES := src/interface/elisa_learn_estimation.elisa src/interface/watching.elisa src/interface/following.elisa \
-	src/interface/tracking.elisa $(patsubst %,src/estimation/%.elisa,averages beliefs calibration kalman least_squares linear pooling situations track)
+	src/interface/tracking.elisa $(patsubst %,src/estimation/%.elisa,averages belief_checkpoints beliefs calibration estimate_checkpoints kalman least_squares linear pooling situations track watching) \
+	src/checkpoints/doubles.elisa src/checkpoints/files.elisa
 MIXTURE_SOURCES := src/interface/elisa_learn_mixtures.elisa src/interface/expert_networks.elisa src/interface/specialists.elisa \
 	src/interface/turns.elisa \
 	$(wildcard src/experts/*.elisa) $(wildcard src/experts/mixtures/*.elisa) $(wildcard src/checkpoints/*.elisa) $(wildcard src/credit/*.elisa) \
@@ -280,7 +320,7 @@ OBJECTIVE_SOURCES := src/interface/elisa_learn_objectives.elisa src/interface/ob
 	$(wildcard src/objectives/*.elisa) $(wildcard src/credit/*.elisa) $(wildcard src/matrices/*.elisa)
 # The predictions step networks too, and their corrections fuse as in the module Python loads.
 PREDICTION_SOURCES := src/interface/elisa_learn_predictions.elisa src/interface/successors.elisa src/interface/corrections.elisa \
-	$(patsubst %,src/interface/%.elisa,searches successor_search contexts context_filters worlds plans world_plans goals lent_views hierarchies adapters contingencies) $(wildcard src/prediction/*.elisa) $(wildcard src/hierarchy/*.elisa) $(wildcard src/credit/*.elisa) src/plasticity/context_adapters.elisa src/objectives/outcomes.elisa \
+	$(patsubst %,src/interface/%.elisa,searches successor_search contexts context_filters worlds plans world_plans goals lent_views hierarchies adapters contingencies outcomes) $(wildcard src/prediction/*.elisa) $(wildcard src/hierarchy/*.elisa) $(wildcard src/credit/*.elisa) src/plasticity/context_adapters.elisa src/objectives/outcomes.elisa \
 	$(patsubst %,src/estimation/%.elisa,distances exact_sum linear planning square_root_ridge) \
 	$(patsubst %,src/reward/%.elisa,actor_batch actor_credit hidden_credit) src/exploration/random_numbers.elisa $(NETWORK_SOURCES)
 LIBRARY_OBJECTS := build/elisa_learn.o build/elisa_learn_networks.o build/elisa_learn_policies.o build/elisa_learn_credit.o build/elisa_learn_exploration.o build/elisa_learn_estimation.o build/elisa_learn_mixtures.o build/elisa_learn_predictions.o build/elisa_learn_objectives.o
@@ -391,6 +431,7 @@ LIBRARY_TESTS := build/ridge_direct \
 	build/observed_fit_consumer \
 	build/block_consumer \
 	build/device_fit_consumer \
+	build/device_network_consumer \
 	build/credit_consumer \
 	build/objective_consumer \
 	build/protection_consumer \
@@ -412,7 +453,8 @@ LIBRARY_TESTS := build/ridge_direct \
 	build/hierarchy_consumer \
 	build/neuron_consumer \
 	build/adapter_consumer \
-	build/contingency_consumer
+	build/contingency_consumer \
+	build/outcome_consumer
 # The GPU backend built here, if any, and its folder: the C callers train on it too.
 BUILT_GPU = $(patsubst %,% src/elisa_learn,$(firstword $(foreach gpu,metal cuda rocm,$(if $(wildcard src/elisa_learn/_$(gpu).dylib src/elisa_learn/_$(gpu).so),$(gpu)))))
 # The Elisa and C callers need no Python: `make test-library PYTHON=` tests them alone. The last line compares
@@ -430,6 +472,7 @@ test-library: library $(LIBRARY_TESTS)
 	./build/observed_fit_consumer build/library_test/best build/library_test/fit
 	./build/block_consumer build/library_test/block $(BUILT_GPU)
 	./build/device_fit_consumer $(BUILT_GPU)
+	./build/device_network_consumer $(BUILT_GPU)
 	./build/credit_consumer $(BUILT_GPU)
 	./build/objective_consumer
 	./build/protection_consumer
@@ -452,6 +495,7 @@ test-library: library $(LIBRARY_TESTS)
 	./build/neuron_consumer
 	./build/adapter_consumer
 	./build/contingency_consumer
+	./build/outcome_consumer
 	cmp build/library_test/direct_half build/library_test/consumer_half
 	cmp build/library_test/direct build/library_test/consumer
 	for file in "$(LIBRARY)" $(LIBRARY_TESTS); do \

@@ -1,0 +1,56 @@
+"""
+Numbers for what is seen: rows of values of any length, equal ones alike.
+
+A sight is numbered by its last value and the sight before that one, so two with the
+same beginning share it. Zero is the empty sight.
+"""
+include "./key_tables.elisa"
+
+@intrinsic("elisa.f64_to_bits")
+extern sight_bits(value: f64) -> u64
+
+@intrinsic("elisa.f64_from_bits")
+extern sight_value(bits: u64) -> f64
+
+struct Sights:
+    # By the sight without its last value, and the bits of that value.
+    ends: mutable KeyTable
+
+module SightNumbers:
+    private:
+        def link(before: u64, value: f64) -> u64[2]:
+            [before, bits(value)]
+
+    public:
+        # The same for both zeros.
+        def bits(value: f64) -> u64:
+            sight_bits(value + 0.0)
+
+        def empty() -> Sights can[Abort.Panic, Memory.Allocate]:
+            Sights{ends: KeyTables::empty(2)}
+
+        def all_finite(values: view[f64]) -> bool can[Abort.Panic]:
+            all value in values where value - value == 0.0
+
+        # The number of finite values, which may be a new one.
+        def number(sights: mutable Sights&, values: view[f64]) -> u64 can[Abort.Panic, Memory.Allocate]:
+            for value in values |sights, last: u64 = 0| -> last:
+                last <- |sights|
+                    key = link(last, value)
+                    found = KeyTables::find(&sights.ends, key[:])
+                    (known if found is known else KeyTables::add(&sights.ends, key[:])).u64() + 1
+
+        # The number of values that were numbered before.
+        def known(sights: Sights&, values: view[f64]) -> u64? can[Abort.Panic]:
+            for value in values |last: u64 = 0| -> last:
+                last <-
+                    found: usize =
+                        key = link(last, value)
+                        get KeyTables::find(&sights.ends, key[:]) else return null
+                    found.u64() + 1
+
+        def values(sights: Sights&, number: u64) -> darray[f64] can[Abort.Panic, Memory.Allocate]:
+            backwards = while last != 0 |last: u64 = number, found: mutable darray[f64] = []| -> found:
+                found <- found.push(sight_value(sights.ends.keys[2 * (last.usize() - 1) + 1]))
+                last <- sights.ends.keys[2 * (last.usize() - 1)]
+            [backwards[backwards.count - 1 - place] for place in 0..<backwards.count]

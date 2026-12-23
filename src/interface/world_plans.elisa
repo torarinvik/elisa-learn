@@ -13,6 +13,11 @@ trusted as much as its number in `trust`, and `worth` says how forecasts count, 
 what its own models expect and, where `valued` is not 0, for what each plan is worth in
 place of the rewards. A callback that answers anything but 0 gives the call up, which is
 status 5, and the rounds before that stay.
+
+`plan` also writes the best plan so far and its score, as `elisa_learn_plans_best` does,
+and to `means` what each model expects to see in the plan's steps: a row of features for
+each step, one model's rows after another's. The rows of a caller's own model are left as
+they are. All four are empty where none of it is wanted.
 """
 include "../prediction/world_planning.elisa"
 include "./plans.elisa"
@@ -73,13 +78,16 @@ extend WorldInterface:
             PlanAim{..rewarded, valued: asked.valued != 0}
 
     public:
-        def plan_among(worlds: view[ElisaLearnWorld], trust: view[f64], state: mutable view[f64], random: mutable view[f64], rounds: u64, worth: ElisaLearnPlanWorth&, judge: ElisaLearnPlanJudge&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def plan_among(worlds: view[ElisaLearnWorld], trust: view[f64], state: mutable view[f64], random: mutable view[f64], rounds: u64, worth: ElisaLearnPlanWorth&, judge: ElisaLearnPlanJudge&?, choices: mutable view[u32], vectors: mutable view[f64], score: mutable view[f64], means: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return Shape if worth.features > Largest or not PlanSearches::shaped(state)
             catch standing_all(worlds):
                 models:
                     can PlanJudgement with Asking(judge):
                         catch WorldPlanning::plan(&models, trust, state, random, rounds.usize(), aim_of(worth, judge)):
-                            _: Success
+                            _:
+                                catch WorldPlanning::lead(&models, state, worth.features.usize(), PlanFound{choices: choices, vectors: vectors, score: score, means: means}):
+                                    _: Success
+                                    error reason: refused(reason)
                             error reason: refused(reason)
                 error reason:
                     refused(reason)
@@ -95,5 +103,5 @@ extend WorldInterface:
                 error reason:
                     refused(reason)
 
-export fn elisa_learn_worlds_plan(worlds: view[ElisaLearnWorld], trust: view[f64], state: mutable view[f64], random: mutable view[f64], rounds: u64, worth: ElisaLearnPlanWorth&, judge: ElisaLearnPlanJudge&?) -> i32 = WorldInterface::plan_among
+export fn elisa_learn_worlds_plan(worlds: view[ElisaLearnWorld], trust: view[f64], state: mutable view[f64], random: mutable view[f64], rounds: u64, worth: ElisaLearnPlanWorth&, judge: ElisaLearnPlanJudge&?, choices: mutable view[u32], vectors: mutable view[f64], score: mutable view[f64], means: mutable view[f32]) -> i32 = WorldInterface::plan_among
 export fn elisa_learn_worlds_score(worlds: view[ElisaLearnWorld], trust: view[f64], plans: ElisaLearnPlanRule&, choices: mutable view[u32], vectors: mutable view[f64], worth: ElisaLearnPlanWorth&, judge: ElisaLearnPlanJudge&?, scores: mutable view[f64]) -> i32 = WorldInterface::score_among

@@ -8,13 +8,16 @@ from array import array
 from concurrent.futures import ThreadPoolExecutor
 from copy import copy, deepcopy
 from pickle import dumps, loads
+from pathlib import Path
 from random import Random
+from tempfile import TemporaryDirectory
 from threading import Barrier
 from typing import TYPE_CHECKING, Any
 
 from elisa_learn import ActorCritic, Critic, MultilayerGLE
 from elisa_learn.exploration import (
     UCB,
+    Bandit,
     HorizonChooser,
     LinearBandit,
     ThompsonSampling,
@@ -468,20 +471,55 @@ class HorizonTests(unittest.TestCase):
                            actor_learning_rate=0.1, critic_learning_rate=0.1, gamma=0.5,
                            critics={"far": Critic(0.99)})
 
-    def test_episode_feedback_survives_interleaved_choices(self) -> None:
+    def test_a_bandit_is_copied(self) -> None:
         policy = UCB(2)
+        policy.learn(1, 3.0)
         chooser = HorizonChooser(self.learner(), bandit=policy)
-        name = chooser.begin()
+        self.assertEqual(chooser.begin(), chooser.names[0])
         with self.assertRaisesRegex(RuntimeError, "end"):
             chooser.begin()
-        chooser.tuner.bandit = UCB(2)
-        chooser.tuner.choose()
         chooser.reward(7)
         self.assertEqual(chooser.end(), 7)
-        self.assertEqual(policy.mean(chooser.names.index(name)), 7)
-        self.assertEqual(sum(chooser.tuner.bandit.counts), 0)
-        chooser.tuner.report(2)
-        self.assertEqual(sum(chooser.tuner.bandit.counts), 1)
+        self.assertEqual((chooser.returns, chooser.episodes), ({"reward": 7, "far": 3}, {"reward": 1, "far": 1}))
+        self.assertEqual(policy.counts, [0, 1])
+
+    def test_a_saved_chooser_goes_on_within_its_episode(self) -> None:
+        chooser = HorizonChooser(self.learner(), gamma=0.5, seed=3)
+        for _ in range(9):
+            chooser.begin()
+            chooser.reward(1.0)
+            chooser.end()
+        chooser.begin()
+        chooser.reward(2.0)
+        with TemporaryDirectory() as folder:
+            path = Path(folder, "chooser")
+            chooser.save(path)
+            again = HorizonChooser.load(path, self.learner())
+            with self.assertRaisesRegex(ValueError, "critics"):
+                HorizonChooser.load(path, self.learner(), ["far"])
+            path.write_bytes(path.read_bytes()[:-8])
+            with self.assertRaisesRegex(ValueError, "damaged"):
+                HorizonChooser.load(path, self.learner())
+        for turn in range(40):
+            for one in (chooser, again):
+                one.reward(float(turn))
+            self.assertEqual(chooser.end(), again.end())
+            self.assertEqual(chooser.begin(), again.begin())
+        self.assertEqual(chooser.returns, again.returns)
+
+    def test_it_refuses_what_it_cannot_score(self) -> None:
+        for settings in ({"gamma": 1.1}, {"gamma": float("nan")}, {"bandit": UCB(3)}, {"bandit": LinearBandit(2, 1)},
+                         {"bandit": Bandit(2)}):
+            with self.subTest(settings), self.assertRaises(ValueError):
+                HorizonChooser(self.learner(), **settings)
+        chooser = HorizonChooser(self.learner())
+        with self.assertRaisesRegex(RuntimeError, "begin"):
+            chooser.reward(1.0)
+        chooser.begin()
+        for reward, elapsed in ((float("inf"), 1.0), (1.0, -1.0)):
+            with self.assertRaises(ValueError):
+                chooser.reward(reward, elapsed=elapsed)
+        self.assertEqual(chooser.end(), 0.0)
 
     def test_every_horizon_is_scored_by_the_same_return(self) -> None:
         chooser = HorizonChooser(self.learner(), gamma=0.9, bandit=UCB(2))
@@ -494,7 +532,7 @@ class HorizonTests(unittest.TestCase):
             chooser.reward(0.0)
             chooser.reward(1.0 if name == "far" else 0.2, elapsed=2.0)
             self.assertAlmostEqual(chooser.end(), 0.9 if name == "far" else 0.18)
-        self.assertEqual(chooser.tuner.best, "far")
+        self.assertEqual(chooser.best, "far")
         self.assertGreater(counts["far"], counts["reward"])
         with self.assertRaisesRegex(RuntimeError, "begin"):
             chooser.end()

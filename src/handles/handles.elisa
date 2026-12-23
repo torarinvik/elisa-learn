@@ -1,0 +1,47 @@
+"""
+Values that the library keeps for a program that holds only a number for each, as one
+in C or Python does. Programs in Elisa hold the value itself. The value has to own its
+memory, which goes with it on `release`. One thread at a time uses a value.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+
+# Memory a handle stands for, by its address.
+@link_name("calloc")
+extern take_handle_room(count: usize, size: usize) -> uintptr
+
+error HandleError:
+    # There is no memory for another value.
+    Memory
+
+struct HandleRoom[Value]:
+    value: mutable Value
+
+module Handles:
+    private:
+        def room_at[Value](handle: u64) -> mutable HandleRoom[Value]& can[Unsafe.PointerCast]:
+            handle.uintptr().cast[mutable HandleRoom[Value]&]
+
+        def fill[Value](room: mutable HandleRoom[Value]&, value: Value) -> void:
+            room[0] <- HandleRoom[Value]{value: move value}
+
+        def empty[Value](room: mutable HandleRoom[Value]&) -> void:
+            gone: Value = move room.value
+            destroy gone
+
+    public:
+        # Keep a value until `release`, and answer the number that stands for it, which is never 0.
+        def keep[Value](value: Value) -> u64 error[HandleError] can[Unsafe.PointerCast]:
+            room = take_handle_room(1, size_of(HandleRoom[Value]))
+            raise HandleError.Memory if room == 0
+            fill[Value](room_at[Value](room.u64()), move value)
+            room.u64()
+
+        # The value behind a handle that `keep` answered for one of this type.
+        def at[Value](handle: u64) -> mutable Value& can[Unsafe.PointerCast]:
+            requires handle != 0
+            &room_at[Value](handle).value
+
+        def release[Value](handle: u64) -> void can[Unsafe.PointerCast, Memory.Release]:
+            requires handle != 0
+            empty[Value](room_at[Value](handle))
+            free(handle.uintptr().cast[heap void&])

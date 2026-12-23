@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 from array import array
+from copy import copy, deepcopy
 from math import exp, log
+from pathlib import Path
+from pickle import dumps
 from random import Random
+from tempfile import TemporaryDirectory
 from typing import Any
 import unittest
 
@@ -43,6 +47,11 @@ class ProgressTests(unittest.TestCase):
         many.observe(errors)
         self.assertAlmostEqual(one.error(), many.error(), places=6)
         self.assertEqual(many.count(), 50)
+
+    def test_a_record_belongs_to_one_object(self) -> None:
+        for copied in (copy, deepcopy, dumps):
+            with self.assertRaisesRegex(TypeError, "neither copied nor pickled"):
+                copied(LearningProgress()._handle)
 
     def test_getting_worse_is_no_progress(self) -> None:
         progress = LearningProgress()
@@ -96,7 +105,7 @@ class NoisyScreenTests(unittest.TestCase):
     def test_sources_are_kept_apart(self) -> None:
         curious = IntrinsicReward(novelty=2.0, information=1.0)
         total = curious.reward("here", entropy=(1.0, 0.25))
-        self.assertEqual(curious.latest, {"novelty": 2.0, "information": 0.75})
+        self.assertEqual(curious.latest, dict.fromkeys(IntrinsicReward.SOURCES, 0.0) | {"novelty": 2.0, "information": 0.75})
         self.assertEqual(total, 2.75)
         curious.reward("here", entropy=(0.25, 0.5))
         self.assertAlmostEqual(curious.totals["information"], 0.5)
@@ -130,7 +139,7 @@ class NoisyScreenTests(unittest.TestCase):
                 self.assertAlmostEqual(native.totals[name], reference.totals[name], places=10)
             self.assertAlmostEqual(native.reward(key, error=.2), reference.reward(key, error=.2), places=12)
 
-    def test_batch_respects_weight_order_live_totals_and_shared_progress(self) -> None:
+    def test_batch_respects_weight_order_and_shared_progress(self) -> None:
         output = array("d", [0.])
         for names in (("transfer", "novelty"), tuple(reversed(IntrinsicReward.SOURCES)), IntrinsicReward.SOURCES):
             progress = LearningProgress(confidence=0.)
@@ -138,20 +147,40 @@ class NoisyScreenTests(unittest.TestCase):
             gain = progress.progress("outside")
             self.assertGreater(gain, 0.)
             policy = IntrinsicReward(progress=progress, **dict.fromkeys(names, 1.))
-            totals = policy.totals
             policy.reward_into(output, "here")
-            self.assertEqual(tuple(policy.latest), names)
+            self.assertEqual(policy.weights, {name: float(name in names) for name in IntrinsicReward.SOURCES})
             self.assertAlmostEqual(output[0], gain + 1.)
-            first = policy.latest
-            policy.weights["transfer"] = 2.
-            totals["transfer"] = 5.
             progress.observe(array("f", [1.] * 50), "outside")
             policy.reward_into(output, "here")
-            self.assertIs(totals, policy.totals)
-            self.assertAlmostEqual(first["transfer"], gain)
-            gain = progress.progress("outside")
-            self.assertAlmostEqual(policy.latest["transfer"], 2. * gain)
-            self.assertAlmostEqual(totals["transfer"], 5. + 2. * gain)
+            later = progress.progress("outside")
+            self.assertNotEqual(later, gain)
+            self.assertAlmostEqual(policy.latest["transfer"], later)
+            self.assertAlmostEqual(policy.totals["transfer"], gain + later)
+
+    def test_rewards_go_on_from_a_file(self) -> None:
+        curious, generator = IntrinsicReward(learning=1.0, transfer=0.5, novelty=0.1), Random(9)
+        for step in range(90):
+            curious.reward(("room", step % 3), error=generator.random() / (1 + step))
+        with TemporaryDirectory() as folder:
+            curious.save(Path(folder, "curious"))
+            curious.progress.save(Path(folder, "progress"))
+            progress = LearningProgress.load(Path(folder, "progress"), curious.progress.keys)
+            other = IntrinsicReward.load(Path(folder, "curious"), progress=progress)
+            with self.assertRaisesRegex(ValueError, "more contexts"):
+                LearningProgress.load(Path(folder, "progress"), ["one"])
+            with self.assertRaises(ValueError):
+                LearningProgress.load(Path(folder, "curious"), curious.progress.keys)
+            with self.assertRaises(OSError):
+                LearningProgress.load(Path(folder, "nowhere"), ())
+        self.assertEqual(list(progress), list(curious.progress))
+        for step in range(60):
+            error = generator.random() / 100
+            self.assertEqual(other.reward(("room", step % 4), error=error), curious.reward(("room", step % 4), error=error))
+        self.assertEqual((other.totals, other.weights), (curious.totals, curious.weights))
+
+    def test_a_blind_error_needs_the_error_it_is_compared_with(self) -> None:
+        with self.assertRaisesRegex(ValueError, "beside blind errors"):
+            IntrinsicReward(controllability=1.0).reward(blind_error=1.0)
 
     def test_native_reward_validates_before_visiting_or_learning(self) -> None:
         policy = IntrinsicReward(novelty=1., learning=2.)
@@ -163,7 +192,7 @@ class NoisyScreenTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             policy.reward_into(output, errors=output)
         self.assertEqual(list(output), [8., 9.])
-        self.assertEqual(policy.latest, {})
+        self.assertEqual(policy.latest, dict.fromkeys(IntrinsicReward.SOURCES, 0.0))
         self.assertEqual(list(policy.progress), [])
         policy.reward_into(output)
         self.assertAlmostEqual(output[0], 1.)

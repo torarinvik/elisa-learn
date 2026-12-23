@@ -1,0 +1,161 @@
+"""
+Learning in blocks on a network's copy on a GPU. The curvature that divides the
+gradients, and what the calibrated boundary keeps, go on from call to call: the
+device has them, or the processor where a damping floor is too small for single
+precision. The first step that a curvature divides settles its damping, floor,
+decay, bound, diagonal blocks and how often it is inverted.
+"""
+include "./device_network.elisa"
+
+# How lessons are taken.
+enum LessonOrder:
+    # All of them for each of the rates.
+    Passes
+    # Every sequence once, at a rate of its own.
+    Each
+    # As `Each`, by sequences that the device gathers from examples it has.
+    Picked(examples: PickedExamples)
+
+extend DeviceNetworks:
+    private:
+        def learner_of(held: mutable DeviceNetwork&) -> BlockLearner can[Abort.Panic, Unsafe.PointerCast]:
+            BlockLearner{network: network_of(held), progress: held.learning.progress[:], values: held.learning.values[:]}
+
+        def curved(held: DeviceNetwork&) -> bool:
+            BlockRules::divides(held.learning.curvature)
+
+        # Keep a curvature from now on.
+        def curve(held: mutable DeviceNetwork&, rule: CurvatureRule) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            continues = held.learning.progress[BlockProgress::Continues]
+            held.learning <-
+                network = network_of(held)
+                curving(network, try count_of(network), rule, GpuBlocks::keeps_curvature(device_of(held), held.trainer, rule))
+            held.learning.progress[BlockProgress::Continues] <- continues
+
+        # A curvature of nothing yet, whose matrices the device has where APART says so.
+        def curving(network: DenseNetwork, count: usize, rule: CurvatureRule, apart: bool) -> DeviceLearning can[Abort.Panic, Memory.Allocate]:
+            region memory(4096)
+            values: mutable darray[f64] @memory = [0.0 for _ in 0..<count * (1 if apart else 1 + 2 * HostFactors::count(network.counts))]
+            for index in 0..<count |values|:
+                values[index * (values.count / count) + BlockLearners::Damping] <- rule.damping if rule.damping > rule.floor else rule.floor
+            progress: mutable darray[u64] @memory = [0.u64() for _ in 0..<BlockProgress::Count]
+            progress[BlockProgress::Curved] <- BlockProgress::Apart if apart else BlockProgress::Beside
+            progress[BlockProgress::Block] <- rule.block.u64()
+            DeviceLearning{memory: move memory, progress: move progress, values: move values, curvature: rule}
+
+        # The rule with what the first step of the curvature settled.
+        def going_on(held: DeviceNetwork&, rule: BlockRule) -> BlockRule:
+            first = held.learning.curvature
+            return rule if not BlockRules::divides(rule.curvature)
+            BlockRule{..rule, curvature: CurvatureRule{..rule.curvature, damping: first.damping, floor: first.floor, decay: first.decay, bound: first.bound, invert_every: first.invert_every, block: first.block}}
+
+        def usable_blocks(held: mutable DeviceNetwork&, message: mutable view[u8]) -> void error[BlockError] can[Unsafe.PointerCast, Unsafe.IndirectCall]:
+            try usable(held, message)
+            try blocks_ready(held, message)
+
+        # Refuse rules that the network cannot follow in blocks.
+        def followable(network: DenseNetwork, network_rule: NetworkRule, rule: BlockRule, rates: view[f64], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic]:
+            if not NetworkLayout::learns_weights_alone(network.counts):
+                GpuLibrary::say(message, "blocks carry credit through the forward weights, which must be all that learns")
+                raise BlockError.Setting
+            raise BlockError.Setting if not BlockRules::valid(rule) or not BlockRules::samples_fit(rule.samples, network.counts[0])
+            raise BlockError.Setting if BlockRules::divides(rule.curvature) and (network_rule.adam or network_rule.momentum != 0.0)
+            raise BlockError.Setting if any rate in rates where not DenseNetworks::rule_valid(network, NetworkRule{..network_rule, eta: rate})
+
+        # Whether every sequence learns at a rate of its own.
+        def separate(order: LessonOrder) -> bool:
+            match order:
+                LessonOrder.Passes: false
+                _: true
+
+        # How many steps every network's lessons have, once they are known to fit.
+        def lesson_steps(network: DenseNetwork, rule: BlockRule, lessons: BlockLessons, order: LessonOrder, losses: usize) -> usize error[BlockError] can[Abort.Panic]:
+            raise BlockError.Shape if lessons.rates.len == 0 or losses != (try count_of(network)) * lessons.rates.len
+            match order:
+                LessonOrder.Picked(_): return rule.sequence * lessons.rates.len
+                _: pass
+            steps = lessons.inputs.len / (losses / lessons.rates.len * input_frame(network))
+            raise BlockError.Shape if steps == 0 or steps.u64() > 0xffffffff or lessons.inputs.len != steps * (losses / lessons.rates.len) * input_frame(network)
+            raise BlockError.Shape if lessons.targets.len != steps * (losses / lessons.rates.len) * output_frame(network, NetworkLayout::layers(network.counts) - 1)
+            raise BlockError.Shape if rule.sequence > 0 and (steps % rule.sequence != 0 or (separate(order) and steps != rule.sequence * lessons.rates.len))
+            steps
+
+        # The work in ORDER.
+        def ordered(work: GpuWork, order: LessonOrder) -> GpuWork:
+            match order:
+                LessonOrder.Picked(examples): GpuBlocks::picking(work, examples)
+                _: work
+
+        # Take the lessons in ORDER.
+        def taught(held: mutable DeviceNetwork&, network_rule: NetworkRule, rule: BlockRule, lessons: BlockLessons, order: LessonOrder, steps: usize, losses: mutable view[f64], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, BlockPauses, Cancellation]:
+            learner = learner_of(held)
+            seconds: mutable f64[2] = []
+            room: mutable GpuRoom = GpuBlocks::room(learner, rule, try count_of(learner.network))
+            work = ordered(GpuBlocks::over(&room, learner, network_rule, rule, lessons, room.losses.count, held.device, held.trainer, seconds[:], message), order)
+            # The device reports even where the training ends early.
+            defer block:
+                held.report <- DeviceReport{..held.report, seconds: work.seconds[0], phases: [0.0, 0.0, 0.0], passes: work.settled[0]}
+            can BlockDevice with OnBackend(work):
+                if separate(order):
+                    try BlockTraining::train_each(learner, rule, network_rule.adam, lessons.rates, losses)
+                else:
+                    try BlockTraining::train(learner, rule, network_rule.adam, lessons.rates, steps, losses)
+
+        # Take the lessons, and note where the device failed.
+        def learned(held: mutable DeviceNetwork&, network_rule: NetworkRule, rule: BlockRule, lessons: BlockLessons, order: LessonOrder, losses: mutable view[f64], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, BlockPauses, Cancellation]:
+            try usable_blocks(held, message)
+            steps = |held, message|
+                network = network_of(held)
+                try followable(network, network_rule, rule, lessons.rates, message)
+                try suits(held, network, NetworkRule{..network_rule, eta: 0.0}, message)
+                try lesson_steps(network, rule, lessons, order, losses.len)
+            if BlockRules::divides(rule.curvature) and not curved(held):
+                try curve(held, rule.curvature)
+            NetworkHandles::mark(held.network, true)
+            catch taught(held, network_rule, going_on(held, rule), lessons, order, steps, losses, message):
+                _: pass
+                error reason:
+                    if reason == BlockError.Device:
+                        held.report <- DeviceReport{..held.report, failed: true}
+                    raise reason
+
+    public:
+        # Take a pass over the lessons at each of their rates, as `BlockTraining::train` does. A training that ends early leaves the
+        # networks as its last block did.
+        def trained(held: mutable DeviceNetwork&, network_rule: NetworkRule, rule: BlockRule, lessons: BlockLessons, losses: mutable view[f64], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, BlockPauses, Cancellation]:
+            try learned(held, network_rule, rule, lessons, LessonOrder.Passes, losses, message)
+
+        # Take every sequence of the lessons once, from rest and at a rate of its own. LOSSES receives what every network lost on the
+        # first, then on the second.
+        def trained_each(held: mutable DeviceNetwork&, network_rule: NetworkRule, rule: BlockRule, lessons: BlockLessons, losses: mutable view[f64], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, BlockPauses, Cancellation]:
+            raise BlockError.Setting if rule.sequence == 0
+            try learned(held, network_rule, rule, lessons, LessonOrder.Each, losses, message)
+
+        # What block learning has counted, as `BlockProgress` says.
+        def progress(held: DeviceNetwork&) -> view[u64]:
+            held.learning.progress[:]
+
+        # Who has the curvature's factors: 0 for nobody yet, 1 for the device, or 2 for the processor.
+        def curvature_place(held: DeviceNetwork&) -> u32 can[Abort.Panic]:
+            return 0 if not curved(held)
+            1 if held.learning.progress[BlockProgress::Curved] == BlockProgress::Apart else 2
+
+        # The damping of the network at INDEX.
+        def damping(held: mutable DeviceNetwork&, index: usize) -> f64 error[BlockError] can[Abort.Panic, Unsafe.PointerCast]:
+            raise BlockError.Shape if index >= try count_of(network_of(held))
+            BlockLearners::member(learner_of(held), index)[BlockLearners::Damping]
+
+        # Every factor of the curvature of the network at INDEX, one after another as `HostFactors` has them.
+        def factors(held: mutable DeviceNetwork&, index: usize, values: mutable view[f64], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            try usable(held, message)
+            learner = learner_of(held)
+            raise BlockError.Setting if not curved(held)
+            raise BlockError.Shape if index >= (try count_of(learner.network)) or values.len != HostFactors::count(learner.network.counts)
+            if learner.progress[BlockProgress::Curved] == BlockProgress::Beside:
+                for place, value in BlockLearners::member(learner, index)[1:1 + values.len].enumerate() |values|:
+                    values[place] <- value
+            else:
+                read: mutable darray[f32] = silence(values.len)
+                try copied(held, "elisa_gpu_read_curvature", read[:], index * GpuBlocks::curvature_stride(learner.network.counts), message)
+                for place, value in read.enumerate() |values|:
+                    values[place] <- value.f64()

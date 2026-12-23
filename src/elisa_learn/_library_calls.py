@@ -1,13 +1,13 @@
 """Calls into Elisa Learn's C library that small steps repeat, where converting the arguments would cost more than the work.
 
 ctypes converts every argument of a function that declares its parameters. The functions here declare none, so they
-take only what `lend`, `count`, `whole` and `choice` made, which ctypes passes as it is.
+take only what `lend`, `count`, `whole`, `choice` and `real` made, which ctypes passes as it is.
 """
 
 from __future__ import annotations
 
 from array import array
-from ctypes import byref, c_char, c_char_p, c_size_t, c_uint32, c_uint64
+from ctypes import byref, c_char, c_char_p, c_double, c_size_t, c_uint32, c_uint64
 from functools import lru_cache
 from struct import calcsize
 from time import perf_counter
@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 count: Final[Any] = c_size_t.from_param
 whole: Final[Any] = c_uint64.from_param
 choice: Final[Any] = c_uint32.from_param
+real: Final[Any] = c_double
 _NOTHING: Final[tuple[Any, Any]] = None, count(0)
 # The formats of buffers that are lent without a conversion: both precisions, and integers of 64 bits.
 _LENDABLE: Final = ("f", "d", "Q", "q", *(("L", "l") if calcsize("L") == 8 else ()))
@@ -41,6 +42,14 @@ def sizing(name: str) -> Callable[..., int]:
     """The same for a function that answers how much room something takes."""
     function = library()[f"elisa_learn_{name}"]
     function.restype = c_uint64
+    return function
+
+
+@lru_cache(maxsize=None)
+def measuring(name: str) -> Callable[..., float]:
+    """The same for a function that answers a number."""
+    function = library()[f"elisa_learn_{name}"]
+    function.restype = c_double
     return function
 
 

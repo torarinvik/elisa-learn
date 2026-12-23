@@ -121,8 +121,7 @@ model.smooth_into(codes, rows)
 
 Run `python3 -m benchmarks.prediction.categorical` to compare the ordinary
 and prepacked interfaces. Time inside the CPU extension includes binding
-and validation. The reported outside percentage alone cannot establish
-the full Python CPU share.
+and validation.
 
 A `MixtureEstimator` needs one prior weight per estimator. On prediction,
 each member shares a fraction `switch` of its trust equally among the others.
@@ -223,6 +222,18 @@ buffers. Prediction updates each row in place. A failed correction leaves
 that prediction and the prior weights intact. Earlier steps remain applied.
 See `tests/estimation/particles.elisa` for a two-dimensional model.
 
+## Stop and go on
+
+`KalmanFilter`, `ExtendedKalmanFilter`, `ParticleFilter` and `ParticleWalk` write
+what they believe to a file with `save(path)`. A filter made with the same model
+takes it up with `restore(path)`; a Kalman filter then also has every earlier step
+for `smooth()`. The matrices and functions of the model are not in the file, nor is
+what a `ParticleFilter` draws next. In Elisa and in C a file is the same:
+`BeliefCheckpoints` in
+[`belief_checkpoints.elisa`](../src/estimation/belief_checkpoints.elisa) saves a
+`StateTrack` or a cloud of guesses, and
+[`keeping.elisa`](../tests/estimation/keeping.elisa) is a complete program.
+
 ## Find out how far to trust a number
 
 ```python
@@ -257,6 +268,22 @@ for step in range(400):
 - `disagreement(predictions)` compares several models. Where they differ,
   there is something left to learn. Where they agree and are all wrong,
   it was chance.
+
+`NoiseEstimate`, `ChangeDetector` and `Calibration` have `save(path)` and
+`load(path)`, and go on from a file as if they had never stopped. In Elisa they are
+`NoiseEstimates`, `ChangeDetectors` and `Calibrations`, whose values a program
+keeps in an array of its own:
+
+```elisa
+include "src/estimation/estimate_checkpoints.elisa"
+
+cells: mutable darray[f64] = [0.0 for _ in 0..<NoiseEstimates::cells(2)]
+noise = NoiseEstimate{rate: 0.01, cells: cells[:]}
+try NoiseEstimates::observe(noise, errors)
+try EstimateCheckpoints::save_noise(noise, "noise.checkpoint")
+```
+
+[`watching.elisa`](../tests/estimation/watching.elisa) is a complete program.
 
 Four questions are easy to mix up, and each has a setting of its own.
 *Can I trust it?* is precision. *Should I change?* is

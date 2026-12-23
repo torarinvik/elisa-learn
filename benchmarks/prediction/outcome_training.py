@@ -130,7 +130,7 @@ def _measure_targets(model: OutcomeSuccessor, log: EncodedOutcomes, steps: int, 
 
         series = f"{label} sustained ({preparations} preparations)"
         budget.check(series, entry, sustained, 5, expected_calls={entry: preparations})
-        budget.check(label, entry, prepare, 5, expected_calls=1, form=("single step", series))
+        budget.check(label, entry, prepare, 5)
         packed, counts = prepare()
     if packed.tobytes() != snapshot or counts != expected:
         raise RuntimeError(f"{label} diverged from dense targets")

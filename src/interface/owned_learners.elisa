@@ -1,0 +1,35 @@
+"""
+What the C functions of every learner that the library owns share: `open` and `load`
+write the number that stands for one, `close` gives it back, and a status says why a file
+could not be kept or read.
+"""
+include "../checkpoints/words.elisa"
+include "../handles/handles.elisa"
+
+module OwnedLearners:
+    public:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Storage: i32 = 6
+        const Format: i32 = 7
+        const Memory: i32 = 52
+
+        def keeping(reason: CheckpointError) -> i32:
+            match reason:
+                CheckpointError.Storage: Storage
+                CheckpointError.Format: Format
+
+        # Let the library own VALUE, and write its number.
+        def keep[Value](value: Value, handle: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            catch Handles::keep[Value](move value):
+                number:
+                    handle[0] <- number
+                    Success
+                error _:
+                    Memory
+
+        # Give back what a number stands for. Zero stands for nothing.
+        def close[Value](handle: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            return Success if handle == 0
+            Handles::release[Value](handle)
+            Success

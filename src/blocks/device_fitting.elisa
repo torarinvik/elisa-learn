@@ -1,0 +1,67 @@
+"""
+Fits of a network on its copy on a GPU. Every pass takes the network's cells to
+the copy's trainer and brings back what became of them, so whoever watches the fit
+reads and changes the network between the passes as it does on the processor.
+"""
+include "./device_network.elisa"
+include "../networks/gpu_fit.elisa"
+
+extend DeviceNetworks:
+    private:
+        def fit_refused(reason: BlockError) -> FitError:
+            match reason:
+                BlockError.Shape: FitError.Shape
+                BlockError.Setting: FitError.Setting
+                _: FitError.Device
+
+        # Bring the network's cells up to date before its fit.
+        def prepared(held: mutable DeviceNetwork&, message: mutable view[u8]) -> void error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            catch current(held, message):
+                _: pass
+                error reason: raise fit_refused(reason)
+            catch GpuFits::offered(device_of(held), network_of(held), message):
+                _: pass
+                error reason: raise reason
+
+        # Leave the copy as the fit left the network, whichever pass was the best.
+        def settled(held: mutable DeviceNetwork&, message: mutable view[u8]) -> void error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            catch sent(held, message):
+                _: pass
+                error reason: raise fit_refused(reason)
+
+        # Room for the copy's state, where the cells do not lie in it as they are.
+        def passing(network: DenseNetwork, count: usize) -> darray[f32] can[Abort.Panic, Memory.Allocate]:
+            room = DeviceLayouts::room(network.counts)
+            silence(0 if room == 0 else network.cells.len + count * room)
+
+        # How many networks the copy has, once their cells are up to date for a fit.
+        def counted(held: mutable DeviceNetwork&, message: mutable view[u8]) -> usize error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            try prepared(held, message)
+            catch count_of(network_of(held)):
+                count: count
+                error reason: raise fit_refused(reason)
+
+        # Fit on the copy's trainer. SECONDS receives how long the latest chunk ran there.
+        def passes(held: DeviceNetwork&, network: DenseNetwork, count: usize, rule: NetworkRule, plan: NetworkFitting::FitPlan, lessons: NetworkFitting::Lessons, held_out: NetworkFitting::Lessons, record: NetworkFitting::FitRecord, memory: NetworkFitting::FitMemory, seconds: mutable view[f64], message: mutable view[u8], cancelled: uintptr) -> void error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, Cancellation, Companions, Observation]:
+            layers: darray[Layout::LayerLayout] = DeviceLayouts::of(network)
+            runs: darray[u32] = DeviceLayouts::runs(network, count)
+            state: mutable darray[f32] = passing(network, count)
+            can FitDevice with GpuFits::OnGpu(GpuFit{device: held.device, trainer: held.trainer, places: GpuPlaces{layers: layers[:], runs: runs[:], state: state[:], block: GpuFits::block_on(device_of(held)), seconds: seconds}, cancelled: cancelled, message: message}):
+                try NetworkFitting::observed_there(network, rule, plan, lessons, held_out, record, memory)
+
+    public:
+        # `NetworkFitting::observed` on the copy. CANCELLED is the address of the flag that ends a pass between its chunks, or zero.
+        def fitted(held: mutable DeviceNetwork&, rule: NetworkRule, plan: NetworkFitting::FitPlan, lessons: NetworkFitting::Lessons, held_out: NetworkFitting::Lessons, record: NetworkFitting::FitRecord, memory: NetworkFitting::FitMemory, message: mutable view[u8], cancelled: uintptr) -> void error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, Cancellation, Companions, Observation]:
+            count = try counted(held, message)
+            seconds: mutable f64[1] = [held.report.seconds]
+            defer block:
+                held.report <- DeviceReport{..held.report, seconds: seconds[0], phases: [0.0, 0.0, 0.0]}
+            catch passes(held, network_of(held), count, rule, plan, lessons, held_out, record, memory, seconds[:], message, cancelled):
+                _:
+                    try settled(held, message)
+                error reason:
+                    if reason == FitError.Device:
+                        held.report <- DeviceReport{..held.report, failed: true}
+                    else:
+                        try settled(held, message)
+                    raise reason

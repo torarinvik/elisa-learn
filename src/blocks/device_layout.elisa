@@ -1,4 +1,8 @@
-"""Where a device finds the layers of a network whose cells it takes as its model state."""
+"""
+Where a device finds the layers of a network whose cells it takes as its model
+state. A layer with backward weights also works in room that no step reads from
+the one before, which lies behind the cells of its network.
+"""
 include "../networks/network.elisa"
 include "../gpu/layout.elisa"
 
@@ -6,15 +10,56 @@ module DeviceLayouts:
     public:
         # What a trainer is told of every layer of a network, or of a population's first.
         def of(network: DenseNetwork) -> darray[Layout::LayerLayout] can[Abort.Panic, Memory.Allocate]:
-            [layer_layout(network, layer, place) for layer, place in NetworkLayout::places(network.counts).enumerate()]
+            for layer, place in NetworkLayout::places(network.counts).enumerate() |layers: mutable darray[Layout::LayerLayout] = [], room: mutable usize = cells(network.counts)| -> layers:
+                layers <- layers.push(layer_layout(network, layer, place, room))
+                room <- room + room_of(network.counts, layer)
+
+        # How many numbers of a device's state the cells of one network take, and the room behind them.
+        def cells(counts: view[u64]) -> usize can[Abort.Panic, Memory.Allocate]:
+            places = NetworkLayout::places(counts)
+            places[places.count - 1].starts[NetworkPart::Count]
+
+        def room(counts: view[u64]) -> usize can[Abort.Panic]:
+            (sum + room_of(counts, layer) for layer in 0..<NetworkLayout::layers(counts) with sum: usize = 0)
+
+        # Where a state with room behind the cells of each of COUNT networks has them: for every network its first cell, that
+        # cell's place, and how many cells follow. Nothing where there is no room and the state is the cells.
+        def runs(network: DenseNetwork, count: usize) -> darray[u32] can[Abort.Panic, Memory.Allocate]:
+            room = room(network.counts)
+            for index in 0..<(0 if room == 0 else count) |found: mutable darray[u32] = [], size: usize = network.cells.len / count| -> found:
+                found <- found.extend([(index * size).u32(), (index * (size + room)).u32(), size.u32()])
+
+        # What a trajectory keeps between steps in the state of COUNT networks, a layer's parts from its membranes to its scale:
+        # pairs of a first number and how many there are.
+        def trajectory(network: DenseNetwork, count: usize) -> darray[u32] can[Abort.Panic, Memory.Allocate]:
+            for index in 0..<count |ranges: mutable darray[u32] = [], stride: usize = network.cells.len / count + room(network.counts)| -> ranges:
+                for place in NetworkLayout::places(network.counts) |ranges|:
+                    ranges <- ranges.push((index * stride + place.starts[NetworkPart::Soma]).u32())
+                    ranges <- ranges.push((place.starts[NetworkPart::LearningScale] - place.starts[NetworkPart::Soma]).u32())
 
         # How a layer descends in a call whose first step is Adam's step number FIRST_STEP, counted from zero.
         def descent_of(rule: NetworkRule, velocity: u32, second_moment: u32, eta_scale: f32, first_step: u64) -> Layout::DescentLayout can[Abort.Panic]:
             Layout::DescentLayout{velocity: velocity, second_moment: second_moment, momentum: rule.momentum.f32(), nesterov: 1 if rule.nesterov else 0, eta_scale: eta_scale, adam: Layout::AdamLayout{stepping: 1, first_step: (first_step if first_step < 2147483648 else 2147483648).u32(), second_decay: rule.second_decay.f32(), epsilon: rule.epsilon.f32()} if rule.adam else Layout::AdamLayout{stepping: 0, first_step: 0, second_decay: 0.0, epsilon: 0.0}}
 
     private:
-        # Where a layer's parts lie among the cells, which the device takes as they are.
-        def layer_layout(network: DenseNetwork, layer: usize, place: LayerPlace) -> Layout::LayerLayout can[Abort.Panic]:
+        def neurons(counts: view[u64], layer: usize) -> usize can[Abort.Panic]:
+            counts[0].usize() * NetworkLayout::width(counts, layer + 1).usize()
+
+        def inputs(counts: view[u64], layer: usize) -> usize can[Abort.Panic]:
+            counts[0].usize() * NetworkLayout::width(counts, layer).usize()
+
+        def learns_feedback(counts: view[u64], layer: usize) -> bool can[Abort.Panic]:
+            NetworkLayout::extras(counts, layer) & NetworkExtra::LearnedFeedback != 0
+
+        # Three numbers for each neuron of a layer with backward weights and two for each input.
+        def room_of(counts: view[u64], layer: usize) -> usize can[Abort.Panic]:
+            3 * neurons(counts, layer) + 2 * inputs(counts, layer) if learns_feedback(counts, layer) else 0
+
+        # Where a layer's parts lie among the cells, which the device takes as they are, and from ROOM on what it works in.
+        def layer_layout(network: DenseNetwork, layer: usize, place: LayerPlace, room: usize) -> Layout::LayerLayout can[Abort.Panic]:
+            neurons = neurons(network.counts, layer)
+            inputs = inputs(network.counts, layer)
+            working = learns_feedback(network.counts, layer)
             Layout::LayerLayout{
                 inputs: NetworkLayout::width(network.counts, layer).u32(),
                 outputs: NetworkLayout::width(network.counts, layer + 1).u32(),
@@ -26,14 +71,21 @@ module DeviceLayouts:
                 errors: offset(place, NetworkPart::Errors),
                 feedback: offset(place, NetworkPart::Feedback),
                 activation: activation_of(NetworkLayout::activation(network.counts, layer)),
-                time: Layout::TimeLayout{tau_m: offset(place, NetworkPart::MembraneTimes), tau_r: offset(place, NetworkPart::ProspectiveTimes), traces: Layout::ABSENT, moments: Layout::ABSENT, rate: 0.0},
-                backward: Layout::ABSENT, error_slope: Layout::ABSENT, corrected_m: Layout::ABSENT, corrected_r: Layout::ABSENT, pull: Layout::ABSENT,
-                alignment: Layout::AlignmentLayout{aligned: Layout::ABSENT, rate_change: Layout::ABSENT, input_noise: Layout::ABSENT},
+                time: Layout::TimeLayout{tau_m: offset(place, NetworkPart::MembraneTimes), tau_r: offset(place, NetworkPart::ProspectiveTimes), traces: offset(place, NetworkPart::TimeState), moments: offset(place, NetworkPart::TimeMoments), rate: 0.0},
+                backward: offset(place, NetworkPart::BackwardWeights),
+                error_slope: offset(place, NetworkPart::ErrorSlope),
+                corrected_m: behind(working, room),
+                corrected_r: behind(working, room + neurons),
+                pull: behind(working, room + 2 * neurons),
+                alignment: Layout::AlignmentLayout{aligned: offset(place, NetworkPart::AlignedWeights), rate_change: behind(working, room + 2 * neurons + inputs), input_noise: behind(working, room + 3 * neurons + inputs)},
                 descent: Layout::DescentLayout{velocity: offset(place, NetworkPart::Velocity), second_moment: offset(place, NetworkPart::SecondMoment), momentum: 0.0, nesterov: 0, adam: Layout::AdamLayout{stepping: 0, first_step: 0, second_decay: 0.0, epsilon: 0.0}, eta_scale: network.cells[place.starts[NetworkPart::LearningScale]]}
             }
 
         def offset(place: LayerPlace, number: usize) -> u32 can[Abort.Panic]:
             place.starts[number].u32() if place.starts[number + 1] > place.starts[number] else Layout::ABSENT
+
+        def behind(working: bool, place: usize) -> u32:
+            place.u32() if working else Layout::ABSENT
 
         def activation_of(number: u64) -> Layout::Activation:
             match number:

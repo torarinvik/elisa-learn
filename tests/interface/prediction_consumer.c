@@ -120,32 +120,32 @@ typedef struct {
     int judged, asked;
 } Wish;
 
-static int64_t menu(void *context, double *observation, uint64_t *path, uint64_t count, uint64_t *actions) {
+static int64_t menu(void *context, const double *observation, const uint64_t *path, uint64_t count, uint64_t *actions) {
     Wish *wish = context;
     REQUIRE(observation != NULL && (count == 0 || path[count - 1] < ACTIONS));
     actions[0] = 0, actions[1] = 2;
     return ++wish->asked < 1000 ? 2 : -1;
 }
 
-static int64_t judge(void *context, double *features, uint64_t *path, uint64_t count, double *worth) {
+static int64_t judge(void *context, const double *features, const uint64_t *path, uint64_t count, double *worth) {
     Wish *wish = context;
     REQUIRE(path != NULL && count > 0);
     worth[0] = features[0], worth[1] = 0;
     return ++wish->judged > 100 ? -1 : 0;
 }
 
-static int64_t state(void *context, double *features) {
+static int64_t state(void *context, const double *features) {
     (void)context, (void)features;
     return -1;
 }
 
-static int64_t look(void *context, double *features, double *observation) {
+static int64_t look(void *context, const double *features, double *observation) {
     (void)context;
     memcpy(observation, features, INPUTS * sizeof *observation);
     return 0;
 }
 
-static void planned(void *context, ElisaLearnSuccessorPath *path) {
+static void planned(void *context, const ElisaLearnSuccessorPath *path) {
     Wish *wish = context;
     REQUIRE(path->count <= 4 && path->terminal == 0);
     memcpy(wish->actions, path->actions, path->count * sizeof *path->actions);

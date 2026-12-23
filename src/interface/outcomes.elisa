@@ -1,0 +1,87 @@
+"""
+The part of the C interface for actions that can turn out in several ways, each of
+them an event: what is seen next, its reward and whether anything comes after it.
+`elisa_learn_predictions.elisa` includes it and has the rules for all of it.
+
+A schema is the events that each action can lead to, one action's after another's, and
+`offered` says how many each has. Equal events are one, whichever action leads to them;
+an action must lead to at least one, and to none twice, or the status is 11.
+
+`index` numbers them in the order they first come, and `distinct` receives how many
+there are, which is how many features a successor predictor needs. `columns` receives
+the number of each event of the schema, counted from 0, as `elisa_learn_successor_chances`
+takes them. `offsets`, one more than there are actions, and `allowed` receive what
+`elisa_learn_successor_learn` takes.
+
+`encode` writes the code of what followed each of `actions`, which `learn` takes as its
+events. Actions are counted from 1 there and 0 where none was taken; `happened` has an
+event for every row, and the one of a row without an action is only skipped. Status 24
+says that an action does not lead to what followed it. A refused call writes nothing.
+"""
+include "../prediction/outcome_schema.elisa"
+include "./lent_views.elisa"
+
+# Events one after another.
+struct ElisaLearnEvents layout(c):
+    # What each shows, one event's values after another's, and how many values each has.
+    observations: f64&?
+    observation_length: u64
+    widths: u64&?
+    rewards: f64&?
+    # Other than 0 where nothing comes after it.
+    terminals: u32&?
+    # How many events there are.
+    count: u64
+
+module OutcomeInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Nonfinite: i32 = 2
+        const Setting: i32 = 11
+        const Action: i32 = 24
+
+        def refused(reason: OutcomeError) -> i32:
+            match reason:
+                OutcomeError.Shape: Shape
+                OutcomeError.Nonfinite: Nonfinite
+                OutcomeError.Offer: Setting
+                OutcomeError.Action: Action
+                OutcomeError.Event: Action
+
+        def rows(events: ElisaLearnEvents&) -> EventRows can[Unsafe.PointerCast]:
+            EventRows{observations: LentViews::at[f64](events.observations, events.observation_length), widths: LentViews::at[u64](events.widths, events.count), rewards: LentViews::at[f64](events.rewards, events.count), terminals: LentViews::at[u32](events.terminals, events.count)}
+
+        def written[Number](numbers: view[Number], output: mutable view[Number]) -> void can[Abort.Panic]:
+            requires numbers.len == output.len
+            for place, number in numbers.enumerate() |output|:
+                output[place] <- number
+
+    public:
+        def index(events: ElisaLearnEvents&, offered: view[u64], offsets: mutable view[u64], columns: mutable view[u32], allowed: mutable view[u32], distinct: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if offsets.len != offered.len + 1 or columns.len.u64() != events.count or allowed.len != columns.len or distinct.len != 1
+            catch OutcomeSchemas::of(rows(events), offered):
+                schema:
+                    written[u64](schema.offsets[:], offsets)
+                    written[u32](schema.columns[:], columns)
+                    written[u32](schema.allowed[:], allowed)
+                    distinct[0] <- OutcomeSchemas::distinct(&schema).u64()
+                    Success
+                error reason:
+                    refused(reason)
+
+        def encode(events: ElisaLearnEvents&, offered: view[u64], actions: view[u32], happened: ElisaLearnEvents&, codes: mutable view[u32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if codes.len != actions.len
+            catch OutcomeSchemas::of(rows(events), offered):
+                schema:
+                    catch OutcomeSchemas::codes(&schema, actions, rows(happened)):
+                        found:
+                            written[u32](found[:], codes)
+                            Success
+                        error reason:
+                            refused(reason)
+                error reason:
+                    refused(reason)
+
+export fn elisa_learn_outcomes_index(events: ElisaLearnEvents&, offered: view[u64], offsets: mutable view[u64], columns: mutable view[u32], allowed: mutable view[u32], distinct: mutable view[u64]) -> i32 = OutcomeInterface::index
+export fn elisa_learn_outcomes_encode(events: ElisaLearnEvents&, offered: view[u64], actions: view[u32], happened: ElisaLearnEvents&, codes: mutable view[u32]) -> i32 = OutcomeInterface::encode

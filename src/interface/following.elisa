@@ -32,6 +32,10 @@ the caller's: `elisa_learn_particle_weigh` takes the log likelihood that each gi
 was seen, which it overwrites, and one draw. `outcome` receives the log likelihood of it
 all, and 1 where the guess in each place is to become that of the place that `chosen` names.
 
+`elisa_learn_particle_save` writes guesses of any shape and their weights to a file.
+`load` fills as many cells as `saved` answers with a weight for each guess and then the
+guesses, and says how many of them there are.
+
 Trust. Several estimators of one thing are trusted by how well each expected what
 came: `elisa_learn_trust_combine` takes one row of log likelihoods for each
 estimator. `switching` is the chance at each step that another becomes the right one.
@@ -47,9 +51,18 @@ include "../estimation/kalman.elisa"
 include "../estimation/beliefs.elisa"
 include "../estimation/pooling.elisa"
 include "../estimation/situations.elisa"
+include "../estimation/belief_checkpoints.elisa"
 
 module FollowingInterface:
     private:
+        const Storage: i32 = 6
+        const Format: i32 = 7
+
+        def keeping(reason: CheckpointError) -> i32:
+            match reason:
+                CheckpointError.Storage: Storage
+                CheckpointError.Format: Format
+
         const Success: i32 = 0
         const Shape: i32 = 1
         const Setting: i32 = 41
@@ -203,6 +216,29 @@ module FollowingInterface:
         def pool(means: view[f64], variances: view[f64], weights: view[f64], mean: mutable view[f64], variance: mutable view[f64]) -> i32 can[Abort.Panic]:
             Success if Pooling::pool(means, variances, weights, mean, variance) else Shape
 
+        def save_cloud(states: mutable view[f64], weights: mutable view[f64], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch BeliefCheckpoints::save_cloud(Beliefs::Particles{states: states, weights: weights}, path):
+                _: Success
+                error reason: keeping(reason)
+
+        def saved_cloud(path: cstr, count: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if count.len != 1
+            catch BeliefCheckpoints::cloud_cells(path):
+                cells:
+                    count[0] <- cells.u64()
+                    Success
+                error reason:
+                    keeping(reason)
+
+        def load_cloud(cells: mutable view[f64], guesses: mutable view[u64], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if guesses.len != 1
+            catch BeliefCheckpoints::load_cloud(cells, path):
+                cloud:
+                    guesses[0] <- cloud.weights.len.u64()
+                    Success
+                error reason:
+                    keeping(reason)
+
     private:
         def follow(belief: mutable view[f64], model: Kalman::LinearModel, actions: view[f64], readings: view[f64], scores: mutable view[f64], parts: FilterRecord) -> i32 can[Abort.Panic, Memory.Allocate]:
             requires belief.len > model.transition.len and scores.len > 0
@@ -239,3 +275,6 @@ export fn elisa_learn_particle_walk(guesses: mutable view[f64], weights: mutable
 export fn elisa_learn_particle_weigh(weights: mutable view[f64], evidence: mutable view[f64], renew: f64, draw: f64, chosen: mutable view[u32], outcome: mutable view[f64]) -> i32 = FollowingInterface::weigh_guesses
 export fn elisa_learn_trust_combine(trust: mutable view[f64], switching: f64, likelihoods: view[f64], scores: mutable view[f64]) -> i32 = FollowingInterface::combine
 export fn elisa_learn_belief_pool(means: view[f64], variances: view[f64], weights: view[f64], mean: mutable view[f64], variance: mutable view[f64]) -> i32 = FollowingInterface::pool
+export fn elisa_learn_particle_save(states: mutable view[f64], weights: mutable view[f64], path: cstr) -> i32 = FollowingInterface::save_cloud
+export fn elisa_learn_particle_saved(path: cstr, count: mutable view[u64]) -> i32 = FollowingInterface::saved_cloud
+export fn elisa_learn_particle_load(cells: mutable view[f64], guesses: mutable view[u64], path: cstr) -> i32 = FollowingInterface::load_cloud

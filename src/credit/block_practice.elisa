@@ -5,6 +5,7 @@ the aims that `practice.elisa` judges rows by.
 include "./rows.elisa"
 include "./taught_network.elisa"
 include "./loop.elisa"
+include "../control/cancellation.elisa"
 
 extend DenseLayer:
     public:

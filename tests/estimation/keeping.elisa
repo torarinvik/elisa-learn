@@ -1,0 +1,87 @@
+include "../../src/estimation/belief_checkpoints.elisa"
+
+const PATH: cstr = "build/test_keeping.checkpoint"
+
+error Failure:
+    Case(number: i32)
+
+def require(sound: bool, number: i32) -> void error[Failure]:
+    raise Failure.Case(number) if not sound
+
+def same(left: view[f64], right: view[f64]) -> bool:
+    return false if left.len != right.len
+    for place, value in left.enumerate() |equal: bool = true| -> equal:
+        equal <- equal and value == right[place]
+
+# One step of a place that moves by its speed, and is then read.
+def followed(track: StateTrack, reading: f64) -> f64 error[TrackError] can[Abort.Panic, Memory.Allocate]:
+    _ =
+        transition: darray[f64] = [1.0, 1.0, 0.0, 1.0]
+        noise: darray[f64] = [0.01, 0.0, 0.0, 0.04]
+        try StateTracks::predict(track, TrackMove{transition: transition[:], noise: noise[:], elapsed: 1.0}, transition[0:0], transition[0:0])
+    seen: darray[f64] = [1.0, 0.0]
+    doubt: darray[f64] = [0.25]
+    readings: darray[f64] = [reading]
+    try StateTracks::correct(track, seen[:], doubt[:], readings[:], seen[0:0])
+
+def begin(track: StateTrack, room: u64) -> void error[TrackError] can[Abort.Panic, Memory.Allocate]:
+    mean: mutable darray[f64] = [0.0, 0.0]
+    covariance: mutable darray[f64] = [4.0, 0.0, 0.0, 4.0]
+    try StateTracks::begin(track, room, Kalman::Gaussian{mean: mean[:], covariance: covariance[:]})
+
+# The track from the file, with room for more steps, goes on and looks back as the one that never stopped.
+def track_goes_on(track: StateTrack, saved: StateTrack) -> void error[Failure, TrackError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    try BeliefCheckpoints::load_track(saved, PATH)
+    cells: mutable darray[f64] = [0.0 for _ in track.cells]
+    resumed = StateTrack{cells: cells[:]}
+    try StateTracks::enlarge(saved, resumed, 8)
+    try require((try followed(resumed, 3.5)) == (try followed(track, 3.5)), 1)
+    try require(same(StateTracks::belief(resumed).mean, StateTracks::belief(track).mean), 2)
+    try looks_back(track, resumed)
+
+def looks_back(track: StateTrack, resumed: StateTrack) -> void error[Failure, TrackError] can[Abort.Panic, Memory.Allocate]:
+    means: mutable darray[f64] = [0.0 for _ in 0..<16]
+    covariances: mutable darray[f64] = [0.0 for _ in 0..<32]
+    try StateTracks::smooth(track, means[0:8], covariances[0:16])
+    try StateTracks::smooth(resumed, means[8:16], covariances[16:32])
+    try require(same(means[0:8], means[8:16]) and same(covariances[0:16], covariances[16:32]), 3)
+
+def tracks() -> void error[Failure, TrackError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    cells: mutable darray[f64] = [0.0 for _ in 0..<StateTracks::length(2, 8).usize()]
+    track = StateTrack{cells: cells[:]}
+    try begin(track, 8)
+    _ = try followed(track, 1.0)
+    _ = try followed(track, 2.0)
+    try BeliefCheckpoints::save_track(track, PATH)
+    saved: mutable darray[f64] = [0.0 for _ in 0..<try BeliefCheckpoints::track_cells(PATH)]
+    try require(saved.count == StateTracks::length(2, 2).usize(), 4)
+    try track_goes_on(track, StateTrack{cells: saved[:]})
+
+def cloud_comes_back(cloud: Beliefs::Particles, cells: mutable view[f64]) -> void error[Failure, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    try BeliefCheckpoints::save_cloud(cloud, PATH)
+    try require((try BeliefCheckpoints::cloud_cells(PATH)) == cells.len, 5)
+    again = try BeliefCheckpoints::load_cloud(cells, PATH)
+    try require(same(again.states, cloud.states) and same(again.weights, cloud.weights), 8)
+
+def clouds() -> void error[Failure, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    cells: mutable darray[f64] = [0.0 for _ in 0..<9]
+    _ =
+        states: mutable darray[f64] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+        weights: mutable darray[f64] = [0.25, 0.5, 0.25]
+        try cloud_comes_back(Beliefs::Particles{states: states[:], weights: weights[:]}, cells[:])
+    try refused(cells[:])
+
+# A file of something else changes nothing.
+def refused(cells: mutable view[f64]) -> void error[Failure] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    catch BeliefCheckpoints::load_track(StateTrack{cells: cells}, PATH):
+        _: raise Failure.Case(6)
+        error reason: try require(reason == CheckpointError.Format and cells[0] == 0.25, 7)
+
+def run() -> void error[Failure, TrackError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    try tracks()
+    try clouds()
+
+def main() -> i32:
+    catch run():
+        _: 0
+        error _: 1

@@ -1,0 +1,124 @@
+"""
+Choosing how far ahead to look. A learner has critics with discounts of their own, and
+a bandit finds out which of them had better teach the policy. Whichever teaches, every
+episode is scored by the same return, so looking less far ahead cannot pass for doing
+better.
+"""
+include "./bandit_learner.elisa"
+include "std:elisacore_math.elisa"
+
+# Its memory goes with it, so it can be moved but not copied.
+struct HorizonChoice:
+    memory: owned region
+    # The bandit with an option for each critic.
+    cells: mutable darray[f64] @memory
+    # What a reward one step later is worth in the return.
+    discount: f64
+    # The critic that teaches in this episode, if there is one, and what the episode brought so far.
+    chosen: mutable u32?
+    earned: mutable f64
+    scale: mutable f64
+
+error HorizonError:
+    # There is no critic to choose, or the discount or a setting of the bandit is outside its range.
+    Setting
+    # The episode has begun already, or none has.
+    Turn
+    # A reward or its time is not finite, or the time is negative.
+    Reward
+
+module HorizonChoices:
+    private:
+        # How fast the bandit forgets what the critics were worth, as they and the policy change.
+        const Memory: f64 = 0.98
+
+        def finite(value: f64) -> bool:
+            value - value == 0.0
+
+        def bandit(choice: mutable HorizonChoice&) -> BanditLearner can[Abort.Panic]:
+            BanditLearner{cells: choice.cells[:]}
+
+        def refused(reason: BanditError) -> HorizonError:
+            HorizonError.Setting
+
+    public:
+        # Choose among so many critics by draws from what is known of each.
+        def begin(critics: usize, discount: f64, seed: u64) -> HorizonChoice error[HorizonError] can[Abort.Panic, Memory.Allocate]:
+            raise HorizonError.Setting if critics == 0 or critics > 0xffffff
+            cells: mutable darray[f64] = [0.0 for _ in 0..<BanditLearners::cells(critics.u64(), 0)]
+            catch BanditLearners::begin(BanditLearner{cells: cells[:]}, BanditRule{kind: BanditKind::Sampled, arms: critics, features: 0, discount: Memory, cost_limit: 1.0 / 0.0, confidence: 1.0, variance: 1.0, prior: 1.0, drift: 0.0}, seed):
+                _: pass
+                error reason: raise refused(reason)
+            try over(cells[:], discount)
+
+        # Choose by a bandit of one's own, which has these cells, an option for each critic, and needs no context.
+        def over(cells: view[f64], discount: f64) -> HorizonChoice error[HorizonError] can[Abort.Panic, Memory.Allocate]:
+            raise HorizonError.Setting if not (discount >= 0.0 and discount <= 1.0)
+            region memory(4096)
+            own: mutable darray[f64] @memory = cells.clone()
+            catch BanditLearners::checked(BanditLearner{cells: own[:]}):
+                _: pass
+                error reason: raise refused(reason)
+            raise HorizonError.Setting if not BanditLearners::usable(BanditLearner{cells: own[:]}) or own[BanditCell::Kind].usize() == BanditKind::None or own[BanditCell::Features] != 0.0
+            HorizonChoice{memory: move memory, cells: move own, discount: discount, chosen: null, earned: 0.0, scale: 1.0}
+
+        # The same in the middle of an episode, in which CRITIC teaches and which brought EARNED so far.
+        def resumed(cells: view[f64], discount: f64, critic: u32?, earned: f64, scale: f64) -> HorizonChoice error[HorizonError] can[Abort.Panic, Memory.Allocate]:
+            raise HorizonError.Setting if not finite(earned) or not (scale >= 0.0 and scale <= 1.0)
+            choice: mutable HorizonChoice = try over(cells, discount)
+            if critic is teacher:
+                raise HorizonError.Setting if teacher.usize() >= critics(&choice)
+            choice.chosen <- critic
+            choice.earned <- earned
+            choice.scale <- scale
+            move choice
+
+        def critics(choice: mutable HorizonChoice&) -> usize can[Abort.Panic]:
+            BanditLayout::arms(bandit(choice))
+
+        # How many episodes each critic taught, of which older ones count less, and what they brought on average.
+        def results(choice: mutable HorizonChoice&, episodes: mutable view[f64], returns: mutable view[f64]) -> void error[HorizonError] can[Abort.Panic]:
+            raise HorizonError.Setting if episodes.len != critics(choice) or returns.len != episodes.len
+            for critic in 0..<episodes.len |episodes, returns|:
+                episodes[critic] <- BanditLearners::count(bandit(choice), critic)
+                returns[critic] <- BanditLearners::mean(bandit(choice), critic)
+
+        # The critic whose episodes brought the most on average.
+        def best(choice: mutable HorizonChoice&) -> u32 error[HorizonError] can[Abort.Panic]:
+            catch BanditLearners::best(bandit(choice)):
+                critic: critic
+                error reason: raise refused(reason)
+
+        # The critic that teaches in the next episode. WEIGHTS receives how much each critic counts: this one alone.
+        def start(choice: mutable HorizonChoice&, weights: mutable view[f64]) -> u32 error[HorizonError] can[Abort.Panic, Memory.Allocate]:
+            raise HorizonError.Turn if choice.chosen is not null
+            raise HorizonError.Setting if weights.len != BanditLayout::arms(bandit(choice))
+            critic: u32 =
+                every: darray[u32] = []
+                catch BanditLearners::choose(bandit(choice), weights[0:0], every[:]):
+                    arm: arm
+                    error reason: raise refused(reason)
+            for place in 0..<weights.len |weights|:
+                weights[place] <- 1.0 if place == critic.usize() else 0.0
+            choice.chosen <- critic
+            choice.earned <- 0.0
+            choice.scale <- 1.0
+            critic
+
+        # Take in a reward that took ELAPSED steps.
+        def reward(choice: mutable HorizonChoice&, reward: f64, elapsed: f64) -> void error[HorizonError] can[Abort.Panic]:
+            raise HorizonError.Turn if choice.chosen is null
+            raise HorizonError.Reward if not finite(reward) or not finite(elapsed) or elapsed < 0.0
+            choice.earned <- choice.earned + choice.scale * reward
+            choice.scale <- choice.scale * pow(choice.discount, elapsed)
+
+        # End the episode: score the critic by the return, and answer that.
+        def finish(choice: mutable HorizonChoice&) -> f64 error[HorizonError] can[Abort.Panic, Memory.Allocate]:
+            _ = |choice|
+                critic: u32 = get choice.chosen else raise HorizonError.Turn
+                choice.chosen <- null
+                none: darray[f64] = []
+                catch BanditLearners::learn(bandit(choice), critic.u64(), choice.earned, 0.0, none[:]):
+                    _: pass
+                    error reason: raise refused(reason)
+            choice.earned

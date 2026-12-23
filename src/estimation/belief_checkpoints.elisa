@@ -1,0 +1,81 @@
+"""
+Checkpoints of what is believed: a track with all its steps, and a cloud of
+weighted guesses, in the format of `checkpoints/doubles.elisa`. How the state
+moves and is seen is the program's to say again.
+"""
+include "../checkpoints/doubles.elisa"
+include "./track.elisa"
+include "./beliefs.elisa"
+
+module BeliefCheckpoints:
+    private:
+        def track_magic() -> sview:
+            "ELTRACK1"
+
+        def cloud_magic() -> sview:
+            "ELCLOUD1"
+
+        def require(sound: bool) -> void error[CheckpointError]:
+            raise CheckpointError.Format if not sound
+
+        # A copy of a track with room for the steps that it has and no more.
+        def without_room(track: StateTrack) -> darray[f64] error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            cells: mutable darray[f64] = [0.0 for _ in 0..<StateTracks::length(StateTracks::belief(track).mean.len.u64(), StateTracks::taken(track).u64()).usize()]
+            catch StateTracks::enlarge(track, StateTrack{cells: cells[:]}, StateTracks::taken(track).u64()):
+                _: pass
+                error _: raise CheckpointError.Format
+            cells
+
+        def copied(source: view[f64], destination: mutable view[f64]) -> void:
+            requires source.len == destination.len
+            for place, value in source.enumerate():
+                destination[place] <- value
+
+        # Whether the guesses are finite and the weights shares of one.
+        def cloud_sound(states: view[f64], weights: view[f64]) -> bool:
+            return false if weights.len == 0 or states.len == 0 or states.len % weights.len != 0
+            total, sound = for weight in weights |total: f64 = 0.0, sound: bool = true| -> (total, sound):
+                total <- total + weight
+                sound <- sound and weight >= 0.0
+            for value in states |sound: bool = sound and total > 0.999999 and total < 1.000001| -> sound:
+                sound <- sound and value - value == 0.0
+
+    public:
+        def save_track(track: StateTrack, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try require(StateTracks::usable(track))
+            cells = try without_room(track)
+            try DoubleFiles::save(cells[:], track_magic(), path)
+
+        # How many cells the track saved at PATH has, which has no room for more steps. `StateTracks::enlarge` gives it some.
+        def track_cells(path: cstr) -> usize error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try DoubleFiles::count(track_magic(), path)
+
+        # Fill a track of as many cells as were saved. A file that does not fit changes nothing.
+        def load_track(track: StateTrack, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            numbers: mutable darray[f64] = [0.0 for _ in track.cells]
+            try DoubleFiles::load(numbers[:], track_magic(), path)
+            try require(StateTracks::usable(StateTrack{cells: numbers[:]}))
+            copied(numbers[:], track.cells)
+
+        def save_cloud(cloud: Beliefs::Particles, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try require(cloud_sound(cloud.states, cloud.weights))
+            numbers: darray[f64] =
+                guesses = cloud.weights.len
+                [guesses.f64() if place == 0 else (cloud.weights[place - 1] if place <= guesses else cloud.states[place - 1 - guesses]) for place in 0..=guesses + cloud.states.len]
+            try DoubleFiles::save(numbers[:], cloud_magic(), path)
+
+        # How many cells the cloud saved at PATH has: a weight for each guess, and then the guesses.
+        def cloud_cells(path: cstr) -> usize error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            count = try DoubleFiles::count(cloud_magic(), path)
+            try require(count > 2)
+            count - 1
+
+        # Fill CELLS, as many as were saved, and answer the cloud that lies there. A file that does not fit changes nothing.
+        def load_cloud(cells: mutable view[f64], path: cstr) -> Beliefs::Particles error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            numbers: mutable darray[f64] = [0.0 for _ in 0..=cells.len]
+            try DoubleFiles::load(numbers[:], cloud_magic(), path)
+            try require(numbers[0] >= 1.0 and numbers[0] < cells.len.f64())
+            guesses = numbers[0].usize()
+            try require(cloud_sound(numbers[1 + guesses:numbers.count], numbers[1:1 + guesses]))
+            copied(numbers[1:numbers.count], cells)
+            Beliefs::Particles{states: cells[guesses:cells.len], weights: cells[0:guesses]}

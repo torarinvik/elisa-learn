@@ -1,0 +1,217 @@
+"""
+Learning on a GPU from what the processor makes of a network's outputs: an aim, and the
+rewards of whole rollouts. Both teach a network there what they teach it on the
+processor. The arguments are the device's name and the folder of its backend. Without
+them there is nothing to test.
+"""
+include "../../src/reward/copy_rollouts.elisa"
+include "../../src/networks/lending.elisa"
+include "std:elisacore_program.elisa"
+
+const Rows: usize = 3
+const Inputs: usize = 4
+const Hidden: usize = 9
+# Two actions and a guess of what is to come.
+const Actions: usize = 2
+const Outputs: usize = 3
+const Steps: usize = 10
+const Block: usize = 4
+const Rounds: usize = 3
+const Turns: usize = 7
+const Near: f64 = 0.0001
+
+# Anything that a test runs into besides a wrong number.
+error Mishap:
+    Refused
+
+# What a training answers, and the number of the network that it taught.
+struct Taught:
+    network: u64
+    answers: darray[f64]
+
+def scattered(count: usize, pace: usize) -> darray[f32] can[Memory.Allocate]:
+    [(((index * pace + 311) % 2001).f64() / 1000.0 - 1.0).f32() for index in 0..<count]
+
+def pace(adam: bool) -> NetworkRule:
+    rows = DenseNetworks::rule_for_rows(0.01, Descent.Adam(0.9, 0.999, 0.00000001) if adam else Descent.Plain)
+    NetworkRule{..rows, dt: 0.1, tau_m: 0.4, tau_r: 0.1}
+
+def fresh(adam: bool) -> OwnedNetwork error[Mishap] can[Abort.Panic, Memory.Allocate]:
+    layers: LayerPlan[2] = [LayerPlan{outputs: Hidden.u64(), activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: Outputs.u64(), activation: Activation::Kind.Linear}]
+    catch DenseNetworks::made(Rows.u64(), Inputs.u64(), layers[:], Descent.Adam(0.9, 0.999, 0.00000001) if adam else Descent.Plain, 11):
+        network: move network
+        error _: raise Mishap.Refused
+
+def begun(adam: bool) -> u64 error[Mishap] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    catch NetworkHandles::held(try fresh(adam)):
+        number: number
+        error _: raise Mishap.Refused
+
+def cells_of(network: u64) -> DenseNetwork can[Abort.Panic, Unsafe.PointerCast]:
+    DenseNetworks::views(NetworkHandles::network(network))
+
+def taught_network(network: DenseNetwork) -> TaughtNetwork can[Abort.Panic, Memory.Allocate]:
+    own = DenseNetworks::lent(network)
+    TaughtNetwork{layers: own.layers, models: own.models, taken: network.counts[2:4]}
+
+def timing(rule: NetworkRule, none: view[f32]) -> DenseLayer::BlockTiming:
+    DenseLayer::BlockTiming{batch: Rows, steps: Block, dt: rule.dt.f32(), tau_m: rule.tau_m.f32(), tau_r: rule.tau_r.f32(), elapsed: none, gates: none, threads: 1, fresh: true}
+
+def nearness(none: view[f32]) -> DenseLayer::Goal:
+    DenseLayer::Goal{aim: DenseLayer::Aim.Squared, weight: 1.0, precision: none, floor: 0.0, even: 0.0, parts: 0, any_right: false}
+
+def aimed(network: DenseNetwork, rule: NetworkRule, inputs: view[f32], targets: view[f32], losses: mutable view[f64]) -> void error[Mishap] can[Abort.Panic, Memory.Allocate]:
+    nobody: darray[u32] = [0]
+    practice = DenseLayer::BlockPractice{goal: nearness(inputs[0:0]), pace: DenseNetworks::lent_pace(network, rule), timing: timing(rule, inputs[0:0]), decays: inputs[0:0], partners: nobody[0:0]}
+    can Cancellation with Uncancelled():
+        _ = get DenseLayer::practise_blocks_until(taught_network(network), practice, DenseLayer::BlockLessons{inputs: inputs, targets: targets}, losses, 0, 0.0) else raise Mishap.Refused
+
+# Practise for an aim on the processor.
+def aimed_here(adam: bool, inputs: view[f32], targets: view[f32]) -> Taught error[Mishap] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    network = try begun(adam)
+    losses: mutable darray[f64] = [0.0 for _ in 0..<Rounds]
+    try aimed(cells_of(network), pace(adam), inputs, targets, losses[:])
+    Taught{network: network, answers: losses}
+
+# A copy of a new network on the device.
+def copy_of(network: u64, device: uintptr, message: mutable view[u8]) -> u64 error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    catch DeviceNetworks::lent(network, device, message):
+        copy: copy
+        error _: raise Mishap.Refused
+
+# Bring the network up to date and let its copy go.
+def returned(network: u64, copy: u64) -> void error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    catch NetworkHandles::current(network):
+        _: DeviceNetworks::released(copy)
+        error _: raise Mishap.Refused
+
+def aimed_on(copy: u64, network: u64, rule: NetworkRule, inputs: view[f32], targets: view[f32], losses: mutable view[f64], message: mutable view[u8]) -> void error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    can Cancellation with Uncancelled():
+        catch DeviceNetworks::practised(DeviceNetworks::lying_at(copy), rule, Block, nearness(inputs[0:0]), inputs, targets, DenseLayer::DevicePatience{rounds: 0, margin: 0.0}, losses, message):
+            _: pass
+            error _: raise Mishap.Refused
+    try returned(network, copy)
+
+def aimed_there(device: uintptr, adam: bool, inputs: view[f32], targets: view[f32], message: mutable view[u8]) -> Taught error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    network = try begun(adam)
+    losses: mutable darray[f64] = [0.0 for _ in 0..<Rounds]
+    try aimed_on(try copy_of(network, device, message), network, pace(adam), inputs, targets, losses[:], message)
+    Taught{network: network, answers: losses}
+
+struct Record:
+    counts: darray[u64]
+    choices: darray[u32]
+    cells: darray[f32]
+
+def recorded() -> Record error[Mishap] can[Abort.Panic, Memory.Allocate]:
+    shape: u64[5] = [Rows.u64(), Inputs.u64(), (Hidden + Outputs).u64(), Outputs.u64(), (Hidden * (Inputs + 1) + Outputs * (Hidden + 1)).u64()]
+    record: mutable Record =
+        catch RolloutLearners::sizes(shape[:], Steps.u64() + 1):
+            needed: Record{counts: [0.u64() for _ in 0..<RolloutCount::Fixed], choices: [0.u32() for _ in 0..<needed.choices], cells: [0.0.f32() for _ in 0..<needed.cells]}
+            error _: raise Mishap.Refused
+    aims = Rollouts::Aims{gamma: 0.9, reach: 0.8, entropy: 0.01, guess: 0.5, limit: 0.0, even: false, continuing: true}
+    catch RolloutLearners::begin(learner_of(&record), shape[:], Steps.u64() + 1, RolloutLearners::RolloutPlan{aims: aims, seed: 3}):
+        _: record
+        error _: raise Mishap.Refused
+
+def learner_of(record: mutable Record&) -> RolloutLearner:
+    RolloutLearner{counts: record.counts[:], choices: record.choices[:], cells: record.cells[:]}
+
+# Whose turn it is to run the network.
+effect Actor:
+    # Act for so many rollouts as REPORTS has room for and learn from each. False where that was refused.
+    def practised(learner: RolloutLearner, environment: ElisaLearnEnvironment&, reports: mutable view[f64], completed: mutable view[u64]) -> bool
+
+handler static Here(network: DenseNetwork, rule: NetworkRule) for Actor:
+    def practised(learner: RolloutLearner, environment: ElisaLearnEnvironment&, reports: mutable view[f64], completed: mutable view[u64]) -> bool:
+        can Cancellation with Uncancelled():
+            catch RolloutLearners::practise(taught_network(network), learner, RolloutTiming{dt: rule.dt.f32(), tau_m: rule.tau_m.f32(), tau_r: rule.tau_r.f32(), threads: 1}, RolloutLearners::RolloutDescent{pace: DenseNetworks::lent_pace(network, rule), decays: learner.cells[0:0]}, environment, Steps.u64(), 1, reports, completed):
+                whole: whole
+                error _: false
+
+handler static There(copy: u64, rule: NetworkRule, message: mutable view[u8]) for Actor:
+    def practised(learner: RolloutLearner, environment: ElisaLearnEnvironment&, reports: mutable view[f64], completed: mutable view[u64]) -> bool:
+        can Cancellation with Uncancelled():
+            catch DeviceNetworks::practised_rollouts(DeviceNetworks::lying_at(copy), rule, learner, environment, Steps.u64(), 1, reports, completed, message):
+                whole: whole
+                error _: false
+
+# What an environment answers before it has a recording.
+def silent(context: mutable void&?, turn: mutable ElisaLearnTurn&) -> i32:
+    1
+
+# Act where some frames come again and again, and learn from every rollout. REPORTS receives what each reports.
+def rewarded(reports: mutable view[f64]) -> void error[Mishap] can[Actor, Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    observations = scattered(Turns * Rows * Inputs, 7919)
+    payoffs: darray[f64] = [((index * 37) % 11).f64() / 10.0 for index in 0..<Turns * Rows * Actions]
+    recording: mutable ElisaLearnRecording = ElisaLearnRecording{observations: &observations[0], payoffs: &payoffs[0], ended: null, turns: Turns.u64(), environments: Rows.u64(), inputs: Inputs.u64(), actions: Actions.u64(), critics: 1, position: 0}
+    environment: mutable ElisaLearnEnvironment = ElisaLearnEnvironment{context: null, answer: silent}
+    raise Mishap.Refused if not Environments::of_recording(&recording, &environment)
+    record: mutable Record = try recorded()
+    completed: mutable u64[1] = []
+    raise Mishap.Refused if not Actor.practised(learner_of(&record), &environment, reports, completed[:]) or completed[0] != Rounds.u64()
+
+def rewarded_here(adam: bool) -> Taught error[Mishap] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    network = try begun(adam)
+    reports: mutable darray[f64] = [0.0 for _ in 0..<4 * Rounds]
+    can Actor with Here(cells_of(network), pace(adam)):
+        try rewarded(reports[:])
+    Taught{network: network, answers: reports}
+
+def rewarded_on(copy: u64, network: u64, rule: NetworkRule, reports: mutable view[f64], message: mutable view[u8]) -> void error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    can Actor with There(copy, rule, message):
+        try rewarded(reports)
+    try returned(network, copy)
+
+def rewarded_there(device: uintptr, adam: bool, message: mutable view[u8]) -> Taught error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    network = try begun(adam)
+    reports: mutable darray[f64] = [0.0 for _ in 0..<4 * Rounds]
+    try rewarded_on(try copy_of(network, device, message), network, pace(adam), reports[:], message)
+    Taught{network: network, answers: reports}
+
+# Whether the two learned the same, all but the activity that the last step left, though LEFT took so many RUNS for each of RIGHT's
+# steps. Lets go of both.
+def alike(left: Taught, right: Taught, runs: u64) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast]:
+    same =
+        found = cells_of(left.network)
+        wanted = cells_of(right.network)
+        found.counts[2] == runs * wanted.counts[2] and found.counts[3] == wanted.counts[3] and all place in NetworkLayout::places(wanted.counts) where all index in place.starts[NetworkPart::Weights]..<place.starts[NetworkPart::Soma] where fabs(found.cells[index].f64() - wanted.cells[index].f64()) < Near
+    answers = all index in 0..<left.answers.count where fabs(left.answers[index] - right.answers[index]) < Near
+    let_go(left.network) and let_go(right.network) and same and answers
+
+def let_go(network: u64) -> bool can[Memory.Release, Unsafe.PointerCast]:
+    catch NetworkHandles::release(network):
+        _: true
+        error _: false
+
+# The number of the first test that fails, or zero.
+def failing(device: uintptr, message: mutable view[u8]) -> i32 error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    inputs = scattered(Steps * Rows * Inputs, 7919)
+    targets = scattered(Steps * Rows * Outputs, 6007)
+    return 1 if not alike(try aimed_there(device, false, inputs[:], targets[:], message), try aimed_here(false, inputs[:], targets[:]), 1)
+    return 2 if not alike(try aimed_there(device, true, inputs[:], targets[:], message), try aimed_here(true, inputs[:], targets[:]), 1)
+    # A device runs a rollout's frames again to learn from them, where the processor remembers them.
+    return 3 if not alike(try rewarded_there(device, false, message), try rewarded_here(false), 2)
+    return 4 if not alike(try rewarded_there(device, true, message), try rewarded_here(true), 2)
+    0
+
+def tested(name: cstr, folder: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall, SharedLibrary.Load]:
+    message: mutable u8[256] = []
+    chosen =
+        catch DeviceNames::chosen(sview(name, 0, -1)):
+            choice: choice
+            error _: return 10
+    device =
+        catch GpuLibrary::open(chosen, folder, message[:]):
+            handle: handle
+            error _: return 11
+    defer block:
+        GpuLibrary::close(device)
+    catch failing(device, message[:]):
+        found: found
+        error _: 12
+
+def main(argc: i64, argv: mutable void&) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.UncheckedIndex, Unsafe.IndirectCall, SharedLibrary.Load]:
+    given: darray[cstr] = Program::arguments(argc, argv)
+    return 0 if given.count < 3
+    tested(given[1], given[2])

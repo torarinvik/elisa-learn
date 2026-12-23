@@ -135,7 +135,7 @@ module BlockLearners:
                     match reason:
                         NetworkError.Shape: raise BlockError.Shape
                         NetworkError.Setting: raise BlockError.Setting
-            raise BlockError.Setting if not BlockRules::valid(rule) or not finite(network_rule.eta)
+            raise BlockError.Setting if not BlockRules::valid(rule) or not finite(network_rule.eta) or not BlockRules::samples_fit(rule.samples, learner.network.counts[0])
             raise BlockError.Setting if BlockRules::divides(rule.curvature) != curved(learner)
             if curved(learner):
                 raise BlockError.Setting if network_rule.adam or network_rule.momentum != 0.0 or rule.curvature.block.u64() != learner.progress[BlockProgress::Block]

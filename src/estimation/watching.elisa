@@ -1,0 +1,84 @@
+"""
+How noisy numbers are, and whether they have changed for good, as values that a
+program makes, keeps and saves. Neither owns memory: the caller lends its cells,
+which start at zero.
+"""
+include "./averages.elisa"
+
+error WatchingError:
+    # The arrays do not fit the value or each other.
+    Shape
+    # A setting is outside its range.
+    Setting
+
+# The means, the variances and the counts of each feature's numbers. The oldest are forgotten at `rate`, or never where that is zero.
+struct NoiseEstimate:
+    rate: f64
+    cells: mutable view[f64]
+
+# What is usual for each feature, laid out as in a `NoiseEstimate`, and five numbers for each on how it has drifted since.
+struct ChangeDetector:
+    alarm: Averages::Alarm
+    cells: mutable view[f64]
+
+module NoiseEstimates:
+    private:
+        def part(estimate: NoiseEstimate, number: usize) -> mutable view[f64] can[Abort.Panic]:
+            features = estimate.cells.len / 3
+            estimate.cells[number * features:(number + 1) * features]
+
+        def checked(estimate: NoiseEstimate) -> void error[WatchingError]:
+            raise WatchingError.Setting if not (estimate.rate >= 0.0 and estimate.rate <= 1.0)
+            raise WatchingError.Shape if estimate.cells.len == 0 or estimate.cells.len % 3 != 0
+
+    public:
+        def cells(features: usize) -> usize:
+            3 * features
+
+        def mean(estimate: NoiseEstimate) -> view[f64] can[Abort.Panic]:
+            part(estimate, 0)
+
+        def variance(estimate: NoiseEstimate) -> view[f64] can[Abort.Panic]:
+            part(estimate, 1)
+
+        def count(estimate: NoiseEstimate) -> view[f64] can[Abort.Panic]:
+            part(estimate, 2)
+
+        def running(estimate: NoiseEstimate) -> Averages::Running can[Abort.Panic]:
+            Averages::Running{mean: part(estimate, 0), variance: part(estimate, 1), count: part(estimate, 2)}
+
+        # Take in rows of one number for each feature. One that is no number is missing.
+        def observe(estimate: NoiseEstimate, values: view[f32]) -> void error[WatchingError] can[Abort.Panic]:
+            try checked(estimate)
+            raise WatchingError.Shape if not Averages::follow(running(estimate), values, estimate.rate)
+
+        # How far to trust each feature: one over its variance plus FLOOR. With EVEN these average one.
+        def precision(estimate: NoiseEstimate, floor: f64, even: bool, trust: mutable view[f32]) -> void error[WatchingError] can[Abort.Panic]:
+            raise WatchingError.Setting if not floor > 0.0
+            raise WatchingError.Shape if estimate.cells.len % 3 != 0 or not Averages::precision(variance(estimate), floor, even, trust)
+
+module ChangeDetectors:
+    private:
+        def watched(detector: ChangeDetector) -> Averages::Watch can[Abort.Panic]:
+            usual = 3 * (detector.cells.len / 8)
+            Averages::Watch{usual: NoiseEstimates::running(NoiseEstimate{rate: detector.alarm.rate, cells: detector.cells[0:usual]}), drifted: detector.cells[usual:detector.cells.len]}
+
+    public:
+        def cells(features: usize) -> usize:
+            8 * features
+
+        def usable(alarm: Averages::Alarm) -> bool:
+            alarm.rate > 0.0 and alarm.rate <= 1.0 and alarm.settle >= 2.0 and alarm.slack >= 0.0 and alarm.spike > 0.0 and alarm.spike < alarm.limit
+
+        # What each feature's numbers usually are.
+        def usual(detector: ChangeDetector) -> view[f64] can[Abort.Panic]:
+            detector.cells[0:detector.cells.len / 8]
+
+        # Take in rows up to the first that settles a change, and answer how many those were, or 0 where nothing changed. CHANGED
+        # receives each feature's kind of change: 1 for its size, 2 for its spread.
+        def observe(detector: ChangeDetector, values: view[f32], changed: mutable view[u32]) -> u64 error[WatchingError] can[Abort.Panic]:
+            raise WatchingError.Setting if not usable(detector.alarm)
+            raise WatchingError.Shape if detector.cells.len == 0 or detector.cells.len % 8 != 0
+            rows = Averages::watch(watched(detector), values, detector.alarm, changed)
+            raise WatchingError.Shape if rows < 0
+            rows.u64()

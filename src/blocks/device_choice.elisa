@@ -1,0 +1,53 @@
+"""
+The names of GPU devices: a backend's name for its default device, or the name
+and the number of one of its devices, such as "cuda:1".
+"""
+include "std:elisacore_runtime_strings.elisa"
+
+error DeviceNameError:
+    # No backend has this name, or what follows its colon is no number.
+    Unknown
+
+enum Backend:
+    Metal
+    Cuda
+    Rocm
+
+# One of a backend's devices.
+enum DeviceNumber:
+    # The system's default device on a Mac, else the driver's first.
+    Default
+    # As the CUDA driver or HIP numbers its devices, or in the order in which Metal lists a Mac's.
+    Numbered(number: u32)
+
+struct DeviceChoice:
+    backend: Backend
+    number: DeviceNumber
+
+module DeviceNames:
+    public:
+        def chosen(name: sview) -> DeviceChoice error[DeviceNameError]:
+            colon = sview_find_byte(name, ':')
+            return DeviceChoice{backend: try backend_of(name), number: DeviceNumber.Default} if colon < 0
+            DeviceChoice{backend: try backend_of(name[0:colon]), number: DeviceNumber.Numbered(try number_of(name[colon + 1:name.len]))}
+
+        def name(backend: Backend) -> sview:
+            match backend:
+                Backend.Metal: "metal"
+                Backend.Cuda: "cuda"
+                Backend.Rocm: "rocm"
+
+    private:
+        def backend_of(name: sview) -> Backend error[DeviceNameError]:
+            return Backend.Metal if sview_eq(name, "metal")
+            return Backend.Cuda if sview_eq(name, "cuda")
+            return Backend.Rocm if sview_eq(name, "rocm")
+            raise DeviceNameError.Unknown
+
+        # A number of at least one decimal digit that 32 bits hold.
+        def number_of(digits: sview) -> u32 error[DeviceNameError]:
+            raise DeviceNameError.Unknown if digits.len == 0
+            for digit in digits |number: u64 = 0| -> number.u32():
+                raise DeviceNameError.Unknown if digit < '0' or digit > '9'
+                number <- number * 10 + (digit - '0').u64()
+                raise DeviceNameError.Unknown if number > 4294967295

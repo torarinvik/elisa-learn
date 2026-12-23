@@ -7,19 +7,20 @@ from functools import partial
 from itertools import chain, count, islice
 from math import isnan, nan
 from operator import index
-from random import Random
 from struct import iter_unpack
 from typing import TYPE_CHECKING, Any, NamedTuple, SupportsIndex, TypeVar, Union
 
 from .._layers import _cpu_backend
+from .._library_calls import lend, quick
 from ._pooling import pooled
+from ._saved import named, room_for, settled
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Hashable, Iterable, Iterator, Sequence
 
     from typing_extensions import Buffer
 
-    from .._types import Floats
+    from .._types import FilePath, Floats
 
     Matrix = Sequence[Sequence[float]]
     # A covariance, or the variances along one.
@@ -282,6 +283,18 @@ class ExtendedKalmanFilter(Estimator):
         if _cpu_backend().track_smooth(self._track, means, covariances):
             raise ValueError("a step's covariance is not one, so its state cannot be smoothed")
 
+    def save(self, path: FilePath) -> None:
+        """Write what was believed at every step to `path`, replacing the file only once it is complete."""
+        settled(quick("track_save")(*lend(self._track), named(path)))
+
+    def restore(self, path: FilePath) -> None:
+        """Go on from what `save` wrote, with the matrices and functions that this filter has."""
+        track = room_for("track", path)
+        settled(quick("track_load")(*lend(track), named(path)))
+        if track[0] != self._size:
+            raise ValueError(f"the file follows a state of {int(track[0])} numbers, and this filter one of {self._size}")
+        self._track = track
+
     def smooth(self) -> list[Belief]:
         """What each state since reset() was, given everything seen before and after it."""
         size, states = self._size, int(self._track[_STEPS]) + 1
@@ -370,89 +383,6 @@ class KalmanFilter(ExtendedKalmanFilter):
         if _cpu_backend().track_filter(self._track, transition, self._noise, dt, control, self._seen("observation"),
                                        self._observation_noise, actions, observations, likelihoods):
             raise ValueError("invalid observation model or non-positive observation covariance")
-
-
-class ParticleWalk:
-    """Scalar random walks with independent increments and Gaussian observations."""
-
-    def __init__(self, guesses: Iterable[float], *, variance: float, renew: float = 0.5) -> None:
-        self._states = array("d", guesses)
-        count = len(self._states)
-        if not count or not 0.0 < variance < float("inf") or not 0.0 <= renew <= 1.0:
-            raise ValueError("provide particles, positive finite observation variance and renew in [0, 1]")
-        self._variance, self._renew = variance, renew
-        self._weights = array("d", [1.0 / count]) * count
-        self._evidence = array("d", [0.0]) * count
-        self._chosen = array("I", [0]) * count
-        self._snapshot = array("d", [0.0]) * count
-
-    def filter_into(self, increments: array[float], readings: array[float], draws: array[float],
-                    scores: array[float]) -> None:
-        """Advance one row of increments per reading. NaN readings skip correction.
-
-        Each observed step uses one systematic resampling draw in [0, 1).
-        On correction failure, predictions and earlier updates remain applied.
-        """
-        if any(not isinstance(values, array) or values.typecode != "d"
-               for values in (increments, readings, draws, scores)):
-            raise TypeError("provide double arrays")
-        if scores is increments or scores is readings or scores is draws:
-            raise ValueError("scores must be separate from inputs")
-        if not _cpu_backend().particle_walk(self._states, self._weights, increments, readings, draws,
-                                             self._variance, self._renew, scores, self._evidence,
-                                             self._chosen, self._snapshot):
-            raise ValueError("invalid particle buffer lengths, draw or observation likelihood")
-
-    @property
-    def guesses(self) -> tuple[tuple[float, float], ...]:
-        """Scalar states paired with their weights, in particle order."""
-        return tuple(zip(self._states, self._weights))
-
-
-class ParticleFilter(Estimator):
-    """A belief of any shape, held as many guesses of the state.
-
-    move(guess, action, dt, random) returns where one guess goes, drawn at
-    random, and likelihood(observation, guess) the log likelihood of what was
-    seen. Guesses are drawn anew from the likelier ones once only the share
-    `renew` of them still counts.
-    """
-
-    def __init__(self, guesses: Iterable[Iterable[float]], move: Callable[[Guess, Any, float, Random], Iterable[float]],
-                 likelihood: Callable[[Any, Guess], float], *, renew: float = 0.5, seed: int = 0) -> None:
-        self._guesses = [tuple(map(float, guess)) for guess in guesses]
-        if not self._guesses or not 0.0 <= renew <= 1.0:
-            raise ValueError("ParticleFilter needs guesses, and renew in [0, 1]")
-        self._move, self._likelihood, self._renew = move, likelihood, renew
-        self._random = Random(seed)
-        self._weights = array("d", [1.0 / len(self._guesses)]) * len(self._guesses)
-        self._evidence = array("d", [0.0]) * len(self._guesses)
-        self._chosen = array("I", [0]) * len(self._guesses)
-        self._outcome = array("d", [0.0, 0.0])
-
-    def predict(self, action: object = None, dt: float = 1.0) -> None:
-        self._guesses = [tuple(self._move(guess, action, dt, self._random)) for guess in self._guesses]
-
-    def correct(self, observation: object) -> float:
-        if observation is None:
-            return 0.0
-        for index, weight in enumerate(self._weights):
-            self._evidence[index] = self._likelihood(observation, self._guesses[index]) if weight > 0.0 else 0.0
-        if _cpu_backend().weigh_guesses(self._weights, self._evidence, self._renew, self._random.random(), self._chosen,
-                                        self._outcome):
-            raise ValueError("no guess allows this observation")
-        score, renewed = self._outcome
-        if renewed:
-            self._guesses = [self._guesses[place] for place in self._chosen]
-        return score
-
-    def belief(self) -> Belief:
-        return Belief(*pooled(self._guesses, [], self._weights))
-
-    @property
-    def guesses(self) -> tuple[tuple[Guess, float], ...]:
-        """The guesses and their weights."""
-        return tuple(zip(self._guesses, self._weights))
 
 
 class MixtureEstimator(Estimator):

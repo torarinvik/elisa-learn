@@ -400,7 +400,9 @@ elisa_learn_successor_learn(counts, 12, cells, size, &rule, &plan, seen, 64, act
 ```
 
 In place of features, `learn` takes events: which one of several things came
-true. `elisa_learn_successor_chances` then turns a forecast into probabilities,
+true. `elisa_learn_outcomes_index` numbers those events, each a next observation
+with its reward and whether it ended the episode, and `elisa_learn_outcomes_encode`
+finds the numbers of what followed. `elisa_learn_successor_chances` then turns a forecast into probabilities,
 as [`OutcomeSuccessor`](outcome_successors.md) does. Save the network with
 `elisa_learn_network_save`.
 
@@ -447,7 +449,8 @@ round by round, as `BeliefPlanner` does. Score the plans yourself, or let
 `elisa_learn_world_plan` does it all with one model, and
 `elisa_learn_world_plan_with` with several. `elisa_learn_worlds_plan` and
 `elisa_learn_worlds_score` also take models of yours, and a judge of yours that says
-what a forecast is worth, as functions that they call. `elisa_learn_goal_route` finds
+what a forecast is worth, as functions that they call. The first also writes the best
+plan and what each model expects to see on the way. `elisa_learn_goal_route` finds
 actions that lead from one code to another, as `GoalController` does, and the
 other `elisa_learn_goal_` functions turn a way that worked into examples.
 
@@ -471,15 +474,17 @@ fills in what was not seen.
 [`plans.elisa`](../src/interface/plans.elisa),
 [`world_plans.elisa`](../src/interface/world_plans.elisa),
 [`goals.elisa`](../src/interface/goals.elisa),
-[`hierarchies.elisa`](../src/interface/hierarchies.elisa) and
-[`contingencies.elisa`](../src/interface/contingencies.elisa) are the contracts,
+[`hierarchies.elisa`](../src/interface/hierarchies.elisa),
+[`contingencies.elisa`](../src/interface/contingencies.elisa) and
+[`outcomes.elisa`](../src/interface/outcomes.elisa) are the contracts,
 and [`prediction_consumer.c`](../tests/interface/prediction_consumer.c),
 [`search_consumer.c`](../tests/interface/search_consumer.c),
 [`correction_consumer.c`](../tests/interface/correction_consumer.c),
 [`context_consumer.c`](../tests/interface/context_consumer.c),
 [`world_consumer.c`](../tests/interface/world_consumer.c),
-[`hierarchy_consumer.c`](../tests/interface/hierarchy_consumer.c) and
-[`contingency_consumer.c`](../tests/interface/contingency_consumer.c) complete
+[`hierarchy_consumer.c`](../tests/interface/hierarchy_consumer.c),
+[`contingency_consumer.c`](../tests/interface/contingency_consumer.c) and
+[`outcome_consumer.c`](../tests/interface/outcome_consumer.c) complete
 programs. Python calls the same code through its CPU module, where a call
 costs less than one through the shared library.
 
@@ -491,6 +496,25 @@ saves, resumes and evaluates one. For networks, include
 `src/networks/network_checkpoint.elisa` and lend `DenseNetwork` its arrays;
 `src/networks/fitting.elisa` holds `NetworkFitting::fit`. Your own handler of
 the effect `Observation` runs between the passes of `NetworkFitting::observed`.
+To teach a network from signals of your own, include
+`src/credit/signal_trainer.elisa`: `SignalTrainers` runs a block, turns signals
+at its output into gradients and takes the steps, as
+[`signal_trainer.elisa`](../tests/credit/signal_trainer.elisa) shows.
+For an agent's own rewards in any number of contexts, include
+`src/exploration/contextual_curiosity.elisa`. It learns from a record of how
+errors go in each context, `src/exploration/contextual_progress.elisa`, which
+other learners can share. Include
+`src/exploration/horizon_choice.elisa` to learn which of several critics should
+teach. [`curiosity.elisa`](../tests/exploration/curiosity.elisa) uses both.
+To go on learning without losing what is known, include
+`src/plasticity/contextual_plasticity.elisa`, which says how large a share of a
+step to take in each context, and `src/plasticity/rehearsal_store.elisa`, which
+keeps a fair sample of the examples seen.
+[`learning_on.elisa`](../tests/plasticity/learning_on.elisa) uses both.
+`src/exploration/contextual_checkpoints.elisa` and
+`src/plasticity/learning_on_checkpoints.elisa` save and load all of these, as
+[`learning_on_checkpoints.elisa`](../tests/plasticity/learning_on_checkpoints.elisa)
+shows.
 
 ## From Python
 

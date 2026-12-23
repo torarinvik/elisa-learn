@@ -168,15 +168,24 @@ regulator.observe_into(errors, shares, key="task two")
 ```
 
 Use contiguous float32 errors and writable, contiguous float64 shares.
-The native trajectory requires the built-in regulator and progress model.
-Custom policies can use the interactive interface.
 
 `LearnedPlasticity` learns which share works best from feedback. For an
 immediate result, call `choose(key)` and then `report(score)`. For delayed
 or out-of-order results, keep `choice = regulator.decide(key)` from a
 `LearnedPlasticity` instance. Use `choice.settings` as the share and call
-`choice.report(score)` once. The original bandit receives the score even
-if another policy has since taken its place.
+`choice.report(score)` once.
+
+Each of these goes on from a file as if it had never stopped. The errors have a
+file of their own, whose keys you keep:
+
+```python
+from elisa_learn.exploration import LearningProgress
+
+regulator.save("regulator")
+regulator.progress.save("progress")
+progress = LearningProgress.load("progress", regulator.progress.keys)
+regulator = PlasticityRegulator.load("regulator", progress=progress)
+```
 
 `NeuronPlasticity` decides it for each neuron: one whose signals keep
 changing their mind is following noise. `TraceTimescales` sets how long

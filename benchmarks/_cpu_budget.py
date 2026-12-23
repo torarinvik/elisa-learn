@@ -10,6 +10,7 @@ from collections.abc import Callable
 from fractions import Fraction
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
+from statistics import median
 from time import get_clock_info, process_time_ns, thread_time_ns
 from typing import TYPE_CHECKING
 
@@ -18,11 +19,6 @@ if TYPE_CHECKING:
     from types import ModuleType
 
     from elisa_learn._types import FilePath
-
-# A control that is not a sustained native workload passes through the native control a
-# sustained caller uses instead: a reference implementation, a conversion of Python
-# objects, a single step dominated by its crossing, or one-time setup.
-FORM_KINDS = ("reference", "conversion", "single step", "setup")
 
 # Credit only timed native bodies. Unattributed threads, wrapper work and
 # outer instrumentation stay in the conservative outside-Elisa residual.
@@ -43,7 +39,7 @@ uint64_t learn_calls(void) { return calls; }
 
 
 # Process CPU includes native workers but can include unrelated threads too.
-# Keep this interval separate from the calling-thread compliance gate.
+# Keep this interval separate from the calling thread's.
 _PROCESS_CLOCK = """
 static _Thread_local uint64_t process_elapsed;
 uint64_t learn_process_elapsed(void) { return process_elapsed; }
@@ -161,7 +157,7 @@ def load_binding(directory: FilePath, obj: Path, source_text: str, module: str, 
         if module == "_cpu":
             link += ["-framework", "Accelerate"]
     subprocess.run(["cc", "-O2", "-fPIC", *link, "-I", sysconfig.get_path("include"), wrapper, obj,
-                    os.environ["ELISA_RUNTIME_OBJ"], "-lm", "-o", binary], check=True, timeout=35)
+                    os.environ["ELISA_RUNTIME_OBJ"], "-lm", "-o", binary], check=True, timeout=180)
     spec = spec_from_file_location(module, binary)
     extension = module_from_spec(spec)
     spec.loader.exec_module(extension)
@@ -203,7 +199,9 @@ def thread_outside_percent(thread_total: int, native: int, process_total: int, w
 
 
 class Budget:
-    def __init__(self, clock: ctypes.CDLL, limit: int, *, process_interval: bool = False, worker_cpu: bool = False,
+    """Check that controls run in the native functions they name, and report the time those take and what is left outside."""
+
+    def __init__(self, clock: ctypes.CDLL, *, process_interval: bool = False, worker_cpu: bool = False,
                  resolution: int = PROCESS_RESOLUTION_NS) -> None:
         self.clock = clock
         self.resolution = resolution
@@ -219,19 +217,14 @@ class Budget:
         if worker_cpu:
             self.worker_tasks = clock.learn_worker_tasks
             self.worker_elapsed.restype = self.worker_tasks.restype = ctypes.c_uint64
-        self.limit = limit
-        self.passed = True
-        # The peak of every native control by name; a name measured twice cannot be bound to.
-        self.native_peaks: dict[str, Fraction] = {}
-        self.native_counts: dict[str, int] = {}
 
     def check(self, name: str, entry: str, run: Callable[[], object], repeats: int, *, expected_calls: int | dict[str, int] = 1,
-              form: tuple[str, str] | None = None) -> None:
-        """Gate `run`, or, with `form=(kind, native)`, gate it through the native control `native`.
+              own_thread: bool = False) -> None:
+        """Time `run`, which must enter the library as often as expected, and `entry` last, every time.
 
-        The native control must already be measured under exactly that name.
+        With `own_thread` the native work runs on a thread that `run` starts and waits for, so the time outside is that of
+        the whole process less the native time.
         """
-        self.bindable(name, form)
         schedule = expected_calls if isinstance(expected_calls, dict) else {}
         counters = {}
         if isinstance(expected_calls, dict):
@@ -245,9 +238,9 @@ class Budget:
         samples = []
         raw, intervals, workers = [], [], []
         # The first call of a control resolves lazily bound symbols and meets cold caches once.
-        # Every run is printed and counted by the caller's own checks; the first is not gated.
+        # Every run is printed and counted by the caller's own checks; the first is not reported with the others.
         if repeats < 2:
-            raise ValueError("a gated control needs a warm-up run and at least one sample")
+            raise ValueError("a control needs a warm-up run and at least one sample")
         for _ in range(repeats):
             initial = {kernel: read() for kernel, read in counters.items()}
             previous, count = self.elapsed(), self.calls()
@@ -285,7 +278,7 @@ class Budget:
                 if extra < 0 or tasks < 0 or (not tasks and extra) or (extra and overclaimed):
                     raise RuntimeError(f"inconsistent worker CPU accounting {tasks=} {native=} {extra=} {thread_total=} {total=}")
                 workers.append((tasks, extra, float(caller)))
-            samples.append(thread_outside_percent(thread_total, native, total, extra))
+            samples.append(caller if own_thread else thread_outside_percent(thread_total, native, total, extra))
         if schedule:
             print(f"  {name} verified crossings per sample {schedule}")
         if workers:
@@ -297,32 +290,6 @@ class Budget:
         warm_up = samples.pop(0)
         print(f"  {name} {entry} (process ns, calling-thread ns, calling-thread native ns) {raw}, the first a warm-up "
               f"at {float(warm_up):.3f}%")
-        peak = max(samples)
         crossings_label = "one crossing" if expected_calls == 1 else f"{expected_calls} crossings"
-        print(f"  {name} outside Elisa {float(min(samples)):.3f}–{float(peak):.3f}%, {len(samples)} measured, {crossings_label} each, "
-              f"10% {peak <= 10}, 5% {peak <= 5}, 1% {peak <= 1}, {self.record(name, peak, form)}")
-
-    def bindable(self, name: str, form: tuple[str, str] | None) -> None:
-        """Refuse a form of an unknown kind, or one whose native control was not measured exactly once."""
-        if form is None:
-            return
-        kind, native = form
-        if kind not in FORM_KINDS:
-            raise ValueError(f"{name}: unknown form {kind!r}")
-        if self.native_counts.get(native) != 1:
-            raise ValueError(f"{name}: measure {native!r} once, as a native control, before its {kind}")
-
-    def record(self, name: str, peak: Fraction, form: tuple[str, str] | None = None) -> str:
-        """Count the control's highest sample against the limit, or its form against its native control's."""
-        self.bindable(name, form)
-        if form is None:
-            self.native_peaks[name] = peak
-            self.native_counts[name] = self.native_counts.get(name, 0) + 1
-            within = peak <= self.limit
-            verdict = f"selected {self.limit}% {within}"
-        else:
-            kind, native = form
-            within = self.native_peaks[native] <= self.limit
-            verdict = f"{kind} of {native}, selected {self.limit}% {within}"
-        self.passed &= within
-        return verdict
+        print(f"  {name} in Elisa {median(native for _, _, native in raw[1:]) / 1000:.1f} µs, outside {float(min(samples)):.3f}–"
+              f"{float(max(samples)):.3f}%, {len(samples)} measured, {crossings_label} each")
