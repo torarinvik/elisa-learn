@@ -325,7 +325,7 @@ typedef struct {
     int calls, gives_up;
 } Wishes;
 
-static double judged(void *context, float *rates, float *signals, uint64_t count) {
+static double judged(void *context, const float *rates, float *signals, uint64_t count) {
     Wishes *wishes = context;
     double loss = 0;
     wishes->calls++;

@@ -27,7 +27,7 @@ static ElisaLearnObjectiveInputs inputs(void) {
 }
 
 /* The caller's own objective pushes the first rate up by twice its weight. */
-static double pushes(void *context, uint64_t place, float *rates, uint64_t width, uint64_t batch, double weight, float *scratch) {
+static double pushes(void *context, uint64_t place, const float *rates, uint64_t width, uint64_t batch, double weight, float *scratch) {
     REQUIRE(place == 1 && width == WIDTH && batch == BATCH && rates[1] == RATES[1]);
     for (int one = 0; one < SIZE; one++) REQUIRE(scratch[one] == 0.0f);
     ++*(int *)context;
