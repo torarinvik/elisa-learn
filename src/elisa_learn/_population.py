@@ -26,6 +26,7 @@ from ._schedules import foreseeable
 from .networks import _native_fit
 from .networks._dense_network import WIDE_SEED
 from ._workflow import _FITTED_BY, _chunk, _fitting_threads, _repeat, _shuffled_population
+from ._live import as_view
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
@@ -357,7 +358,7 @@ class GLEPopulation(PopulationFitting):
     def _packed_view(self, values: PopulationFrames, width: int, name: str) -> memoryview[float] | None:
         """A flat view of a (networks, steps, batch, width) FP32 buffer, or None for other input."""
         try:
-            view = memoryview(values)  # type: ignore[arg-type]  # a TypeError says that it is no buffer
+            view = as_view(values)  # type: ignore[arg-type]  # a TypeError says that it is no buffer
         except TypeError:
             return None
         if view.ndim != 4 or view.shape is None:

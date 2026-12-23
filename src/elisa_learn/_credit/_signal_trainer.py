@@ -12,6 +12,7 @@ from .._descent import _ADAM_STEP_LIMIT, _descent, _wanted_moments
 from .._layers import DenseGLE, _cpu_backend, _latest_change, _sequence_buffer
 from .._history import _min_delta, _patience
 from ._buffers import Workspace, _PackedGates, flat, frames_view, zeros
+from .._live import as_view
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -38,7 +39,7 @@ def _frames_of(values: NetworkFrames, rows: int, columns: int, name: str) -> Flo
         return values if fits else _sequence_buffer(values, rows, columns, name)
     if type(values) is not memoryview:
         try:
-            values = memoryview(values)  # type: ignore[arg-type]  # a TypeError says that it is no buffer
+            values = as_view(values)  # type: ignore[arg-type]  # a TypeError says that it is no buffer
         except TypeError:
             return _sequence_buffer(values, rows, columns, name)
     if values.format == "f" and values.c_contiguous and values.nbytes:

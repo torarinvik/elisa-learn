@@ -93,7 +93,7 @@ def _moment_count(layer: DenseGLE) -> int:
 
 def _is_moment_buffer(layer: DenseGLE, name: str, value: object) -> bool:
     return (type(value) is array and value.typecode == "f") or (
-        type(value) is memoryview and isinstance(layer, DenseGLE) and layer._owns_packed_view(name, value)
+        isinstance(layer, DenseGLE) and layer._owns_packed_view(name, value)
     )
 
 

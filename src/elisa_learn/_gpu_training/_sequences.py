@@ -27,6 +27,7 @@ from ._curvature import DevicePreconditioner
 from .._descent import _QUIET_ADAM, _descent, _wanted_moments
 from .._layers import _sequence_buffer
 from ._native import _View, _view
+from .._live import as_view
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -177,7 +178,7 @@ def _networks_sequences(values: PopulationSequences, networks: int, batch: int, 
     if networks == 1:
         return _sequence_of(values, batch, width, name)  # type: ignore[arg-type]  # those of the one network there is
     try:
-        view = memoryview(values)  # type: ignore[arg-type]  # a TypeError says that it is no buffer
+        view = as_view(values)  # type: ignore[arg-type]  # a TypeError says that it is no buffer
     except TypeError:
         view = None
     if view is not None and view.ndim == 5 and view.shape is not None:
@@ -212,7 +213,7 @@ def _sequence_of(values: NetworkSequences, batch: int, width: int, name: str, *,
     many sequences and steps it holds. Append to a population buffer when supplied.
     Otherwise a contiguous FP32 block can be borrowed for the call."""
     try:
-        view = memoryview(values)  # type: ignore[arg-type]  # a TypeError says that it is no buffer
+        view = as_view(values)  # type: ignore[arg-type]  # a TypeError says that it is no buffer
     except TypeError:
         view = None
     if view is not None and view.ndim == 4 and view.shape is not None:
@@ -306,7 +307,7 @@ def _sequence_at(values: Floats, sequence: int, sequences: int, networks: int,
                  shape: tuple[int, int, int]) -> memoryview[float]:
     """Sequence `sequence` of `sequences` of every network's values, of shape (steps, batch, width) for one
     network, else copied out as (networks, steps, batch, width)."""
-    view = memoryview(values).cast("B").cast("f")
+    view = as_view(values).cast("B").cast("f")
     each = len(view) // (networks * sequences)
     if networks == 1:
         return view[sequence * each:(sequence + 1) * each].cast("B").cast("f", shape)
@@ -360,7 +361,7 @@ def _per_sequence(losses: Sequence[float], networks: int) -> Sequence[Losses]:
 
 def _from(values: Floats, first: int, sequences: int, networks: int) -> Floats:
     """Every network's values from sequence `first` of `sequences` on: a view for one network, else a copy."""
-    view = memoryview(values).cast("B").cast("f")
+    view = as_view(values).cast("B").cast("f")
     each = len(view) // networks
     if networks == 1:
         return view[first * each // sequences:]
