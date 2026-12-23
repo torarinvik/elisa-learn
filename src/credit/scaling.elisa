@@ -10,6 +10,12 @@ module Amounts:
             for position in 0..<values.len:
                 values[position] <- values[position] * factor
 
+        # Keep the same rounding wherever this is called. Inlining beside another
+        # division by WHOLE can turn both into multiplications by its reciprocal.
+        @inline(never)
+        def ratio(part: f64, whole: f64) -> f32:
+            (part / whole).f32()
+
         # Moves every value `share` of the way to `other`.
         def blend(values: mutable view[f32], other: view[f32], share: f32) -> bool:
             return false if values.len != other.len

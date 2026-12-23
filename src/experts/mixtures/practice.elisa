@@ -3,8 +3,8 @@ Teaching a mixture of experts from many examples in one call, batch after batch,
 any of the aims that `practice.elisa` judges rows by, or by letting the experts
 compete for them.
 """
-include "./mixture_growth.elisa"
-include "../credit/practice.elisa"
+include "./growth.elisa"
+include "../../credit/practice.elisa"
 
 # The examples in rows, and what each row's answer should have been.
 struct MixtureLessons:
@@ -45,6 +45,12 @@ extend ExpertMixtures:
             signals: mutable view[f32]
             # What each row earned, or empty where that teaches nothing.
             rewards: mutable view[f32]
+
+        # The shape of a mixture in which no gradient waits for a step.
+        def unburdened(mixture: ExpertMixture) -> MixtureShape error[MixtureError] can[Abort.Panic]:
+            shape = try checked(mixture)
+            raise MixtureError.Waiting if waits(mixture, shape)
+            shape
 
         def example_count(shape: MixtureShape, lessons: MixtureLessons) -> usize error[MixtureError]:
             count = lessons.inputs.len / shape.inputs
@@ -112,7 +118,7 @@ extend ExpertMixtures:
         router's. The last one of a round is filled up from the round's first examples.
         """
         def practise(mixture: ExpertMixture, rule: NetworkRule, practice: MixturePractice, lessons: MixtureLessons, losses: mutable view[f64]) -> usize error[MixtureError] can[DenseLayer::EpochControl, Cancellation, Abort.Panic, Memory.Allocate]:
-            shape = try checked(mixture)
+            shape = try unburdened(mixture)
             order: mutable darray[u32] = [place.u32() for place in 0..<(try example_count(shape, lessons))]
             room: mutable darray[f32] = [0.0 for _ in 0..<shape.rows * (shape.inputs + lessons.targets.len / order.count + 2 * shape.outputs + (1 if practice.exploring else 0))]
             desk =
@@ -131,7 +137,7 @@ extend ExpertMixtures:
         where this one stopped. A contest begins with `next` at nought.
         """
         def contend(mixture: ExpertMixture, rule: NetworkRule, specialists: mutable view[f64], contest: MixtureContest, lessons: MixtureLessons) -> SpecialistChange error[MixtureError] can[Cancellation, Abort.Panic, Memory.Allocate]:
-            shape = try checked(mixture)
+            shape = try unburdened(mixture)
             each = batches(try example_count(shape, lessons), shape.rows)
             raise MixtureError.Shape if not contestable(contest, lessons, shape, each)
             inputs: mutable darray[f32] = [0.0 for _ in 0..<shape.rows * shape.inputs]

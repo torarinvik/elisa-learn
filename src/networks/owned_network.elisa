@@ -1,0 +1,62 @@
+"""
+Networks that own their memory, for programs that make them in Elisa. What
+learns and answers takes the views that `DenseNetworks::views` lends.
+"""
+include "./network.elisa"
+
+# One layer of a network to be made. `extras` is a sum of `NetworkExtra`.
+struct LayerPlan:
+    outputs: u64
+    activation: Activation::Kind = Activation::Kind.Linear
+    extras: u64 = 0
+
+# How weights follow their gradient, which also says what a network has to remember of them.
+enum Descent:
+    Plain
+    Momentum(decay: f64, nesterov: bool)
+    Adam(first_decay: f64, second_decay: f64, epsilon: f64)
+
+struct OwnedNetwork:
+    counts: mutable darray[u64]
+    cells: mutable darray[f32]
+
+extend DenseNetworks:
+    public:
+        # How many moments of its gradient a network keeps for each weight.
+        def moments(descent: Descent) -> u64:
+            match descent:
+                Descent.Plain: 0
+                Descent.Momentum(_, _): 1
+                Descent.Adam(_, _, _): 2
+
+        # The counts of a network that takes so many rows at a time.
+        def planned(batch: u64, inputs: u64, layers: view[LayerPlan], descent: Descent) -> darray[u64] error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            counts: mutable darray[u64] = [0.u64() for _ in 0..<NetworkLayout::count(layers.len)]
+            _ =
+                widths: darray[u64] = [inputs if place == 0 else layers[place - 1].outputs for place in 0..=layers.len]
+                activations: darray[u64] = [layer.activation.usize().u64() for layer in layers]
+                extras: darray[u64] = [layer.extras for layer in layers]
+                try describe(counts[:], batch, widths[:], activations[:], extras[:], moments(descent))
+            counts
+
+        # A network at rest whose weights are drawn from SEED.
+        def made(batch: u64, inputs: u64, layers: view[LayerPlan], descent: Descent, seed: u64) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            owned: mutable OwnedNetwork =
+                counts: mutable darray[u64] = try planned(batch, inputs, layers, descent)
+                size = try cells(counts[:])
+                OwnedNetwork{counts: counts, cells: [0.0.f32() for _ in 0..<size]}
+            try begin(views(&owned), seed)
+            owned
+
+        def views(owned: mutable OwnedNetwork&) -> DenseNetwork can[Abort.Panic]:
+            DenseNetwork{counts: owned.counts[:], cells: owned.cells[:]}
+
+        # The rule for a network that answers every row at rest.
+        def rule_for_rows(eta: f64, descent: Descent, weight_decay: f64 = 0.0, threads: u32 = 1) -> NetworkRule:
+            plain =
+                still = FeedbackRule{eta: 0.0, noise: 0.0, noise_rate: 0.0, noise_decay: 0.0, noise_seed: 0}
+                NetworkRule{dt: 1.0, tau_m: 1.0, tau_r: 1.0, eta: eta, weight_decay: weight_decay, momentum: 0.0, nesterov: false, adam: false, second_decay: 0.0, epsilon: 0.0, feedback: still, time_rate: 0.0, threads: threads}
+            match descent:
+                Descent.Plain: plain
+                Descent.Momentum(decay, nesterov): NetworkRule{..plain, momentum: decay, nesterov: nesterov}
+                Descent.Adam(first_decay, second_decay, epsilon): NetworkRule{..plain, momentum: first_decay, adam: true, second_decay: second_decay, epsilon: epsilon}

@@ -27,6 +27,14 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
 
+def picking(draw: float) -> Callable[[list[int]], int]:
+    """A choice among options by a number from 0 to 1."""
+    def pick(options: list[int]) -> int:
+        return options[int(draw * len(options))]
+
+    return pick
+
+
 def play(bandit: ThompsonSampling | UCB, means: Callable[[int], Sequence[float]] | Sequence[float], rounds: int,
          seed: int = 1, noise: float = 0.3) -> list[int]:
     generator, chosen = Random(seed), []
@@ -93,7 +101,7 @@ class BanditTests(unittest.TestCase):
                         start = step * arms
                         allowed = [arm for arm in range(arms) if available[start + arm]]
                         reference.normal = iter([samples[start + arm] for arm in reference.affordable(allowed)]).__next__
-                        reference.pick = lambda options: options[int(draw * len(options))]
+                        reference.pick = picking(draw)
                         arm = reference.choose(allowed=allowed)
                         expected.append(arm)
                         reference.learn(arm, rewards[start + arm], cost=costs[start + arm])
@@ -125,7 +133,7 @@ class BanditTests(unittest.TestCase):
                 expected = []
                 for step, draw in enumerate(draws):
                     row = rows[step * width:(step + 1) * width]
-                    reference.pick = lambda options: options[int(draw * len(options))]
+                    reference.pick = picking(draw)
                     allowed = [arm for arm in range(arms) if mask[step * arms + arm]]
                     arm = reference.choose(row, allowed)
                     expected.append(arm)

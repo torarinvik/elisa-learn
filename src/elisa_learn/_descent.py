@@ -14,7 +14,7 @@ from ._arguments import _ZERO, _buffer, _finite_fp32, _momentum
 from ._layers import DenseGLE
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Iterable
 
     from ._types import AdamRule, DescentRule, LayerState
 
@@ -29,44 +29,6 @@ _DEFAULT_EPSILON = 1e-8
 _ADAM_STEP_LIMIT = 2**31
 # The Adam settings of a chunk that does not run Adam.
 _QUIET_ADAM: AdamRule = {"stepping": False, "second_decay": 0.0, "epsilon": 0.0, "first_step": 0}
-
-
-class AdamClockColumn:
-    """Published exact Adam clocks for a prepared team.
-
-    Elisa advances a private copy. The team publishes the whole column once a
-    sequence succeeds, and readers on individual networks see the new column.
-    """
-
-    __slots__ = ("values", "upper", "revision", "valid")
-
-    def __init__(self, counts: Sequence[int]) -> None:
-        self.values = array("I", counts)
-        self.upper = max(counts)
-        self.revision = 0
-        self.valid = True
-
-    def write(self, position: int, value: int) -> None:
-        self.values[position] = value
-        self.upper = max(self.upper, value)
-        self.revision += 1
-
-    def stage(self, updates: int) -> tuple[array[int], int] | None:
-        # All exact clocks must fit below the legacy bias-correction cap
-        # throughout this sequence. Larger checkpoint clocks use the scalar path.
-        if self.valid and self.upper + updates <= _ADAM_STEP_LIMIT:
-            return self.values[:], self.revision
-        return None
-
-    def publish(self, values: array[int], updates: int, revision: int) -> bool:
-        # A clock write or a reassignment of its owner during dispatch can
-        # invalidate the snapshot. Publish those sequences per expert instead.
-        if not self.valid or self.revision != revision:
-            return False
-        self.values = values
-        self.upper += updates
-        self.revision += 1
-        return True
 
 
 def _descent(optimizer: str, momentum: float, nesterov: bool, betas: Iterable[float] | None, epsilon: float | None,

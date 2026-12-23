@@ -13,8 +13,9 @@ from elisa_learn import MultilayerGLE
 from elisa_learn.experts import ExpertNetwork, SpecialisingExperts
 from elisa_learn.objectives import SquaredError
 
+from .test_network import learned
+
 INPUTS, OUTPUTS, EXPERTS, ROWS = 3, 2, 3, 4
-KEPT = ("weights", "bias", "velocity", "second_moment")
 
 
 class FitTest(unittest.TestCase):
@@ -32,9 +33,7 @@ class FitTest(unittest.TestCase):
 
     @staticmethod
     def state(team: ExpertNetwork) -> tuple[Any, ...]:
-        networks = [team.router.network, *(expert.network for expert in team.experts)]
-        return ([[list(getattr(layer, name)) for layer in network.layers for name in KEPT] for network in networks],
-                [(network._steps, network._adam_steps) for network in networks], list(team.usage), team._step, list(team._memory))
+        return learned(team), team.usage
 
     def lesson(self, team: ExpertNetwork, inputs: array[float], targets: array[float], explore: bool) -> None:
         answers = team.rows(inputs, explore=explore)
@@ -89,7 +88,6 @@ class FitTest(unittest.TestCase):
             with self.subTest(candidates=candidates):
                 fitted, taught = (SpecialisingExperts(self.team(optimizer="adam"), candidates=candidates, most=5, settle=4)
                                   for _ in range(2))
-                shares = fitted.shares
                 losses = fitted.fit(inputs, targets, eta=0.02, epochs=40, batch=ROWS, shuffled=False)
                 for epoch in range(40):
                     lessons = [taught.learn(0.02, inputs[first * INPUTS:(first + ROWS) * INPUTS],
@@ -98,7 +96,6 @@ class FitTest(unittest.TestCase):
                 self.assertNotEqual(len(fitted.experts.experts), EXPERTS)
                 self.assertEqual(self.state(fitted.experts), self.state(taught.experts))
                 self.assertEqual((fitted.shares, fitted.errors), (taught.shares, taught.errors))
-                self.assertIsNot(fitted.shares, shares)
         with self.assertRaises(ValueError):
             fitted.fit(inputs, targets[:-1], eta=0.02)
         with self.assertRaises(ValueError):
@@ -126,9 +123,8 @@ class FitTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not mixtures"):
             nested.fit(inputs, targets, SquaredError(), eta=0.1)
         shared = MultilayerGLE.from_widths(ROWS, (INPUTS, OUTPUTS), seed=1)
-        twice = ExpertNetwork([shared, shared], MultilayerGLE.from_widths(ROWS, (INPUTS, 2), seed=1))
         with self.assertRaisesRegex(ValueError, "of their own"):
-            twice.fit(inputs, targets, SquaredError(), eta=0.1)
+            ExpertNetwork([shared, shared], MultilayerGLE.from_widths(ROWS, (INPUTS, 2), seed=1))
         team.rows(inputs)
         team.backward(targets)
         with self.assertRaisesRegex(RuntimeError, "step"):
@@ -142,10 +138,11 @@ class FitTest(unittest.TestCase):
         timer.start()
         with self.assertRaises(KeyboardInterrupt):
             team.fit(inputs, targets, SquaredError(), eta=0.001, epochs=10**6)
-        self.assertGreater(team._step, 0)
-        self.assertLess(team._step, 2 * 10**6)
-        self.assertEqual(sum(team.usage), team._step * 32)
-        self.assertEqual(team.router.network._steps, team._step)
+        self.assertGreater(sum(team.usage), 0)
+        self.assertLess(sum(team.usage), 32 * 2 * 10**6)
+        # The call ended between two batches.
+        self.assertEqual(sum(team.usage) % 32, 0)
+        self.assertEqual(sum(expert.network._adam_steps > 0 for expert in team.experts), sum(used > 0 for used in team.usage))
 
 
 if __name__ == "__main__":

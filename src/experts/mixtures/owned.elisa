@@ -1,0 +1,86 @@
+"""
+Mixtures that own their memory, for programs that make them in Elisa. What
+learns and answers takes the views that `ExpertMixtures::views` lends.
+"""
+include "../../networks/owned_network.elisa"
+include "./learner.elisa"
+
+# An expert to be made.
+enum ExpertPlan:
+    Network(layers: view[LayerPlan])
+    # The mixture so many places behind the one it belongs to in the list of them.
+    Mixture(behind: u64)
+
+struct MixturePlan:
+    # The most rows of one answer.
+    rows: u64
+    inputs: u64
+    outputs: u64
+    # How many experts answer a row.
+    kept: u64
+    descent: Descent
+    rule: MixtureRule
+    # What the weights are drawn from.
+    seed: u64
+
+struct OwnedMixture:
+    router: OwnedNetwork
+    # The networks among the experts, one after another.
+    experts: OwnedNetwork
+    state: mutable darray[f64]
+    choices: mutable darray[u32]
+    cells: mutable darray[f32]
+
+extend ExpertMixtures:
+    private:
+        # The counts of every expert in turn.
+        def expert_counts(plan: MixturePlan&, experts: view[ExpertPlan]) -> darray[u64] error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            for expert in experts |counts: darray[u64] = []| -> counts:
+                match expert:
+                    ExpertPlan.Network(layers):
+                        own = try counts_for(1, plan, layers)
+                        counts <- counts.extend(own[:])
+                    ExpertPlan.Mixture(behind):
+                        own = MixtureLayout::nested_counts(behind, plan.inputs, plan.outputs, DenseNetworks::moments(plan.descent))
+                        counts <- counts.extend(own[:])
+
+        def counts_for(batch: u64, plan: MixturePlan&, layers: view[LayerPlan]) -> darray[u64] error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            catch DenseNetworks::planned(batch, plan.inputs, layers, plan.descent):
+                counts: counts
+                error reason: raise refused(reason)
+
+        # Draw the weights of every network among the experts, each from a seed of its own.
+        def begin_experts(experts: DenseNetwork, seed: u64) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            while first < experts.counts.len |first: usize = 0, cell: usize = 0, number: u64 = seed|:
+                rebind first, cell =
+                    counts: mutable view[u64] = experts.counts[first:first + MixtureLayout::one_set(experts.counts, first).len]
+                    size = DenseNetworks::whole_size(counts)
+                    if not MixtureLayout::nested(counts):
+                        catch DenseNetworks::begin(DenseNetwork{counts: counts, cells: experts.cells[cell:cell + size]}, number):
+                            _: pass
+                            error reason: raise refused(reason)
+                    (first + counts.len, cell + size)
+                number <- number + 1
+
+    public:
+        # A mixture at rest whose router has the layers of ROUTER, the last of which scores the experts.
+        def made(plan: MixturePlan&, router: view[LayerPlan], experts: view[ExpertPlan]) -> OwnedMixture error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            owned: mutable OwnedMixture =
+                scoring: mutable OwnedNetwork =
+                    catch DenseNetworks::made(plan.rows, plan.inputs, router, plan.descent, plan.seed):
+                        network: network
+                        error reason: raise refused(reason)
+                answering, sizes =
+                    counts: mutable darray[u64] = try expert_counts(plan, experts)
+                    lengths = try sizes(scoring.counts[:], counts[:], plan.rows, plan.kept)
+                    (OwnedNetwork{counts: counts, cells: [0.0.f32() for _ in 0..<all_cells(counts[:], experts.len)]}, lengths)
+                OwnedMixture{router: scoring, experts: answering, state: [0.0.f64() for _ in 0..<sizes.state], choices: [0.u32() for _ in 0..<sizes.choices], cells: [0.0.f32() for _ in 0..<sizes.cells]}
+            _ =
+                lent = views(&owned)
+                try begin_experts(lent.experts, plan.seed + 1)
+                unpriced: f64[1] = []
+                try begin(lent, plan.kept, plan.rule, unpriced[0:0])
+            owned
+
+        def views(owned: mutable OwnedMixture&) -> ExpertMixture can[Abort.Panic]:
+            ExpertMixture{router: DenseNetworks::views(&owned.router), experts: DenseNetworks::views(&owned.experts), state: owned.state[:], choices: owned.choices[:], cells: owned.cells[:]}

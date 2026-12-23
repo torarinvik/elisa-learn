@@ -14,6 +14,7 @@ from random import Random
 from typing import TYPE_CHECKING, Any
 import tempfile
 import unittest
+from unittest.mock import Mock
 
 from elisa_learn import (DenseGLE, GLEPopulation, MultilayerGLE, available_devices, cosine_decay,
                                       cosine_restarts, exponential_decay, linear_decay, present, reduce_on_plateau,
@@ -333,7 +334,7 @@ class WorkflowTests(unittest.TestCase):
         trained = network()
         # The validation losses fall to pass 1 and then rise.
         scripted = iter([.5, .2, .3, .4, .1])
-        trained.evaluate = lambda inputs, targets, **settings: next(scripted)
+        trained.evaluate = Mock(side_effect=scripted)
         states = []
         history = trained.fit(frames(17, WIDTHS[0]), frames(18, WIDTHS[-1]), epochs=5, eta=.05,
                               validation=(frames(19, WIDTHS[0]), frames(20, WIDTHS[-1])), patience=2,
@@ -349,7 +350,7 @@ class WorkflowTests(unittest.TestCase):
         trained = network()
         # The scores peak at pass 2 while the validation losses fall throughout.
         scripted_losses, scripted_scores = iter([.5, .4, .3, .2, .1]), iter([.1, .3, .9, .5, .4])
-        trained.evaluate = lambda inputs, targets, **settings: next(scripted_losses)
+        trained.evaluate = Mock(side_effect=scripted_losses)
         seen, states = [], []
 
         def score(scored: MultilayerGLE) -> float:
@@ -376,7 +377,7 @@ class WorkflowTests(unittest.TestCase):
         trained = network()
         # Each loss falls, but after pass 1 by no more than 0.05 at a time, and pass 4 is 0.06 below pass 1.
         scripted = iter([.5, .3, .26, .25, .24, .23])
-        trained.evaluate = lambda inputs, targets, **settings: next(scripted)
+        trained.evaluate = Mock(side_effect=scripted)
         history = trained.fit(frames(17, WIDTHS[0]), frames(18, WIDTHS[-1]), epochs=6, eta=.05,
                               validation=(frames(19, WIDTHS[0]), frames(20, WIDTHS[-1])), patience=3,
                               min_delta=.05, **SETTINGS)
@@ -391,7 +392,7 @@ class WorkflowTests(unittest.TestCase):
     def test_min_delta_runs_out_the_patience_on_small_gains(self) -> None:
         trained = network()
         scripted = iter([.5, .48, .47, .46])
-        trained.evaluate = lambda inputs, targets, **settings: next(scripted)
+        trained.evaluate = Mock(side_effect=scripted)
         history = trained.fit(frames(17, WIDTHS[0]), frames(18, WIDTHS[-1]), epochs=6, eta=.05,
                               validation=(frames(19, WIDTHS[0]), frames(20, WIDTHS[-1])), patience=2,
                               min_delta=.05, **SETTINGS)
@@ -417,7 +418,7 @@ class WorkflowTests(unittest.TestCase):
         scheduled = warmup(warmup(adaptive, 2), 4)
         self.assertFalse(hasattr(warmup(lambda epoch: 1.0, 2), "observe"))
         scripted = iter([.2, .3, .4, .5])
-        trained.evaluate = lambda *args, **kwargs: next(scripted)
+        trained.evaluate = Mock(side_effect=scripted)
         trained.fit(inputs, targets, epochs=4, eta=1., schedule=scheduled,
                     validation=(inputs, targets), **SETTINGS)
         rates = [.01, .04, .03, .02]
@@ -430,7 +431,7 @@ class WorkflowTests(unittest.TestCase):
         trained, manual = network(), network()
         # The validation loss improves until pass 1, so pass 3 runs at half the rate.
         scripted = iter([.5, .2, .3, .4])
-        trained.evaluate = lambda inputs, targets, **settings: next(scripted)
+        trained.evaluate = Mock(side_effect=scripted)
         inputs, targets = frames(40, WIDTHS[0]), frames(41, WIDTHS[-1])
         schedule = reduce_on_plateau(.08, factor=.5, patience=1)
         states = []

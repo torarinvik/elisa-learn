@@ -79,52 +79,17 @@ void learn_charge_worker(uint64_t duration) {
 """
 
 
-_BINDING_CLOCK = """
-static _Thread_local uint64_t preparation, cleanup;
-uint64_t learn_preparation(void) { return preparation; }
-uint64_t learn_cleanup(void) { return cleanup; }
-"""
-
-
-def _mark_preparation(lines: list[str], start: int, stop: int, markers: tuple[str, ...]) -> str:
-    """Record offsets within the wrapper without crediting any of them to Elisa."""
-    previous = start
-    for number, marker in enumerate(markers):
-        matches = [i for i in range(start + 1, stop) if marker in lines[i]]
-        if len(matches) != 1 or matches[0] <= previous:
-            raise ValueError(f"missing, repeated or out-of-order preparation marker: {marker}")
-        previous = matches[0]
-        lines[previous] = f"    learn_offsets[{number}] = thread_ns() - preparation;\n" + lines[previous]
-    return (f"static _Thread_local uint64_t learn_offsets[{len(markers)}];\n"
-            f"uint64_t learn_offset(unsigned i) {{ return i < {len(markers)} ? learn_offsets[i] : UINT64_MAX; }}\n")
-
-
-def preparation_intervals(preparation: int, offsets: list[int]) -> tuple[int, ...]:
-    """Partition preparation exactly, rejecting missing or inconsistent timings."""
-    points = [0, *offsets, preparation]
-    if any(end < start for start, end in zip(points, points[1:])):
-        raise RuntimeError("inconsistent preparation clocks")
-    return tuple(end - start for start, end in zip(points, points[1:]))
-
-
-def instrument(source: str, module: str, entries: Collection[str], *, profile_binding: bool = False,
-               preparation_markers: tuple[str, ...] = (), process_interval: bool = False,
+def instrument(source: str, module: str, entries: Collection[str], *, process_interval: bool = False,
                worker_cpu: bool = False) -> str:
     """Require one complete generated call for every selected entry."""
     lines = source.splitlines(keepends=True)
-    if preparation_markers and not profile_binding:
-        raise ValueError("preparation markers require binding profiling")
-    clocks = _BINDING_CLOCK if profile_binding else ""
+    clocks = ""
     # Worker targets read the process clock themselves; the interval around
     # each crossing is a diagnostic, and its clock reads are charged to the host.
     if process_interval or worker_cpu:
         clocks += _PROCESS_CLOCK
     if worker_cpu:
-        if profile_binding:
-            raise ValueError("worker timing cannot be combined with binding profiling")
         clocks += _WORKER_CLOCK
-    if profile_binding and len(entries) != 1:
-        raise ValueError("binding profiling requires one entry")
     for entry in entries:
         marker = f"elisa_pymodule_{module}_{entry}("
         host_rows = module == "_cpu" and entry in ("concrete_rows", "stream_actions", "known_outcomes")
@@ -142,12 +107,6 @@ def instrument(source: str, module: str, entries: Collection[str], *, profile_bi
         i = matches[0]
         clocks += (f"static _Thread_local uint64_t count_{entry};\n"
                    f"uint64_t learn_calls_{entry}(void) {{ return count_{entry}; }}\n")
-        if module == "_cpu" and entry == "train_flat_routes_with_workspace":
-            # Count the rate column passed to the native call, independently of the caller's mode.
-            if "&arg8_value," not in lines[i] or "ScheduledRouteUpdate arg8_value" not in source:
-                raise ValueError("cannot identify the flat training update")
-            clocks += ("static _Thread_local uint64_t scheduled_rates;\n"
-                       "uint64_t learn_scheduled_rates(void) { return scheduled_rates; }\n")
         # These row adapters inspect Python objects. Count each crossing,
         # but charge even the Elisa loop to the host.
         # These wrappers allocate and publish Python storage. Only their
@@ -157,40 +116,10 @@ def instrument(source: str, module: str, entries: Collection[str], *, profile_bi
         if internal and not worker_cpu:
             raise ValueError("Python buffer publication requires internal kernel timing")
         if host_rows or internal:
-            if profile_binding:
-                raise ValueError("row classification is charged entirely to the host")
             lines[i] = f'    ++count_{entry};\n    ++calls; last_entry = "{entry}";\n' + lines[i]
             continue
-        finish = "thread_ns()"
-        if profile_binding:
-            # Time the complete generated function, including early returns and
-            # result conversion. Only the inner native interval earns credit.
-            name = f"elisa_py_{entry}"
-            args = "(PyObject *self, PyObject *args, PyObject *kwargs)"
-            signature = f"static PyObject *{name}{args}"
-            header = signature + " {\n"
-            if lines.count(header) != 1 or lines.index(header) >= i:
-                raise ValueError(f"cannot identify the binding for {entry}")
-            start = lines.index(header)
-            if "}\n" in lines[start:i]:
-                raise ValueError(f"native call outside the binding for {entry}")
-            if preparation_markers:
-                clocks += _mark_preparation(lines, start, i, preparation_markers)
-            reset = ("    for (unsigned i = 0; i < " + str(len(preparation_markers))
-                     + "; ++i) learn_offsets[i] = UINT64_MAX;\n") if preparation_markers else ""
-            lines[start] = (f"static PyObject *{name}_body{args};\n"
-                            + header + reset
-                            + "    preparation = thread_ns();\n"
-                            + f"    PyObject *result = {name}_body(self, args, kwargs);\n"
-                            + "    cleanup = thread_ns() - cleanup;\n"
-                            + "    return result;\n}\n"
-                            + f"static PyObject *{name}_body{args} {{\n")
-            finish = "(cleanup = thread_ns())"
         lines[i] = ("    uint64_t started = thread_ns();\n" + lines[i]
-                    + f'    elapsed += {finish} - started; ++count_{entry}; ++calls; last_entry = "{entry}";\n'
-                    + ("    preparation = started - preparation;\n" if profile_binding else ""))
-        if module == "_cpu" and entry == "train_flat_routes_with_workspace":
-            lines[i] += "    scheduled_rates += arg8_value.rates.len;\n"
+                    + f'    elapsed += thread_ns() - started; ++count_{entry}; ++calls; last_entry = "{entry}";\n')
         if worker_cpu:
             lines[i] = ("    learn_in_kernel = 1;\n" + lines[i] + "    learn_in_kernel = 0;\n")
         if process_interval:
@@ -199,22 +128,11 @@ def instrument(source: str, module: str, entries: Collection[str], *, profile_bi
     return "#include <stdlib.h>\n" + _CLOCK + clocks + "".join(lines)
 
 
-def binding_breakdown(total: int, native: int, preparation: int, cleanup: int) -> tuple[int, int, int]:
-    """Return costs outside the kernel for one crossing, in nanoseconds."""
-    residual = total - native - preparation - cleanup
-    if native <= 0 or min(residual, preparation, cleanup) < 0:
-        raise RuntimeError("inconsistent binding clocks")
-    return preparation, cleanup, residual
-
-
 def build(compiler: str, directory: FilePath, source: Path, module: str, entries: Collection[str], *,
-          strict: bool = False, profile_binding: bool = False, preparation_markers: tuple[str, ...] = (),
-          process_interval: bool = False, worker_cpu: bool = False) -> tuple[ModuleType, ctypes.CDLL]:
+          strict: bool = False, process_interval: bool = False, worker_cpu: bool = False) -> tuple[ModuleType, ctypes.CDLL]:
     """Use the shipping optimization level and load only this temporary build."""
     obj, source_text = compile_kernel(compiler, directory, source, strict=strict)
-    return load_binding(directory, obj, source_text, module, entries, profile_binding=profile_binding,
-                        preparation_markers=preparation_markers, process_interval=process_interval,
-                        worker_cpu=worker_cpu)
+    return load_binding(directory, obj, source_text, module, entries, process_interval=process_interval, worker_cpu=worker_cpu)
 
 
 def compile_kernel(compiler: str, directory: FilePath, source: Path, *, strict: bool = False) -> tuple[Path, str]:
@@ -232,13 +150,10 @@ def compile_kernel(compiler: str, directory: FilePath, source: Path, *, strict: 
 
 
 def load_binding(directory: FilePath, obj: Path, source_text: str, module: str, entries: Collection[str], *,
-                 profile_binding: bool = False, preparation_markers: tuple[str, ...] = (),
                  process_interval: bool = False, worker_cpu: bool = False) -> tuple[ModuleType, ctypes.CDLL]:
     directory = Path(directory)
     wrapper = directory / "binding.c"
-    wrapper.write_text(instrument(source_text, module, entries, profile_binding=profile_binding,
-                                  preparation_markers=preparation_markers, process_interval=process_interval,
-                                  worker_cpu=worker_cpu))
+    wrapper.write_text(instrument(source_text, module, entries, process_interval=process_interval, worker_cpu=worker_cpu))
     binary = directory / (module + sysconfig.get_config_var("EXT_SUFFIX"))
     link = ["-shared"]
     if sys.platform == "darwin":

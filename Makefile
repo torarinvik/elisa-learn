@@ -61,6 +61,8 @@ test-native-experts:
 	./build/test_experts
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_fused_experts tests/experts/fused.elisa
 	./build/test_fused_experts
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_expert_mixtures tests/experts/mixtures.elisa
+	./build/test_expert_mixtures
 
 .PHONY: test-native-rows
 test-native-rows:
@@ -82,8 +84,9 @@ test-native-objectives:
 test: $(CPU_MODULE) library
 	PYTHONPATH="src$${PYTHONPATH:+:$$PYTHONPATH}" "$(PYTHON)" -m unittest discover -s tests -v
 
-# What needs no compiler: ruff on the code, which wants every function typed, that no Python file loops more than
-# its entry in tests/python_loops.txt, and that the C interface still has what tests/published_interface.txt lists.
+# What needs no compiler: ruff on the code, which wants every function typed, that no lambda is assigned, that no
+# Python file loops more than its entry in tests/python_loops.txt, and that the C interface still has what
+# tests/published_interface.txt lists.
 # The private packages import what they pass on, F402 still has older findings, and options that a function only
 # passes on may be of any type.
 RUFF ?= ruff
@@ -92,6 +95,7 @@ RUFF ?= ruff
 check:
 	$(RUFF) check --select E4,E7,E9,F,ANN --ignore F402 --per-file-ignores '__init__.py:F401' \
 		--config 'lint.flake8-annotations.allow-star-arg-any = true' .
+	"$(PYTHON)" tests/test_assigned_lambdas.py
 	"$(PYTHON)" tests/test_python_loops.py
 	"$(PYTHON)" tests/test_published_interface.py
 
@@ -255,8 +259,9 @@ EXPLORATION_SOURCES := src/interface/elisa_learn_exploration.elisa src/interface
 	$(patsubst %,src/estimation/%.elisa,bandits beliefs kalman linear progress)
 ESTIMATION_SOURCES := src/interface/elisa_learn_estimation.elisa src/interface/watching.elisa src/interface/following.elisa \
 	src/interface/tracking.elisa $(patsubst %,src/estimation/%.elisa,averages beliefs calibration kalman least_squares linear pooling track)
-MIXTURE_SOURCES := src/interface/elisa_learn_mixtures.elisa src/interface/specialists.elisa src/interface/turns.elisa \
-	$(wildcard src/experts/*.elisa) $(wildcard src/checkpoints/*.elisa) $(wildcard src/credit/*.elisa) \
+MIXTURE_SOURCES := src/interface/elisa_learn_mixtures.elisa src/interface/expert_networks.elisa src/interface/specialists.elisa \
+	src/interface/turns.elisa \
+	$(wildcard src/experts/*.elisa) $(wildcard src/experts/mixtures/*.elisa) $(wildcard src/checkpoints/*.elisa) $(wildcard src/credit/*.elisa) \
 	src/estimation/linear.elisa src/estimation/progress.elisa src/exploration/random_numbers.elisa src/objectives/outcomes.elisa \
 	$(NETWORK_SOURCES)
 # The predictions step networks too, and their corrections fuse as in the module Python loads.
@@ -372,6 +377,7 @@ LIBRARY_TESTS := build/ridge_direct \
 	build/exploration_consumer \
 	build/estimation_consumer \
 	build/mixture_consumer \
+	build/expert_consumer \
 	build/turn_consumer \
 	build/prediction_consumer \
 	build/correction_consumer \
@@ -408,6 +414,7 @@ test-library: library $(LIBRARY_TESTS)
 	./build/exploration_consumer build/library_test/exploration
 	./build/estimation_consumer
 	./build/mixture_consumer build/library_test/mixture
+	./build/expert_consumer
 	./build/turn_consumer
 	./build/prediction_consumer build/library_test/prediction
 	./build/correction_consumer build/library_test/correction

@@ -1,4 +1,4 @@
-"""The Python binding of mixtures against their C header and `ExpertNetwork`. Run it with `make test-library`."""
+"""The Python binding of mixtures against their C header. Run it with `make test-library`."""
 
 from __future__ import annotations
 
@@ -6,13 +6,12 @@ import re
 import tempfile
 import unittest
 from array import array
-from collections.abc import Sequence
 from pathlib import Path
 from random import Random
 from typing import Any
 
 from elisa_learn import MultilayerGLE
-from elisa_learn.experts import ExpertNetwork, SpecialisingExperts
+from elisa_learn.experts import ExpertNetwork, SpecialisingExperts, _arrays
 from elisa_learn.networks import (
     CompetingMixture,
     DenseNetwork,
@@ -59,6 +58,16 @@ class HeaderTest(unittest.TestCase):
             self.assertEqual([(field, letters[letter]) for letter, field in re.findall(r"(\w+) (\w+);", fields.group(1))],
                              [(field, letter.__name__) for field, letter in kind._fields_])
 
+    def test_the_arrays_of_a_mixture_are_lent_as_the_header_has_them(self) -> None:
+        header = HEADER.read_text()
+        letters = {"uint64_t ": "c_ulong", "uintptr_t *": "LP_c_ulong", "uint64_t *": "LP_c_ulong", "uint32_t *": "LP_c_uint",
+                   "float *": "LP_c_float", "double *": "LP_c_double", "ElisaLearnLentNetwork ": "LentNetwork"}
+        for name, kind in (("LentNetwork", _arrays.LentNetwork), ("Mixture", _arrays.LentMixture)):
+            fields = re.search(rf"struct ElisaLearn{name} \{{(.*?)\}}", header, re.DOTALL)
+            self.assertIsNotNone(fields)
+            self.assertEqual([(field, letters[letter]) for letter, field in re.findall(r"(\w+ \*?)(\w+);", fields.group(1))],
+                             [(field, letter.__name__) for field, letter in kind._fields_])
+
 
 def shaped(answers: array[float]) -> memoryview[float]:
     """A batch of answers as objectives read them: one time and one step for each row."""
@@ -80,11 +89,10 @@ class MixtureTest(unittest.TestCase):
                               DensePopulation(EXPERTS, 1, WIDTHS, ("tanh", "linear"), seed=2, optimizer=optimizer),
                               seed=4, **settings)
 
-    def twin(self, mixture: MixtureLearner, experts: int, *, widths: Sequence[Sequence[int]] = (), **settings: Any) -> ExpertNetwork:
+    def twin(self, mixture: MixtureLearner, experts: int, **settings: Any) -> ExpertNetwork:
         """An ExpertNetwork, and the same weights in the mixture."""
-        shapes = widths or [WIDTHS] * experts
-        team = ExpertNetwork([MultilayerGLE.from_widths(1, shape, activation="tanh", output_activation="linear", seed=place)
-                              for place, shape in enumerate(shapes)],
+        team = ExpertNetwork([MultilayerGLE.from_widths(1, WIDTHS, activation="tanh", output_activation="linear", seed=place)
+                              for place in range(experts)],
                              MultilayerGLE.from_widths(ROWS, (INPUTS, experts), output_activation="linear", seed=1), seed=4,
                              weight_decay=0.01, **settings)
         for own, other in self.weights(mixture, team):
@@ -115,27 +123,6 @@ class MixtureTest(unittest.TestCase):
         self.assertEqual(len(mixture.experts), len(team.experts))
         for own, other in self.weights(mixture, team):
             self.assertEqual(own.tolist(), list(other))
-
-    def test_mixtures_learn_what_an_expert_network_does(self) -> None:
-        settings: dict[str, Any]
-        for optimizer, settings in KINDS_OF_DESCENT.items():
-            for keep in (1, 2, EXPERTS):
-                with self.subTest(optimizer=optimizer, keep=keep):
-                    aims: dict[str, Any] = {"keep": keep, "price": 0.1, "entropy": 0.02}
-                    mixture = self.learner(optimizer, **aims)
-                    team = self.twin(mixture, EXPERTS, **aims, **settings)
-                    for lesson in range(20):
-                        if lesson == 10 and keep < EXPERTS:
-                            team.sleep(1)
-                            mixture.sleep(1)
-                        inputs, signals, drawn = self.normal(ROWS * INPUTS), self.normal(ROWS * OUTPUTS), lesson % 2 == 1
-                        self.assertEqual(mixture.rows(inputs, explore=drawn).tolist(), list(team.rows(inputs, explore=drawn)))
-                        self.assertEqual((mixture.chosen, mixture.usage), (team.chosen, team.usage))
-                        rewards = self.normal(ROWS) if drawn else None
-                        team.learn(0.02, signals, rewards=rewards)
-                        mixture.learn(0.02, signals, rewards=rewards, weight_decay=0.01,
-                                      **self.momentum(settings))
-                    self.assert_alike(mixture, team)
 
     def test_a_fit_is_what_its_batches_would_be(self) -> None:
         objective, examples = SquaredError(), 2 * ROWS - 1
@@ -171,25 +158,6 @@ class MixtureTest(unittest.TestCase):
             mixture.fit(array("f", [float("nan")]) * len(inputs), targets, SquaredError(), eta=0.01)
         with self.assertRaises(ValueError):
             mixture.fit(inputs, targets, SquaredError(), eta=0.01, epochs=0)
-
-    def test_experts_may_differ_in_depth_and_width(self) -> None:
-        settings: dict[str, Any]
-        for optimizer, settings in KINDS_OF_DESCENT.items():
-            for keep in (1, 2, len(DIFFERENT)):
-                with self.subTest(optimizer=optimizer, keep=keep):
-                    aims: dict[str, Any] = {"keep": keep, "price": 0.1, "entropy": 0.02}
-                    costs = [sum(before * after for before, after in zip(shape, shape[1:])) for shape in DIFFERENT]
-                    mixture = MixtureLearner(DenseNetwork(ROWS, (INPUTS, len(DIFFERENT)), ("linear",), optimizer=optimizer),
-                                             self.differing(optimizer), costs=[cost / max(costs) for cost in costs], seed=4,
-                                             **aims)
-                    team = self.twin(mixture, len(DIFFERENT), widths=DIFFERENT, **aims, **settings)
-                    for lesson in range(20):
-                        inputs, signals, rewards = self.normal(ROWS * INPUTS), self.normal(ROWS * OUTPUTS), self.normal(ROWS)
-                        self.assertEqual(mixture.rows(inputs, explore=True).tolist(), list(team.rows(inputs, explore=True)))
-                        self.assertEqual((mixture.chosen, mixture.usage), (team.chosen, team.usage))
-                        team.learn(0.02, signals, rewards=rewards)
-                        mixture.learn(0.02, signals, rewards=rewards, weight_decay=0.01, **self.momentum(settings))
-                    self.assert_alike(mixture, team)
 
     def differing(self, optimizer: str) -> list[DenseNetwork]:
         return [DenseNetwork(1, shape, ("tanh",) * (len(shape) - 2) + ("linear",), seed=place, optimizer=optimizer)

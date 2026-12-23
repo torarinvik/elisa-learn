@@ -21,18 +21,6 @@ extend DenseLayer:
                     return false if layers[stop - 1].bias.len != outputs
                 first <- first + depth.usize()
 
-        # Independent rows with shared timing and transposed forward weights.
-        def activation_models(layers: darray[LayerBuffers], activations: darray[Activation::Kind]) -> darray[LayerModel] can[Memory.Allocate, Abort.Panic]:
-            requires layers.count == activations.count
-            [plain_model(layers[index], kind) for index, kind in activations.enumerate()]
-
-        # Foreign buffers must contain exactly one valid enum value per layer.
-        def checked_activation_models(layers: darray[LayerBuffers], activations: view[Activation::Kind]) -> darray[LayerModel]? can[Memory.Allocate, Abort.Panic]:
-            return null if:
-                layers.count != activations.len
-                any kind in activations where kind.usize() > Activation::Kind.Softplus.usize()
-            [plain_model(layers[index], kind) for index, kind in activations.enumerate()]
-
 extend Routing:
     public:
         struct TrainingRoute:
@@ -68,48 +56,6 @@ extend Routing:
             momentum: f32
             nesterov: bool
             adam: DenseLayer::AdamRule
-
-        # Independent rows use the team's rate workspace, never recurrent state.
-        struct IndependentLayer:
-            weights: mutable view[f32]
-            bias: mutable view[f32]
-            eta_scale: f32
-            velocity: mutable view[f32]
-            second_moment: mutable view[f32]
-            plasticity: view[f32]
-
-        struct MomentLayer:
-            weights: mutable view[f32]
-            bias: mutable view[f32]
-            eta_scale: f32
-            velocity: mutable view[f32]
-            second_moment: mutable view[f32]
-
-        struct SGDLayer:
-            weights: mutable view[f32]
-            bias: mutable view[f32]
-            eta_scale: f32
-
-        def train_sgd_routes(layers: darray[SGDLayer], activations: darray[Activation::Kind], router_layers: darray[DenseLayer::LayerBuffers], router_models: darray[DenseLayer::LayerModel], routes: darray[TrainingRoute], choice: Choice, grouped: GroupedRows, experts: ExpertWork, router: RouterWork, update: TeamUpdate, seed: usize, step: usize) -> bool can[Memory.Allocate, Abort.Panic]:
-            return false if update.adam.stepping or update.momentum != 0.0 or layers.count != activations.count
-            buffers = [independent_buffers(sgd_layer(layer)) for layer in layers]
-            train_activation_routes(buffers, activations, router_layers, router_models, routes, choice, grouped, experts, router, update, seed, step)
-
-        def train_moment_routes(layers: darray[MomentLayer], activations: darray[Activation::Kind], router_layers: darray[DenseLayer::LayerBuffers], router_models: darray[DenseLayer::LayerModel], routes: darray[TrainingRoute], choice: Choice, grouped: GroupedRows, experts: ExpertWork, router: RouterWork, update: TeamUpdate, seed: usize, step: usize) -> bool can[Memory.Allocate, Abort.Panic]:
-            return false if layers.count != activations.count
-            buffers = [independent_buffers(moment_layer(layer)) for layer in layers]
-            train_activation_routes(buffers, activations, router_layers, router_models, routes, choice, grouped, experts, router, update, seed, step)
-
-        def train_independent_routes(layers: darray[IndependentLayer], activations: darray[Activation::Kind], router_layers: darray[DenseLayer::LayerBuffers], router_models: darray[DenseLayer::LayerModel], routes: darray[TrainingRoute], choice: Choice, grouped: GroupedRows, experts: ExpertWork, router: RouterWork, update: TeamUpdate, seed: usize, step: usize) -> bool can[Memory.Allocate, Abort.Panic]:
-            return false if layers.count != activations.count
-            buffers = [independent_buffers(layer) for layer in layers]
-            train_activation_routes(buffers, activations, router_layers, router_models, routes, choice, grouped, experts, router, update, seed, step)
-
-        # Bind only the activation column when all other model fields are empty.
-        def train_activation_routes(layers: darray[DenseLayer::LayerBuffers], activations: darray[Activation::Kind], router_layers: darray[DenseLayer::LayerBuffers], router_models: darray[DenseLayer::LayerModel], routes: darray[TrainingRoute], choice: Choice, grouped: GroupedRows, experts: ExpertWork, router: RouterWork, update: TeamUpdate, seed: usize, step: usize) -> bool can[Memory.Allocate, Abort.Panic]:
-            return false if layers.count != activations.count
-            models = DenseLayer::activation_models(layers, activations)
-            train_routes(layers, models, router_layers, router_models, routes, choice, grouped, experts, router, update, seed, step)
 
         # Only the router clock travels in TeamUpdate. Expert clocks live in ExpertWork.
         def resume_update(update: TeamUpdate, kept: usize, completed_updates: usize) -> TeamUpdate:
@@ -223,6 +169,8 @@ extend Routing:
             _ =
                 team = DenseLayer::Team{depths: experts.depths, starts: choice.starts, threads: router.timing.threads}
                 block: mutable DenseLayer::Fused = DenseLayer::Fused{layers: layers, models: models, team: team, rates: experts.rates, gradients: experts.gradients}
+                share = Amounts::ratio(1.0, router.timing.batch.f64())
+                factor = Amounts::ratio(router.normalization.f64(), router.timing.batch.f64())
                 for index in 0..<shape.count |reset: bool = true, completed: usize = 0, below_start: mutable usize = 0|:
                     if reset:
                         return RouteStatus.Paused if not RouteControl.proceed(index, completed)
@@ -234,7 +182,7 @@ extend Routing:
                         scores = router.rates[router.rates.len - router.credit.len:router.rates.len]
                         rows = RoutedRows{inputs: route.inputs, answers: route.answers, signals: route.signals, below: route.below, scores: scores, credit: router.credit}
                         below = grouped.below[0:(0 if route.below.len == 0 else grouped.below.len)]
-                        success: bool = catch train_validated(&block, choice, experts.awake, rows, GroupedRows{..grouped, below: below}, 1.0 / router.timing.batch.f32(), route.explore, seed, step + index):
+                        success: bool = catch train_validated(&block, choice, experts.awake, rows, GroupedRows{..grouped, below: below}, share, route.explore, seed, step + index):
                             ok: true
                             TrainingFailure.InvalidForward: false
                             TrainingFailure.InvalidSignals: false
@@ -243,7 +191,6 @@ extend Routing:
                     if choice.kept > 1:
                         asked = router.below[0:route.below.len]
                         _ =
-                            factor = router.normalization.f32() / router.timing.batch.f32()
                             Amounts::scale(router.credit, factor)
                             no_gates: mutable darray[f32] = []
                             return RouteStatus.Rejected if not DenseLayer::reverse_block(router_layers, router_models, route.inputs, router.rates, router.credit, router.gradients, asked, no_gates[:], router.timing)
@@ -297,15 +244,3 @@ extend Routing:
                             break if candidate == 0
                     first <- first + depth.usize()
             (total + width for width in largest with total: usize = 0) <= capacity
-
-        def sgd_layer(layer: SGDLayer) -> IndependentLayer:
-            empty: mutable view[f32] = layer.bias[0:0]
-            IndependentLayer{weights: layer.weights, bias: layer.bias, eta_scale: layer.eta_scale, velocity: empty, second_moment: empty, plasticity: empty}
-
-        def moment_layer(layer: MomentLayer) -> IndependentLayer:
-            empty: mutable view[f32] = layer.bias[0:0]
-            IndependentLayer{weights: layer.weights, bias: layer.bias, eta_scale: layer.eta_scale, velocity: layer.velocity, second_moment: layer.second_moment, plasticity: empty}
-
-        def independent_buffers(layer: IndependentLayer) -> DenseLayer::LayerBuffers:
-            empty: mutable view[f32] = layer.bias[0:0]
-            DenseLayer::LayerBuffers{weights: layer.weights, bias: layer.bias, soma: empty, error_state: empty, rates: empty, errors: empty, feedback: empty, eta_scale: layer.eta_scale, velocity: layer.velocity, second_moment: layer.second_moment, plasticity: layer.plasticity}

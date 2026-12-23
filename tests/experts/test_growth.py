@@ -59,9 +59,9 @@ class CompetingTests(unittest.TestCase):
         learner = SpecialisingExperts(team, candidates=1, most=0)
         before = [list(expert.network.layers[0].weights) for expert in team.experts]
         learner.learn(0.01, *world.rows(1))
-        (chosen,), = team.chosen
+        self.assertEqual(sorted(team.usage), [0, 0, 1])
         for place, expert in enumerate(team.experts):
-            self.assertEqual(list(expert.network.layers[0].weights) == before[place], place != chosen)
+            self.assertEqual(list(expert.network.layers[0].weights) == before[place], not team.usage[place])
 
     def test_missing_targets_teach_nothing(self) -> None:
         team = experts(2, optimizer="sgd")
@@ -70,33 +70,28 @@ class CompetingTests(unittest.TestCase):
         self.assertEqual(error, 0.0)
         self.assertEqual([list(expert.network.layers[0].weights) for expert in team.experts], before)
 
-    def test_competition_reuses_scratch_and_keeps_exposed_statistics_live(self) -> None:
-        learner = SpecialisingExperts(experts(3), most=0)
-        shares, errors = learner.shares, learner.errors
-        first = learner._takings["rows"]
-        second = learner._takings["misses"]
-        world = Quarters()
+    def test_shares_and_errors_are_averages_over_lessons(self) -> None:
+        learner, world = SpecialisingExperts(experts(3), most=0), Quarters()
         for rows in (9, 31, 5):
             learner.learn(.01, *world.rows(rows))
-            self.assertIs(learner._takings["rows"], first)
-            self.assertIs(learner._takings["misses"], second)
-            self.assertIs(learner.shares, shares)
-            self.assertIs(learner.errors, errors)
-            self.assertAlmostEqual(sum(first), rows, places=4)
-            self.assertAlmostEqual(sum(shares), 1., places=5)
-            self.assertGreater(sum(errors), 0.)
+            self.assertAlmostEqual(sum(learner.shares), 1., places=5)
+            self.assertGreater(sum(learner.errors), 0.)
         learner.shares = [0.] * 3
         learner.learn(.01, *world.rows(8))
         self.assertAlmostEqual(sum(learner.shares), .25, places=5)
+        with self.assertRaises(ValueError):
+            learner.errors = [0.] * 2
 
-    def test_failed_competition_cannot_leave_a_tape_for_another_route(self) -> None:
+    def test_a_refused_lesson_leaves_nothing_to_learn_from(self) -> None:
         learner = SpecialisingExperts(experts(3), candidates=2)
         with self.assertRaisesRegex(ValueError, "targets"):
             learner.learn(.01, [1., 2.], [])
-        self.assertEqual(learner.experts._choice["kept"], 1)
-        with self.assertRaisesRegex(RuntimeError, "forward"):
-            learner.experts.backward()
         learner.learn(.01, *Quarters().rows(8))
+        with self.assertRaisesRegex(RuntimeError, "answered"):
+            learner.experts.backward()
+        # As many experts as before answer a row.
+        learner.experts.rows([1., 2.])
+        self.assertEqual(len(learner.experts.chosen[0]), 1)
 
     def test_bad_arguments_are_refused(self) -> None:
         learner = SpecialisingExperts(experts(2))
@@ -104,6 +99,9 @@ class CompetingTests(unittest.TestCase):
             learner.learn(0.1, [0.0] * 4, [0.0])
         with self.assertRaisesRegex(ValueError, "compete"):
             SpecialisingExperts(ExpertNetwork([experts(2)], network(2, 1)))
+        for settings in ({"candidates": 0}, {"settle": 0}, {"good": float("nan")}):
+            with self.subTest(settings=settings), self.assertRaises(ValueError):
+                SpecialisingExperts(experts(2), **settings)
 
 
 class ChangingTests(unittest.TestCase):
@@ -120,10 +118,10 @@ class ChangingTests(unittest.TestCase):
                         team.backward([1.] * 8)
                         if mode == "accumulated":
                             team.rows(inputs)
-                    before = team.router, tuple(team.experts), team._gradients[:]
+                    before = team.router, team.experts
                     with self.assertRaisesRegex(RuntimeError, "step"):
                         getattr(team, operation)(0)
-                    self.assertEqual((team.router, tuple(team.experts), team._gradients), before)
+                    self.assertEqual((team.router, team.experts), before)
                     team.step(.01)
                     if mode == "router":
                         self.assertEqual(team.router.network._adam_steps, 1)
@@ -147,11 +145,14 @@ class ChangingTests(unittest.TestCase):
             team.remove(0)
 
     def test_costs_follow_the_experts(self) -> None:
+        inputs, _ = Quarters().rows(8)
         team = experts(2, price=1.0, costs=[0.25, 0.5])
-        team.split(0)
-        self.assertEqual(list(team._costs), [0.25, 0.5, 0.25])
-        team.remove(1)
-        self.assertEqual(list(team._costs), [0.25, 0.25])
+        for change, costs in ((lambda: None, (0.25, 0.5)), (lambda: team.split(0), (0.25, 0.5, 0.25)), (lambda: team.remove(1), (0.25, 0.25))):
+            change()
+            team.rows(inputs, explore=True)
+            # Rewards of nought earn less by what the experts cost.
+            self.assertAlmostEqual(team.reward([0.] * 8), -sum(costs[expert] for expert, in team.chosen) / 8, places=6)
+            team.step(0.0)
 
     def test_experts_are_made_where_they_are_needed(self) -> None:
         for spread in (0.0, 1.0):

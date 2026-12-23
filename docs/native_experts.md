@@ -5,6 +5,35 @@ of their own to whole teams with a learned choice among them. This page says
 which files to include, what the handlers have to do, and what happens when a
 step fails. The last part shows the same training [from Python](#from-python).
 
+## A whole team
+
+[`mixtures/owned.elisa`](../src/experts/mixtures/owned.elisa) makes a router and
+its experts together with the memory they need, and
+[`mixtures/tree.elisa`](../src/experts/mixtures/tree.elisa) teaches them:
+
+```elisa
+adam = Descent.Adam(0.9, 0.999, 1e-8)
+plan = MixturePlan{rows: 32, inputs: 8, outputs: 1, kept: 2, descent: adam, rule: MixtureRule{price: 0.0, entropy: 0.01, seed: 7}, seed: 1}
+router: LayerPlan[1] = [LayerPlan{outputs: 2}]
+layers: LayerPlan[2] = [LayerPlan{outputs: 16, activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: 1}]
+experts: ExpertPlan[2] = [ExpertPlan.Network(layers[:]), ExpertPlan.Network(layers[1:])]
+owned: mutable OwnedMixture = try ExpertMixtures::made(&plan, router[:], experts[:])
+team: ExpertMixture[1] = [ExpertMixtures::views(&owned)]
+rules: NetworkRule[1] = [DenseNetworks::rule_for_rows(0.01, adam)]
+try ExpertMixtures::answer_all(team[:], 1, inputs[:], false, answers[:])
+# Fill in the signals, which say how the answers should change.
+try ExpertMixtures::credit(team[:], 1, null, signals[:], below[:])
+try ExpertMixtures::step(team[:], rules[:])
+```
+
+`credit` adds up over several answers until `step`, and `reward` teaches the
+router which experts to choose. A team is a list because an expert may be a
+mixture itself: `ExpertPlan.Mixture(1)` stands for the one that comes next in the
+list. [`tests/experts/mixtures.elisa`](../tests/experts/mixtures.elisa) teaches such
+a team. Nothing but the memory belongs to these types. A program can lend arrays
+of its own as an `ExpertMixture` instead, which is what the
+[C interface](library.md#experts-from-c) and the Python class do.
+
 ## One block
 
 Include `src/experts/blocks.elisa` for `TrainableBlock` and `Experts::train`.
@@ -115,8 +144,7 @@ The caller still runs the router and applies optimizer updates.
 [`ExpertPasses`](../src/experts/passes.elisa) has the same steps one by one, for
 teams in which some experts answer elsewhere: `route`, `answer` and `mix`, and
 then `credit`, `reverse` and `settle`. `teach` does the last three where the
-whole team is here. A mixture of the [library](library.md#experts-from-c) and the
-Python class run through them.
+whole team is here. Every mixture runs through them.
 
 `Routing::credit_shares` and `Routing::credit_rewards` read a choice as a
 `Routing::Chosen`, which `Routing::made` turns a `Routing::Choice` into. When
@@ -183,15 +211,24 @@ selected layers. Choice and scratch contents may change on failure.
 
 A program that keeps its experts as an `ExpertMixture` learns from many examples with
 `ExpertMixtures::practise_until` in
-[`mixture_practice.elisa`](../src/experts/mixture_practice.elisa), by any aim that
+[`mixtures/practice.elisa`](../src/experts/mixtures/practice.elisa), by any aim that
 compares rows. With `ExpertMixtures::contend` the experts compete for them, and the
 call returns whenever they should change. An installed `Cancellation` handler ends
 either between two batches.
 
-For a sequence of equally sized batches, include `src/experts/training.elisa`
-and call `Routing::train_routes` (also exposed as `_cpu.train_routes`).
+Where the signals are known beforehand, `ExpertMixtures::follow_routes` in
+[`mixtures/routes.elisa`](../src/experts/mixtures/routes.elisa) takes a catalogue of
+batches and a list of routes. Each has the number of a batch and flags, which
+`RouteFlag` names: whether to step after it, to draw the experts, and to say what
+the signals ask of the inputs. A learning rate for each step is optional. The
+mixture keeps the clocks, the usage and the place in the exploration order.
 
-Native callers can install a static `Routing::RouteControl` handler and
+Below that, for layers in memory of any layout, include
+`src/experts/training.elisa` and call `Routing::train_routes`, or
+`Routing::train_packed_routes` in `src/experts/route_schedule.elisa` for such a
+catalogue. The rest of this section is about these two.
+
+A program can install a static `Routing::RouteControl` handler and
 call `Routing::train_routes_controlled` with the same arguments.
 `proceed(completed_routes, completed_updates)` runs before each accumulation
 group, starting at zero. Returning false pauses before the next router
@@ -215,45 +252,16 @@ the sequence. Change it between calls when resuming a paused sequence.
 - `RouteStatus.Rejected` indicates invalid training data or a failed
   operation. Changes are not rolled back. Do not treat it as a pause.
 
-The ordinary entry uses the static `AllRoutes` handler and keeps its
-boolean result. When expert layers only specify activations, `Routing::train_activation_routes`
-accepts one `Activation::Kind` per layer in place of the model records.
-It checks the count before training. Python reads activation codes directly
-from dense layers and defers full model records until interactive execution
-or a layer with feedback or time buffers requires them. The transition
-reuses validated parameter buffers.
-For independent rows the Python binding calls `Routing::train_independent_routes`.
-It borrows only weights, biases, learning-rate scales, optimizer buffers
-and plasticity gates. The team workspace supplies the rates, so recurrent
-state stays with each expert. The router still uses its full layer records.
-For plain SGD with empty optimizer and plasticity buffers, the binding
-uses `Routing::train_sgd_routes`, which takes only weights, biases and
-learning-rate scales per expert layer. It checks emptiness again on
-each call so in-place changes to plasticity gates take effect.
-For Adam and momentum with empty gates, `Routing::train_moment_routes`
-also borrows the velocity and second moment. The binding retains the
-gate arrays and checks them on every call. A nonempty gate switches
-the batch back to the independent-layer entry before any updates.
-If a caller clears an optimizer buffer in place, the next training call
-uses the saved layer offsets to find the affected experts and restore
-their missing moments to zero. Other experts retain their optimizer
-state. Replacing a buffer still triggers the regular layer checks.
+The ordinary entry uses the static `AllRoutes` handler and answers whether
+all was trained.
 
-Elisa accumulates usage in a private counter buffer for all optimizers.
-The static `RoutedSchedule` handler records each expert's new rows while
-building the update mask. An expert with gradients from an earlier route
-remains scheduled even when it receives zero new rows. Its usage stays
-unchanged in that case. The route driver checks counter headroom before
-training and supplies validated row partitions to the handler.
-Only awake experts need room for new rows and Adam updates. A sleeping
-expert can retain a full counter until it wakes. Python stages the
-bias-correction clocks privately on each call so an independent update
-is visible and a rejected call cannot publish partial clock advances.
-This does not roll back parameter changes.
-Reading `usage` materializes a live list once. Subsequent updates preserve
-its identity. For Adam, a change in a counter identifies a participating
-expert. Its checkpoint clock advances by the number of optimizer updates
-reported by Elisa, which can differ from the number of rows it processed.
+Elisa accumulates usage for all optimizers. The static `RoutedSchedule`
+handler records each expert's new rows while building the update mask. An
+expert with gradients from an earlier route remains scheduled even when it
+receives zero new rows. Its usage stays unchanged in that case. The route
+driver checks counter headroom before training and supplies validated row
+partitions to the handler. Only awake experts need room for new rows and
+Adam updates. A sleeping expert can retain a full counter until it wakes.
 
 Each route supplies input rows, output signals, answer storage, optional
 input-gradient storage and an exploration flag. Mark the final route of
@@ -286,8 +294,6 @@ An expert can appear only once in a row, even when the router keeps
 several choices. Sleeping experts need no additional capacity.
 The native `steps` buffer needs room in each u32 counter for every update
 in the sequence. The trainer checks this before writing parameters.
-Python keeps full checkpoint counts and passes at most 2³¹ prior steps
-for FP32 bias correction, then adds the native increments.
 The caller advances the router's initial Adam step by the number of updates
 when using Adam with multiple choices, and the exploration step by the
 number of routes.
@@ -295,34 +301,36 @@ number of routes.
 Before the first update, the trainer checks that all routes have the same
 input and answer lengths, signals match answers, and nonempty input
 gradients match inputs and fit the shared workspace. A failure during
-execution does not roll back previous writes. If native training rejects
-a sequence or raises an exception, Python discards both router and expert
-gradient buffers. The next call starts with fresh gradients. Restore a
-checkpoint before retrying if the failed sequence may have changed
-weights or optimizer state.
+execution does not roll back previous writes. Restore a checkpoint before
+retrying a failed sequence.
 
 Split and fused passes reject partial rows and mismatched output widths
 before running any member. Backward passes also reject a zero or nonfinite share or
 a nonempty input-signal buffer of the wrong length before scaling signals
 or accumulating gradients. Split passes allow zero-depth slots for nested teams.
 
+Both ordinary entries have a form that ends in `_controlled` and takes the same
+`RouteControl` handler. After a pause of a packed sequence,
+`Routing::fixed_route_suffix(schedule, update, choice.kept, step, completed_routes)`
+uses the original fixed update rule and starting step. For scheduled rates, use
+`Routing::scheduled_route_suffix(schedule, update, choice.kept, step, completed_routes)`
+with the original rate column. Both helpers validate the schedule and check
+that the completed prefix ends at an update boundary. The continuation
+borrows the remaining batches and output views and supplies the starting
+step for the next call. When the router learns a mixture with Adam, its clock
+advances by the completed update count. Resume with the same layer state,
+optimizer buffers, and seed.
+`Routing::packed_route_suffix(schedule, completed_routes)` provides just the
+remaining schedule when only the views are needed.
+
 ## From Python
 
-In Python, use `ExpertNetwork.train_routes` for dense experts with reverse
-credit. Finish pending updates first. `TrainingRoute` checks that
+In Python, use `ExpertNetwork.train_routes` for experts that are networks.
+Finish pending updates first. `TrainingRoute` checks that
 `explore`, `update` and `input_signals` are booleans at construction.
-Use `True` and `False` even for flags read from numeric data.
-Keep contiguous FP32 inputs and signals unchanged until training returns.
-A route iterator borrows these buffers as it yields them, so resizing a
-borrowed array raises `BufferError`. Yield copies when reusing scratch
-storage for different batches.
-Nested networks still use the
-interactive interface. Each result contains independent answers and the
-requested input signals (otherwise `None`). Clearing a required CPU moment
-buffer on the router or an expert restarts that buffer from zero at the
-next training call. Keep the buffer an FP32 array even when empty. Other moments and Adam step counts are preserved.
-The final choice remains
-inspectable, but the consumed routes cannot be passed to `backward`.
+Each result contains independent answers and the requested input signals
+(otherwise `None`). The final choice remains inspectable, but the consumed
+routes cannot be passed to `backward`.
 
 ```python
 from elisa_learn.experts import TrainingRoute
@@ -334,11 +342,11 @@ results = team.train_routes([
 ```
 
 A producer that already has FP32 batches in contiguous storage can pass
-`PackedTrainingRoutes` to the same method. Each route indexes a batch in
-the shared input and signal catalogues. `RouteFlags` specifies updates,
-exploration and input signals. Batch indices and flags are copied when the
-schedule is prepared. Keep the FP32 inputs and signals unchanged while
-training runs.
+`PackedTrainingRoutes` to the same method, which saves Python the packing.
+Each route indexes a batch in the shared input and signal catalogues.
+Batch indices and flags are copied when the schedule is prepared. Keep the
+FP32 inputs and signals unchanged while training runs, and apart from the
+weights that learn from them.
 
 ```python
 from elisa_learn.experts import PackedTrainingRoutes, RouteFlags
@@ -350,93 +358,15 @@ schedule = PackedTrainingRoutes(
 result = team.train_routes(schedule, eta=0.001)
 ```
 
-Elisa checks the whole schedule before training and borrows one batch at
-a time through a static route handler. `result.answers` is a flat FP32
-buffer in route order. `result.input_signals` holds only the requested
-signals, in their corresponding route order, or is `None`.
-Repeated calls can reuse the same packed schedule and receive independent
-result buffers.
+Elisa checks the whole schedule before training. `result.answers` is a flat
+FP32 buffer in route order. `result.input_signals` holds only the requested
+signals, in their corresponding route order, or is `None`. Repeated calls can
+reuse the same packed schedule and receive independent result buffers. A call
+costs Python the same however many routes it takes, so give it many.
 
 For a changing learning rate, pass `rates` when constructing
 `PackedTrainingRoutes` and call `team.train_routes(schedule)`. The schedule
 copies one FP32 rate for each route marked `UPDATE`. Elisa checks the full
 rate column and the weight decay before training, then applies each rate
 at the end of its accumulation group while keeping the optimizer clocks
-and exploration order of a single training call. With prepared flat
-parameters the Python binding shares the same workspace and update
-conversion for both modes. An empty internal rate column selects the
-fixed handler once per call. A supplied public schedule must still have
-one rate per update.
-
-Native callers can use the same `RouteControl` handler with
-`Routing::train_packed_routes_controlled` or, for flat parameters and a
-single scratch slab, `Routing::train_flat_routes_controlled`. After a pause,
-`Routing::fixed_route_suffix(schedule, update, choice.kept, step, completed_routes)`
-uses the original fixed update rule and starting step. For scheduled rates, use
-`Routing::scheduled_route_suffix(schedule, update, choice.kept, step, completed_routes)`
-with the original rate column. Both helpers validate the schedule and check
-that the completed prefix ends at an update boundary. The continuation
-borrows the remaining batches and output views and supplies the starting
-step for the next call. When the router learns a mixture with Adam, its clock
-advances by the completed update count. Resume with the same layer state,
-optimizer buffers, and seed.
-`Routing::packed_route_suffix(schedule, completed_routes)` provides just the
-remaining schedule when only the views are needed. The ordinary packed
-entries install `AllRoutes`.
-
-To keep a separate array for each layer, bind plain dense CPU experts
-once for a sequence of packed calls with momentum or Adam and reverse
-credit. Each call takes one rate for its entire schedule.
-
-```python
-with team.retain_route_parameters():
-    for schedule in schedules:
-        team.train_routes(schedule, eta=0.001)
-```
-
-Adam uses the same shared step counters as flat training. Each successful
-schedule publishes its updated counters together when they fit the native
-range. Larger checkpoint counts retain their exact values through the
-per-expert path.
-
-Elisa holds the array buffers for the scope. In-place edits are live.
-Resizing a held array raises `BufferError`. Changing team membership or
-switching to flat storage requires leaving the scope first. Replacing a
-layer buffer invalidates the binding, so a subsequent call rejects the
-change. Exiting the scope releases the buffers even on an exception.
-Schedules must use storage disjoint from writable expert parameters.
-
-For a stable team of plain dense CPU experts and a plain dense router, whose
-layers may differ only in their activations, whether it trains by plain SGD,
-momentum or Adam, call `team.prepare_flat_routes()` once before repeated
-packed training. Preparation refuses a router with richer layers. Elisa packs
-the weights and biases into a shared FP32 column and keeps a column for each
-optimizer moment. A native `RouteParameters` value owns the storage. Each
-lent view keeps that storage alive, even after the team is gone. Layer
-sizes and learning-rate scales are read-only. Preparation retains the activation and
-gate layout for the first training call. The same `train_routes` method then
-borrows those columns and a read-only activation column in Elisa. It
-also lends one reusable scratch buffer. Elisa divides the scratch into
-the disjoint views needed for each call.
-For Adam, it also advances a column of expert clocks. After a successful
-sequence the team publishes the column for individual network calls and
-checkpoints. Clocks above the bias-correction cap continue to use the
-exact integer counts stored in checkpoints.
-
-Layer edits and checkpoint restores invalidate the binding of each team
-that uses that network. Changes to unrelated dense networks leave the
-team’s checked binding in place.
-A rejected flat training call retires its gradient scratch. The next call
-uses fresh scratch and can still use the prepared layout if the layer
-bindings are current.
-
-The exposed expert buffers become fixed-size, writable views. Reacquire
-them from the layers after preparation. Older references still point to
-the previous storage. In-place writes through the current views are live.
-The empty moment and plasticity arrays of the prepared layers are held at
-their size as well: resizing one in place raises `BufferError`, so training
-need not look for a gate on each call. Assign a new array to give a layer a
-gate; that is a layer edit.
-Layer edits that invalidate the binding, checkpoint restores and changes
-to the team layout use the per-layer entry until you prepare the new
-layout. Checkpoint contents and numerical training behavior are the same.
+and exploration order of a single training call.

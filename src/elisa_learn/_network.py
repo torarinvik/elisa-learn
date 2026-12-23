@@ -10,7 +10,7 @@ from weakref import ref
 
 from ._arguments import (_alignment, _buffer, _check_time_constants, _eta_scale, _finite_fp32, _step_parameters,
                          _thread_count, _weight_keep)
-from ._descent import (_ADAM_STEP_LIMIT, _MOMENTS, _VELOCITY, _check_moments, _descent, _restore_moments, _start_entry_moments,
+from ._descent import (_MOMENTS, _VELOCITY, _check_moments, _descent, _restore_moments, _start_entry_moments,
                        _start_layer_moments, _wanted_moments)
 from ._devices import _check_device
 from ._gpu_training._block_methods import BlockMethods
@@ -25,11 +25,10 @@ if TYPE_CHECKING:
 
     from typing_extensions import Self, Unpack
 
-    from ._descent import AdamClockColumn
     from ._types import (AdamCount, AlignmentChoice, AlignmentRule, Checkpoint, DescentChoice, DescentRule, Device,
                          DeviceMetrics, Floats, Integration, LayerModel, LayerRecord, NetworkFrames, Optimizer,
                          RunResult, RunSettings, StateBuffers, TrainingSettings)
-    from .experts._route_schedule import _ExpertBindingRevision
+    from .experts._arrays import BindingRevision
 
     # The record of every layer, and what sets the layers apart from plain ones once that has been asked for.
     Bindings = tuple[list[LayerRecord], list[LayerModel]]
@@ -105,8 +104,9 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
 
     _bound: _CpuBinding | None = None
     _initial_layout: tuple[tuple[DenseGLE, ...], int] | None = None
-    _adam_clock: tuple[AdamClockColumn, int] | None = None
-    _expert_binding_watchers: tuple[ReferenceType[_ExpertBindingRevision], ...]
+    # Where a mixture that the network belongs to counts its Adam steps.
+    _adam_clock: memoryview[Any] | None = None
+    _expert_binding_watchers: tuple[ReferenceType[BindingRevision], ...]
 
     def __init__(self, layers: Iterable[DenseGLE], *, device: Device = "cpu") -> None:
         self._layers = tuple(layers)
@@ -135,28 +135,21 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
 
     @property
     def _adam_steps(self) -> int:
-        binding = self._adam_clock
-        if binding is None:
-            return self.__dict__["_adam_steps"]
-        column, position = binding
-        return column.values[position]
+        clock = self._adam_clock
+        return self.__dict__["_adam_steps"] if clock is None else int(clock[0])
 
     @_adam_steps.setter
     def _adam_steps(self, value: int) -> None:
-        binding = self._adam_clock
-        if binding is not None:
-            column, position = binding
-            if type(value) is int and 0 <= value <= _ADAM_STEP_LIMIT:
-                column.write(position, value)
-                return
-            column.valid = False
-            self._adam_clock = None
-        self.__dict__["_adam_steps"] = value
+        if self._adam_clock is None:
+            self.__dict__["_adam_steps"] = value
+        else:
+            self._adam_clock[0] = value
 
-    def _bind_adam_clock(self, column: AdamClockColumn, position: int) -> None:
-        if self._adam_clock is not None:
-            self._adam_clock[0].valid = False
-        self._adam_clock = column, position
+    def __getstate__(self) -> dict[str, Any]:
+        """What a deep or pickled copy keeps, which belongs to no mixture."""
+        state = {**self.__dict__, "_adam_steps": self._adam_steps}
+        state.pop("_adam_clock", None)
+        return state
 
     @property
     def device(self) -> Device:
@@ -489,7 +482,7 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         else:
             object.__setattr__(self, name, value)
 
-    def _watch_expert_bindings(self, revision: _ExpertBindingRevision) -> None:
+    def _watch_expert_bindings(self, revision: BindingRevision) -> None:
         watchers = getattr(self, "_expert_binding_watchers", None)
         target = ref(revision)
         if watchers is None:

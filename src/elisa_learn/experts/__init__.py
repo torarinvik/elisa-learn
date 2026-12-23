@@ -2,8 +2,7 @@
 
 from ._growth import SpecialisingExperts
 from ._network import ExpertNetwork
-from ._route_schedule import PackedRouteResult, PackedTrainingRoutes, RouteFlags
-from ._routes import TrainingRoute
+from ._routes import PackedRouteResult, PackedTrainingRoutes, RouteFlags, TrainingRoute
 from ._team import ExpertTeam
 
 __all__ = ["ExpertNetwork", "ExpertTeam", "PackedRouteResult", "PackedTrainingRoutes", "RouteFlags",

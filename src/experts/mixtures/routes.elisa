@@ -1,0 +1,90 @@
+"""
+Teaching a mixture of networks by a schedule of batches whose signals are known
+beforehand, in one call.
+"""
+include "./learner.elisa"
+include "../blocks.elisa"
+include "../fused.elisa"
+include "../routed.elisa"
+include "../training.elisa"
+include "../route_schedule.elisa"
+
+# Which batches to learn from, in what order and how.
+struct MixtureSchedule:
+    # The batches, one after another, each of `rows` rows, and the signals at the answers to them.
+    inputs: view[f32]
+    signals: view[f32]
+    rows: u64
+    # The number of a batch for every route, and what the route asks for, as `RouteFlag` has it.
+    batches: view[u32]
+    flags: view[u8]
+    # A learning rate for every step in place of the rule's, or none.
+    rates: view[f32]
+
+extend ExpertMixtures:
+    private:
+        # What the experts did on the way, which the state takes up at the end.
+        struct RouteTally:
+            usage: mutable darray[u64]
+            pending: mutable darray[u32]
+            # The clocks of Adam as they were.
+            before: darray[u32]
+
+        def route_work(mixture: ExpertMixture, shape: MixtureShape, tally: mutable RouteTally&) -> Routing::ExpertWork can[Abort.Panic]:
+            Routing::ExpertWork{depths: choice(mixture, shape, MixtureChoice::Depths), awake: choice(mixture, shape, MixtureChoice::Awake), rates: space(mixture, shape, MixtureSpace::OwnRates), gradients: space(mixture, shape, MixtureSpace::Gradients), steps: choice(mixture, shape, MixtureChoice::Steps), usage: tally.usage[:], pending: tally.pending[:], active: choice(mixture, shape, MixtureChoice::Active), nested: choice(mixture, shape, MixtureChoice::Nested)}
+
+        def routed_all(mixture: ExpertMixture, shape: MixtureShape, rule: NetworkRule, schedule: MixtureSchedule, answers: mutable view[f32], below: mutable view[f32], tally: mutable RouteTally&) -> bool can[Abort.Panic, Memory.Allocate]:
+            everyone: darray[u32] = [expert.u32() for expert in 0..=shape.experts]
+            lent = attending(mixture, shape, everyone[:])
+            router = DenseNetworks::lent(mixture.router)
+            asked: mutable darray[f32] = [0.0 for _ in 0..<(shape.rows * shape.inputs * (shape.kept + 1) if below.len != 0 else 0)]
+            own_part = asked.count / (shape.kept + 1) * shape.kept
+            work = route_work(mixture, shape, tally)
+            guiding = Routing::RouterWork{timing: timing(shape.rows, rule.threads, answers[0:0]), normalization: mixture.router.counts[0].usize(), rates: space(mixture, shape, MixtureSpace::RouterRates), gradients: space(mixture, shape, MixtureSpace::RouterGradient), credit: space(mixture, shape, MixtureSpace::Asked), below: asked[own_part:]}
+            course = Routing::PackedRouteSchedule{inputs: schedule.inputs, signals: schedule.signals, batches: schedule.batches, flags: schedule.flags, answers: answers, below: below, input_size: shape.rows * shape.inputs, answer_size: shape.rows * shape.outputs}
+            update =
+                pace = DenseNetworks::lent_pace(mixture.router, rule)
+                Routing::TeamUpdate{eta: pace.eta, weight_keep: pace.weight_keep, momentum: pace.momentum, nesterov: pace.nesterov, adam: pace.adam}
+            seed = mixture.state[MixtureCell::Seed].usize()
+            step = mixture.state[MixtureCell::Answers].usize()
+            if schedule.rates.len == 0:
+                Routing::train_packed_routes(lent.layers, lent.models, router.layers, router.models, course, routed(mixture, shape), grouped(mixture, shape, asked[0:own_part]), work, guiding, update, seed, step)
+            else:
+                Routing::train_packed_routes_scheduled(lent.layers, lent.models, router.layers, router.models, course, routed(mixture, shape), grouped(mixture, shape, asked[0:own_part]), work, guiding, Routing::ScheduledRouteUpdate{base: update, rates: schedule.rates, weight_decay: rule.weight_decay.f32()}, seed, step)
+
+        def begun_tally(mixture: ExpertMixture, shape: MixtureShape) -> RouteTally can[Abort.Panic, Memory.Allocate]:
+            clocks = choice(mixture, shape, MixtureChoice::Steps)
+            for expert, steps in MixtureLayout::part(mixture.state, MixturePart::Steps).enumerate() |clocks|:
+                clocks[expert] <- bounded_steps(steps)
+            RouteTally{usage: [0.u64() for _ in 0..<shape.experts], pending: [0.u32() for _ in 0..<shape.experts], before: clocks.clone()}
+
+        def take_up(mixture: ExpertMixture, shape: MixtureShape, tally: RouteTally&) -> void can[Abort.Panic]:
+            for expert, rows in tally.usage.enumerate() |usage: mutable view[f64] = MixtureLayout::part(mixture.state, MixturePart::Usage)|:
+                usage[expert] <- usage[expert] + rows.f64()
+            for expert, steps in choice(mixture, shape, MixtureChoice::Steps).enumerate() |taken: mutable view[f64] = MixtureLayout::part(mixture.state, MixturePart::Steps)|:
+                taken[expert] <- taken[expert] + (steps - tally.before[expert]).f64()
+
+        # Go through the routes, and count the experts' rows and steps, also where they end early.
+        def tallied(mixture: ExpertMixture, shape: MixtureShape, rule: NetworkRule, schedule: MixtureSchedule, answers: mutable view[f32], below: mutable view[f32]) -> bool can[Abort.Panic, Memory.Allocate]:
+            tally: mutable RouteTally = begun_tally(mixture, shape)
+            defer block:
+                take_up(mixture, shape, &tally)
+            routed_all(mixture, shape, rule, schedule, answers, below, &tally)
+
+        def awake_count(mixture: ExpertMixture) -> f64 can[Abort.Panic]:
+            others_awake(mixture, mixture.state.len)
+
+    public:
+        # Go through the routes in turn. ANSWERS receives those of every route, and BELOW what the signals ask of the inputs of
+        # those routes that want it. The last route has to end with a step.
+        def follow_routes(mixture: ExpertMixture, rule: NetworkRule, schedule: MixtureSchedule, answers: mutable view[f32], below: mutable view[f32]) -> void error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            raise MixtureError.Waiting if waits(mixture, try checked(mixture))
+            raise MixtureError.Setting if not rule_fits(mixture, rule) or (any rate in schedule.rates where not DenseNetworks::rule_fits(mixture.router, NetworkRule{..rule, eta: rate.f64()}))
+            shape = try answer_by(mixture, schedule.rows)
+            raise MixtureError.Asleep if awake_count(mixture) < shape.kept.f64()
+            spread_state(mixture, shape)
+            raise MixtureError.Shape if not tallied(mixture, shape, rule, schedule, answers, below)
+            filled(space(mixture, shape, MixtureSpace::Asked), 0.0)
+            mixture.state[MixtureCell::Answers] <- mixture.state[MixtureCell::Answers] + schedule.flags.len.f64()
+            if rule.adam and shape.kept > 1:
+                mixture.router.counts[3] <- mixture.router.counts[3] + (total + (1 if flags & RouteFlag::Update != 0 else 0) for flags in schedule.flags with total: u64 = 0)

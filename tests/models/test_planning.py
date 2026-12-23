@@ -6,6 +6,7 @@ from array import array
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 import unittest
+from unittest.mock import Mock
 
 from elisa_learn._credit._buffers import native_rows
 from elisa_learn.models import BeliefPlanner, Imagined
@@ -63,7 +64,7 @@ class PlanScoreTests(unittest.TestCase):
         planner = BeliefPlanner([self.first, self.second])
         scores = array("d", [9, 9])
         bad = self.second.imagine(self.plans)
-        self.second.imagine = lambda plans: bad._replace(ended=bad.ended.cast("B").cast("f", (1, 4)))
+        self.second.imagine = Mock(return_value=bad._replace(ended=bad.ended.cast("B").cast("f", (1, 4))))
         with self.assertRaisesRegex(ValueError, "dimensions"):
             planner.scores_into(self.plans, scores)
         self.assertEqual(scores.tolist(), [9, 9])
