@@ -1,26 +1,35 @@
 """Individual stochastic outcomes train the same EVLE block path as feature targets."""
 
+from __future__ import annotations
+
 from array import array
+from typing import TYPE_CHECKING, Any, NoReturn
 import unittest
 
 from backends.block_device import BLOCKS_BUILT, BLOCK_DEVICE, NOT_BUILT
 from elisa_learn import ContingentSuccessorPlanner, OutcomeSuccessor, SuccessorEvent
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from elisa_learn._types import Device, Dynamics
 
 
 DOWN = SuccessorEvent((0.0,), -1.0, True)
 UP = SuccessorEvent((0.0,), 1.0, True)
 OPEN = SuccessorEvent((1.0,), 0.0, False)
 SCHEMA = ((DOWN, UP), (OPEN, UP))
-TIMING = dict(dt=0.125, tau_m=0.5, tau_r=0.125)
+TIMING: Dynamics = {"dt": 0.125, "tau_m": 0.5, "tau_r": 0.125}
 
 
-def make(batch=2, device="cpu", events=SCHEMA, descriptors=None):
+def make(batch: int = 2, device: Device = "cpu", events: tuple[tuple[SuccessorEvent, ...], ...] = SCHEMA,
+         descriptors: tuple[tuple[float], tuple[float]] | None = None) -> OutcomeSuccessor:
     return OutcomeSuccessor.from_widths(batch, 1, (5, 3), events, device=device, seed=19,
                                         action_descriptors=descriptors, **TIMING)
 
 
 class OutcomeLearning(unittest.TestCase):
-    def test_known_events_follow_the_sorted_schema_and_reread_mutated_rows(self):
+    def test_known_events_follow_the_sorted_schema_and_reread_mutated_rows(self) -> None:
         model = make()
         actions = [[0, 1], (None, 1)]
         events = [(DOWN, OPEN), [None, UP]]
@@ -42,11 +51,11 @@ class OutcomeLearning(unittest.TestCase):
         self.assertEqual(list(later.actions), [2, 2, 0, 2])
         self.assertEqual(model.encode(iter(actions), iter(events)), later)
 
-    def test_native_outcome_views_compare_identity_and_check_lengths(self):
+    def test_native_outcome_views_compare_identity_and_check_lengths(self) -> None:
         from elisa_learn import _cpu
 
         class Token:
-            def __eq__(self, other):
+            def __eq__(self, other: object) -> NoReturn:
                 raise AssertionError("the native catalog must not invoke user equality")
 
         event = Token()
@@ -55,7 +64,7 @@ class OutcomeLearning(unittest.TestCase):
         executed = array("I", [0])
         targets = array("I", [0])
 
-        def match(rows, catalog):
+        def match(rows: list[Any], catalog: list[Any]) -> bool:
             return _cpu.known_outcomes(actions, rows, catalog, array("Q", [0, 1]),
                                        array("I", [2]), None, list, tuple, int, 1, executed, targets)
 
@@ -65,7 +74,7 @@ class OutcomeLearning(unittest.TestCase):
         self.assertFalse(match([], [event]))
         self.assertFalse(match(events, []))
 
-    def test_unfamiliar_events_use_value_lookup_and_preserve_schema_errors(self):
+    def test_unfamiliar_events_use_value_lookup_and_preserve_schema_errors(self) -> None:
         model = make()
         equivalent = SuccessorEvent((0.0,), -1.0, True)
         actions = [(0, 1)]
@@ -82,7 +91,7 @@ class OutcomeLearning(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "event schema"):
             model.encode(actions, [(mutable, OPEN)])
 
-    def test_large_offerings_fall_back_to_value_lookup(self):
+    def test_large_offerings_fall_back_to_value_lookup(self) -> None:
         offered = tuple(SuccessorEvent((float(i),)) for i in range(20))
         model = make(events=(offered,))
         actions = [(0, 0)]
@@ -90,11 +99,11 @@ class OutcomeLearning(unittest.TestCase):
         self.assertIsNone(model._known_rows(actions, events, 2))
         self.assertEqual(list(model.encode(actions, events).events), [20, 19])
 
-    def test_encoded_action_is_the_index_checked_against_the_schema(self):
+    def test_encoded_action_is_the_index_checked_against_the_schema(self) -> None:
         class Once:
             calls = 0
 
-            def __index__(self):
+            def __index__(self) -> int:
                 self.calls += 1
                 return self.calls - 1
 
@@ -104,17 +113,17 @@ class OutcomeLearning(unittest.TestCase):
         self.assertEqual(list(log.actions), [1, 0])
         self.assertEqual(list(log.events), [1, 0])
 
-    def test_streamed_rows_capture_each_action_and_event_before_advancing(self):
+    def test_streamed_rows_capture_each_action_and_event_before_advancing(self) -> None:
         class Cursor:
-            def __index__(self):
+            def __index__(self) -> int:
                 return self.value
 
-        def actions():
+        def actions() -> Iterator[object]:
             cursor = Cursor()
             for cursor.value in (0, 1):
                 yield cursor
 
-        def events():
+        def events() -> Iterator[object]:
             observation = [0.0]
             event = SuccessorEvent(observation, 0.0, False)
             for observation[0] in (0.0, 1.0):
@@ -125,7 +134,7 @@ class OutcomeLearning(unittest.TestCase):
         self.assertEqual(list(log.actions), [1, 2])
         self.assertEqual(list(log.events), [1, 2])
 
-    def test_raw_transitions_check_membership_and_shape(self):
+    def test_raw_transitions_check_membership_and_shape(self) -> None:
         model = make()
         for invalid in ((OPEN, OPEN), (DOWN, DOWN)):
             with self.assertRaisesRegex(ValueError, "event schema"):
@@ -134,9 +143,9 @@ class OutcomeLearning(unittest.TestCase):
             with self.assertRaises(ValueError):
                 model.encode([iter(actions)], [iter(events)])
 
-    def test_index_conversion_cannot_replace_remaining_list_entries(self):
+    def test_index_conversion_cannot_replace_remaining_list_entries(self) -> None:
         class MutatingIndex:
-            def __index__(self):
+            def __index__(self) -> int:
                 actions.clear()
                 events.clear()
                 return 0
@@ -146,7 +155,7 @@ class OutcomeLearning(unittest.TestCase):
         self.assertEqual(list(log.actions), [1, 2])
         self.assertEqual(list(log.events), [1, 3])
 
-    def test_direct_event_targets_validate_before_writing(self):
+    def test_direct_event_targets_validate_before_writing(self) -> None:
         from elisa_learn import _cpu
 
         values = array("f", [-1]) * 12
@@ -158,7 +167,7 @@ class OutcomeLearning(unittest.TestCase):
             self.assertEqual(list(values), [-1] * 12)
             self.assertEqual(list(row), [-1] * 3)
 
-    def test_direct_and_replay_events_match_dense_bytes_with_dirty_scratch(self):
+    def test_direct_and_replay_events_match_dense_bytes_with_dirty_scratch(self) -> None:
         from elisa_learn import _cpu
 
         actions = array("I", [1, 0, 2, 2, 1, 1])
@@ -198,7 +207,7 @@ class OutcomeLearning(unittest.TestCase):
             self.assertEqual(dense.tobytes(), packed.tobytes())
             self.assertEqual(observed, counts)
 
-    def test_schema_target_writers_reject_valid_codes_for_the_wrong_action(self):
+    def test_schema_target_writers_reject_valid_codes_for_the_wrong_action(self) -> None:
         from elisa_learn import _cpu
 
         actions, events = array("I", [1, 2]), array("I", [1, 2])
@@ -219,7 +228,7 @@ class OutcomeLearning(unittest.TestCase):
             self.assertEqual(list(outputs[0]) if outputs else [], [2] if outputs else [])
             events[1] = 2
 
-    def test_event_width_is_checked_before_writing(self):
+    def test_event_width_is_checked_before_writing(self) -> None:
         from elisa_learn import _cpu
 
         for width in (0, 2, 4, (1 << 64) - 1):
@@ -233,7 +242,7 @@ class OutcomeLearning(unittest.TestCase):
                 self.assertEqual(list(packed), [-1] * 5)
                 self.assertEqual(list(observed), [7])
 
-    def test_invalid_event_replay_leaves_outputs_untouched(self):
+    def test_invalid_event_replay_leaves_outputs_untouched(self) -> None:
         from elisa_learn import _cpu
 
         for action, event in ((0, 1), (1, 0), (3, 2), (1, 4)):
@@ -247,7 +256,7 @@ class OutcomeLearning(unittest.TestCase):
             self.assertEqual(list(observed), [7])
             self.assertEqual(list(row), [-1] * 3)
 
-    def test_observation_reward_and_terminal_stay_coupled(self):
+    def test_observation_reward_and_terminal_stay_coupled(self) -> None:
         model = make()
         distribution = model.distribution(0, (0.3, 0.7, 100))
         self.assertEqual([item.observation for item in distribution], [DOWN.observation, UP.observation])
@@ -259,7 +268,7 @@ class OutcomeLearning(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "finite"):
             model.distribution(0, (0.0, 1.0, float("nan")))
 
-    def test_unaggregated_draws_train_evle_and_feed_contingent_planning(self):
+    def test_unaggregated_draws_train_evle_and_feed_contingent_planning(self) -> None:
         model = make(4)
         before = tuple(model.predictor.network.layers[0].weights)
         action_log = [(0, 0, 0, 0), (1, 1, 1, 1)]
@@ -278,7 +287,7 @@ class OutcomeLearning(unittest.TestCase):
         self.assertEqual(result.decision.after((0.0,), terminal=True).probability, 1)
         self.assertEqual(actor.predictor.network.state_dict(), state)
 
-    def test_invalid_mapping_leaves_state_unchanged_and_unobserved_frames_train(self):
+    def test_invalid_mapping_leaves_state_unchanged_and_unobserved_frames_train(self) -> None:
         model = make()
         frames = [[(0.0,), (0.0,)], [(0.1,), (0.0,)]]
         actions = [(None, None), (0, 1)]
@@ -290,7 +299,7 @@ class OutcomeLearning(unittest.TestCase):
         self.assertGreater(model.train_blocks(frames, actions, [(None, None), (DOWN, UP)],
                                               block=2, eta=0.03, start=True), 0)
 
-    def test_earlier_cue_changes_the_distribution_at_the_same_observation(self):
+    def test_earlier_cue_changes_the_distribution_at_the_same_observation(self) -> None:
         model = OutcomeSuccessor.from_widths(8, 1, (8,), ((DOWN, UP),), seed=37,
                                              dt=0.125, tau_m=0.75, tau_r=0.125)
         initial = [(1.0,)] * 4 + [(-1.0,)] * 4
@@ -308,7 +317,7 @@ class OutcomeLearning(unittest.TestCase):
             positive = next(outcome for outcome in actor.distribution(0, raw) if outcome.reward == 1)
             self.assertAlmostEqual(positive.probability, expected, delta=0.03)
 
-    def test_cpu_event_schedule_matches_individual_fresh_batches(self):
+    def test_cpu_event_schedule_matches_individual_fresh_batches(self) -> None:
         frames = [[(0.6,), (-0.4,)], [(0.0,), (0.0,)], [(-0.1,), (0.2,)]]
         actions = [(0, None), (1, 1), (1, 0)]
         events = [(DOWN, None), (OPEN, UP), (UP, DOWN)]
@@ -321,7 +330,7 @@ class OutcomeLearning(unittest.TestCase):
                         separate.train_blocks([frame], [chosen], [observed], block=1, eta=0.015, start=True)
                 self.assertEqual(combined.predictor.network.state_dict(), separate.predictor.network.state_dict())
 
-    def test_encoded_transitions_train_like_events_and_keep_their_schema(self):
+    def test_encoded_transitions_train_like_events_and_keep_their_schema(self) -> None:
         frames = [[(0.6,), (-0.4,)], [(0.0,), (0.0,)], [(-0.1,), (0.2,)]]
         actions = [(0, None), (1, 1), (1, 0)]
         events = [(DOWN, None), (OPEN, UP), (UP, DOWN)]
@@ -336,7 +345,7 @@ class OutcomeLearning(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "event schema"):
             encoded.train_blocks(frames, codes, events, block=1, eta=0.015)
 
-    def test_encoded_events_must_belong_to_their_executed_action(self):
+    def test_encoded_events_must_belong_to_their_executed_action(self) -> None:
         model = make()
         log = model.encode([(0, 1)], [(DOWN, OPEN)])
         before = model.predictor.network.state_dict()
@@ -346,7 +355,7 @@ class OutcomeLearning(unittest.TestCase):
                 model.train_blocks([[(0.0,), (0.1,)]], changed, block=1, eta=0.03)
         self.assertEqual(before, model.predictor.network.state_dict())
 
-    def test_cpu_trainer_checks_late_events_before_updating_earlier_blocks(self):
+    def test_cpu_trainer_checks_late_events_before_updating_earlier_blocks(self) -> None:
         from unittest.mock import patch
         from elisa_learn import _cpu
 
@@ -364,7 +373,7 @@ class OutcomeLearning(unittest.TestCase):
             model.train_blocks(frames, log, block=1, eta=.03)
         self.assertNotEqual(before, model.predictor.network.state_dict())
 
-    def test_replay_encoding_preserves_history_boundaries(self):
+    def test_replay_encoding_preserves_history_boundaries(self) -> None:
         model = make()
         log = model.encode([(0, 1, None)] * 2, [(DOWN, OPEN, None)] * 2, example_major=True)
         self.assertEqual(log.actions.shape, (2, 3))
@@ -381,7 +390,7 @@ class OutcomeLearning(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "at least one example"):
             model.encode([], [], example_major=True)
 
-    def test_replaced_state_buffers_are_checked_again(self):
+    def test_replaced_state_buffers_are_checked_again(self) -> None:
         model = make()
         frames, actions, events = [[(0.0,), (0.1,)]], [(0, 1)], [(DOWN, UP)]
         model.train_blocks(frames, actions, events, block=1, eta=0.03, start=True)
@@ -391,7 +400,7 @@ class OutcomeLearning(unittest.TestCase):
             model.train_blocks(frames, actions, events, block=1, eta=0.03, start=True)
 
     @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
-    def test_flat_replay_checks_both_history_dimensions(self):
+    def test_flat_replay_checks_both_history_dimensions(self) -> None:
         model = make(device=BLOCK_DEVICE)
         actions, events = [(0, 1, None)] * 2, [(DOWN, OPEN, None)] * 2
         log = model.encode(actions, events, example_major=True)
@@ -404,7 +413,7 @@ class OutcomeLearning(unittest.TestCase):
             self.assertEqual(replay.replay.shape[:2], (2, 3))
 
     @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
-    def test_gpu_replay_matches_direct_and_preserves_event_schema(self):
+    def test_gpu_replay_matches_direct_and_preserves_event_schema(self) -> None:
         observations = [[(0.0,), (0.1,)], [(0.2,), (0.3,)]]
         actions, outcomes = [(None, None), (0, 1)], [(None, None), (DOWN, UP)]
         for descriptors in (None, ((-1.0,), (1.0,))):

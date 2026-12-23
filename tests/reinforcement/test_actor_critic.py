@@ -1,8 +1,12 @@
 """Delayed credit, episode boundaries, and frozen forward activity."""
+
+from __future__ import annotations
+
 from array import array
 from copy import deepcopy
 from math import exp
 import pickle
+from typing import TYPE_CHECKING, Any
 import unittest
 from unittest.mock import patch
 
@@ -10,19 +14,27 @@ from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
 from elisa_learn import ActorCritic, DenseGLE, MultilayerGLE, _cpu_backend
 from reinforcement.reference_actor import ReferenceActor
 
-TIMING = dict(dt=0.125, tau_m=0.125, tau_r=0.125)
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from elisa_learn._types import Device, Dynamics
+
+TIMING: Dynamics = {"dt": 0.125, "tau_m": 0.125, "tau_r": 0.125}
 CHOICE = [(0.0,), (0.0,), (1.0,)]
 WAIT = [(0.0,), (0.0,), (0.0,)]
 
 
-class ActorCriticChecks:
-    def learner(self, **options):
+class ActorCriticChecks(unittest.TestCase if TYPE_CHECKING else object):
+    device: Device
+    block: int | None
+
+    def learner(self, **options: Any) -> tuple[MultilayerGLE, ActorCritic]:
         model = MultilayerGLE([DenseGLE(1, 1, 1, [1.0]), DenseGLE(1, 1, 1, [2.0])], device=self.device)
         agent = ActorCritic(model, 2, **TIMING, gamma=0.8, actor_learning_rate=0.5,
                             critic_learning_rate=0.25, block=self.block, **options)
         return model, agent
 
-    def test_delayed_reward_credits_the_earlier_choice_only_with_its_trace(self):
+    def test_delayed_reward_credits_the_earlier_choice_only_with_its_trace(self) -> None:
         for lambda_actor, lambda_critic in ((0.0, 0.0), (0.75, 0.0), (0.0, 0.5), (0.75, 0.5)):
             with self.subTest(lambda_actor=lambda_actor, lambda_critic=lambda_critic):
                 model, agent = self.learner(lambda_actor=lambda_actor, lambda_critic=lambda_critic)
@@ -44,7 +56,7 @@ class ActorCriticChecks:
                 self.assertAlmostEqual(agent.critic_weights[0], 0.25 * (0.8 * lambda_critic) ** 3)
                 self.assertEqual(model.state_dict()["layers"], initial_layers)
 
-    def test_terminal_and_truncated_episodes_clear_both_traces(self):
+    def test_terminal_and_truncated_episodes_clear_both_traces(self) -> None:
         for terminated in (True, False):
             with self.subTest(terminated=terminated):
                 model, agent = self.learner(lambda_actor=1.0, lambda_critic=1.0)
@@ -56,7 +68,7 @@ class ActorCriticChecks:
                 self.assertEqual(agent.actor_weights, ((0.0, 0.0), (0.0, 0.0)))
                 self.assertEqual(agent.critic_weights, (0.0, 0.25))
 
-    def test_truncation_bootstraps_from_final_activity(self):
+    def test_truncation_bootstraps_from_final_activity(self) -> None:
         for terminated, truncated, expected in ((True, False, -0.25), (True, True, -0.25), (False, True, 0.15)):
             with self.subTest(terminated=terminated, truncated=truncated):
                 model, agent = self.learner()
@@ -69,7 +81,7 @@ class ActorCriticChecks:
                 self.assertAlmostEqual(agent.critic_weights[1], 0.25 + 0.25 * expected)
                 self.assertEqual(tuple(model.layers[0].rates), (0.0,))
 
-    def test_environments_keep_separate_traces_and_use_the_policy_at_selection(self):
+    def test_environments_keep_separate_traces_and_use_the_policy_at_selection(self) -> None:
         _, agent = self.learner(environments=2, lambda_actor=1.0, lambda_critic=1.0)
         earlier = agent.select_action(CHOICE, environment=0)
         agent.report_reward(0.0, WAIT, environment=0)
@@ -90,7 +102,7 @@ class ActorCriticChecks:
             self.assertAlmostEqual(after[0] - before[0], 0.5 * delta * 0.8 * earlier_score)
             self.assertAlmostEqual(after[1] - before[1], 0.5 * delta * (0.8 * earlier_score + pending_score))
 
-    def test_next_action_reuses_activity_and_rejects_a_duplicate_observation(self):
+    def test_next_action_reuses_activity_and_rejects_a_duplicate_observation(self) -> None:
         _, agent = self.learner()
         agent.select_action(WAIT, available_actions=(0,))
         agent.report_reward(0.0, CHOICE)
@@ -105,7 +117,7 @@ class TestActorCriticCPU(ActorCriticChecks, unittest.TestCase):
     device = "cpu"
     block = None
 
-    def test_fused_native_transitions_match_the_python_reference(self):
+    def test_fused_native_transitions_match_the_python_reference(self) -> None:
         native, reference = (kind(MultilayerGLE.from_widths(1, (1, 4, 2), seed=47), 3, dt=0.125, tau_m=0.625,
                                   tau_r=0.25, gamma=0.9, actor_learning_rate=0.07, critic_learning_rate=0.03,
                                   lambda_actor=0.7, lambda_critic=0.8, environments=2, seed=95)
@@ -129,7 +141,7 @@ class TestActorCriticCPU(ActorCriticChecks, unittest.TestCase):
             for actual, expected in zip(actual_row, expected_row):
                 self.assertAlmostEqual(actual, expected, places=13)
 
-    def test_copies_and_pickles_carry_on_between_an_action_and_its_reward(self):
+    def test_copies_and_pickles_carry_on_between_an_action_and_its_reward(self) -> None:
         model = MultilayerGLE.from_widths(1, (1, 4, 2), seed=47)
         agent = ActorCritic(model, 3, **TIMING, actor_learning_rate=0.3, critic_learning_rate=0.2, lambda_actor=0.6,
                             hidden_learning_rate=0.1, lambda_hidden=0.6, environments=2, seed=4)
@@ -138,7 +150,7 @@ class TestActorCriticCPU(ActorCriticChecks, unittest.TestCase):
         agent.select_action(CHOICE, environment=1)
         agents = [agent, deepcopy(agent), pickle.loads(pickle.dumps(agent))]
 
-        def turn(one):
+        def turn(one: ActorCritic) -> tuple[Any, ...]:
             decisions = [one.select_action(available_actions=(2, 1)), one.report_reward(1.0, terminated=True),
                          one.report_reward(-1.0, CHOICE, environment=1), one.select_action(environment=1),
                          one.report_reward(0.5, terminated=True, environment=1), one.select_action(CHOICE),
@@ -150,7 +162,7 @@ class TestActorCriticCPU(ActorCriticChecks, unittest.TestCase):
             self.assertEqual(others, [first] * 2)
         self.assertIs(agents[2]._models[0].layers[0].weights, agents[2]._models[1].layers[0].weights)
 
-    def test_fused_actor_observes_replaced_weights_and_validates_edited_timings(self):
+    def test_fused_actor_observes_replaced_weights_and_validates_edited_timings(self) -> None:
         hidden = DenseGLE(1, 1, 1, [1.0], tau_m=(0.125,))
         model = MultilayerGLE([hidden, DenseGLE(1, 1, 1, [1.0])])
         agent = ActorCritic(model, 2, **TIMING, actor_learning_rate=0.1, critic_learning_rate=0.1)
@@ -176,7 +188,7 @@ class TestActorCriticBlocks(ActorCriticChecks, unittest.TestCase):
 
 
 class SharedActionEffectPolicy(unittest.TestCase):
-    def test_sparse_menu_uses_action_weights_and_slot_effects(self):
+    def test_sparse_menu_uses_action_weights_and_slot_effects(self) -> None:
         policy = _cpu_backend().actor_policy
         menu = array("I", [3, 0])
         empty = array("d")
@@ -197,7 +209,7 @@ class SharedActionEffectPolicy(unittest.TestCase):
             self.assertEqual(scores, expected)
             self.assertAlmostEqual(gradient[0], float(chosen == 3) - first)
 
-    def test_shared_gradient_accumulates_each_menu_row_once(self):
+    def test_shared_gradient_accumulates_each_menu_row_once(self) -> None:
         weights = array("d", [2.0, 1.0])
         effects = array("d", [1.0, -1.0, 2.0, 1.0, -1.0, 2.0])
         menu = array("I", [4, 0, 2])
@@ -212,7 +224,7 @@ class SharedActionEffectPolicy(unittest.TestCase):
                     mean += scores[choice] * effects[2 * i + feature]
                 self.assertEqual(gradient[feature], effects[2 * slot + feature] - mean)
 
-    def test_shared_gradient_rounds_products_before_adding(self):
+    def test_shared_gradient_rounds_products_before_adding(self) -> None:
         effects = array("d", [0.2, -0.3])
         scores = array("d", [0.0, 0.0])
         gradient = array("d", [0.0])
@@ -222,7 +234,7 @@ class SharedActionEffectPolicy(unittest.TestCase):
         mean = scores[1] * effects[0] + scores[0] * effects[1]
         self.assertEqual(gradient[0], effects[0] - mean)
 
-    def test_invalid_policy_buffers_and_forced_choice(self):
+    def test_invalid_policy_buffers_and_forced_choice(self) -> None:
         policy = _cpu_backend().actor_policy
         menu = array("I", [2, 0])
         empty = array("d")
@@ -237,10 +249,10 @@ class SharedActionEffectPolicy(unittest.TestCase):
         self.assertEqual(list(scores), [0.0, 0.0, 1.0])
         self.assertEqual(list(gradient), [0.0, 0.0])
 
-    def test_reward_uses_the_effects_recorded_before_the_forced_action(self):
+    def test_reward_uses_the_effects_recorded_before_the_forced_action(self) -> None:
         effects = [-1.0, 1.0]
 
-        def read_effects(hidden, actions):
+        def read_effects(hidden: tuple[float, ...], actions: tuple[int, ...]) -> Iterator[Any]:
             return ((effects[action],) for action in actions)
 
         model = MultilayerGLE([DenseGLE(1, 1, 1, [1.0]), DenseGLE(1, 1, 1, [1.0])])
@@ -255,7 +267,7 @@ class SharedActionEffectPolicy(unittest.TestCase):
         selected_effect = 1.0 if choice.action else -1.0
         self.assertAlmostEqual(actor.actor_weights[0][0], 0.25 * 0.8 * selected_effect)
 
-    def test_cpu_layer_uses_effects_from_the_same_forward_as_the_critic(self):
+    def test_cpu_layer_uses_effects_from_the_same_forward_as_the_critic(self) -> None:
         hidden = DenseGLE(1, 1, 1, [1.0])
         head = DenseGLE(1, 1, 2, [-1.0, 1.0])
         model = MultilayerGLE([hidden, head])

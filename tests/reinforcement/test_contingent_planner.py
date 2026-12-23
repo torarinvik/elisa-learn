@@ -1,5 +1,7 @@
 """Bayesian successor branches, search accounting, and live state isolation."""
 
+from __future__ import annotations
+
 import unittest
 
 from elisa_learn import ContingentSuccessorPlanner, ObservationOutcome, SuccessorPredictor
@@ -9,7 +11,7 @@ INSPECT = 2
 ACTIONS = (0, 1, INSPECT)
 
 
-def predictors():
+def predictors() -> tuple[SuccessorPredictor, ...]:
     models = tuple(SuccessorPredictor(1, 1, (4, 3), len(ACTIONS), 2, seed=13,
                                       dt=0.125, tau_m=0.625, tau_r=0.25) for _ in range(2))
     for index, model in enumerate(models):
@@ -17,7 +19,7 @@ def predictors():
     return models
 
 
-def outcomes(mode, action, forecast):
+def outcomes(mode: int, action: int, forecast: tuple[float, ...]) -> tuple[ObservationOutcome, ...]:
     if action != INSPECT:
         return (ObservationOutcome((), 1.0, float(action == mode), True),)
     probability = 0.8 if mode else 0.2
@@ -26,15 +28,15 @@ def outcomes(mode, action, forecast):
 
 
 class ContingentPlanning(unittest.TestCase):
-    def test_nonterminal_outcome_with_empty_menu_needs_no_imagined_step(self):
+    def test_nonterminal_outcome_with_empty_menu_needs_no_imagined_step(self) -> None:
         models = predictors()
         encodes = []
 
-        def encode(mode, observation):
+        def encode(mode: int, observation: tuple[float, ...]) -> tuple[float, ...]:
             encodes.append(observation)
             return observation
 
-        def menu(observation):
+        def menu(observation: tuple[float, ...]) -> tuple[int, ...]:
             return (INSPECT,) if observation == BEGIN else (() if observation == (0.0,) else (1,))
 
         result = ContingentSuccessorPlanner(models, to_observation=encode).plan(
@@ -44,11 +46,14 @@ class ContingentPlanning(unittest.TestCase):
         self.assertEqual(result.imagined_steps, 2)
         self.assertEqual(encodes, [(1.0,), (1.0,)])
 
-    def test_one_inspection_forks_only_on_visible_evidence(self):
+    def test_one_inspection_forks_only_on_visible_evidence(self) -> None:
         models = predictors()
         states = tuple(model.network.state_dict() for model in models)
         planner = ContingentSuccessorPlanner(models)
-        actions = lambda observation: ACTIONS if observation == BEGIN else (0, 1)
+
+        def actions(observation: tuple[float, ...]) -> tuple[int, ...]:
+            return ACTIONS if observation == BEGIN else (0, 1)
+
         result = planner.plan(BEGIN, (5, 5), actions, outcomes, horizon=2, max_evaluations=20, discount=0.9)
         self.assertEqual(result.completed_depth, 2)
         self.assertEqual(result.decision.action, INSPECT)
@@ -62,8 +67,9 @@ class ContingentPlanning(unittest.TestCase):
         self.assertIsNone(result.decision.after((1.0,), terminal=True))
         self.assertEqual(tuple(model.network.state_dict() for model in models), states)
 
-    def test_unobservable_alternatives_are_merged_and_terminal_mass_is_weighted(self):
-        def decoder(mode, action, forecast):
+    def test_unobservable_alternatives_are_merged_and_terminal_mass_is_weighted(self) -> None:
+        def decoder(mode: int, action: int,
+                    forecast: tuple[float, ...]) -> tuple[ObservationOutcome, ObservationOutcome]:
             return (ObservationOutcome((0.0,), 0.3, 2.0 * mode, True),
                     ObservationOutcome((0.0,), 0.7, float(mode), True))
 
@@ -78,16 +84,16 @@ class ContingentPlanning(unittest.TestCase):
         self.assertIsNone(terminal.decision)
         self.assertAlmostEqual(result.decision.expected_reward, 0.75 * (0.3 * 2.0 + 0.7))
 
-    def test_partial_depth_and_exact_cache_keep_budget_accounting(self):
+    def test_partial_depth_and_exact_cache_keep_budget_accounting(self) -> None:
         models = predictors()
         inputs = []
         requests = []
 
-        def encode(mode, observation):
+        def encode(mode: int, observation: tuple[float, ...]) -> tuple[float, ...]:
             inputs.append((mode, observation))
             return (0.0,)
 
-        def decode(mode, action, forecast):
+        def decode(mode: int, action: int, forecast: tuple[float, ...]) -> tuple[ObservationOutcome, ...]:
             requests.append((mode, action, forecast))
             return outcomes(mode, action, forecast)
 
@@ -108,9 +114,12 @@ class ContingentPlanning(unittest.TestCase):
         self.assertEqual(len(inputs), 4)
         self.assertEqual(deep.imagined_steps, 2)
 
-    def test_sibling_forecasts_match_independent_recurrent_replays(self):
+    def test_sibling_forecasts_match_independent_recurrent_replays(self) -> None:
         models = predictors()
-        encoded = lambda slot, observation: (observation[0] + slot,)
+
+        def encoded(slot: int, observation: tuple[float, ...]) -> tuple[float, ...]:
+            return (observation[0] + slot,)
+
         observations = ((0.0,), (1.0,))
         forecast_rewards = {}
         for observation in observations:
@@ -120,7 +129,7 @@ class ContingentPlanning(unittest.TestCase):
                 expected, = replay.predict(rates, actions=(0,))
                 forecast_rewards[slot, observation] = expected[0]
 
-        def decode(mode, action, forecast):
+        def decode(mode: int, action: int, forecast: tuple[float, ...]) -> tuple[ObservationOutcome, ...]:
             if action == INSPECT:
                 return tuple(ObservationOutcome(observation, 0.5) for observation in observations)
             return (ObservationOutcome((), 1, forecast[0], terminal=True),)
@@ -133,14 +142,14 @@ class ContingentPlanning(unittest.TestCase):
             expected = sum(forecast_rewards[slot, observation] for slot in range(len(models))) / len(models)
             self.assertAlmostEqual(branch.decision.expected_reward, expected, places=6)
 
-    def test_invalid_likelihood_is_rejected_and_zero_prior_is_skipped(self):
+    def test_invalid_likelihood_is_rejected_and_zero_prior_is_skipped(self) -> None:
         planner = ContingentSuccessorPlanner(predictors(), max_outcomes=2)
         with self.assertRaisesRegex(ValueError, "sum to one"):
             planner.plan(BEGIN, (0, 1), (0,), lambda *_: (ObservationOutcome((), 0.25),),
                          horizon=1, max_evaluations=2)
         visited = []
 
-        def decoder(mode, action, forecast):
+        def decoder(mode: int, action: int, forecast: tuple[float, ...]) -> tuple[ObservationOutcome, ...]:
             visited.append(mode)
             return outcomes(mode, action, forecast)
 

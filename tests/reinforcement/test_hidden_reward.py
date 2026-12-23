@@ -1,19 +1,27 @@
 """Rewards that train the hidden layer an actor reads."""
+
+from __future__ import annotations
+
 from array import array
 from math import exp, log, tanh
 from random import Random
+from typing import TYPE_CHECKING, Any
 import unittest
 
 from elisa_learn import ActorCritic, DenseGLE, MultilayerGLE, _cpu_backend
 from reinforcement.reference_actor import eligibility, policy
 
-TIMING = dict(dt=0.125, tau_m=0.75, tau_r=0.375)
+if TYPE_CHECKING:
+    from elisa_learn._types import Dynamics
+
+TIMING: Dynamics = {"dt": 0.125, "tau_m": 0.75, "tau_r": 0.375}
 IMMEDIATE = dict(dt=0.125, tau_m=0.125, tau_r=0.125)
 CHOICE = [(1.0, 0.5)]
 WAIT = [(0.0, 0.0)]
 
 
-def learner(*, timing=IMMEDIATE, heads=None, hidden=None, **options):
+def learner(*, timing: dict[str, Any] = IMMEDIATE, heads: tuple[float, float, float, float] | None = None,
+            hidden: DenseGLE | None = None, **options: object) -> tuple[DenseGLE, ActorCritic]:
     """A learner whose heads stay where `heads` puts them unless `options` give them learning rates."""
     layers = [hidden or DenseGLE(1, 2, 1, [0.5, -0.25], activation="tanh"), DenseGLE(1, 1, 1, [1.0])]
     model = MultilayerGLE(layers)
@@ -28,7 +36,9 @@ def learner(*, timing=IMMEDIATE, heads=None, hidden=None, **options):
 class HiddenSensitivity(unittest.TestCase):
     INPUTS, NEURONS, ACTIONS = 2, 3, 3
 
-    def log_probabilities(self, parameters, heads, observations, choices):
+    def log_probabilities(self, parameters: list[float], heads: list[float],
+                          observations: list[list[tuple[float, ...]]],
+                          choices: list[tuple[tuple[int, ...], int]]) -> list[float]:
         """Each chosen action's log probability, following the GLE equations in double precision."""
         inputs, neurons = self.INPUTS, self.NEURONS
         weights, bias = parameters[:inputs * neurons], parameters[inputs * neurons:]
@@ -47,7 +57,7 @@ class HiddenSensitivity(unittest.TestCase):
             found.append(scores[action] - log(sum(map(exp, scores.values()))))
         return found
 
-    def test_eligibility_is_the_slope_of_the_chosen_actions_log_probability(self):
+    def test_eligibility_is_the_slope_of_the_chosen_actions_log_probability(self) -> None:
         generator = Random(31)
         weights = [generator.uniform(-1, 1) for _ in range(self.INPUTS * self.NEURONS)]
         bias = [generator.uniform(-1, 1) for _ in range(self.NEURONS)]
@@ -81,7 +91,7 @@ class HiddenSensitivity(unittest.TestCase):
 
 
 class HiddenReward(unittest.TestCase):
-    def test_native_credit_rejects_ragged_weights_before_decay_or_update(self):
+    def test_native_credit_rejects_ragged_weights_before_decay_or_update(self) -> None:
         model = MultilayerGLE.from_widths(1, (2, 2, 1), seed=3)
         layers, models = model._cpu_bindings(TIMING["dt"])
         # Seven traces match the parameter count but five weights cannot
@@ -96,7 +106,7 @@ class HiddenReward(unittest.TestCase):
         self.assertFalse(_cpu_backend().learn_hidden_from_error(ragged, models, hidden, 1.0, 1.0, False))
         self.assertEqual((weights, traces, list(layers[0]["bias"])), before)
 
-    def test_a_late_reward_reaches_the_earlier_choice_through_forced_waits(self):
+    def test_a_late_reward_reaches_the_earlier_choice_through_forced_waits(self) -> None:
         for reward, change in ((2.0, 0.0064), (-2.0, -0.0064)):
             with self.subTest(reward=reward):
                 hidden, agent = learner()
@@ -110,8 +120,8 @@ class HiddenReward(unittest.TestCase):
                 self.assertAlmostEqual(hidden.weights[0], 0.5 + change, places=6)
                 self.assertEqual(hidden.weights[1], -0.25)
 
-    def test_without_it_the_learner_and_its_hidden_layer_stay_as_they_were(self):
-        def play(**options):
+    def test_without_it_the_learner_and_its_hidden_layer_stay_as_they_were(self) -> None:
+        def play(**options: Any) -> tuple[Any, ...]:
             model = MultilayerGLE.from_widths(1, (2, 4, 2), seed=3)
             agent = ActorCritic(model, 2, **TIMING, actor_learning_rate=0.2, critic_learning_rate=0.1,
                                 lambda_actor=0.9, lambda_critic=0.9, seed=8, **options)
@@ -130,7 +140,7 @@ class HiddenReward(unittest.TestCase):
         self.assertNotEqual(learned[2][0]["weights"], learned[3][0]["weights"])
         self.assertEqual(learned[2][1], learned[3][1])
 
-    def test_an_episode_ends_with_its_update_and_leaves_no_credit_behind(self):
+    def test_an_episode_ends_with_its_update_and_leaves_no_credit_behind(self) -> None:
         for ending in ("terminated", "truncated"):
             with self.subTest(ending=ending):
                 hidden, agent = learner(heads=(1.0, 0.0, -1.0, 0.0), lambda_hidden=1.0)
@@ -144,7 +154,7 @@ class HiddenReward(unittest.TestCase):
                 agent.report_reward(1.0, terminated=True)
                 self.assertEqual(tuple(hidden.weights), changed)
 
-    def test_the_first_reward_moves_only_the_heads(self):
+    def test_the_first_reward_moves_only_the_heads(self) -> None:
         hidden, agent = learner(actor_learning_rate=0.5)
         before = tuple(hidden.weights)
         agent.select_action(CHOICE)
@@ -154,7 +164,7 @@ class HiddenReward(unittest.TestCase):
         agent.report_reward(1.0, terminated=True)
         self.assertNotEqual(tuple(hidden.weights), before)
 
-    def test_environments_share_the_hidden_weights_and_keep_their_own_credit(self):
+    def test_environments_share_the_hidden_weights_and_keep_their_own_credit(self) -> None:
         hidden, agent = learner(heads=(1.0, 0.0, -1.0, 0.0), environments=2)
         agent.select_action(CHOICE, environment=0)
         kept = tuple(eligibility(agent))
@@ -167,7 +177,7 @@ class HiddenReward(unittest.TestCase):
         self.assertEqual(other.weights, hidden.weights)
         self.assertEqual(other.bias, hidden.bias)
 
-    def test_a_frozen_layer_stays_frozen(self):
+    def test_a_frozen_layer_stays_frozen(self) -> None:
         layer = DenseGLE(1, 2, 1, [0.5, -0.25], activation="tanh", eta_scale=0.0)
         hidden, agent = learner(heads=(1.0, 0.0, -1.0, 0.0), hidden=layer)
         before = tuple(hidden.weights), tuple(hidden.bias)
@@ -175,7 +185,7 @@ class HiddenReward(unittest.TestCase):
         agent.report_reward(1.0, terminated=True)
         self.assertEqual((tuple(hidden.weights), tuple(hidden.bias)), before)
 
-    def test_networks_it_cannot_credit_are_refused(self):
+    def test_networks_it_cannot_credit_are_refused(self) -> None:
         own_times = DenseGLE(1, 2, 1, [0.5, -0.25], tau_m=(0.5,))
         with self.assertRaisesRegex(ValueError, "hidden_learning_rate"):
             learner(hidden=own_times)

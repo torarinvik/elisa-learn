@@ -6,7 +6,7 @@ import ctypes
 import unittest
 from array import array
 from random import Random
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from elisa_learn import (
     ActorCritic,
@@ -23,9 +23,12 @@ from elisa_learn.networks import DenseNetwork, RolloutLearner
 
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
 
+if TYPE_CHECKING:
+    from elisa_learn._types import Dynamics
+
 ROWS, INPUTS, ACTIONS, TURNS = 3, 2, 3, 40
-TIMING = {"dt": 0.125, "tau_m": 0.25, "tau_r": 0.125}
-RATES = {"actor_learning_rate": 0.3, "critic_learning_rate": 0.2, "gamma": 0.9, "lambda_actor": 0.7,
+TIMING: Dynamics = {"dt": 0.125, "tau_m": 0.25, "tau_r": 0.125}
+RATES: dict[str, Any] = {"actor_learning_rate": 0.3, "critic_learning_rate": 0.2, "gamma": 0.9, "lambda_actor": 0.7,
          "lambda_critic": 0.5}
 
 
@@ -57,10 +60,10 @@ class World:
         for place, value in enumerate(self.shown):
             turn.observations[place] = value
 
-    def frame(self, row: int) -> memoryview:
+    def frame(self, row: int) -> memoryview[float]:
         return memoryview(self.shown[row * INPUTS:(row + 1) * INPUTS]).cast("B").cast("f", (1, 1, INPUTS))
 
-    def frames(self) -> memoryview:
+    def frames(self) -> memoryview[float]:
         return memoryview(self.shown[:]).cast("B").cast("f", (1, ROWS, INPUTS))
 
 
@@ -76,6 +79,7 @@ def held(agent: BatchActorCritic | ActorCritic) -> list[bytes]:
 
 class PractiseTest(unittest.TestCase):
     def test_a_batch_of_environments(self) -> None:
+        options: dict[str, Any]
         for options in ({}, {"hidden_learning_rate": 0.05, "lambda_hidden": 0.5},
                         {"critics": {"far": Critic(0.99, 0.5, "found")}}):
             with self.subTest(**options):
@@ -93,6 +97,7 @@ class PractiseTest(unittest.TestCase):
                 self.assertEqual(list(many.actions), list(single.actions))
 
     def test_one_environment_after_another(self) -> None:
+        options: dict[str, Any]
         for options in ({}, {"hidden_learning_rate": 0.05, "hidden_update_limit": 0.01}, {"action_features": 0}):
             with self.subTest(**options):
                 many, single = (ActorCritic(MultilayerGLE.from_widths(1, (INPUTS, 6, 4), seed=1), ACTIONS, environments=ROWS,
@@ -115,6 +120,7 @@ class PractiseTest(unittest.TestCase):
                                  single.select_action(by_hand.frame(0) if idle[0] else None).action)
 
     def test_whole_rollouts(self) -> None:
+        options: dict[str, Any]
         for options in ({"optimizer": "adam"}, {"credit": "traces", "continuing": True}):
             with self.subTest(**options):
                 many, single = (PolicyTrainer(MultilayerGLE.from_widths(ROWS, (INPUTS, 6, ACTIONS + 1), seed=1), seed=3, clip=0.2,
@@ -126,6 +132,7 @@ class PractiseTest(unittest.TestCase):
 
     @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
     def test_whole_rollouts_on_a_gpu(self) -> None:
+        options: dict[str, Any]
         for options in ({"optimizer": "adam", "weight_decay": 0.01}, {"momentum": 0.5, "continuing": True}):
             with self.subTest(**options):
                 many, single = (PolicyTrainer(

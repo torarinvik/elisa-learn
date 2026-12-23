@@ -1,27 +1,38 @@
 """Learning how to act from whole rollouts."""
+
+from __future__ import annotations
+
 from array import array
 from math import exp, log
 from random import Random
+from typing import TYPE_CHECKING, Any
 import unittest
 
 from elisa_learn import DenseGLE, MultilayerGLE, PolicyTrainer
 from elisa_learn._layers import _cpu_backend
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from elisa_learn import PolicyReport
+    from elisa_learn._types import Device, Dynamics
+
 # Where a record counts whether only the trainer has run the network since the rollout began, as `rollout_layout.elisa` says.
 ALONE = 8
-INSTANT = dict(dt=0.1, tau_m=0.1, tau_r=0.1)
+INSTANT: Dynamics = {"dt": 0.1, "tau_m": 0.1, "tau_r": 0.1}
 AIMS = dict(gamma=0.9, reach=0.8, entropy=0.1, guess=0.5, limit=0.0, even=False, continuing=False)
 
 
-def network(environments, inputs, actions, hidden=16, device=None, seed=1):
+def network(environments: int, inputs: int, actions: int, hidden: int = 16, device: Device | None = None,
+            seed: int = 1) -> MultilayerGLE:
     model = MultilayerGLE([DenseGLE.initialized(environments, inputs, hidden, activation="tanh", seed=seed),
                            DenseGLE.initialized(environments, hidden, actions + 1, seed=seed + 1)])
     return model if device is None else MultilayerGLE.from_state_dict(model.state_dict(), device=device)
 
 
 class KernelTests(unittest.TestCase):
-    def rollout(self, steps=4, batch=2, seed=3, **changes):
+    def rollout(self, steps: int = 4, batch: int = 2, seed: int = 3, **changes: Any) -> dict[str, Any]:
         generator = Random(seed)
         size = steps * batch
         return dict(dict(rates=array("f", (generator.gauss(0, 1) for _ in range((size + batch) * 4))),
@@ -29,12 +40,12 @@ class KernelTests(unittest.TestCase):
                          rewards=array("f", (generator.gauss(0, 1) for _ in range(size))),
                          ended=array("I", [0] * size), elapsed=array("f"), batch=batch), **changes)
 
-    def judge(self, rollout, **aims):
+    def judge(self, rollout: dict[str, Any], **aims: Any) -> tuple[int, list[array[float]]]:
         size = len(rollout["rewards"])
         judged = [array("f", bytes(4 * size)) for _ in range(3)]
         return _cpu_backend().judge_rollout(rollout, dict(AIMS, **aims), *judged), judged
 
-    def test_advantages_look_past_the_next_guess(self):
+    def test_advantages_look_past_the_next_guess(self) -> None:
         rollout = self.rollout(steps=3, batch=1)
         guesses, rewards = rollout["rates"][3::4], rollout["rewards"]
         count, (advantages, returns, _) = self.judge(rollout)
@@ -45,7 +56,7 @@ class KernelTests(unittest.TestCase):
             self.assertAlmostEqual(advantages[step], later, places=5)
             self.assertAlmostEqual(returns[step], later + guesses[step], places=5)
 
-    def test_an_end_stops_credit_and_then_the_row_stops_counting(self):
+    def test_an_end_stops_credit_and_then_the_row_stops_counting(self) -> None:
         rollout = self.rollout(steps=3, batch=1, ended=array("I", [0, 1, 0]))
         guesses, rewards = rollout["rates"][3::4], rollout["rewards"]
         count, (advantages, _, counts) = self.judge(rollout)
@@ -55,20 +66,20 @@ class KernelTests(unittest.TestCase):
         count, (_, _, counts) = self.judge(rollout, continuing=True)
         self.assertEqual((count, counts.tolist()), (3, [1.0] * 3))
 
-    def test_longer_steps_discount_more(self):
+    def test_longer_steps_discount_more(self) -> None:
         rollout = self.rollout(steps=1, batch=1, elapsed=array("f", [3.0]))
         _, (advantages, _, _) = self.judge(rollout)
         guesses = rollout["rates"][3::4]
         self.assertAlmostEqual(advantages[0], rollout["rewards"][0] + 0.9 ** 3 * guesses[1] - guesses[0], places=6)
 
-    def test_signals_are_the_slopes_of_the_policys_aims(self):
+    def test_signals_are_the_slopes_of_the_policys_aims(self) -> None:
         for limit in (0.0, 0.3):
             rollout = self.rollout(ended=array("I", [0, 0, 0, 1, 0, 0, 0, 0]))
-            aims = dict(AIMS, limit=limit)
+            aims: dict[str, Any] = dict(AIMS, limit=limit)
             _, judged = self.judge(rollout)
             chances = array("f", [-1.1] * 8)
 
-            def value():
+            def value() -> float:
                 total = 0.0
                 for row in range(8):
                     *scores, guess = rollout["rates"][4 * row:4 * row + 4]
@@ -96,7 +107,7 @@ class KernelTests(unittest.TestCase):
                 rollout["rates"][position] = before
                 self.assertAlmostEqual(signal, (up - down) / 2e-3, places=2)
 
-    def test_advantages_share_one_scale(self):
+    def test_advantages_share_one_scale(self) -> None:
         count, (advantages, _, counts) = self.judge(self.rollout(steps=20, ended=array("I", [0] * 20 + [1] + [0] * 19)),
                                                     even=True)
         kept = [value for value, counted in zip(advantages, counts) if counted]
@@ -104,14 +115,14 @@ class KernelTests(unittest.TestCase):
         self.assertAlmostEqual(sum(kept) / count, 0.0, places=5)
         self.assertAlmostEqual(sum(value * value for value in kept) / count, 1.0, places=3)
 
-    def test_choices_follow_the_scores(self):
+    def test_choices_follow_the_scores(self) -> None:
         rates = array("f", [0.0, log(3.0), 9.0] * 4000)
         actions, chances = array("I", [0] * 4000), array("f", bytes(16000))
         _cpu_backend().choose_actions(rates, 4000, 7, 1, actions, chances)
         self.assertAlmostEqual(sum(actions) / 4000, 0.75, delta=0.03)
         self.assertAlmostEqual(chances[actions.index(1)], log(0.75), places=5)
 
-    def test_choice_rows_require_a_score_and_ignore_the_final_guess(self):
+    def test_choice_rows_require_a_score_and_ignore_the_final_guess(self) -> None:
         actions = array("I", [9, 9])
         chances = array("f", [7, 7])
         for rates in ([1, 2], [1, 2, 3]):
@@ -124,14 +135,15 @@ class KernelTests(unittest.TestCase):
         self.assertEqual(list(actions), [0, 0])
         self.assertEqual(list(chances), [0, 0])
 
-    def test_shapes_that_do_not_fit_are_refused(self):
+    def test_shapes_that_do_not_fit_are_refused(self) -> None:
+        changes: dict[str, Any]
         for changes in (dict(actions=array("I", [3] * 8)), dict(ended=array("I", [0] * 7)), dict(batch=3)):
             count, _ = self.judge(dict(self.rollout(), **changes))
             self.assertEqual(count, 0)
 
 
 class PolicyTests(unittest.TestCase):
-    def play(self, device=None, rounds=40, **options):
+    def play(self, device: Device | None = None, rounds: int = 40, **options: Any) -> tuple[float, PolicyReport]:
         """Choose the action whose input is lit; the reward comes only after an unlit wait."""
         environments, generator = 16, Random(2)
         model = network(environments, 3, 2, device=device)
@@ -149,22 +161,23 @@ class PolicyTests(unittest.TestCase):
         self.assertLessEqual(report.entropy, log(2) + 1e-6)
         return sum(scores[-5:]) / 5, report
 
-    def test_it_learns_what_pays_later(self):
+    def test_it_learns_what_pays_later(self) -> None:
         self.assertGreater(self.play()[0], 0.9)
 
-    def test_a_limit_allows_several_passes(self):
+    def test_a_limit_allows_several_passes(self) -> None:
         score, report = self.play(clip=0.2)
         self.assertGreater(score, 0.9)
         self.assertGreaterEqual(report.held, 0.0)
 
     @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
-    def test_a_gpu_learns_it_too(self):
+    def test_a_gpu_learns_it_too(self) -> None:
         self.assertGreater(self.play(device=BLOCK_DEVICE)[0], 0.9)
 
-    def test_membranes_carry_what_was_seen(self):
+    def test_membranes_carry_what_was_seen(self) -> None:
         """The cue shows once; only a network whose membranes linger can act on it a step later."""
         scores = []
-        for timing in (INSTANT, dict(dt=0.1, tau_m=0.4, tau_r=0.1)):
+        timings: tuple[Dynamics, ...] = (INSTANT, {"dt": 0.1, "tau_m": 0.4, "tau_r": 0.1})
+        for timing in timings:
             generator, environments = Random(4), 32
             trainer = PolicyTrainer(network(environments, 2, 2), **timing, gamma=0.5, optimizer="adam")
             for _ in range(80):
@@ -178,12 +191,14 @@ class PolicyTests(unittest.TestCase):
         self.assertLess(scores[0], 0.8)
         self.assertGreater(scores[1], 0.9)
 
-    def taught(self, timing, lengths=(3, 20, 5, 5), between=lambda trainer: None, remembers=None, **options):
+    def taught(self, timing: Dynamics, lengths: tuple[int, int, int, int] = (3, 20, 5, 5),
+               between: Callable[..., Any] = lambda trainer: None, remembers: bool | None = None,
+               **options: Any) -> list[float]:
         """The weights after rollouts of some lengths, where `between` may meddle before each learn()."""
         environments, generator = 4, Random(6)
         trainer = PolicyTrainer(network(environments, 3, 2), **timing, optimizer="adam", **options)
 
-        def seen():
+        def seen() -> array[float]:
             return array("f", (generator.gauss(0, 1) for _ in range(3 * environments)))
 
         for length in lengths:
@@ -200,11 +215,13 @@ class PolicyTests(unittest.TestCase):
                 self.assertEqual(trainer.network._steps - ran, (passes - remembers) * (length + 1))
         return [value for layer in trainer.network.layers for part in (layer.weights, layer.bias) for value in part]
 
-    def test_what_acting_found_need_not_be_found_again(self):
-        def forget(trainer):
+    def test_what_acting_found_need_not_be_found_again(self) -> None:
+        def forget(trainer: PolicyTrainer) -> None:
             trainer._record[0][ALONE] = 0
 
-        for timing in (INSTANT, dict(dt=0.1, tau_m=0.4, tau_r=0.2)):
+        timings: tuple[Dynamics, ...] = (INSTANT, {"dt": 0.1, "tau_m": 0.4, "tau_r": 0.2})
+        for timing in timings:
+            options: dict[str, Any]
             for options in (dict(), dict(clip=0.2), dict(continuing=True)):
                 with self.subTest(**timing, **options):
                     remembered = self.taught(timing, remembers=True, **options)
@@ -212,18 +229,18 @@ class PolicyTests(unittest.TestCase):
                     for value, wanted in zip(remembered, rerun):
                         self.assertAlmostEqual(value, wanted, places=4)
 
-    def test_what_acting_found_is_dropped_once_the_network_moves(self):
-        def run(trainer):
+    def test_what_acting_found_is_dropped_once_the_network_moves(self) -> None:
+        def run(trainer: PolicyTrainer) -> None:
             trainer.network.run([[[0.0] * 3] * 4], [[[0.0] * 3] * 4], eta=0.0, **INSTANT)
 
-        def push(trainer):
+        def push(trainer: PolicyTrainer) -> None:
             trainer.network.layers[0].weights[0] += 0.01
 
         self.taught(INSTANT, between=run, remembers=False)
         self.taught(INSTANT, between=push, remembers=False)
         self.taught(INSTANT, remembers=False, credit="traces")
 
-    def test_order_of_calls(self):
+    def test_order_of_calls(self) -> None:
         trainer = PolicyTrainer(network(1, 2, 2), **INSTANT)
         with self.assertRaisesRegex(RuntimeError, "start"):
             trainer.step([0.0], [[0.0, 0.0]])

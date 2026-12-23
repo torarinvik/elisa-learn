@@ -1,16 +1,24 @@
 """Posterior updates, informative probes, novelty, and context switch recovery."""
 
+from __future__ import annotations
+
 from array import array
 from math import exp
+from typing import TYPE_CHECKING, Any
 import unittest
 from unittest.mock import patch
 
 from elisa_learn import SuccessorAdapter, SuccessorContextFilter, SuccessorPredictor
 
-TIMING = dict(dt=0.125, tau_m=0.125, tau_r=0.125)
+if TYPE_CHECKING:
+    from elisa_learn import SuccessorSnapshot
+    from elisa_learn._types import Dynamics
+
+TIMING: Dynamics = {"dt": 0.125, "tau_m": 0.125, "tau_r": 0.125}
 
 
-def bank(vectors, hidden_indices=()):
+def bank(vectors: dict[str, tuple[float, ...]],
+         hidden_indices: tuple[int, ...] | None = ()) -> tuple[SuccessorAdapter, dict[str, Any], SuccessorSnapshot]:
     first = next(iter(vectors.values()))
     predictor = SuccessorPredictor(1, 1, (2,), len(first), 1, seed=29, **TIMING)
     head = predictor.network.layers[-1]
@@ -31,7 +39,7 @@ def bank(vectors, hidden_indices=()):
 
 
 class ContextRecognition(unittest.TestCase):
-    def test_bayesian_weights_match_direct_predictive_likelihood(self):
+    def test_bayesian_weights_match_direct_predictive_likelihood(self) -> None:
         adapter, states, moment = bank({"left": (-1.0,), "right": (1.0,)})
         recognizer = SuccessorContextFilter(adapter, states, unknown_prior=0)
         recognizer.reset(prior={"left": 3.0, "right": 1.0})
@@ -46,7 +54,7 @@ class ContextRecognition(unittest.TestCase):
         self.assertAlmostEqual(dict(belief.probabilities)["right"], scores[1] / sum(scores), places=13)
         self.assertEqual(belief.unknown_probability, 0.0)
 
-    def test_active_probe_drops_already_resolved_questions(self):
+    def test_active_probe_drops_already_resolved_questions(self) -> None:
         vectors = {"00": (-1, -1, 0.0), "01": (-1, 1, 0.0), "10": (1, -1, 0.0), "11": (1, 1, 0.0)}
         adapter, states, moment = bank(vectors)
         fixed = adapter.predictor.network.state_dict()
@@ -69,7 +77,7 @@ class ContextRecognition(unittest.TestCase):
         self.assertEqual(recognizer.observe(moment, 1, (-1.0,)).resolve(), "10")
         self.assertEqual(adapter.predictor.network.state_dict(), fixed)
 
-    def test_cached_scores_match_general_scores_for_a_constant_hidden_design(self):
+    def test_cached_scores_match_general_scores_for_a_constant_hidden_design(self) -> None:
         vectors = {"00": (-1, -1, 0.0), "01": (-1, 1, 0.0), "10": (1, -1, 0.0), "11": (1, 1, 0.0)}
         fixed, states, moment = bank(vectors)
         dynamic, other_states, other_moment = bank(vectors, hidden_indices=None)
@@ -84,7 +92,7 @@ class ContextRecognition(unittest.TestCase):
             for value, expected in zip(left, right):
                 self.assertAlmostEqual(value, expected, places=12)
 
-    def test_novel_evidence_abstains_and_does_not_rewrite_the_bank(self):
+    def test_novel_evidence_abstains_and_does_not_rewrite_the_bank(self) -> None:
         adapter, states, moment = bank({"left": (-1.0,), "right": (1.0,)})
         recognizer = SuccessorContextFilter(adapter, states)
         before = adapter.state_dict()
@@ -102,7 +110,7 @@ class ContextRecognition(unittest.TestCase):
             recognizer.observe(moment, 0, (float("nan"),))
         self.assertEqual(recognizer.belief, before)
 
-    def test_switch_prior_can_recover_after_sustained_old_evidence(self):
+    def test_switch_prior_can_recover_after_sustained_old_evidence(self) -> None:
         adapter, states, moment = bank({"left": (-1.0,), "right": (1.0,)})
         switching = SuccessorContextFilter(adapter, states, unknown_prior=0.0, switch_probability=0.04)
         fixed = SuccessorContextFilter(adapter, states, unknown_prior=0.0)

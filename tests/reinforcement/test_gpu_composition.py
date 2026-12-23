@@ -1,7 +1,10 @@
 """GPU action compositions share one residual across their readout bases."""
 
+from __future__ import annotations
+
 from importlib.util import find_spec
 from math import sin
+from typing import TYPE_CHECKING, Any
 import unittest
 from unittest.mock import patch
 
@@ -9,19 +12,22 @@ from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
 from elisa_learn import SuccessorPredictor
 from elisa_learn._gpu_training import _blocks
 
+if TYPE_CHECKING:
+    from elisa_learn._types import Device, Dynamics, Matrix
 
-TIMING = dict(dt=0.125, tau_m=0.625, tau_r=0.375)
+
+TIMING: Dynamics = {"dt": 0.125, "tau_m": 0.625, "tau_r": 0.375}
 DESCRIPTORS = ((0.0, 0.0, 0.0), (-1.0, 0.0, 0.0), (0.0, 1.5, 0.0), (-1.0, 1.5, -1.5))
 BATCH, INPUTS = 2, 3
 PASSES = (_blocks._LAYER_PASSES, _blocks._WAVEFRONT_PASSES, _blocks._SPAN_PASSES)
 
 
-def model(features, device=BLOCK_DEVICE, *, descriptors=DESCRIPTORS):
+def model(features: int, device: Device = BLOCK_DEVICE, *, descriptors: Matrix = DESCRIPTORS) -> SuccessorPredictor:
     return SuccessorPredictor(BATCH, INPUTS, (6, 4), len(descriptors), features, seed=15,
                               device=device, action_descriptors=descriptors, **TIMING)
 
 
-def history(steps, features):
+def history(steps: int, features: int) -> tuple[list[list[Any]], list[list[int | None]], list[list[Any]]]:
     frames = [[tuple(sin(step / 12 + row + feature) for feature in range(INPUTS))
                for row in range(BATCH)] for step in range(steps)]
     actions = [[(step + row) % len(DESCRIPTORS) if (step + row) % 3 == 0 and not 4 <= step < 8 else None
@@ -34,7 +40,7 @@ def history(steps, features):
 
 @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
 class GPUComposition(unittest.TestCase):
-    def assert_state_matches(self, first, second, tolerance):
+    def assert_state_matches(self, first: SuccessorPredictor, second: SuccessorPredictor, tolerance: float) -> None:
         left, right = (candidate.network.state_dict() for candidate in (first, second))
         for field in ("steps", "adam_steps"):
             self.assertEqual(left.get(field), right.get(field))
@@ -45,7 +51,7 @@ class GPUComposition(unittest.TestCase):
                     self.assertAlmostEqual(value, reference, delta=tolerance, msg=field)
 
     @unittest.skipUnless(find_spec("elisa_learn._cpu"), "needs the CPU extension")
-    def test_cpu_agrees_with_gpu_across_empty_and_partial_blocks(self):
+    def test_cpu_agrees_with_gpu_across_empty_and_partial_blocks(self) -> None:
         for features in (1, 3):
             for optimizer in ("sgd", "adam"):
                 with self.subTest(features=features, optimizer=optimizer):
@@ -58,7 +64,7 @@ class GPUComposition(unittest.TestCase):
                         self.assertAlmostEqual(*losses, delta=2e-5)
                         self.assert_state_matches(cpu, gpu, 2e-5)
 
-    def test_all_gpu_passes_and_replay_agree_on_composed_losses_and_updates(self):
+    def test_all_gpu_passes_and_replay_agree_on_composed_losses_and_updates(self) -> None:
         features, steps = 3, 65
         data = history(steps, features)
         bank = tuple(tuple(zip(*values)) for values in data)
@@ -82,7 +88,7 @@ class GPUComposition(unittest.TestCase):
                     self.assert_state_matches(expected, direct, 2e-5)
                     self.assert_state_matches(direct, resident, 1e-6)
 
-    def test_kept_coefficients_cannot_be_used_by_a_different_catalogue(self):
+    def test_kept_coefficients_cannot_be_used_by_a_different_catalogue(self) -> None:
         trainer = model(1)
         replay = trainer.keep_replay(*(tuple(zip(*values)) for values in history(6, 1)))
         changed = model(1, descriptors=(*DESCRIPTORS[:-1], (1.0, 1.5, 1.5)))
@@ -92,5 +98,6 @@ class GPUComposition(unittest.TestCase):
         self.assertEqual(changed.network.state_dict(), before)
 
     @staticmethod
-    def sample(data, group):
+    def sample(data: tuple[list[list[Any]], list[list[int | None]], list[list[Any]]],
+               group: tuple[int, int]) -> list[Any]:
         return [[[row[index] for index in group] for row in values] for values in data]

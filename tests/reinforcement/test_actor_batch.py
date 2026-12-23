@@ -1,4 +1,7 @@
 """Stepping many environments in one call matches stepping them one at a time."""
+
+from __future__ import annotations
+
 import pickle
 import tempfile
 import unittest
@@ -7,6 +10,7 @@ from copy import deepcopy
 from ctypes import addressof
 from pathlib import Path
 from random import Random
+from typing import TYPE_CHECKING, Any
 from unittest import mock
 
 from elisa_learn import (
@@ -18,28 +22,34 @@ from elisa_learn import (
 )
 from reinforcement.reference_actor import draw_next
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from elisa_learn import ActionDecision
+
 ROWS, ACTIONS, WIDTH, SEED = 5, 3, 2, 11
-OPTIONS = dict(dt=0.125, tau_m=0.25, tau_r=0.125, gamma=0.9, actor_learning_rate=0.3,
+OPTIONS: dict[str, Any] = dict(dt=0.125, tau_m=0.25, tau_r=0.125, gamma=0.9, actor_learning_rate=0.3,
                critic_learning_rate=0.2, lambda_actor=0.7, lambda_critic=0.5)
 
 
-def chosen_alone(single, turn, row, inputs=None):
+def chosen_alone(single: ActorCritic, turn: int, row: int,
+                 inputs: list[list[tuple[float, ...]]] | None = None) -> ActionDecision:
     """What the sequential agent chooses in one environment with the number that the batch drew for that row."""
     draw_next(single, _cpu_backend().actor_draw(SEED, turn, row))
     return single.select_action(inputs, environment=row)
 
 
-def packed(frames):
+def packed(frames: list[list[tuple[float, ...]]]) -> memoryview[float]:
     values = array("f", (value for frame in frames for row in frame for value in row))
     return memoryview(values).cast("B").cast("f", (len(frames), ROWS, WIDTH))
 
 
 class BatchActorCriticChecks(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         self.model = MultilayerGLE.from_widths(1, (WIDTH, 4, 3, 1), seed=3)
         self.batch = BatchActorCritic(self.model, ACTIONS, ROWS, seed=SEED, **OPTIONS)
 
-    def test_step_borrows_contiguous_frames_and_releases_feedback(self):
+    def test_step_borrows_contiguous_frames_and_releases_feedback(self) -> None:
         raw = array("f", [0.5, -0.5] * ROWS)
         rewards = array("d", [0.25] * ROWS)
         ended = array("I", [0] * ROWS)
@@ -47,8 +57,8 @@ class BatchActorCriticChecks(unittest.TestCase):
         native = self.batch._steps
         seen = []
 
-        def observing(name):
-            def observe(*arguments):
+        def observing(name: str) -> Callable[..., Any]:
+            def observe(*arguments: Any) -> int:
                 # The library reads the caller's own frames, which follow what came of the agent's actions.
                 frames = arguments[0 if name == "act" else 6]
                 self.assertEqual(addressof(frames._obj), raw.buffer_info()[0])
@@ -68,7 +78,7 @@ class BatchActorCriticChecks(unittest.TestCase):
         for values in (raw, rewards, ended, elapsed):
             values.append(0)
 
-    def test_rejects_observations_overlapping_live_probabilities(self):
+    def test_rejects_observations_overlapping_live_probabilities(self) -> None:
         frames = packed([[(0.5, -0.5)] * ROWS])
         self.batch.start(frames)
         before = self.batch.actor_weights
@@ -78,11 +88,11 @@ class BatchActorCriticChecks(unittest.TestCase):
         self.assertEqual(self.batch.actor_weights, before)
         self.batch.step([1.0] * ROWS, frames)
 
-    def test_matches_sequential_environments_through_episode_ends(self):
+    def test_matches_sequential_environments_through_episode_ends(self) -> None:
         single = ActorCritic(self.model, ACTIONS, environments=ROWS, **OPTIONS)
         source = Random(5)
 
-        def frames(steps):
+        def frames(steps: int) -> list[list[tuple[float, ...]]]:
             return [[tuple(source.uniform(-1, 1) for _ in range(WIDTH)) for _ in range(ROWS)] for _ in range(steps)]
 
         first = frames(2)
@@ -106,7 +116,9 @@ class BatchActorCriticChecks(unittest.TestCase):
         self.assertEqual(self.batch.critic_weights, single.critic_weights)
 
     def test_copies_and_checkpoints_carry_on_between_an_action_and_its_reward(self) -> None:
-        options = dict(OPTIONS, hidden_learning_rate=0.1, lambda_hidden=0.8, critics={"far": Critic(0.99, 0.5)})
+        options: dict[str, Any] = dict(
+            OPTIONS, hidden_learning_rate=0.1, lambda_hidden=0.8, critics={"far": Critic(0.99, 0.5)}
+        )
         agent = BatchActorCritic(self.model, ACTIONS, ROWS, seed=SEED, **options)
         source = Random(6)
 
@@ -143,7 +155,7 @@ class BatchActorCriticChecks(unittest.TestCase):
             copied.layers[0].weights[0] += 1.0
             self.assertNotEqual(copied.layers[0].weights[0], network.layers[0].weights[0])
 
-    def test_rejects_misuse_without_changing_weights(self):
+    def test_rejects_misuse_without_changing_weights(self) -> None:
         observation = packed([[(0.5, -0.5)] * ROWS])
         with self.assertRaisesRegex(RuntimeError, "start"):
             self.batch.step([0.0] * ROWS, observation)

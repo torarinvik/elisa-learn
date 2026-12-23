@@ -1,19 +1,25 @@
 """Live-state isolation and bounded, batched successor search."""
 
+from __future__ import annotations
+
 from itertools import product
+from typing import TYPE_CHECKING
 import unittest
 
 from elisa_learn import SuccessorPlanner, SuccessorPredictor
 
-TIMING = dict(dt=0.125, tau_m=0.625, tau_r=0.25)
+if TYPE_CHECKING:
+    from elisa_learn._types import Dynamics
+
+TIMING: Dynamics = {"dt": 0.125, "tau_m": 0.625, "tau_r": 0.25}
 
 
-def predictor(descriptors=None):
+def predictor(descriptors: tuple[tuple[float], tuple[float]] | None = None) -> SuccessorPredictor:
     return SuccessorPredictor(1, 2, (4, 3), 2, 2, seed=29, action_descriptors=descriptors, **TIMING)
 
 
 class SuccessorSearch(unittest.TestCase):
-    def test_all_paths_match_separately_replayed_recurrent_states(self):
+    def test_all_paths_match_separately_replayed_recurrent_states(self) -> None:
         warmup = [(0.9, -0.4), (0.1, 0.2)]
         paths = tuple(product((0, 1), repeat=4))
         for descriptors in (None, ((-1.0,), (1.0,))):
@@ -23,7 +29,7 @@ class SuccessorSearch(unittest.TestCase):
                 before = source.network.state_dict()
                 planner = SuccessorPlanner(source, beam_width=16)
 
-                def score(features, path):
+                def score(features: tuple[float, ...], path: tuple[int, ...]) -> float:
                     return features[0] - 0.9 * features[1]
 
                 # This exhaustive oracle intentionally starts each path independently
@@ -47,7 +53,7 @@ class SuccessorSearch(unittest.TestCase):
                 self.assertEqual(found.imagined_steps, 14)
                 self.assertEqual(source.network.state_dict(), before)
 
-    def test_early_goal_and_strict_budget_leave_live_network_untouched(self):
+    def test_early_goal_and_strict_budget_leave_live_network_untouched(self) -> None:
         model = predictor()
         model.encode([(0.7, 0.2)])
         saved = model.network.state_dict()
@@ -62,12 +68,12 @@ class SuccessorSearch(unittest.TestCase):
         self.assertEqual(limited.imagined_steps, 2)
         self.assertEqual(model.network.state_dict(), saved)
 
-    def test_actions_can_depend_on_imagined_observation_and_all_branches_share_a_budget(self):
+    def test_actions_can_depend_on_imagined_observation_and_all_branches_share_a_budget(self) -> None:
         model = predictor()
         model.encode([(1.0, 0.0)])
         visited = []
 
-        def candidates(observation, path):
+        def candidates(observation: tuple[float, ...], path: tuple[int, ...]) -> tuple[int]:
             visited.append((observation, path))
             return (1,) if not path else (0,)
 
@@ -76,7 +82,7 @@ class SuccessorSearch(unittest.TestCase):
         self.assertEqual(result.actions, (1, 0))
         self.assertEqual(visited, [((1.0, 0.0), ()), ((0.0, 1.0), (1,))])
 
-    def test_empty_menu_and_callback_failure_can_be_retried(self):
+    def test_empty_menu_and_callback_failure_can_be_retried(self) -> None:
         model = predictor()
         model.encode([(0.2, 1.0)])
         planner = SuccessorPlanner(model)
@@ -85,14 +91,14 @@ class SuccessorSearch(unittest.TestCase):
             planner.plan((0.2, 1.0), (1,), lambda f, path: float("nan"), horizon=3)
         self.assertEqual(planner.plan((0.2, 1.0), (1,), lambda f, path: 0.0, horizon=1).actions, (1,))
 
-    def test_graph_search_discards_revisits_and_provides_forecasts_for_reuse(self):
-        def frame(cell):
+    def test_graph_search_discards_revisits_and_provides_forecasts_for_reuse(self) -> None:
+        def frame(cell: int) -> tuple[float, ...]:
             return tuple(float(feature == cell) for feature in range(5))
 
-        def key(features):
+        def key(features: tuple[float, ...]) -> int:
             return max(range(len(features)), key=features.__getitem__)
 
-        def transition(cell, action):
+        def transition(cell: int, action: int) -> int:
             return max(0, cell - 1) if action == 0 else min(4, cell + 1)
 
         from math import tanh
@@ -118,7 +124,7 @@ class SuccessorSearch(unittest.TestCase):
         self.assertEqual(found.imagined_steps, 3)
         self.assertEqual(model.network.state_dict(), checkpoint)
 
-    def test_equal_scores_keep_the_first_candidate_in_searches_of_any_length(self):
+    def test_equal_scores_keep_the_first_candidate_in_searches_of_any_length(self) -> None:
         model = predictor()
         model.encode([(0.7, 0.2)])
         planner = SuccessorPlanner(model, beam_width=20, state_key=tuple)
@@ -127,7 +133,7 @@ class SuccessorSearch(unittest.TestCase):
         graph = planner.plan((0.7, 0.2), (1, 0), lambda f, path: 0.5, horizon=6, search="graph")
         self.assertEqual((graph.actions, graph.evaluations, graph.imagined_steps), ((1,), 126, 62))
 
-    def test_can_search_a_catalog_only_available_at_decision_time(self):
+    def test_can_search_a_catalog_only_available_at_decision_time(self) -> None:
         model = predictor(((-1.0,), (1.0,)))
         observation = (0.8, 0.3)
         hidden = model.encode([observation])
