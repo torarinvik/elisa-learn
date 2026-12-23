@@ -1,22 +1,28 @@
 """Blocked QR against incremental updates on the same independent rows."""
 
+from __future__ import annotations
+
 import importlib.util
 import os
 import time
 import unittest
 from array import array
 from random import Random
+from typing import TYPE_CHECKING, Any
 
 from elisa_learn import _cpu
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
-def zeros(count):
+
+def zeros(count: int) -> array[float]:
     return array("d", [0.0]) * count
 
 
 @unittest.skipUnless(importlib.util.find_spec("elisa_learn.ridge_qr"), "build with make ridge-qr")
 class RidgePanelTest(unittest.TestCase):
-    def test_nonzero_prior_and_nearly_dependent_columns(self):
+    def test_nonzero_prior_and_nearly_dependent_columns(self) -> None:
         from elisa_learn import ridge_qr
 
         rng = Random(43)
@@ -35,7 +41,7 @@ class RidgePanelTest(unittest.TestCase):
                     self.assertAlmostEqual(x, y, delta=1e-10)
 
     @unittest.skipUnless(hasattr(time, "CLOCK_THREAD_CPUTIME_ID"), "requires thread clock")
-    def test_measured_update_matches_update_and_checks_clock_storage(self):
+    def test_measured_update_matches_update_and_checks_clock_storage(self) -> None:
         from elisa_learn import ridge_qr
 
         buffers = [array("d", [1.0]) * 1024, zeros(1024), zeros(2050), zeros(2), zeros(128)]
@@ -55,7 +61,7 @@ class RidgePanelTest(unittest.TestCase):
         ridge_qr.measured_coefficients(upper, targets, 1, weights, clock, elapsed)
         self.assertEqual(weights[0], 0)
 
-    def test_invalid_storage_and_nonfinite_inputs_leave_prior_intact(self):
+    def test_invalid_storage_and_nonfinite_inputs_leave_prior_intact(self) -> None:
         from elisa_learn import ridge_qr
 
         for index in range(5):
@@ -72,7 +78,7 @@ class RidgePanelTest(unittest.TestCase):
 
 
 class FactorMergeTest(unittest.TestCase):
-    def check_panel(self, *, cuda):
+    def check_panel(self, *, cuda: bool) -> None:
         if cuda:
             from elisa_learn import ridge_cuda as backend
         else:
@@ -91,7 +97,8 @@ class FactorMergeTest(unittest.TestCase):
         reference = zeros(len(start))
         _cpu.ridge_coefficients(expected, projected, width, reference)
 
-        def fit(operation, left, data, height, solve):
+        def fit(operation: Callable[..., Any], left: tuple[array[float], ...],
+                data: tuple[array[float], array[float]], height: int, solve: bool) -> None:
             panel = zeros(height * columns)
             weights = zeros(len(start) if solve else 0)
             args = (*left, width, *data, panel)
@@ -120,15 +127,15 @@ class FactorMergeTest(unittest.TestCase):
         fit(backend.merge, states[0], states[1], width * 2, True)
 
     @unittest.skipUnless(importlib.util.find_spec("elisa_learn.ridge_qr"), "build with make ridge-qr")
-    def test_cpu_merge(self):
+    def test_cpu_merge(self) -> None:
         self.check_panel(cuda=False)
 
     @unittest.skipUnless(os.environ.get("ELISA_TEST_DEVICE") == "cuda", "requires CUDA")
-    def test_cuda_merge(self):
+    def test_cuda_merge(self) -> None:
         self.check_panel(cuda=True)
 
     @unittest.skipUnless(importlib.util.find_spec("elisa_learn.ridge_qr"), "build with make ridge-qr")
-    def test_merge_rejects_invalid_factors_before_updating(self):
+    def test_merge_rejects_invalid_factors_before_updating(self) -> None:
         from elisa_learn import ridge_qr
 
         for right in ([1, 2], [1, 2, 0], [1, float("inf"), 3]):
@@ -140,7 +147,7 @@ class FactorMergeTest(unittest.TestCase):
             self.assertEqual(targets.tolist(), [1, 1])
 
     @unittest.skipUnless(os.environ.get("ELISA_TEST_DEVICE") == "cuda", "requires CUDA")
-    def test_unavailable_ordinal_does_not_fall_back(self):
+    def test_unavailable_ordinal_does_not_fall_back(self) -> None:
         from elisa_learn import ridge_cuda
 
         upper, targets = array("d", [1]), array("d", [2])
@@ -153,7 +160,7 @@ class FactorMergeTest(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("ELISA_TEST_DEVICE") == "cuda", "requires CUDA")
 class ResidentBatchTest(unittest.TestCase):
-    def test_independent_updates_and_pairwise_merges(self):
+    def test_independent_updates_and_pairwise_merges(self) -> None:
         from elisa_learn import ridge_cuda
 
         # Two different priors. Merge each updated factor with a separate
@@ -190,7 +197,7 @@ class ResidentBatchTest(unittest.TestCase):
             self.assertGreater(metrics[3 * index + 2], 12 * 8)
         self.assertEqual(metrics[2], metrics[5])
 
-    def test_invalid_partition_and_late_failure(self):
+    def test_invalid_partition_and_late_failure(self) -> None:
         from elisa_learn import ridge_cuda
 
         for count, inputs, reason in [(0, [1, 2], "Shape"), (2, [1], "Shape"),

@@ -1,4 +1,7 @@
 """The sequence example learns its synthetic shapes from exact credit over blocks, on a GPU that trains in blocks."""
+
+from __future__ import annotations
+
 import contextlib
 import io
 from pathlib import Path
@@ -15,7 +18,7 @@ CHANCE = .1
 
 @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
 class SequenceBlocksTests(unittest.TestCase):
-    def test_the_example_learns_in_blocks(self):
+    def test_the_example_learns_in_blocks(self) -> None:
         """The bound was set for steps damped by 0.01: three short epochs at the default damping of 0.1 can end on
         the bound itself."""
         arguments = sequence_classification.parser().parse_args(

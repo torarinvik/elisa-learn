@@ -1,5 +1,7 @@
 """Packed trust updates for independent estimators."""
 
+from __future__ import annotations
+
 from array import array
 from math import inf, log
 import unittest
@@ -7,13 +9,13 @@ import unittest
 from elisa_learn.estimation import CategoricalFilter, MixtureEstimator
 
 
-def mixture(count, switch):
+def mixture(count: int, switch: float) -> MixtureEstimator:
     members = [CategoricalFilter([[1]], [[p, 1 - p]]) for p in (0.25, 0.75, 0.5, 0.125)[:count]]
     return MixtureEstimator(members, prior=[1] + [0] * (count - 1), switch=switch)
 
 
 class PackedTrustTests(unittest.TestCase):
-    def test_consecutive_blocks_match_stepwise_switch_and_correction(self):
+    def test_consecutive_blocks_match_stepwise_switch_and_correction(self) -> None:
         for count, switch in ((1, 0.2), (2, 0), (4, 0.0123)):
             reference = mixture(count, switch)
             packed = mixture(count, switch)
@@ -29,7 +31,7 @@ class PackedTrustTests(unittest.TestCase):
                 self.assertEqual(list(scores), expected)
                 self.assertEqual(packed.trust, reference.trust)
 
-    def test_block_major_stream_matches_separate_batches(self):
+    def test_block_major_stream_matches_separate_batches(self) -> None:
         for block in (1, 2, 3, 1024):
             reference = mixture(2, 0.125)
             packed = mixture(2, 0.125)
@@ -44,7 +46,7 @@ class PackedTrustTests(unittest.TestCase):
             self.assertEqual(scores, expected)
             self.assertEqual(packed.trust, reference.trust)
 
-    def test_reject_partial_blocks_before_writing(self):
+    def test_reject_partial_blocks_before_writing(self) -> None:
         packed = mixture(2, 0.25)
         scores = array("d", [7]) * 3
         for block in (0, -1, 2, 4):
@@ -53,7 +55,7 @@ class PackedTrustTests(unittest.TestCase):
             self.assertEqual(packed.trust, (1, 0))
             self.assertEqual(list(scores), [7] * 3)
 
-    def test_prepared_buffers_follow_current_trust_and_release_on_drop(self):
+    def test_prepared_buffers_follow_current_trust_and_release_on_drop(self) -> None:
         packed, reference = mixture(2, 0.25), mixture(2, 0.25)
         rows = array("d", [0, -1, -2, -3])
         scores = array("d", [0, 0])
@@ -82,7 +84,7 @@ class PackedTrustTests(unittest.TestCase):
         rows.append(0)
         scores.append(0)
 
-    def test_late_failure_preserves_trust_for_retry(self):
+    def test_late_failure_preserves_trust_for_retry(self) -> None:
         packed = mixture(2, 0.25)
         scores = array("d", [0]) * 3
         for bad in (-inf, float("nan"), inf):
@@ -92,7 +94,7 @@ class PackedTrustTests(unittest.TestCase):
         packed.combine_into(array("d", [0] * 6), scores)
         self.assertAlmostEqual(packed.trust[0], 0.5625)
 
-    def test_invalid_buffers_and_changed_members(self):
+    def test_invalid_buffers_and_changed_members(self) -> None:
         packed = mixture(1, 0)
         scores = array("d", [0])
         for rows in (scores, array("d"), array("f", [0])):

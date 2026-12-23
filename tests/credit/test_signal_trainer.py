@@ -1,18 +1,28 @@
 """Teaching a network from signals at its output, a block at a time."""
+
+from __future__ import annotations
+
 from array import array
 from random import Random
+from typing import TYPE_CHECKING, Any
 import unittest
 from unittest.mock import patch
 
 from elisa_learn import DenseGLE, LoopTrainer, MultilayerGLE, RowTrainer, SignalTrainer, SlowCopy
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
 
-TIMING = dict(dt=0.1, tau_m=0.5, tau_r=0.3)
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from elisa_learn._types import Activation, Dynamics, Floats
+
+TIMING: Dynamics = {"dt": 0.1, "tau_m": 0.5, "tau_r": 0.3}
 BATCH, STEPS = 3, 6
 WIDTHS = 4, 5, 6, 2
 
 
-def network(activations=("tanh", "softplus", "linear"), times=False, batch=BATCH, seed=3):
+def network(activations: tuple[Activation, ...] = ("tanh", "softplus", "linear"), times: bool = False,
+            batch: int = BATCH, seed: int = 3) -> MultilayerGLE:
     generator = Random(seed)
     layers = []
     for inputs, outputs, activation in zip(WIDTHS, WIDTHS[1:], activations):
@@ -23,12 +33,12 @@ def network(activations=("tanh", "softplus", "linear"), times=False, batch=BATCH
     return MultilayerGLE(layers)
 
 
-def noise(count, seed=1):
+def noise(count: int, seed: int = 1) -> array[float]:
     generator = Random(seed)
     return array("f", (generator.gauss(0, 1) for _ in range(count)))
 
 
-def frames(values, width, batch=BATCH):
+def frames(values: array[float], width: int, batch: int = BATCH) -> memoryview[float]:
     return memoryview(values).cast("B").cast("f", (len(values) // (batch * width), batch, width))
 
 
@@ -36,15 +46,16 @@ INPUTS = frames(noise(STEPS * BATCH * WIDTHS[0]), WIDTHS[0])
 SIGNALS = noise(STEPS * BATCH * WIDTHS[-1], 2)
 
 
-def parameters(model):
+def parameters(model: MultilayerGLE) -> list[Floats]:
     return [buffer for layer in model.layers for buffer in (layer.weights, layer.bias)]
 
 
 class ForwardTests(unittest.TestCase):
-    def test_a_block_has_the_rates_of_a_run(self):
+    def test_a_block_has_the_rates_of_a_run(self) -> None:
         for times in (False, True):
-            for activations in (("tanh", "logistic", "softmax"), ("elu", "leaky_relu", "linear"),
-                                ("relu", "softplus", "tanh")):
+            networks: tuple[tuple[Activation, ...], ...] = (
+                ("tanh", "logistic", "softmax"), ("elu", "leaky_relu", "linear"), ("relu", "softplus", "tanh"))
+            for activations in networks:
                 with self.subTest(times=times, activations=activations):
                     model, reference = network(activations, times), network(activations, times)
                     trainer = SignalTrainer(model, **TIMING)
@@ -58,8 +69,8 @@ class ForwardTests(unittest.TestCase):
                         self.assertEqual(trainer.rates(layer).shape, (STEPS, BATCH, WIDTHS[layer + 1]))
                     self.assertAlmostEqual(model.layers[0].soma[0], reference.layers[0].soma[0], places=5)
 
-    def test_what_is_remembered_nowhere_need_not_be_forgotten(self):
-        instant = dict(dt=0.5, tau_m=0.5, tau_r=0.5)
+    def test_what_is_remembered_nowhere_need_not_be_forgotten(self) -> None:
+        instant: Dynamics = {"dt": 0.5, "tau_m": 0.5, "tau_r": 0.5}
         trainer, reference = SignalTrainer(network(), **instant), network()
         trainer.forward(array("f", [float("nan")]) * len(INPUTS.cast("B").cast("f")))
         rates = trainer.forward(INPUTS).cast("B").cast("f")
@@ -68,7 +79,7 @@ class ForwardTests(unittest.TestCase):
         for own, other in zip(rates, expected):
             self.assertAlmostEqual(own, other, places=5)
 
-    def test_steps_may_last_different_times(self):
+    def test_steps_may_last_different_times(self) -> None:
         model = network()
         rates = SignalTrainer(model, **TIMING).forward(INPUTS, elapsed=[0.1] * STEPS).tolist()
         self.assertEqual(SignalTrainer(network(), **TIMING).forward(INPUTS).tolist(), rates)
@@ -81,11 +92,12 @@ class ForwardTests(unittest.TestCase):
 
 
 class ReverseTests(unittest.TestCase):
-    def value(self, model, inputs=INPUTS, **options):
+    def value(self, model: MultilayerGLE, inputs: memoryview[float] = INPUTS, **options: Any) -> float:
         rates = SignalTrainer(model, **TIMING).forward(inputs, **options)
         return sum(rate * signal for rate, signal in zip(rates.cast("B").cast("f"), SIGNALS))
 
-    def check(self, value, buffer, slopes, nudge=2e-2):
+    def check(self: unittest.TestCase, value: Callable[[], float], buffer: Floats, slopes: Floats | list[float] | None,
+              nudge: float = 2e-2) -> None:
         """Each slope against the change in `value` as one number of `buffer` moves both ways."""
         for position in range(0, len(buffer), max(1, len(buffer) // 8)):
             before = buffer[position]
@@ -96,7 +108,8 @@ class ReverseTests(unittest.TestCase):
             buffer[position] = before
             self.assertAlmostEqual(slopes[position], (up - down) / (2 * nudge), delta=2e-2)
 
-    def test_cleared_optimizer_buffer_restarts_only_that_moment(self):
+    def test_cleared_optimizer_buffer_restarts_only_that_moment(self) -> None:
+        options: dict[str, Any]
         for options, name in (({"momentum": 0.7}, "velocity"), ({"optimizer": "adam"}, "velocity"),
                               ({"optimizer": "adam"}, "second_moment")):
             with self.subTest(options=options, name=name):
@@ -114,7 +127,7 @@ class ReverseTests(unittest.TestCase):
                     trainer.learn(0.001, SIGNALS)
                 self.assertEqual(actual.network.state_dict(), expected.network.state_dict())
 
-    def test_only_local_changes_revalidate_optimizer_buffers(self):
+    def test_only_local_changes_revalidate_optimizer_buffers(self) -> None:
         model, unrelated = network(), network()
         trainer = SignalTrainer(model, **TIMING, optimizer="adam")
         trainer._pace(0.001)
@@ -128,9 +141,10 @@ class ReverseTests(unittest.TestCase):
             start.assert_called_once()
             self.assertEqual(len(layer.velocity), len(layer.weights) + len(layer.bias))
 
-    def test_the_gradient_is_the_slope_of_the_signalled_rates(self):
+    def test_the_gradient_is_the_slope_of_the_signalled_rates(self) -> None:
         for times, elapsed in ((False, None), (True, None), (False, [0.1, 0.4, 0.2, 0.7, 0.1, 0.3])):
-            for activations in (("tanh", "logistic", "linear"), ("softplus", "elu", "tanh")):
+            networks: tuple[tuple[Activation, ...], ...] = (("tanh", "logistic", "linear"), ("softplus", "elu", "tanh"))
+            for activations in networks:
                 with self.subTest(times=times, activations=activations, elapsed=elapsed):
                     model = network(activations, times)
                     trainer = SignalTrainer(model, **TIMING)
@@ -146,7 +160,7 @@ class ReverseTests(unittest.TestCase):
                     inputs = array("f", INPUTS.cast("B").cast("f"))
                     self.check(lambda: self.value(model, frames(inputs, WIDTHS[0]), elapsed=elapsed), inputs, inward)
 
-    def test_learning_moves_weights_along_the_batch_mean(self):
+    def test_learning_moves_weights_along_the_batch_mean(self) -> None:
         model, reference = network(), network()
         trainer = SignalTrainer(model, **TIMING)
         trainer.forward(INPUTS)
@@ -159,8 +173,9 @@ class ReverseTests(unittest.TestCase):
         for new, old, slope in zip(moved, started, gradients):
             self.assertAlmostEqual(new, old + 0.3 * slope / BATCH, places=5)
 
-    def test_every_optimizer_lowers_the_error(self):
+    def test_every_optimizer_lowers_the_error(self) -> None:
         target = [0.3, -0.2]
+        options: dict[str, Any]
         for options in (dict(), dict(momentum=0.8), dict(momentum=0.8, nesterov=True),
                         dict(optimizer="adam", weight_decay=1e-4)):
             with self.subTest(**options):
@@ -176,9 +191,9 @@ class ReverseTests(unittest.TestCase):
                 self.assertLess(errors[-1], 0.2 * errors[0])
         self.assertGreater(trainer.network._adam_steps, 0)
 
-    def test_traces_give_the_exact_credit_where_nothing_fades_or_lingers(self):
+    def test_traces_give_the_exact_credit_where_nothing_fades_or_lingers(self) -> None:
         """With no decay and no memory in the membranes, a trace is one step's slope, so it equals the reverse."""
-        timing = dict(dt=0.1, tau_m=0.1, tau_r=0.1)
+        timing: Dynamics = {"dt": 0.1, "tau_m": 0.1, "tau_r": 0.1}
         gradients = []
         for credit in ("reverse", "traces"):
             trainer = SignalTrainer(network(("tanh", "elu", "linear")), **timing, credit=credit, trace_decay=0.0)
@@ -188,9 +203,9 @@ class ReverseTests(unittest.TestCase):
         for exact, traced in zip(*gradients):
             self.assertAlmostEqual(exact, traced, places=4)
 
-    def test_fading_traces_learn_what_mattered_earlier(self):
+    def test_fading_traces_learn_what_mattered_earlier(self) -> None:
         """A cue at the first step is rewarded at the last: only traces that last connect the two."""
-        timing = dict(dt=0.1, tau_m=0.1, tau_r=0.1)
+        timing: Dynamics = {"dt": 0.1, "tau_m": 0.1, "tau_r": 0.1}
         cue = [[[1.0] * 4] * BATCH, *[[[0.0] * 4] * BATCH] * 4]
         late = array("f", bytes(4 * 4 * BATCH * 2)) + array("f", [1.0] * (BATCH * 2))
         sizes = []
@@ -208,7 +223,7 @@ class LoopTests(unittest.TestCase):
 
     FEEDBACK = {2: 0, 3: 1, 0: 1}
 
-    def inputs(self):
+    def inputs(self) -> array[float]:
         values = array("f", INPUTS.cast("B").cast("f"))
         for row in range(STEPS * BATCH):
             values[4 * row + 2] = values[4 * row + 3] = float("nan")
@@ -216,10 +231,10 @@ class LoopTests(unittest.TestCase):
                 values[4 * row] = float("nan")
         return values
 
-    def trainer(self, model):
+    def trainer(self, model: MultilayerGLE) -> LoopTrainer:
         return LoopTrainer(model, self.FEEDBACK, **TIMING)
 
-    def test_missing_inputs_come_from_the_outputs_before(self):
+    def test_missing_inputs_come_from_the_outputs_before(self) -> None:
         trainer = self.trainer(network())
         rates = trainer.forward(self.inputs()).cast("B").cast("f")
         for row in range(STEPS * BATCH):
@@ -233,7 +248,7 @@ class LoopTests(unittest.TestCase):
         for own, other in zip(rates, plain.forward(trainer.inputs).cast("B").cast("f")):
             self.assertAlmostEqual(own, other, places=5)
 
-    def test_a_block_may_go_on_from_the_last(self):
+    def test_a_block_may_go_on_from_the_last(self) -> None:
         whole, halves = self.trainer(network()), self.trainer(network())
         expected = whole.forward(self.inputs()).tolist()
         half = STEPS * BATCH * 2
@@ -242,19 +257,20 @@ class LoopTests(unittest.TestCase):
         for own, other in zip(sum(sum(got, []), []), sum(sum(expected, []), [])):
             self.assertAlmostEqual(own, other, places=5)
 
-    def test_a_fresh_block_starts_from_rest(self):
-        for timing in (TIMING, dict(dt=0.5, tau_m=0.5, tau_r=0.5)):
+    def test_a_fresh_block_starts_from_rest(self) -> None:
+        timings: tuple[Dynamics, ...] = (TIMING, {"dt": 0.5, "tau_m": 0.5, "tau_r": 0.5})
+        for timing in timings:
             trainer = LoopTrainer(network(), self.FEEDBACK, **timing)
             first = trainer.forward(self.inputs()).tolist()
             self.assertEqual(trainer.forward(self.inputs()).tolist(), first)
             self.assertNotEqual(trainer.forward(self.inputs(), fresh=False).tolist(), first)
 
-    def test_credit_goes_back_through_the_loop(self):
+    def test_credit_goes_back_through_the_loop(self) -> None:
         for times, elapsed in ((False, None), (True, None), (False, [0.1, 0.4, 0.2, 0.7, 0.1, 0.3])):
             with self.subTest(times=times, elapsed=elapsed):
                 model = network(("tanh", "logistic", "tanh"), times)
 
-                def value():
+                def value() -> float:
                     rates = self.trainer(model).forward(self.inputs(), elapsed=elapsed).cast("B").cast("f")
                     return sum(map(float.__mul__, rates, SIGNALS))
 
@@ -266,18 +282,18 @@ class LoopTests(unittest.TestCase):
                     ReverseTests.check(self, value, buffer, trainer._gradients[first:first + len(buffer)])
                     first += len(buffer)
 
-    def test_bad_feedback_is_refused(self):
+    def test_bad_feedback_is_refused(self) -> None:
         for feedback in ({9: 0}, {0: 2}):
             with self.assertRaisesRegex(ValueError, "feedback"):
                 LoopTrainer(network(), feedback, **TIMING)
 
 
 class RowTests(unittest.TestCase):
-    def test_a_network_that_remembers_is_refused(self):
+    def test_a_network_that_remembers_is_refused(self) -> None:
         with self.assertRaisesRegex(ValueError, "time constants"):
             RowTrainer(network(times=True))
 
-    def test_rows_need_not_fill_the_batch(self):
+    def test_rows_need_not_fill_the_batch(self) -> None:
         model = network()
         trainer = RowTrainer(model, optimizer="sgd")
         rows = noise(4 * WIDTHS[0], 5)
@@ -288,7 +304,7 @@ class RowTests(unittest.TestCase):
         below = trainer.backward(input_signals=True)
         slopes = trainer._gradients[:]
 
-        def value():
+        def value() -> float:
             return sum(map(float.__mul__, RowTrainer(model).rows(rows), wanted))
 
         first = 0
@@ -300,7 +316,7 @@ class RowTests(unittest.TestCase):
 
 
 class SlowCopyTests(unittest.TestCase):
-    def test_it_goes_a_share_of_the_way(self):
+    def test_it_goes_a_share_of_the_way(self) -> None:
         model = network()
         slow = SlowCopy(model, rate=0.25)
         before = model.layers[0].weights[0]
@@ -312,7 +328,7 @@ class SlowCopyTests(unittest.TestCase):
 
 @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
 class GPUTests(unittest.TestCase):
-    def test_a_gpu_learns_what_the_cpu_learns(self):
+    def test_a_gpu_learns_what_the_cpu_learns(self) -> None:
         own = network()
         other = MultilayerGLE.from_state_dict(own.state_dict(), device=BLOCK_DEVICE)
         for model in (own, other):

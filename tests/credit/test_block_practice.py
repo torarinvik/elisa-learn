@@ -6,7 +6,7 @@ import signal
 import unittest
 from array import array
 from random import Random
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from elisa_learn import LoopTrainer, MultilayerGLE, RowTrainer, SignalTrainer
 from elisa_learn.objectives import (
@@ -16,9 +16,13 @@ from elisa_learn.objectives import (
     VarianceFloor,
 )
 
+if TYPE_CHECKING:
+    from elisa_learn._types import Dynamics
+    from elisa_learn.objectives._objective import Objective
+
 BATCH, INPUTS, OUTPUTS, STEPS, BLOCK, EPOCHS = 3, 2, 4, 17, 5, 3
 FRAME, ANSWER = BATCH * INPUTS, BATCH * OUTPUTS
-TIMING = {"dt": 0.1, "tau_m": 0.4, "tau_r": 0.2}
+TIMING: Dynamics = {"dt": 0.1, "tau_m": 0.4, "tau_r": 0.2}
 DRAWN = Random(1)
 SHOWN = array("f", (DRAWN.gauss(0, 1) for _ in range(STEPS * FRAME)))
 WANTED = array("f", (DRAWN.gauss(0, 1) for _ in range(STEPS * ANSWER)))
@@ -32,7 +36,7 @@ def trainer(feedback: dict[int, int] | None = None, **options: Any) -> SignalTra
 
 
 class BlockPracticeTest(unittest.TestCase):
-    def by_hand(self, teacher: SignalTrainer, objective: Any, targets: array[float], width: int, fresh: bool,
+    def by_hand(self, teacher: SignalTrainer, objective: Objective, targets: array[float], width: int, fresh: bool,
                 shown: array[float]) -> float:
         """One epoch's mean loss."""
         total = 0.0
@@ -48,6 +52,7 @@ class BlockPracticeTest(unittest.TestCase):
     def test_it_learns_what_single_blocks_do(self) -> None:
         chosen = [DRAWN.randrange(OUTPUTS) for _ in range(STEPS * BATCH)]
         answers = array("f", (float(option == right) for right in chosen for option in range(OUTPUTS)))
+        options: dict[str, Any]
         for objective, targets, width, fresh, options in (
                 (SquaredError(0.7), WANTED, OUTPUTS, True, {}),
                 (SquaredError(precision=[0.5] * OUTPUTS), WANTED, OUTPUTS, False, {"optimizer": "adam", "weight_decay": 0.01}),

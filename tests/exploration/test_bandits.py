@@ -1,4 +1,7 @@
 """Choosing among options by how they turn out."""
+
+from __future__ import annotations
+
 import sys
 import unittest
 from array import array
@@ -7,6 +10,7 @@ from copy import copy, deepcopy
 from pickle import dumps, loads
 from random import Random
 from threading import Barrier
+from typing import TYPE_CHECKING, Any
 
 from elisa_learn import ActorCritic, Critic, MultilayerGLE
 from elisa_learn.exploration import (
@@ -19,8 +23,12 @@ from elisa_learn.exploration import (
 
 from .reference_bandits import Reference
 
+if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
 
-def play(bandit, means, rounds, seed=1, noise=0.3):
+
+def play(bandit: ThompsonSampling | UCB, means: Callable[[int], Sequence[float]] | Sequence[float], rounds: int,
+         seed: int = 1, noise: float = 0.3) -> list[int]:
     generator, chosen = Random(seed), []
     for step in range(rounds):
         arm = bandit.choose()
@@ -34,12 +42,12 @@ def play(bandit, means, rounds, seed=1, noise=0.3):
 class ReferenceTests(unittest.TestCase):
     """Interactive bandits make the choices the rules in Python make, bit for bit."""
 
-    def test_choices_and_averages_are_those_of_the_rules(self):
+    def test_choices_and_averages_are_those_of_the_rules(self) -> None:
         for seed in range(60):
             rng = Random(seed)
             arms, features = rng.choice((1, 2, 5, 17)), rng.randint(1, 4)
             kind = ("ucb", "thompson", "linear")[seed % 3]
-            settings = {"discount": rng.choice((1.0, 0.9)), "cost_limit": rng.choice((None, 0.4, -0.1)),
+            settings: dict[str, Any] = {"discount": rng.choice((1.0, 0.9)), "cost_limit": rng.choice((None, 0.4, -0.1)),
                         "seed": rng.choice((seed, 2**64 - 1, 2**80))}
             if kind == "thompson":
                 policy = ThompsonSampling(arms, **settings)
@@ -67,7 +75,7 @@ class ReferenceTests(unittest.TestCase):
 class BanditTests(unittest.TestCase):
     KINDS = UCB, ThompsonSampling
 
-    def test_batches_match_interactive_policies(self):
+    def test_batches_match_interactive_policies(self) -> None:
         arms, steps = 5, 120
         rng = Random(71)
         rewards = array("d", (rng.random() for _ in range(arms * steps)))
@@ -101,7 +109,7 @@ class BanditTests(unittest.TestCase):
                         for left, right in zip(policy._part(part), expected, strict=True):
                             self.assertAlmostEqual(left, right, places=12)
 
-    def test_batch_tracks_contextual_means_covariances_and_drift(self):
+    def test_batch_tracks_contextual_means_covariances_and_drift(self) -> None:
         arms, width, steps = 4, 3, 128
         rng = Random(48)
         rows = array("d", (rng.uniform(-1, 1) for _ in range(steps * width)))
@@ -111,7 +119,7 @@ class BanditTests(unittest.TestCase):
         draws = array("d", (rng.random() for _ in range(steps)))
         for drift, limit in ((0.0, None), (0.03, 0.35), (0.05, -0.1)):
             with self.subTest(drift=drift, limit=limit):
-                settings = dict(noise=0.3, confidence=1.2, discount=0.97, cost_limit=limit, drift=drift)
+                settings: dict[str, Any] = dict(noise=0.3, confidence=1.2, discount=0.97, cost_limit=limit, drift=drift)
                 native = LinearBandit(arms, width, **settings)
                 reference = Reference("linear", arms, features=width, **settings)
                 expected = []
@@ -136,7 +144,7 @@ class BanditTests(unittest.TestCase):
                         for value, target in zip(left, right[key], strict=True):
                             self.assertAlmostEqual(value, target, places=12)
 
-    def test_prepared_contextual_batches_share_interactive_beliefs(self):
+    def test_prepared_contextual_batches_share_interactive_beliefs(self) -> None:
         policy = LinearBandit(2, 1)
         choices = array("I", [9])
         contexts = array("d", [1.0])
@@ -160,14 +168,14 @@ class BanditTests(unittest.TestCase):
         del play_batch
         contexts.append(2.0)
 
-    def test_batch_rejects_bad_context_before_updates(self):
+    def test_batch_rejects_bad_context_before_updates(self) -> None:
         policy = LinearBandit(2, 2)
         for rows in ([1.0], [1.0, float("nan")]):
             with self.assertRaises(ValueError):
                 policy.run_into([1.0, 2.0], [0.0], array("I", [0]), contexts=rows)
             self.assertEqual(policy.counts, [0, 0])
 
-    def test_prepared_invalid_final_context_preserves_feedback_and_choices(self):
+    def test_prepared_invalid_final_context_preserves_feedback_and_choices(self) -> None:
         policy = LinearBandit(2, 1, drift=.1, discount=.9)
         policy.learn(0, 3., cost=2., context=[1.])
         rows = array("d", [1., -1.])
@@ -175,7 +183,7 @@ class BanditTests(unittest.TestCase):
         run = policy.prepare_batch(array("d", [1., 2., 3., 4.]), array("d", [.2, .4]),
                                    choices, contexts=rows)
 
-        def state():
+        def state() -> tuple[list[float], array[float]]:
             return policy.counts, policy._cells
 
         original = deepcopy(state())
@@ -189,7 +197,7 @@ class BanditTests(unittest.TestCase):
         self.assertTrue(all(arm < 2 for arm in choices))
         self.assertAlmostEqual(sum(policy.counts), .9 ** 2 + .9 + 1.)
 
-    def test_prepared_buffers_replay_and_release(self):
+    def test_prepared_buffers_replay_and_release(self) -> None:
         for kind in self.KINDS:
             with self.subTest(kind=kind):
                 policy = kind(2)
@@ -226,7 +234,7 @@ class BanditTests(unittest.TestCase):
                 for buffer in (rewards, draws, available, costs, choices, *extra.values()):
                     buffer.append(0)
 
-    def test_prepared_alias_and_output_validation(self):
+    def test_prepared_alias_and_output_validation(self) -> None:
         policy = UCB(2)
         rewards = array("d", [1, 2])
         draws = array("d", [0.0])
@@ -237,7 +245,7 @@ class BanditTests(unittest.TestCase):
             policy.prepare_batch(rewards, draws, alias)()
         self.assertEqual(policy.counts, [0, 0])
 
-    def test_batch_validates_before_learning(self):
+    def test_batch_validates_before_learning(self) -> None:
         policy = UCB(2)
         choices = array("I", [9, 9])
         for draws, mask in (([0.0, 1.0], b""), ([0.0, 0.0], bytes([1, 1, 0, 0]))):
@@ -248,7 +256,7 @@ class BanditTests(unittest.TestCase):
         policy.run_into([1.0] * 4, [0.7, 0.0], choices)
         self.assertEqual(list(choices), [1, 0])
 
-    def test_batch_output_must_not_overlap_inputs(self):
+    def test_batch_output_must_not_overlap_inputs(self) -> None:
         rewards = array("d", [1, 2, 3, 4])
         choices = memoryview(rewards).cast("B").cast("I")[:2]
         policy = UCB(2)
@@ -257,7 +265,7 @@ class BanditTests(unittest.TestCase):
         self.assertEqual(rewards.tolist(), [1, 2, 3, 4])
         self.assertEqual(policy.counts, [0, 0])
 
-    def test_batch_continues_interactive_feedback(self):
+    def test_batch_continues_interactive_feedback(self) -> None:
         policy = ThompsonSampling(2)
         policy.learn(1, 2.0)
         choices = array("I", [0])
@@ -268,7 +276,7 @@ class BanditTests(unittest.TestCase):
         self.assertEqual(policy.mean(0), 4.0)
         self.assertEqual(policy.best(), 0)
 
-    def test_the_best_option_wins(self):
+    def test_the_best_option_wins(self) -> None:
         for kind in self.KINDS:
             with self.subTest(kind=kind.__name__):
                 for scale in (1.0, 100.0):
@@ -278,10 +286,10 @@ class BanditTests(unittest.TestCase):
                     self.assertGreater(chosen[300:].count(1), 220)
                     self.assertEqual(bandit.best(), 1)
 
-    def test_forgetting_follows_options_that_change(self):
+    def test_forgetting_follows_options_that_change(self) -> None:
         for kind in self.KINDS:
             with self.subTest(kind=kind.__name__):
-                def means(step):
+                def means(step: int) -> list[float]:
                     return [1.0, 0.0] if step < 300 else [0.0, 1.0]
 
                 found = {discount: sum(play(kind(2, discount=discount, seed=seed), means, 340, seed)[300:].count(1)
@@ -289,7 +297,7 @@ class BanditTests(unittest.TestCase):
                 self.assertGreater(found[0.95], 500)
                 self.assertGreater(found[0.95], found[1.0])
 
-    def test_costs_stay_within_their_limit(self):
+    def test_costs_stay_within_their_limit(self) -> None:
         generator, bandit = Random(2), UCB(3, cost_limit=1.0)
         spent = []
         for _ in range(500):
@@ -303,7 +311,7 @@ class BanditTests(unittest.TestCase):
             broke.learn(arm, 1.0, cost=cost)
         self.assertEqual(broke.choose(), 1)
 
-    def test_only_available_options_are_chosen(self):
+    def test_only_available_options_are_chosen(self) -> None:
         bandit = UCB(3)
         play(bandit, [0.0, 1.0, 0.0], 50)
         self.assertEqual(bandit.choose(available=[2]), 2)
@@ -314,7 +322,7 @@ class BanditTests(unittest.TestCase):
 
 
 class LinearTests(unittest.TestCase):
-    def test_bad_context_preserves_statistics_before_discount(self):
+    def test_bad_context_preserves_statistics_before_discount(self) -> None:
         policy = LinearBandit(2, 2, discount=0.5, drift=0.25)
         policy.learn(0, 5, context=[1, 0])
         with self.assertRaisesRegex(ValueError, "features"):
@@ -324,7 +332,7 @@ class LinearTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "features"):
             policy.choose([1])
 
-    def test_the_context_decides(self):
+    def test_the_context_decides(self) -> None:
         generator, bandit = Random(3), LinearBandit(2, 2, noise=0.1)
         right = 0
         for step in range(300):
@@ -337,7 +345,7 @@ class LinearTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "features"):
             bandit.learn(0, 1.0, context=[1.0])
 
-    def test_doubt_grows_where_things_drift(self):
+    def test_doubt_grows_where_things_drift(self) -> None:
         generator, late = Random(4), []
         for drift in (0.0, 0.01):
             bandit, right = LinearBandit(2, 1, noise=0.1, drift=drift), 0
@@ -351,7 +359,7 @@ class LinearTests(unittest.TestCase):
 
 
 class TunerTests(unittest.TestCase):
-    def test_feedback_follows_original_policy_out_of_order(self):
+    def test_feedback_follows_original_policy_out_of_order(self) -> None:
         first, second = UCB(2), ThompsonSampling(2)
         tuner = Tuner({"left": 0, "right": 1}, first)
         old = tuner.decide()
@@ -365,7 +373,7 @@ class TunerTests(unittest.TestCase):
             old.report(2)
         self.assertEqual(sum(first.counts), 1)
 
-    def test_copies_share_one_feedback_opportunity(self):
+    def test_copies_share_one_feedback_opportunity(self) -> None:
         policy = UCB(1)
         decision = Tuner({"only": 1}, policy).decide()
         other = copy(decision)
@@ -375,9 +383,9 @@ class TunerTests(unittest.TestCase):
         self.assertEqual(policy.counts, [1])
         self.assertEqual(policy.mean(0), 6)
 
-    def test_failed_learning_cannot_repeat_a_partial_update(self):
+    def test_failed_learning_cannot_repeat_a_partial_update(self) -> None:
         class FailingPolicy(UCB):
-            def learn(self, *args, **kwargs):
+            def learn(self, *args: Any, **kwargs: Any) -> None:
                 super().learn(*args, **kwargs)
                 raise ValueError("after update")
 
@@ -389,7 +397,7 @@ class TunerTests(unittest.TestCase):
             decision.report(9)
         self.assertEqual(policy.counts, [1])
 
-    def test_restored_choice_credits_only_the_restored_policy(self):
+    def test_restored_choice_credits_only_the_restored_policy(self) -> None:
         tuner = Tuner({"only": 1}, UCB(1))
         tuner.choose()
         for restored in (deepcopy(tuner), loads(dumps(tuner))):
@@ -399,12 +407,12 @@ class TunerTests(unittest.TestCase):
         tuner.report(7)
         self.assertEqual(tuner.bandit.mean(0), 7)
 
-    def test_concurrent_reports_credit_one_reward(self):
+    def test_concurrent_reports_credit_one_reward(self) -> None:
         policy = UCB(1)
         decision = Tuner({"only": 1}, policy).decide()
         start = Barrier(2, timeout=5)
 
-        def report(score):
+        def report(score: int) -> int:
             start.wait()
             try:
                 decision.report(score)
@@ -419,7 +427,7 @@ class TunerTests(unittest.TestCase):
         self.assertEqual(policy.counts, [1])
         self.assertEqual(policy.mean(0), sum(results))
 
-    def test_latest_choice_keeps_numeric_context_and_policy(self):
+    def test_latest_choice_keeps_numeric_context_and_policy(self) -> None:
         original = LinearBandit(1, 2)
         tuner = Tuner({"only": 1}, original)
         context = [1, 0]
@@ -434,7 +442,7 @@ class TunerTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "choose"):
             tuner.report(6)
 
-    def test_it_settles_on_what_works(self):
+    def test_it_settles_on_what_works(self) -> None:
         tuner, generator = Tuner({"slow": dict(eta=0.01), "fast": dict(eta=0.1)}, UCB(2)), Random(5)
         for _ in range(100):
             name, settings = tuner.choose()
@@ -447,12 +455,12 @@ class TunerTests(unittest.TestCase):
 
 
 class HorizonTests(unittest.TestCase):
-    def learner(self):
+    def learner(self) -> ActorCritic:
         return ActorCritic(MultilayerGLE.from_widths(1, [2, 4, 1]), 2, dt=0.1, tau_m=0.1, tau_r=0.1,
                            actor_learning_rate=0.1, critic_learning_rate=0.1, gamma=0.5,
                            critics={"far": Critic(0.99)})
 
-    def test_episode_feedback_survives_interleaved_choices(self):
+    def test_episode_feedback_survives_interleaved_choices(self) -> None:
         policy = UCB(2)
         chooser = HorizonChooser(self.learner(), bandit=policy)
         name = chooser.begin()
@@ -467,7 +475,7 @@ class HorizonTests(unittest.TestCase):
         chooser.tuner.report(2)
         self.assertEqual(sum(chooser.tuner.bandit.counts), 1)
 
-    def test_every_horizon_is_scored_by_the_same_return(self):
+    def test_every_horizon_is_scored_by_the_same_return(self) -> None:
         chooser = HorizonChooser(self.learner(), gamma=0.9, bandit=UCB(2))
         counts = {"reward": 0, "far": 0}
         for _ in range(60):

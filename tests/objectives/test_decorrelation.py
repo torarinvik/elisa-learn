@@ -1,4 +1,7 @@
 """Independent covariance blocks share scratch and one seeded stream."""
+
+from __future__ import annotations
+
 import unittest
 from array import array
 
@@ -9,7 +12,7 @@ from .test_objectives import noise, shaped
 
 
 class DecorrelationBlocks(unittest.TestCase):
-    def test_independent_losses_signals_and_stream(self):
+    def test_independent_losses_signals_and_stream(self) -> None:
         for group in (None, 3, 8):
             serial = Decorrelation(0.75, group=group, seed=17)
             batched = Decorrelation(0.75, group=group, seed=17)
@@ -26,7 +29,7 @@ class DecorrelationBlocks(unittest.TestCase):
                 self.assertEqual(expected.tobytes(), signals.tobytes())
                 self.assertEqual(batched._state, serial._state)
 
-    def test_single_block_failure_stops_the_sequence(self):
+    def test_single_block_failure_stops_the_sequence(self) -> None:
         member = Decorrelation(group=3)
         rates = noise(48)
         rates[0] = float("nan")
@@ -38,7 +41,7 @@ class DecorrelationBlocks(unittest.TestCase):
         self.assertEqual(signals[24:], untouched)
         self.assertEqual(losses[1], -1)
 
-    def test_bad_buffers_do_not_advance_or_write(self):
+    def test_bad_buffers_do_not_advance_or_write(self) -> None:
         member = Decorrelation(group=3)
         state = member._state[:]
         rates = shaped(noise(48), 2, 4, 6)

@@ -8,7 +8,6 @@ from math import inf, log, sqrt
 from random import Random
 
 
-
 class Reference:
     """Chooses and learns as UCB, ThompsonSampling and LinearBandit do, from the same random numbers.
 
@@ -51,7 +50,7 @@ class Reference:
                     other["covariance"][place] += self.drift
             self.correct(line["mean"], line["covariance"], row, reward - sum(map(float.__mul__, line["mean"], row)))
 
-    def correct(self, mean: array, covariance: array, row: array, missed: float) -> None:
+    def correct(self, mean: array[float], covariance: array[float], row: array[float], missed: float) -> None:
         """Kalman's correction by one reading."""
         size = len(row)
         moved = [sum(covariance[place * size + other] * row[other] for other in range(size)) for place in range(size)]

@@ -1,6 +1,10 @@
 """How freely to learn: neuron by neuron, context by context, and by the hand of another program."""
+
+from __future__ import annotations
+
 from array import array
 from random import Random
+from typing import TYPE_CHECKING, Any
 import unittest
 from unittest.mock import patch
 
@@ -9,15 +13,18 @@ from elisa_learn.objectives import SquaredError
 from elisa_learn.plasticity import (ContextAdapters, Controls, LearnedPlasticity, NeuronPlasticity,
                                                  PlasticityRegulator, Protection, TraceTimescales)
 
-INSTANT = dict(dt=0.1, tau_m=0.1, tau_r=0.1)
+if TYPE_CHECKING:
+    from elisa_learn._types import Dynamics
+
+INSTANT: Dynamics = {"dt": 0.1, "tau_m": 0.1, "tau_r": 0.1}
 
 
-def network(*widths, batch=8, seed=3, **options):
+def network(*widths: int, batch: int = 8, seed: int = 3, **options: Any) -> MultilayerGLE:
     return MultilayerGLE.from_widths(batch, widths, seed=seed, **options)
 
 
 class NeuronTests(unittest.TestCase):
-    def test_neurons_that_follow_noise_learn_least(self):
+    def test_neurons_that_follow_noise_learn_least(self) -> None:
         generator, trainer = Random(1), RowTrainer(network(3, 2))
         plasticity = NeuronPlasticity(trainer, least=0.1)
         for step in range(200):
@@ -33,13 +40,13 @@ class NeuronTests(unittest.TestCase):
         self.assertLess(second, 0.3)
         self.assertEqual(list(trainer.network.layers[0].plasticity)[:6], [first] * 3 + [second] * 3)
 
-    def test_a_step_needs_a_gradient(self):
+    def test_a_step_needs_a_gradient(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "backward"):
             NeuronPlasticity(RowTrainer(network(3, 2))).step(0.1)
 
 
 class TimescaleTests(unittest.TestCase):
-    def block(self, generator):
+    def block(self, generator: Random) -> tuple[array[float], array[float]]:
         """Cues at random, and signals: for the first neuron at once, and for the second three steps on."""
         cues = [[generator.gauss(0, 1) for _ in range(8)] for _ in range(20)]
         inputs = array("f", (value for row in cues for value in row))
@@ -47,7 +54,7 @@ class TimescaleTests(unittest.TestCase):
                             (cue, sum(cues[step - back][sample] for back in range(1, 4)) if step >= 3 else 0.0)))
         return inputs, asked
 
-    def test_every_neuron_finds_how_far_back_it_matters(self):
+    def test_every_neuron_finds_how_far_back_it_matters(self) -> None:
         generator = Random(2)
         trainer = SignalTrainer(network(1, 2), **INSTANT, credit="traces", trace_decay=0.5)
         trainer.network.layers[0].weights[:] = array("f", [1.0, 1.0])
@@ -61,7 +68,7 @@ class TimescaleTests(unittest.TestCase):
         self.assertEqual(now, 0.0)
         self.assertGreaterEqual(later, 0.5)
 
-    def test_each_neuron_fades_by_its_own(self):
+    def test_each_neuron_fades_by_its_own(self) -> None:
         inputs, asked = self.block(Random(3))
         found = []
         for decays in (0.0, 0.9, [0.0, 0.9]):
@@ -71,7 +78,7 @@ class TimescaleTests(unittest.TestCase):
             found.append(list(trainer._gradients))
         self.assertEqual(found[2], [found[0][0], found[1][1], found[0][2], found[1][3]])
 
-    def test_hidden_layers_have_signals_too(self):
+    def test_hidden_layers_have_signals_too(self) -> None:
         trainer = SignalTrainer(network(1, 4, 2), **INSTANT, credit="traces")
         timescales = TraceTimescales(trainer)
         trainer.forward(self.block(Random(4))[0])
@@ -88,8 +95,8 @@ class TimescaleTests(unittest.TestCase):
 
 
 class RegulatorTests(unittest.TestCase):
-    def test_native_shares_match_each_observation_across_chunks(self):
-        options = dict(low=0.12, preserve=0.07, doubt=0.42, speed=0.13)
+    def test_native_shares_match_each_observation_across_chunks(self) -> None:
+        options: dict[str, Any] = dict(low=0.12, preserve=0.07, doubt=0.42, speed=0.13)
         scalar, native = PlasticityRegulator(**options), PlasticityRegulator(**options)
         rng = Random(61)
         for key, errors in (("low", [0.1] * 95), ("noise", [rng.random() for _ in range(205)]),
@@ -106,7 +113,7 @@ class RegulatorTests(unittest.TestCase):
             self.assertEqual(native.progress.count(key), scalar.progress.count(key))
             self.assertAlmostEqual(native.observe(0.08, key), scalar.observe(0.08, key), places=12)
 
-    def test_trajectory_rejects_bad_output_before_registering_a_context(self):
+    def test_trajectory_rejects_bad_output_before_registering_a_context(self) -> None:
         regulator = PlasticityRegulator(low=0.1)
         values = array("f", [0, 1])
         for output in (array("d", [0]), array("f", [0, 0]), memoryview(bytes(16)).cast("d")):
@@ -115,7 +122,7 @@ class RegulatorTests(unittest.TestCase):
         regulator.observe_into(array("f"), array("d"), "test")
         self.assertEqual(list(regulator.progress), [])
 
-    def test_delayed_plasticity_feedback_stays_with_the_original_tuner(self):
+    def test_delayed_plasticity_feedback_stays_with_the_original_tuner(self) -> None:
         regulator = LearnedPlasticity()
         original = regulator.tuner
         first = regulator.decide("one")
@@ -132,7 +139,7 @@ class RegulatorTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             regulator.report(4.0)
 
-    def test_what_learning_calls_for(self):
+    def test_what_learning_calls_for(self) -> None:
         regulator, generator = PlasticityRegulator(low=0.1), Random(5)
         for step in range(900):
             regulator.observe(max(0.05, 1.0 - step / 60) + generator.gauss(0, 0.01), "mastered")
@@ -144,7 +151,7 @@ class RegulatorTests(unittest.TestCase):
         self.assertEqual(regulator.verdict("learning"), "learn")
         self.assertEqual(regulator.share("unseen"), 1.0)
 
-    def test_the_right_share_can_be_learned(self):
+    def test_the_right_share_can_be_learned(self) -> None:
         """Full steps pay where the error is large, and none where it is nearly all noise."""
         regulator, generator = LearnedPlasticity(confidence=1.0), Random(6)
         for step in range(200):
@@ -157,7 +164,7 @@ class RegulatorTests(unittest.TestCase):
 
 
 class AdapterTests(unittest.TestCase):
-    def test_gates_fit_one_network_to_contexts_that_disagree(self):
+    def test_gates_fit_one_network_to_contexts_that_disagree(self) -> None:
         generator = Random(7)
         trainer = RowTrainer(network(2, 16, 1, batch=16))
         kept = [value for layer in trainer.network.layers for value in layer.weights]
@@ -180,7 +187,7 @@ class AdapterTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "contexts"):
             adapters.gates([3])
 
-    def test_native_fit_matches_online_credit_without_training_weights(self):
+    def test_native_fit_matches_online_credit_without_training_weights(self) -> None:
         inputs = array("f", [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
         targets = array("f", [1, 0, -1, 0, 1, 0])
         contexts = array("I", [1, 0, 1, 0, 0, 1])
@@ -206,7 +213,7 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(other.network._steps, 2)
         self.assertIsNone(other._gradients)
 
-    def test_fit_rejects_invalid_late_context_before_learning(self):
+    def test_fit_rejects_invalid_late_context_before_learning(self) -> None:
         trainer = RowTrainer(network(2, 4, 1))
         adapters = ContextAdapters(trainer, 2)
         for contexts in ([0, 0, 0, 2], [0, 1, 1], []):
@@ -216,7 +223,7 @@ class AdapterTests(unittest.TestCase):
             for table in adapters.tables.values():
                 self.assertEqual(set(table), {1.0})
 
-    def test_gated_conflict_measures_acquisition_before_the_final_score(self):
+    def test_gated_conflict_measures_acquisition_before_the_final_score(self) -> None:
         from benchmarks.learning.forgetting import BATCH, conflict
         from benchmarks.learning.harness import Meter
 
@@ -225,7 +232,7 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(meter.reached, 100 * BATCH)
         self.assertGreater(meter.memory, 0)
 
-    def test_packed_gather_matches_mapping_through_learning(self):
+    def test_packed_gather_matches_mapping_through_learning(self) -> None:
         for layers in (None, [1], [0, 2]):
             with self.subTest(layers=layers):
                 trainer = RowTrainer(network(2, 4, 3, 1))
@@ -245,7 +252,7 @@ class AdapterTests(unittest.TestCase):
                 adapters.learn(0.17)
                 self.assertEqual(bytes(trainer._packed_gates(packed)), expected_gates)
 
-    def test_packed_gates_require_matching_trainer_and_row_count(self):
+    def test_packed_gates_require_matching_trainer_and_row_count(self) -> None:
         trainer = RowTrainer(network(2, 4, 1))
         other = RowTrainer(network(2, 4, 1))
         adapters = ContextAdapters(trainer, 2)
@@ -259,7 +266,7 @@ class AdapterTests(unittest.TestCase):
                 adapters.packed_gates(invalid)
         self.assertEqual(list(adapters._rows), [0])
 
-    def test_packed_credit_matches_individual_updates_for_selected_layers(self):
+    def test_packed_credit_matches_individual_updates_for_selected_layers(self) -> None:
         trainer = RowTrainer(network(2, 4, 3, 1))
         adapters = ContextAdapters(trainer, 3, layers=[0, 2])
         contexts = array("I", [2, 0, 2])
@@ -275,7 +282,7 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(adapters.tables, expected)
         self.assertEqual(bytes(trainer._gate_signals), original)
 
-    def test_signal_trainer_uses_current_table_and_preserves_other_contexts(self):
+    def test_signal_trainer_uses_current_table_and_preserves_other_contexts(self) -> None:
         trainer = SignalTrainer(network(2, 3, 1, batch=2), **INSTANT)
         adapters = ContextAdapters(trainer, 2, layers=[0])
         old = adapters.tables[0]
@@ -287,7 +294,7 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(list(adapters.tables[0][:2]), [1, 1])
         self.assertNotEqual(adapters.tables[0], old)
 
-    def test_invalid_late_table_or_context_leaves_all_layers_unchanged(self):
+    def test_invalid_late_table_or_context_leaves_all_layers_unchanged(self) -> None:
         first = array("f", [1, 2])
         last = array("f", [3, 4])
         tables = [{"offset": 0, "width": 1, "values": first}, {"offset": 1, "width": 1, "values": last}]
@@ -302,7 +309,7 @@ class AdapterTests(unittest.TestCase):
             self.assertEqual(list(first), [1, 2])
             self.assertEqual(list(last), [3, 4])
 
-    def test_invalid_context_copy_cannot_resize_tables(self):
+    def test_invalid_context_copy_cannot_resize_tables(self) -> None:
         adapters = ContextAdapters(RowTrainer(network(2, 4, 1)), 2)
         before = {layer: table[:] for layer, table in adapters.tables.items()}
         for source, target in ((-1, 0), (0, -1), (2, 0), (0, 2)):
@@ -310,7 +317,7 @@ class AdapterTests(unittest.TestCase):
                 adapters.copy_context(source, target)
             self.assertEqual(adapters.tables, before)
 
-    def test_failed_gather_preserves_previous_context_selection(self):
+    def test_failed_gather_preserves_previous_context_selection(self) -> None:
         adapters = ContextAdapters(RowTrainer(network(2, 4, 1)), 2)
         adapters.gates([1])
         adapters.tables[0].pop()
@@ -318,7 +325,7 @@ class AdapterTests(unittest.TestCase):
             adapters.gates([0])
         self.assertEqual(list(adapters._rows), [1])
 
-    def test_native_adapter_rejections_are_reported(self):
+    def test_native_adapter_rejections_are_reported(self) -> None:
         trainer = RowTrainer(network(2, 4, 1))
         adapters = ContextAdapters(trainer, 2)
         trainer.rows([1, 2], gates=adapters.gates([1]))
@@ -329,7 +336,7 @@ class AdapterTests(unittest.TestCase):
         with patch.object(_cpu, "adapt_contexts", return_value=False), self.assertRaises(ValueError):
             adapters.learn(0.1)
 
-    def test_credit_must_match_context_batch_before_updating(self):
+    def test_credit_must_match_context_batch_before_updating(self) -> None:
         trainer = RowTrainer(network(2, 4, 1))
         adapters = ContextAdapters(trainer, 2)
         trainer.rows([1, 2, 3, 4], gates=adapters.gates([0, 1]))
@@ -340,13 +347,13 @@ class AdapterTests(unittest.TestCase):
         for table in adapters.tables.values():
             self.assertEqual(set(table), {1.0})
 
-    def test_only_the_layers_named_adapt(self):
+    def test_only_the_layers_named_adapt(self) -> None:
         adapters = ContextAdapters(RowTrainer(network(2, 4, 1)), 2, layers=[-1])
         self.assertEqual(list(adapters.tables), [1])
 
 
 class ControlTests(unittest.TestCase):
-    def learn(self, controls, scale=1.0):
+    def learn(self, controls: Controls, scale: float = 1.0) -> float:
         trainer = controls.trainer
         rows = array("f", (float(value) for value in range(-12, 12)))
         answers = trainer.rows(rows)
@@ -354,7 +361,7 @@ class ControlTests(unittest.TestCase):
         trainer.backward()
         return controls.step()
 
-    def test_settings_say_what_there_is_and_can_be_set(self):
+    def test_settings_say_what_there_is_and_can_be_set(self) -> None:
         trainer = RowTrainer(network(3, 2))
         controls = Controls(trainer, learning_rate=0.1, protection=Protection(trainer))
         self.assertEqual(set(controls.settings()), {"learning_rate", "update_limit", "protection", "layer_0"})
@@ -363,6 +370,7 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(trainer.network.layers[0].eta_scale, 0.5)
         self.assertEqual(controls.settings()["learning_rate"].value, 0.2)
         self.assertEqual(controls.changes[0], ("protection", 1.0, 2.0))
+        wrong: dict[str, Any]
         for wrong in (dict(learning_rate=-1.0), dict(charm=1.0), dict(update_limit=float("inf"))):
             with self.assertRaises(ValueError):
                 controls.set(**wrong)
@@ -370,7 +378,7 @@ class ControlTests(unittest.TestCase):
         traces.set(trace_decay=0.3)
         self.assertAlmostEqual(traces.settings()["trace_decay"].value, 0.3, places=6)
 
-    def test_no_step_goes_past_the_limit(self):
+    def test_no_step_goes_past_the_limit(self) -> None:
         for optimizer in ("sgd", "adam"):
             controls = Controls(RowTrainer(network(3, 2), optimizer=optimizer), learning_rate=1.0)
             before = [list(layer.weights) + list(layer.bias) for layer in controls.trainer.network.layers]
@@ -380,7 +388,7 @@ class ControlTests(unittest.TestCase):
             moved = sum((new - old) ** 2 for now, then in zip(after, before) for new, old in zip(now, then)) ** 0.5
             self.assertAlmostEqual(moved, 0.01, places=5)
 
-    def test_a_trial_learns_apart_until_it_is_adopted(self):
+    def test_a_trial_learns_apart_until_it_is_adopted(self) -> None:
         trainer = RowTrainer(network(3, 2))
         controls = Controls(trainer, learning_rate=0.01, protection=Protection(trainer))
         before = list(trainer.network.layers[0].weights)

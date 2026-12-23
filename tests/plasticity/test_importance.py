@@ -1,30 +1,37 @@
 """Finding the weights that matter, and keeping what was learned."""
+
+from __future__ import annotations
+
 from array import array
 from random import Random
+from typing import TYPE_CHECKING, Any
 import unittest
 
 from elisa_learn import MultilayerGLE, RowTrainer, SignalTrainer
 from elisa_learn.plasticity import Importance, PathImportance, Protection, Rehearsal
 
-TIMING = dict(dt=0.1, tau_m=0.5, tau_r=0.3)
+if TYPE_CHECKING:
+    from elisa_learn._types import Dynamics
+
+TIMING: Dynamics = {"dt": 0.1, "tau_m": 0.5, "tau_r": 0.3}
 BATCH = 4
 
 
-def noise(count, seed=1):
+def noise(count: int, seed: int = 1) -> array[float]:
     generator = Random(seed)
     return array("f", (generator.gauss(0, 1) for _ in range(count)))
 
 
-def network(*widths, batch=BATCH, seed=3, **options):
+def network(*widths: int, batch: int = BATCH, seed: int = 3, **options: Any) -> MultilayerGLE:
     return MultilayerGLE.from_widths(batch, widths, seed=seed, **options)
 
 
-def flat_weights(model):
+def flat_weights(model: MultilayerGLE) -> list[float]:
     return [value for layer in model.layers for buffer in (layer.weights, layer.bias) for value in buffer]
 
 
 class ImportanceTests(unittest.TestCase):
-    def test_squares_are_summed_sample_by_sample(self):
+    def test_squares_are_summed_sample_by_sample(self) -> None:
         for steps in (1, 5):
             inputs, signals = noise(steps * BATCH * 3), noise(steps * BATCH * 2, 2)
             trainer = SignalTrainer(network(3, 5, 2), **TIMING)
@@ -35,7 +42,7 @@ class ImportanceTests(unittest.TestCase):
             for sample in range(BATCH):
                 alone = SignalTrainer(network(3, 5, 2, batch=1), **TIMING)
 
-                def own(values, width):
+                def own(values: array[float], width: int) -> array[float]:
                     return array("f", (values[(step * BATCH + sample) * width + place] for step in range(steps)
                                        for place in range(width)))
 
@@ -43,10 +50,10 @@ class ImportanceTests(unittest.TestCase):
                 alone.backward(own(signals, 2))
                 for place, slope in enumerate(alone._gradients):
                     expected[place] += slope * slope / BATCH
-            for own, other in zip(found.values, expected):
-                self.assertAlmostEqual(own, other, places=4)
+            for mine, other in zip(found.values, expected):
+                self.assertAlmostEqual(mine, other, places=4)
 
-    def test_rows_are_weighed_one_by_one(self):
+    def test_rows_are_weighed_one_by_one(self) -> None:
         rows, model = 2 * BATCH + 1, network(3, 5, 2)
         inputs, signals = noise(rows * 3), noise(rows * 2, 2)
         for kind, size in (("fisher", lambda slope: slope * slope), ("sensitivity", abs)):
@@ -64,10 +71,11 @@ class ImportanceTests(unittest.TestCase):
             for own, other in zip(found.values, expected):
                 self.assertAlmostEqual(own, other, places=4)
 
-    def test_weights_that_do_nothing_do_not_matter(self):
+    def test_weights_that_do_nothing_do_not_matter(self) -> None:
         model = network(3, 4, 2)
         model.layers[1].weights[0] = model.layers[1].weights[4] = 0.0
         trainer = RowTrainer(model)
+        options: dict[str, Any]
         for options in (dict(), dict(answers="choice"), dict(kind="sensitivity")):
             found = Importance(trainer, **options)
             for seed in range(20):
@@ -81,7 +89,7 @@ class ImportanceTests(unittest.TestCase):
             self.assertEqual(sum(values[0:3]) + values[12], 0.0)
             self.assertGreater(min(values[16:24]), 0.0)
 
-    def test_the_fisher_information_of_a_linear_network(self):
+    def test_the_fisher_information_of_a_linear_network(self) -> None:
         """It is the mean square of each weight's input, whatever the weights are."""
         trainer = RowTrainer(network(2, 1, batch=50))
         found = Importance(trainer, seed=3)
@@ -93,7 +101,7 @@ class ImportanceTests(unittest.TestCase):
         for own, expected in zip(found.values, (1.0, 9.0, 1.0)):
             self.assertAlmostEqual(own / expected, 1.0, delta=0.1)
 
-    def test_a_path_says_what_each_weight_gained(self):
+    def test_a_path_says_what_each_weight_gained(self) -> None:
         """The first input is loud and the second silent."""
         trainer = RowTrainer(network(3, 1))
         path = PathImportance(trainer)
@@ -111,7 +119,7 @@ class ImportanceTests(unittest.TestCase):
         path.restart()
         self.assertEqual(sum(path.values), 0.0)
 
-    def test_bad_arguments_are_refused(self):
+    def test_bad_arguments_are_refused(self) -> None:
         trainer = RowTrainer(network(3, 2))
         with self.assertRaisesRegex(ValueError, "kind"):
             Importance(trainer, kind="size")
@@ -125,7 +133,7 @@ class ImportanceTests(unittest.TestCase):
 
 
 class ProtectionTests(unittest.TestCase):
-    def test_no_strength_overshoots(self):
+    def test_no_strength_overshoots(self) -> None:
         trainer = RowTrainer(network(2, 1))
         for strength in (1.0, 1e6):
             protection = Protection(trainer, strength=strength)
@@ -138,7 +146,7 @@ class ProtectionTests(unittest.TestCase):
             self.assertAlmostEqual(first - anchors[0], 1.0 / (1.0 + 0.5 * strength), places=5)
             self.assertAlmostEqual(second - anchors[1], 1.0, places=5)
 
-    def test_what_mattered_before_still_counts(self):
+    def test_what_mattered_before_still_counts(self) -> None:
         protection = Protection(RowTrainer(network(2, 1)), keep=0.5)
         protection.consolidate([2.0, 0.0, 0.0])
         protection.consolidate([0.0, 1.0, 0.0])
@@ -153,7 +161,7 @@ class ForgettingTests(unittest.TestCase):
     WIDTHS = 8, 32, 2
 
     @staticmethod
-    def task(kind, rows, seed):
+    def task(kind: int, rows: int, seed: int) -> tuple[array[float], array[float]]:
         """The first three inputs matter in one task, and the last three in the other."""
         generator, inputs, targets = Random(seed), array("f"), array("f")
         for _ in range(rows):
@@ -164,12 +172,12 @@ class ForgettingTests(unittest.TestCase):
             targets.extend((first * second, third) if kind == 0 else (-third, first - second))
         return inputs, targets
 
-    def loss(self, trainer, kind):
+    def loss(self, trainer: RowTrainer, kind: int) -> float:
         inputs, targets = self.task(kind, 200, 999 + kind)
         answers = trainer.rows(inputs)
         return sum((target - answer) ** 2 for target, answer in zip(targets, answers)) / len(answers)
 
-    def learn(self, way, seed=1):
+    def learn(self, way: str, seed: int = 1) -> tuple[float, float, float]:
         trainer = RowTrainer(network(*self.WIDTHS, batch=20, seed=seed), optimizer="adam")
         stepper, protection, rehearsal = trainer, None, None
         if way == "path":
@@ -207,7 +215,7 @@ class ForgettingTests(unittest.TestCase):
                         protection.shield()
         return before, self.loss(trainer, 0), self.loss(trainer, 1)
 
-    def test_every_protection_saves_the_first_task(self):
+    def test_every_protection_saves_the_first_task(self) -> None:
         unprotected = self.learn("none")
         self.assertGreater(unprotected[1], 3 * unprotected[0])
         for way in ("fisher", "sensitivity", "path", "shield", "rehearsal"):
@@ -218,7 +226,7 @@ class ForgettingTests(unittest.TestCase):
 
 
 class RehearsalTests(unittest.TestCase):
-    def test_every_example_is_as_likely_to_be_kept(self):
+    def test_every_example_is_as_likely_to_be_kept(self) -> None:
         counts = [0] * 100
         for seed in range(400):
             kept = Rehearsal(10, seed=seed, value=1)
@@ -230,7 +238,7 @@ class RehearsalTests(unittest.TestCase):
         for first in range(0, 100, 10):
             self.assertAlmostEqual(sum(counts[first:first + 10]) / 4000, 0.1, delta=0.02)
 
-    def test_parts_stay_together(self):
+    def test_parts_stay_together(self) -> None:
         kept = Rehearsal(5, seed=1, inputs=2, target=1)
         for number in range(50):
             kept.add(inputs=[number, -number], target=[10.0 * number])
@@ -241,10 +249,11 @@ class RehearsalTests(unittest.TestCase):
         self.assertEqual(len(set(drawn["target"])), 5)
         self.assertNotEqual(list(kept.sample(30)["target"]), list(drawn["target"]))
 
-    def test_bad_examples_are_refused(self):
+    def test_bad_examples_are_refused(self) -> None:
         kept = Rehearsal(5, inputs=2, target=1)
         with self.assertRaisesRegex(ValueError, "yet"):
             kept.sample(1)
+        parts: dict[str, Any]
         for parts in (dict(inputs=[1.0, 2.0]), dict(inputs=[1.0] * 4, target=[1.0]), dict(inputs=[1.0], target=[1.0])):
             with self.assertRaises(ValueError):
                 kept.add(**parts)
