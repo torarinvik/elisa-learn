@@ -1,18 +1,17 @@
 # The native library
 
-Parts of Elisa Learn can be used without Python: from an Elisa program, or
-from any language that can call C. The library holds the ridge learner,
-dense networks on the CPU, policies that learn from rewards, models that
-predict what actions lead to, the
-learning-rate schedules and the evaluation measures.
+Elisa Learn can be used without Python: from an Elisa program, or from any
+language that can call C. The library holds the ridge learner, dense networks on
+the CPU and on a GPU, learning from signals and from rewards, models that predict
+what actions lead to, experts that divide work, estimation, exploration,
+learning-rate schedules and evaluation measures.
 
 The ridge learner fits a linear map to rows of features and responses, a few
 rows at a time. Learners and networks can stop, save what they have learned,
 and carry on later in another process or another language.
 
-Everything else this documentation describes is still called from Python, such as
-single steps on a GPU, and learned feedback, plasticity and learned time
-constants there.
+Some of what this documentation describes still needs Python, such as single steps
+on a GPU, and the policies and signals of networks that live there.
 
 ## Build and test
 
@@ -63,151 +62,9 @@ program.
 
 ## Networks from C
 
-A network is also two arrays that you own. This one has 2 inputs, 16 tanh
-neurons and 1 linear output, takes batches of 4 rows and learns with Adam:
-
-```c
-#include "elisa_learn_networks.h"
-
-uint64_t widths[] = {2, 16, 1}, activations[] = {1, 0}, extras[] = {0, 0};
-uint64_t counts[12];                                    /* 12 for two layers */
-elisa_learn_network_describe(counts, 12, 4, widths, 3, activations, 2, extras, 2, 2);
-size_t size = elisa_learn_network_cells(counts, 12);
-float *cells = malloc(size * sizeof *cells);
-elisa_learn_network_begin(counts, 12, cells, size, 1);  /* weights drawn from seed 1 */
-
-ElisaLearnNetworkRule rule = {.dt = 0.1, .tau_m = 0.4, .tau_r = 0.4, .eta = 0.01, .adam = 1,
-                              .momentum = 0.9, .second_decay = 0.999, .epsilon = 1e-8};
-double loss;
-elisa_learn_network_train(counts, 12, cells, size, &rule, inputs, 8, targets, 4, &loss, 1);
-elisa_learn_network_predict(counts, 12, cells, size, &rule, inputs, 8, rates, 4);
-elisa_learn_network_save(counts, 12, cells, size, "network.dense");
-```
-
-`inputs` and `targets` hold one step after another, each a batch of rows.
-A call may hold any number of steps, and the network carries on where the last
-one ended; `elisa_learn_network_rest` starts it from rest again.
-
-`elisa_learn_network_fit` takes many passes over the same frames in one call,
-each with its own learning rate. It can shuffle the frames, hold each for
-several steps, stop when the loss on held-out frames no longer falls and end
-with the best network, and another thread can cancel it.
-
-`elisa_learn_network_fit_observed` is the same fit with an
-`ElisaLearnFitObserver`, which says what happens between the passes. The
-library can score the networks on held-out frames with a measure of its own,
-such as accuracy, and pick the best pass by it. It can keep the network in a
-file after each best pass, and the whole fit in another after every pass, so
-that a fit that was cut short goes on from there and ends with the same
-numbers. And it can call a function of yours before a pass, for a score and
-after a pass, which may change the learning rate or the network and end the
-fit.
-
-[`elisa_learn_networks.elisa`](../src/interface/elisa_learn_networks.elisa)
-is the contract, and
-[`network_consumer.c`](../tests/interface/network_consumer.c) a complete
-program. [`observed_fit_consumer.c`](../tests/interface/observed_fit_consumer.c)
-scores, keeps, resumes and watches a fit.
-
-With the same seed, settings and frames, these networks have the same
-weights, state and losses as Python's `MultilayerGLE` on the CPU, bit for bit,
-and so has a whole fit.
-`extras` gives a layer time constants of its own, fixed or learned, learned
-feedback or plasticity, and `elisa_learn_network_place` finds the cells to write
-them to. Their checkpoints are files of their own: Python's
-`MultilayerGLE.load` does not read them.
-
-`elisa_learn_network_resize` copies a network into one in which a layer has more
-neurons, or only some of them. The `elisa_learn_capacity_` functions tell from the
-error of each lesson when a hidden layer needs either, as
-[`AdaptiveCapacity`](plasticity.md#give-a-network-the-size-it-needs) does;
-[`capacity.elisa`](../src/interface/capacity.elisa) is their contract. A program
-that finds gradients itself can also let each neuron learn as freely as
-[its gradients agree](plasticity.md#learn-freely-where-it-helps), and find how slowly its traces should fade,
-with the functions of [`neurons.elisa`](../src/interface/neurons.elisa).
-`elisa_learn_adapter_fit`, which `elisa_learn_predictions.h` has, fits one
-network to several contexts by gates of their own, as
-[`ContextAdapters`](plasticity.md#learn-a-second-task) does;
-[`adapters.elisa`](../src/interface/adapters.elisa) is its contract, and
-[`adapter_consumer.c`](../tests/interface/adapter_consumer.c) a complete program.
-
-Cells for several networks, one after another, are a population: every call
-takes one in place of a network, shares its networks out among threads and
-answers one loss for each. The first network's frames come first, then the
-second's.
-
-## Learning in blocks and on a GPU
-
-`elisa_learn_blocks_train` trains such a network, or a population, over
-[blocks of steps](block_learning.md), with or without a Gauss-Newton or
-empirical Fisher curvature. A block learner adds two arrays to the network's:
-its progress, and the boundary's gains with the curvature's factors and
-damping. One call takes a whole training and can be cancelled between blocks.
-The four arrays are the complete state, so a training split over calls, or
-resumed from `elisa_learn_blocks_save`'s checkpoint, ends in the same bits.
-
-[`blocks.elisa`](../src/interface/blocks.elisa) is the contract, and
-[`block_consumer.c`](../tests/interface/block_consumer.c) a complete program.
-
-A caller that does something of its own between a block's gradient and its step,
-as Elisa Distributed does to add up the gradients of several processes, takes
-the block's phases apart. The functions named `elisa_learn_processor_` run them
-on the CPU and need no GPU library: `create` makes a trainer from a network's
-cells, `run_blocks` tapes, reverses and steps, `newton` and `invert_curvature`
-divide a gradient by its curvature, and the rest read and write what the trainer
-holds. They take what a GPU backend's `elisa_gpu_` functions take, so a program
-can use either. Taken phase by phase, blocks end in the same bits as in
-`elisa_learn_blocks_train` on the CPU. Half precision, learned time constants and
-populations are refused.
-[`processor.elisa`](../src/interface/processor.elisa) is the contract, and
-[`processor_consumer.c`](../tests/interface/processor_consumer.c) a complete
-program.
-
-The device argument is zero for the CPU. For a GPU it is a handle that
-`elisa_learn_device_open` answers, given `"metal"` and the folder where
-`make metal` put the backend. The library then owns the device, its buffers and
-the loop, so a C or Elisa program trains there without Python. `"cuda"` and
-`"rocm"` take the same path, but no such device has tested it. Each call copies
-the learner to the GPU and back, so let one call take many passes.
-
-On Metal the weights are those of `MultilayerGLE.train_blocks`, bit for bit,
-except where a `damping_floor` below 0.001 leaves the curvature to the CPU: then
-the last bits may differ.
-The CPU takes the same steps with its own matrix products. In tests of small
-networks its weights stayed within 1e-4 and its losses within 1e-5 of Metal's
-after four passes. Rounding grows where a curvature divides a gradient that is
-almost nothing, so keep a `step_bound`.
-
-A layer may have time constants of its own, but not learned ones, plasticity or
-backward weights.
-
-`elisa_learn_blocks_follow` takes curvature steps on a backend's own trainer, which
-its caller made and keeps, so that the networks and their curvature stay on the
-device between calls. Python's `train_blocks` uses it. Metal computes in single
-precision, so where a `damping_floor` is below 0.001 the caller lends the curvature
-in double precision and the processor keeps and inverts it, while the device runs
-and credits the blocks. `elisa_learn_curvature_fold`, `_invert` and `_divide` take
-the steps of such a curvature one at a time, for a caller that has gradients of its
-own. [`live_blocks.elisa`](../src/interface/live_blocks.elisa) is the contract.
-
-`elisa_learn_network_fit_on` is `elisa_learn_network_fit` on such a device, for a
-network or a population, with the same choices: shuffled and repeated frames,
-held-out frames, patience, the best network, and a flag to cancel it. Every pass
-is one call to the device, after which the network is back in the caller's
-arrays. Its layers may have time constants of their own, but not learned ones or
-learned feedback. On Metal its losses and weights are those of `fit` on a Python
-model there, bit for bit.
-
-`elisa_learn_network_fit_observed_on` adds a place to
-`elisa_learn_network_fit_observed`, so that a fit on a device is scored, kept,
-resumed and watched just as one on the processor. An `ElisaLearnFitPlace` names
-the open device, or a trainer that its caller keeps on a backend, in which case
-`runs` says which of the network's cells lie where in the trainer's state, and
-feedback and time constants may learn.
-Python's `fit` does the latter. [`device_fits.elisa`](../src/interface/device_fits.elisa) is
-the contract, and
-[`device_fit_consumer.c`](../tests/interface/device_fit_consumer.c) a program that
-compares both devices and resumes a fit on each.
+[Networks](native_networks.md) are described, trained, scored, saved and run with
+`elisa_learn_networks.h`, on the CPU or a GPU, a step, a block or a whole fit at a
+time.
 
 ## Signals from C
 
@@ -230,7 +87,8 @@ elisa_learn_credit_step(counts, 12, cells, size, &rule, gradients, lengths[1], r
 
 `_trace` gives credit by traces, `_run_loop` and `_reverse_loop` are for networks
 that read their own outputs back, `_practise` learns from many examples in one
-call and `_practise_blocks` from many blocks of steps, and `_follow` moves one network slowly toward another.
+call and `_practise_blocks` from many blocks of steps, and `_follow` moves one
+network slowly toward another.
 [`elisa_learn_credit.elisa`](../src/interface/elisa_learn_credit.elisa) is the
 contract, and [`credit_consumer.c`](../tests/interface/credit_consumer.c) a
 complete program.

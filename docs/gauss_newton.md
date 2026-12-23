@@ -6,8 +6,8 @@ block's reverse estimate ([Block learning](block_learning.md#gauss-newton-steps)
 describes the settings). `optimizer="empirical_fisher"` takes the same
 step with the empirical Fisher, whose factors fold the block's own
 gradient instead of a probe's, as [below](#the-empirical-fisher) says. These notes say where each GPU backend keeps that
-curvature and how it takes the step; [the backends'
-notes](backends.md#block-learning) describe the block learning around it.
+curvature and how it takes the step; [the kernels'
+notes](block_kernels.md) describe the block learning around it.
 
 ## Probes and the trust region
 
