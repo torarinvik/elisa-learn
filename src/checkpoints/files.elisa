@@ -55,17 +55,31 @@ module CheckpointFiles:
                 return false if any index, byte in digest[:].enumerate() where byte != bytes[bytes.len - DigestBytes + index]
             all index, byte in bytes[0:MagicBytes].enumerate() where byte == magic[index]
 
-        def read(path: cstr) -> darray[u8] error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        # How many bytes the file at PATH has.
+        def size(path: cstr) -> usize error[CheckpointError] can[Abort.Panic, Blocking.IO, Unsafe.PointerCast]:
             stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise CheckpointError.Storage
             defer block:
                 _ = fclose(stream)
             raise CheckpointError.Storage if fseek(stream, 0, FILEIO_SEEK_END) != 0
+            end = ftell(stream)
+            raise CheckpointError.Storage if end < 0
+            end.usize()
+
+        # Fill BYTES with the file at PATH, which has exactly as many.
+        def read_into(path: cstr, bytes: mutable view[u8]) -> void error[CheckpointError] can[Abort.Panic, Blocking.IO, Unsafe.PointerCast]:
+            raise CheckpointError.Format if (try size(path)) != bytes.len
+            return if bytes.len == 0
+            stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise CheckpointError.Storage
+            defer block:
+                _ = fclose(stream)
+            raise CheckpointError.Storage if fread((&bytes[0]).cast[mutable void&], 1, bytes.len, stream) != bytes.len
+
+        def read(path: cstr) -> darray[u8] error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             bytes: mutable darray[u8] =
-                size = ftell(stream)
-                raise CheckpointError.Storage if size < 0 or fseek(stream, 0, FILEIO_SEEK_SET) != 0
-                raise CheckpointError.Format if size == 0
-                [0.u8() for _ in 0..<size.usize()]
-            raise CheckpointError.Storage if fread((&bytes[0]).cast[mutable void&], 1, bytes.count, stream) != bytes.count
+                count = try size(path)
+                raise CheckpointError.Format if count == 0
+                [0.u8() for _ in 0..<count]
+            try read_into(path, bytes[:])
             bytes
 
         # Replace the file at PATH in one step, so a reader or a restart after a

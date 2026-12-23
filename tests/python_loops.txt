@@ -7,7 +7,7 @@
 15 99 src/elisa_learn/_credit/_signal_trainer.py
 34 91 src/elisa_learn/_data/_datasets.py
 3 17 src/elisa_learn/_data/_library_samples.py
-10 35 src/elisa_learn/_data/_tables.py
+5 20 src/elisa_learn/_data/_tables.py
 2 15 src/elisa_learn/_data/_toy_datasets.py
 6 50 src/elisa_learn/_descent.py
 1 14 src/elisa_learn/_devices.py

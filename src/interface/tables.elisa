@@ -1,0 +1,120 @@
+"""
+The part of the C interface that reads tables of numbers from text such as CSV,
+with a label for each row if one column has them. `elisa_learn.elisa` includes it
+and has the rules for all of it.
+
+`elisa_learn_file_size` answers how many bytes a file has, and
+`elisa_learn_file_read` reads them. `elisa_learn_table_measure` then finds how many
+rows and columns of features the text has, and how many bytes the labels take.
+`elisa_learn_table_read`, given the same text and format, writes the features row
+after row, the labels' text one after the other, and where each ends. `numbers`
+receives the number of each row in the file, or is empty. Without labels, the
+arrays for them are empty.
+
+A field may be quoted as in CSV, digits may have underscores between them, and
+white space around a field does not count. Rows of nothing but white space are
+passed over, but counted. Where a row is refused, `row` of the table has its number
+from 1 on, `columns` how many it has, and the text from `start` to `end` is the row,
+or the field that is not a number. `features` is then how many columns the first has.
+
+`elisa_learn_labels_number` numbers labels by their class, the classes in the order
+of their letters. `examples`, with room for as many as there are labels, receives a
+label of each class, and `classes` how many there are. `elisa_learn_labels_find`
+numbers labels by classes that are known, and answers 8 where one is not among
+them, whose place `unknown` receives.
+"""
+include "../samples/tables.elisa"
+include "../samples/labels.elisa"
+include "../checkpoints/files.elisa"
+
+struct ElisaLearnTableFormat layout(c):
+    # The byte between two fields, such as that of a comma.
+    delimiter: u32
+    # Nonzero where the first row names the columns.
+    header: u32
+    # Nonzero where a column has labels, and which: counted from 0, or from the end where it is below 0.
+    labelled: u32
+    label_column: i64
+
+struct ElisaLearnTable layout(c):
+    rows: u64
+    # How many numbers a row has besides the label.
+    features: u64
+    label_bytes: u64
+    # Of a row that was refused.
+    row: u64
+    columns: u64
+    start: u64
+    end: u64
+
+module TableInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Storage: i32 = 6
+        const Unknown: i32 = 8
+        const Ragged: i32 = 14
+        const NotANumber: i32 = 15
+        const NoColumn: i32 = 16
+
+        def format_of(format: ElisaLearnTableFormat&) -> TableFormat:
+            TableFormat{delimiter: format.delimiter.u8(), header: format.header != 0, labelled: format.labelled != 0, label_column: format.label_column}
+
+        def refused(fault: TableFault, columns: usize, expected: usize) -> ElisaLearnTable:
+            ElisaLearnTable{rows: 0, features: expected.u64(), label_bytes: 0, row: fault.row.u64(), columns: columns.u64(), start: fault.start.u64(), end: fault.end.u64()}
+
+    public:
+        def file_size(path: cstr, size: mutable u64&) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch CheckpointFiles::size(path):
+                found:
+                    size <- found.u64()
+                    Success
+                error _:
+                    Storage
+
+        def file_read(path: cstr, bytes: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch CheckpointFiles::read_into(path, bytes):
+                _: Success
+                error reason: Shape if reason == CheckpointError.Format else Storage
+
+        def measure(text: view[u8], format: ElisaLearnTableFormat&, table: mutable ElisaLearnTable&) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return NoColumn if not Tables::separates(format.delimiter)
+            match Tables::measure(text, format_of(format)):
+                Measured.Sized(size):
+                    table <- ElisaLearnTable{rows: size.rows.u64(), features: (size.columns - (1 if format.labelled != 0 and size.columns > 0 else 0)).u64(), label_bytes: size.label_bytes.u64(), row: 0, columns: size.columns.u64(), start: 0, end: 0}
+                    Success
+                Measured.Ragged(fault, columns, expected):
+                    table <- refused(fault, columns, expected)
+                    Ragged
+                Measured.Unlabelled(columns):
+                    table <- refused(TableFault{row: 0, start: 0, end: 0}, columns, 0)
+                    NoColumn
+
+        def read(text: view[u8], format: ElisaLearnTableFormat&, table: mutable ElisaLearnTable&, samples: mutable view[f64], numbers: mutable view[u64], label_ends: mutable view[u64], label_bytes: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return NoColumn if not Tables::separates(format.delimiter)
+            size = TableSize{rows: table.rows.usize(), columns: table.columns.usize(), label_bytes: table.label_bytes.usize()}
+            match Tables::fill(text, format_of(format), size, TableRoom{samples: samples, numbers: numbers, label_ends: label_ends, label_bytes: label_bytes}):
+                Filled.Whole:
+                    Success
+                Filled.NotANumber(fault):
+                    table <- refused(fault, size.columns, 0)
+                    NotANumber
+                Filled.Unfit:
+                    Shape
+
+        def number(bytes: view[u8], ends: view[u64], codes: mutable view[u32], examples: mutable view[u64], classes: mutable u64&) -> i32 can[Abort.Panic, Memory.Allocate]:
+            classes <- (get Labels::number(Texts{bytes: bytes, ends: ends}, codes, examples) else return Shape).u64()
+            Success
+
+        def find(bytes: view[u8], ends: view[u64], class_bytes: view[u8], class_ends: view[u64], codes: mutable view[u32], unknown: mutable u64&) -> i32 can[Abort.Panic, Memory.Allocate]:
+            first = get Labels::find(Texts{bytes: bytes, ends: ends}, Texts{bytes: class_bytes, ends: class_ends}, codes) else return Shape
+            return Success if first == ends.len
+            unknown <- first.u64()
+            Unknown
+
+export fn elisa_learn_file_size(path: cstr, size: mutable u64&) -> i32 = TableInterface::file_size
+export fn elisa_learn_file_read(path: cstr, bytes: mutable view[u8]) -> i32 = TableInterface::file_read
+export fn elisa_learn_table_measure(text: view[u8], format: ElisaLearnTableFormat&, table: mutable ElisaLearnTable&) -> i32 = TableInterface::measure
+export fn elisa_learn_table_read(text: view[u8], format: ElisaLearnTableFormat&, table: mutable ElisaLearnTable&, samples: mutable view[f64], numbers: mutable view[u64], label_ends: mutable view[u64], label_bytes: mutable view[u8]) -> i32 = TableInterface::read
+export fn elisa_learn_labels_number(bytes: view[u8], ends: view[u64], codes: mutable view[u32], examples: mutable view[u64], classes: mutable u64&) -> i32 = TableInterface::number
+export fn elisa_learn_labels_find(bytes: view[u8], ends: view[u64], class_bytes: view[u8], class_ends: view[u64], codes: mutable view[u32], unknown: mutable u64&) -> i32 = TableInterface::find

@@ -33,6 +33,7 @@ include "../estimation/ridge_checkpoint.elisa"
 include "./evaluation.elisa"
 include "./schedules.elisa"
 include "./samples.elisa"
+include "./tables.elisa"
 
 module LearnInterface:
     private:
@@ -78,6 +79,9 @@ module LearnInterface:
                 11: "a network cannot have or use these settings"
                 12: "the loss became infinite or not a number: lower the learning rate"
                 13: "another process with networks of this population ended the fit"
+                14: "a row of the table has more or fewer columns than the first"
+                15: "a field of the table is not a number"
+                16: "the table has no such column of labels, or no features besides"
                 20: "a damped curvature factor has no inverse: raise the damping"
                 21: "the device is missing or refused a call"
                 23: "the correction has no room for what another action learns: move it to a larger one"

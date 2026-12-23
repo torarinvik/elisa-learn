@@ -1,0 +1,67 @@
+"""
+Labels as text, numbered by their classes. Texts lie one after the other in one
+array of bytes, and another array says where each ends.
+"""
+include "std:collections.elisa"
+
+struct Texts:
+    bytes: view[u8]
+    ends: view[u64]
+
+# A text and the row it is in.
+struct Named:
+    text: view[u8]
+    row: usize
+
+def named_lower(one: Named, other: Named) -> bool:
+    Labels::before(one.text, other.text)
+
+module Labels:
+    private:
+        def alike(one: view[u8], other: view[u8]) -> bool:
+            one.len == other.len and not before(one, other) and not before(other, one)
+
+        def text(texts: Texts, place: usize) -> view[u8] can[Abort.Panic]:
+            texts.bytes[(texts.ends[place - 1].usize() if place > 0 else 0):texts.ends[place].usize()]
+
+        # Whether the ends rise from text to text and stay within the bytes.
+        def whole(texts: Texts) -> bool can[Abort.Panic]:
+            last = for end in texts.ends |last: u64 = 0| -> last:
+                return false if end < last or end > texts.bytes.len.u64()
+                last <- end
+            last <= texts.bytes.len.u64()
+
+        def sorted(texts: Texts) -> darray[Named] can[Abort.Panic, Memory.Allocate]:
+            entries: mutable darray[Named] = [Named{text: text(texts, row), row: row} for row in 0..<texts.ends.len]
+            sort[Named](&entries, named_lower)
+            entries
+
+    public:
+        # Whether ONE comes before OTHER in the order of their bytes, which is that of their letters in UTF-8.
+        def before(one: view[u8], other: view[u8]) -> bool:
+            for place, byte in one.enumerate():
+                return false if place == other.len
+                return byte < other[place] if byte != other[place]
+            one.len < other.len
+
+        # Number each label by its class, the classes in the order of their bytes, and answer how many there are. A row of each class goes into EXAMPLES, which has room for as many as there are labels.
+        def number(labels: Texts, codes: mutable view[u32], examples: mutable view[u64]) -> usize? can[Abort.Panic, Memory.Allocate]:
+            return null if codes.len != labels.ends.len or examples.len != codes.len or codes.len > 0xffffffff or not whole(labels)
+            entries = sorted(labels)
+            for place, entry in entries.enumerate() |codes, examples, classes: usize = 0| -> classes:
+                if place == 0 or not alike(entry.text, entries[place - 1].text):
+                    examples[classes] <- entry.row.u64()
+                    classes <- classes + 1
+                codes[entry.row] <- (classes - 1).u32()
+
+        # Number each label by the place of its class among CLASSES, and answer the first label that names none, or how many labels there are.
+        def find(labels: Texts, classes: Texts, codes: mutable view[u32]) -> usize? can[Abort.Panic, Memory.Allocate]:
+            return null if codes.len != labels.ends.len or not whole(labels) or not whole(classes) or classes.ends.len > 0xffffffff
+            entries = sorted(classes)
+            for row in 0..<codes.len |codes| -> codes.len:
+                label = text(labels, row)
+                place = while first < last |first: usize = 0, last: usize = entries.count| -> first:
+                    middle = first + (last - first) / 2
+                    first, last <- (middle + 1, last) if before(entries[middle].text, label) else (first, middle)
+                return row if place == entries.count or not alike(entries[place].text, label)
+                codes[row] <- entries[place].row.u32()

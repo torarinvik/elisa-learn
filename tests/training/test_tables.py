@@ -1,6 +1,7 @@
 """Reading samples and labels from CSV files, and numbering labels by class."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import csv
 import unittest
 
 from elisa_learn import encode_labels, one_hot, read_csv
@@ -37,6 +38,26 @@ class ReadCsvTests(unittest.TestCase):
             samples, values = read_csv(written(directory, "1,2,0.25\n3,4,-1.5\n"), label_type=float)
         self.assertEqual([[value] for value in values], [[0.25], [-1.5]])
         self.assertEqual(samples, [[1.0, 2.0], [3.0, 4.0]])
+
+    def test_reads_fields_as_the_csv_module_and_float_do(self):
+        fields = ("1", "+3e4", ".5", "5.", "1e400", "-1e-400", "-INF", "infinity", "10_000", " 7 ", "9\u3000", "\u00a08",
+                  "0.1000000000000000055511151231257827", "4.9e-324", "1.7976931348623159e308")
+        texts = ('"a,1"', '"x ""y"" z"', '"two\nlines"', 'mid"quote', '"open"tail', " cat ", "\u00e6", "")
+        rows = [f"{number},{texts[place % len(texts)]}" for place, number in enumerate(fields)]
+        with TemporaryDirectory() as directory:
+            path = written(directory, "\r\n".join(rows))
+            with open(path, newline="", encoding="utf-8") as file:
+                expected = [[float(number), text.strip()] for number, text in csv.reader(file)]
+            samples, labels = read_csv(path)
+            self.assertEqual([[*sample, label] for sample, label in zip(samples, labels)], expected)
+            for wrong in ("1__0", "_1", "0x10", "1e", "--1", "1 2", ""):
+                with self.assertRaisesRegex(ValueError, "line 1: could not convert string to float"):
+                    read_csv(written(directory, f"{wrong},a\n"))
+
+    def test_the_delimiter_is_one_plain_character(self):
+        for delimiter in ("", ";;", '"', "\n", "\u00a7"):
+            with self.assertRaisesRegex(ValueError, "one ASCII character"):
+                read_csv("unread.csv", delimiter=delimiter)
 
     def test_names_the_line_of_a_bad_row(self):
         with TemporaryDirectory() as directory:

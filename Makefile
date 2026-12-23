@@ -224,7 +224,7 @@ QR_LIBRARIES ?= $(if $(filter Darwin,$(shell uname -s)),-link "-framework Accele
 QR_MODULE := src/elisa_learn/ridge_qr$(if $(filter Windows_NT,$(OS)),.pyd,.so)
 # The library any language with a C interface can call, and the header the compiler writes for it. Neither needs Python.
 LIBRARY_SOURCES := src/interface/elisa_learn.elisa src/estimation/ridge_checkpoint.elisa src/estimation/ridge_learner.elisa src/estimation/square_root_ridge.elisa src/estimation/linear.elisa \
-	src/interface/schedules.elisa src/training/schedules.elisa src/interface/evaluation.elisa $(wildcard src/evaluation/*.elisa) src/interface/samples.elisa $(wildcard src/samples/*.elisa) src/estimation/exact_sum.elisa src/objectives/grouping.elisa src/checkpoints/files.elisa \
+	src/interface/schedules.elisa src/training/schedules.elisa src/interface/evaluation.elisa $(wildcard src/evaluation/*.elisa) src/interface/samples.elisa src/interface/tables.elisa $(wildcard src/samples/*.elisa) src/estimation/exact_sum.elisa src/objectives/grouping.elisa src/checkpoints/files.elisa \
 	src/interface/flag.elisa src/control/cancellation.elisa
 # The networks may fuse a product and a sum, as in the module Python loads. The rest must not.
 NETWORK_SOURCES := src/interface/elisa_learn_networks.elisa $(wildcard src/networks/*.elisa) src/checkpoints/files.elisa \
@@ -351,6 +351,7 @@ LIBRARY_TESTS := build/ridge_direct \
 	build/schedule_consumer \
 	build/evaluation_consumer \
 	build/sample_consumer \
+	build/table_consumer \
 	build/network_consumer \
 	build/observed_fit_consumer \
 	build/block_consumer \
@@ -384,6 +385,7 @@ test-library: library $(LIBRARY_TESTS)
 	./build/schedule_consumer
 	./build/evaluation_consumer
 	./build/sample_consumer
+	./build/table_consumer build/library_test/flowers.csv
 	./build/network_consumer build/library_test/network
 	./build/observed_fit_consumer build/library_test/best build/library_test/fit
 	./build/block_consumer build/library_test/block $(if $(wildcard src/elisa_learn/_metal.dylib),metal src/elisa_learn)

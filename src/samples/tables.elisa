@@ -1,0 +1,243 @@
+"""
+Tables in delimited text such as CSV, whose columns hold numbers, and one of
+them a label for each row if there is such a column. A field may be quoted, and
+then hold the delimiter, line ends and quotes written twice. Rows without
+anything but white space are passed over. The text is UTF-8.
+"""
+include "std:elisacore_parse_float.elisa"
+
+struct TableFormat:
+    delimiter: u8
+    # Whether the first row names the columns.
+    header: bool
+    labelled: bool
+    # Where the labels are, counted from 0, or from the end where it is below 0.
+    label_column: i64
+
+struct TableSize:
+    rows: usize
+    columns: usize
+    label_bytes: usize
+
+# A field, or a whole row, that cannot be taken: the row's number, which counts from 1 and counts every row, and where its text lies.
+struct TableFault:
+    row: usize
+    start: usize
+    end: usize
+
+enum Measured:
+    Sized(size: TableSize)
+    # A row that has so many columns, and not as many as the first.
+    Ragged(fault: TableFault, columns: usize, expected: usize)
+    # Rows of so many columns have no such column, or no features besides.
+    Unlabelled(columns: usize)
+
+enum Filled:
+    Whole
+    NotANumber(fault: TableFault)
+    # The arrays or the text are not those that were measured.
+    Unfit
+
+error RowError:
+    NotANumber
+    Unfit
+
+# Where a table's rows go: features side by side, and the labels' text, each up to its end. `numbers` receives each row's number, or is empty.
+struct TableRoom:
+    samples: mutable view[f64]
+    numbers: mutable view[u64]
+    label_ends: mutable view[u64]
+    label_bytes: mutable view[u8]
+
+module Tables:
+    private:
+        const Quote: u8 = 34
+        const LineFeed: u8 = 10
+        const Return: u8 = 13
+        const Underscore: u8 = 95
+
+        # The fields of one row without their quotes, one after the other, and where each came from.
+        struct Row:
+            bytes: mutable darray[u8]
+            ends: mutable darray[usize]
+            starts: mutable darray[usize]
+            stops: mutable darray[usize]
+
+        # How many rows and bytes of labels are written.
+        struct Written:
+            rows: usize
+            label_bytes: usize
+
+        def empty_row() -> Row can[Abort.Panic, Memory.Allocate]:
+            Row{bytes: [], ends: [], starts: [], stops: []}
+
+        def ended(row: mutable Row&, place: usize) -> void can[Abort.Panic, Memory.Allocate]:
+            row.ends <- row.ends.push(row.bytes.count)
+            row.stops <- row.stops.push(place)
+
+        def breaks(byte: u8) -> bool:
+            byte == LineFeed or byte == Return
+
+        # Where a quoted field that begins after START goes on without its quotes.
+        def quoted(text: view[u8], start: usize, row: mutable Row&) -> usize can[Abort.Panic, Memory.Allocate]:
+            while place < text.len |row, place: usize = start| -> place:
+                twice = text[place] == Quote and place + 1 < text.len and text[place + 1] == Quote
+                return place + 1 if text[place] == Quote and not twice
+                row.bytes <- row.bytes.push(text[place])
+                place <- place + (2 if twice else 1)
+
+        # Take the row that begins at START, and answer where the next one does.
+        def taken(text: view[u8], start: usize, delimiter: u8, row: mutable Row&) -> usize can[Abort.Panic, Memory.Allocate]:
+            row.bytes <- row.bytes.resize(0)
+            row.ends <- row.ends.resize(0)
+            row.stops <- row.stops.resize(0)
+            row.starts <- row.starts.resize(0)
+            row.starts <- row.starts.push(start)
+            stop = |row|
+                while place < text.len and not breaks(text[place]) |row, place: usize = start| -> place:
+                    if text[place] == delimiter:
+                        ended(row, place)
+                        row.starts <- row.starts.push(place + 1)
+                        place <- place + 1
+                    elif text[place] == Quote and place == row.starts[row.starts.count - 1]:
+                        place <- quoted(text, place + 1, row)
+                    else:
+                        row.bytes <- row.bytes.push(text[place])
+                        place <- place + 1
+            ended(row, stop)
+            stop + (2 if stop + 1 < text.len and text[stop] == Return and text[stop + 1] == LineFeed else 1)
+
+        # Whether three bytes are one of the white spaces that UTF-8 writes so.
+        def wide_space(first: u8, second: u8, third: u8) -> bool:
+            if first == 0xE2 and second == 0x80:
+                (third >= 0x80 and third <= 0x8A) or third == 0xA8 or third == 0xA9 or third == 0xAF
+            else:
+                (first == 0xE1 and second == 0x9A and third == 0x80) or (first == 0xE2 and second == 0x81 and third == 0x9F) or (first == 0xE3 and second == 0x80 and third == 0x80)
+
+        # How many bytes a white space at PLACE has, or none where there is none.
+        def space(bytes: view[u8], place: usize) -> usize can[Abort.Panic]:
+            if bytes[place] < 128:
+                1 if bytes[place] == 32 or (bytes[place] >= 9 and bytes[place] <= 13) or (bytes[place] >= 28 and bytes[place] <= 31) else 0
+            elif place + 1 < bytes.len and bytes[place] == 0xC2:
+                2 if bytes[place + 1] == 0x85 or bytes[place + 1] == 0xA0 else 0
+            else:
+                3 if place + 2 < bytes.len and wide_space(bytes[place], bytes[place + 1], bytes[place + 2]) else 0
+
+        # BYTES without the white space around them.
+        def trimmed(bytes: view[u8]) -> view[u8] can[Abort.Panic]:
+            start, end = for place in 0..<bytes.len |start: usize = bytes.len, end: usize = 0, clear: usize = 0| -> (start, end):
+                if place >= clear:
+                    clear <- place + space(bytes, place)
+                    if clear == place:
+                        start <- place if start == bytes.len else start
+                        end <- place + 1
+            bytes[start:end] if start < end else bytes[0:0]
+
+        def field(row: Row&, column: usize) -> view[u8] can[Abort.Panic]:
+            trimmed(row.bytes[(row.ends[column - 1] if column > 0 else 0):row.ends[column]])
+
+        def blank(row: Row&) -> bool can[Abort.Panic]:
+            all column in 0..<row.ends.count where field(row, column).len == 0
+
+        def digit(bytes: view[u8], place: usize) -> bool can[Abort.Panic]:
+            place < bytes.len and bytes[place] >= 48 and bytes[place] <= 57
+
+        def parsed(bytes: view[u8]) -> f64? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return null if bytes.len == 0
+            found = f64_parse(sview((&bytes[0]).cast[cstr], 0, bytes.len.i64()))
+            found.value if found.ok else null
+
+        # The number a field stands for, whose digits may have single underscores between them, as in 10_000.
+        def number(bytes: view[u8]) -> f64? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return parsed(bytes) if not any byte in bytes where byte == Underscore
+            return null if any place, byte in bytes.enumerate() where byte == Underscore and (place == 0 or not digit(bytes, place - 1) or not digit(bytes, place + 1))
+            plain: darray[u8] = [byte for byte in bytes if byte != Underscore]
+            parsed(plain[:])
+
+        # The column of the labels in rows of so many, or as many as there are where rows have none.
+        def labels_at(format: TableFormat, columns: usize) -> usize? :
+            return columns if not format.labelled or columns == 0
+            place = format.label_column + (columns.i64() if format.label_column < 0 else 0)
+            return null if place < 0 or place >= columns.i64() or columns < 2
+            place.usize()
+
+        # Where the text begins, past the mark that some programs put before UTF-8.
+        def beginning(text: view[u8]) -> usize can[Abort.Panic]:
+            3 if text.len >= 3 and text[0] == 0xEF and text[1] == 0xBB and text[2] == 0xBF else 0
+
+        # The column of the first feature that is not a number, in a row that has one.
+        def wrong(row: Row&, labels: usize) -> usize can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            while column == labels or number(field(row, column)) != null |column: usize = 0| -> column:
+                column <- column + 1
+
+        # Write down a row after those before it, and answer how much is written then.
+        def placed(row: Row&, count: usize, labels: usize, written: Written, room: TableRoom) -> Written error[RowError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            for column in 0..<row.ends.count |room, place: usize = written.rows * (row.ends.count - (1 if labels < row.ends.count else 0))|:
+                if column != labels:
+                    room.samples[place] <- get number(field(row, column)) else raise RowError.NotANumber
+                    place <- place + 1
+            if room.numbers.len != 0:
+                room.numbers[written.rows] <- count.u64()
+            return Written{rows: written.rows + 1, label_bytes: 0} if labels == row.ends.count
+            end = get labelled(field(row, labels), written.label_bytes, room.label_bytes) else raise RowError.Unfit
+            room.label_ends[written.rows] <- end.u64()
+            Written{rows: written.rows + 1, label_bytes: end}
+
+        # Whether there is room for just what a table of this size holds.
+        def fits(size: TableSize, labels: usize, room: TableRoom) -> bool:
+            return false if room.samples.len != size.rows * (size.columns - (1 if labels < size.columns else 0)) or (room.numbers.len != 0 and room.numbers.len != size.rows)
+            room.label_ends.len == (size.rows if labels < size.columns else 0) and room.label_bytes.len == size.label_bytes
+
+        def fault(row: Row&, number: usize, first: usize, last: usize) -> TableFault can[Abort.Panic]:
+            TableFault{row: number, start: row.starts[first], end: row.stops[last]}
+
+        # Append a label's text at FIRST, and answer where it ends.
+        def labelled(label: view[u8], first: usize, room: mutable view[u8]) -> usize? can[Abort.Panic]:
+            return null if label.len > room.len - first
+            for place, byte in label.enumerate() |room|:
+                room[first + place] <- byte
+            first + label.len
+
+    public:
+        # Whether a byte can stand between two fields.
+        def separates(delimiter: u32) -> bool:
+            delimiter > 0 and delimiter < 128 and delimiter != 34 and delimiter != 10 and delimiter != 13
+
+        # How large a table is.
+        def measure(text: view[u8], format: TableFormat) -> Measured can[Abort.Panic, Memory.Allocate]:
+            row: mutable Row = empty_row()
+            size = |row|
+                while place < text.len |row, place: usize = beginning(text), number: usize = 1, named: bool = format.header, size: TableSize = TableSize{rows: 0, columns: 0, label_bytes: 0}| -> size:
+                    place <- taken(text, place, format.delimiter, &row)
+                    if not blank(&row):
+                        if named:
+                            named <- false
+                        else:
+                            columns = size.columns if size.rows > 0 else row.ends.count
+                            return Measured.Ragged(fault(&row, number, 0, row.stops.count - 1), row.ends.count, columns) if row.ends.count != columns
+                            labels = get labels_at(format, columns) else return Measured.Unlabelled(columns)
+                            size <- TableSize{rows: size.rows + 1, columns: columns, label_bytes: size.label_bytes + (field(&row, labels).len if labels < columns else 0)}
+                    number <- number + 1
+            Measured.Sized(size)
+
+        # Read a table that `measure` found to have this size.
+        def fill(text: view[u8], format: TableFormat, size: TableSize, room: TableRoom) -> Filled can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            rows =
+                labels = get labels_at(format, size.columns) else return Filled.Unfit
+                return Filled.Unfit if not fits(size, labels, room)
+                row: mutable Row = empty_row()
+                while place < text.len |row, place: usize = beginning(text), number: usize = 1, named: bool = format.header, written: Written = Written{rows: 0, label_bytes: 0}| -> written.rows:
+                    place <- taken(text, place, format.delimiter, &row)
+                    if not blank(&row):
+                        if named:
+                            named <- false
+                        else:
+                            return Filled.Unfit if written.rows == size.rows or row.ends.count != size.columns
+                            written <-
+                                catch placed(&row, number, labels, written, room):
+                                    then: then
+                                    error reason:
+                                        return Filled.NotANumber(fault(&row, number, wrong(&row, labels), wrong(&row, labels))) if reason == RowError.NotANumber
+                                        return Filled.Unfit
+                    number <- number + 1
+            Filled.Whole if rows == size.rows else Filled.Unfit

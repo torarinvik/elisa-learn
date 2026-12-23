@@ -507,8 +507,13 @@ results, and `elisa_learn_draw_*` draw starting weights, shuffled orders and toy
 data sets just as Python's `random` would from the same state.
 [`samples.elisa`](../src/interface/samples.elisa) describes them, and
 [`sample_consumer.c`](../tests/interface/sample_consumer.c) uses them all. In
-Python, `standardize`, `present`, `split` and their neighbours call them. Reading
-CSV files and numbering labels stay in Python, whose objects they handle.
+Python, `standardize`, `present`, `split` and their neighbours call them.
+
+`elisa_learn_file_*` and `elisa_learn_table_*` read numbers and labels from a file
+such as CSV, as `read_csv` does in Python, and `elisa_learn_labels_*` number the
+labels by class. [`tables.elisa`](../src/interface/tables.elisa) is the contract.
+[`table_consumer.c`](../tests/interface/table_consumer.c) trains a classifier from a
+file that way.
 
 ## Learning-rate schedules
 
