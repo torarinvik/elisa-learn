@@ -7,13 +7,17 @@ import os
 from array import array
 from ctypes import POINTER, c_char_p, c_double, c_int32, c_size_t, c_uint32, c_uint64
 from functools import lru_cache
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Final
 
 from .. import _library_binding
 from .._library_binding import Cancellation
 
 if TYPE_CHECKING:
-    from collections.abc import Buffer
+    from collections.abc import Callable
+
+    from typing_extensions import Buffer
+
+    from .._types import Borrowed
 
 _COUNTS: Final = 5
 _CANCELLED: Final = 5
@@ -49,12 +53,12 @@ class RidgeCancelled(RidgeError):
 
 
 @lru_cache(maxsize=1)
-def _functions() -> dict[str, Any]:
+def _functions() -> dict[str, Callable[..., int]]:
     return _library_binding.functions("ridge_", SIGNATURES, c_int32)
 
 
 @lru_cache(maxsize=1)
-def _cells() -> Any:
+def _cells() -> Callable[..., int]:
     return _library_binding.functions("ridge_", {"cells": (c_uint64, c_uint64)}, c_uint64)["cells"]
 
 
@@ -64,7 +68,7 @@ def _call(name: str, *arguments: object) -> None:
         raise (RidgeCancelled if status == _CANCELLED else RidgeError)(status, _library_binding.explained(status))
 
 
-def _reals(values: Buffer) -> tuple[object, int]:
+def _reals(values: Buffer) -> tuple[Borrowed, int]:
     return _library_binding.lent(values, c_double, "d")
 
 

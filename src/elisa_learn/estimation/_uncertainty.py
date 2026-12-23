@@ -3,9 +3,15 @@
 from __future__ import annotations
 
 from array import array
+from typing import TYPE_CHECKING
 
 from .._layers import _cpu_backend
 from .._credit._buffers import flat
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from .._types import LentRecord, Numbers
 
 KINDS = ("state", "model", "sensor", "context", "forecast")
 
@@ -18,11 +24,14 @@ class Calibration:
     share of errors within twice the calibrated standard deviation, which is
     0.95 for normal errors.
     """
+    scale: float
+    coverage: float
+    count: int
 
-    def __init__(self, *, rate: float = 0.02):
+    def __init__(self, *, rate: float = 0.02) -> None:
         if not 0.0 < rate <= 1.0:
             raise ValueError("rate must be in (0, 1]")
-        self.rate = float(rate)
+        self.rate: float = float(rate)
         self.scale, self.coverage, self.count = 1.0, 1.0, 0
 
     def observe(self, variance: float, error: float) -> None:
@@ -48,9 +57,9 @@ class UncertaintyReport:
     decides what to learn from and what is worth computing.
     """
 
-    def __init__(self, *, rate: float = 0.02):
+    def __init__(self, *, rate: float = 0.02) -> None:
         self._calibrations = {kind: Calibration(rate=rate) for kind in KINDS}
-        self._latest = dict.fromkeys(KINDS)
+        self._latest: dict[str, float | None] = dict.fromkeys(KINDS)
 
     def set(self, kind: str, variance: float) -> None:
         self._calibration(kind)
@@ -59,9 +68,10 @@ class UncertaintyReport:
     def learned(self, kind: str, error: float) -> None:
         """Take in the error that followed the kind's latest variance."""
         calibration = self._calibration(kind)
-        if self._latest[kind] is None:
+        latest = self._latest[kind]
+        if latest is None:
             raise ValueError(f"set the {kind} uncertainty before its error")
-        calibration.observe(self._latest[kind], error)
+        calibration.observe(latest, error)
 
     def __getitem__(self, kind: str) -> float | None:
         """The kind's calibrated uncertainty, or None where none was set."""
@@ -72,19 +82,19 @@ class UncertaintyReport:
         value = self[kind]
         return None if value is None else 1.0 / (value + floor)
 
-    def report(self) -> dict:
+    def report(self) -> dict[str, dict[str, float | None]]:
         """Every kind that was set, with its calibrated value, scale and coverage."""
         return {kind: dict(value=self[kind], scale=calibration.scale, coverage=calibration.coverage)
                 for kind, calibration in self._calibrations.items() if self._latest[kind] is not None}
 
-    def _calibration(self, kind):
+    def _calibration(self, kind: str) -> Calibration:
         try:
             return self._calibrations[kind]
         except KeyError:
             raise ValueError(f"uncertainty is one of {', '.join(KINDS)}") from None
 
 
-def disagreement(predictions) -> tuple[array, array]:
+def disagreement(predictions: Iterable[Numbers]) -> tuple[array[float], array[float]]:
     """The mean of several models' predictions and the variance between them, feature by feature.
 
     Models that learned from the same things agree where those things were
@@ -96,6 +106,6 @@ def disagreement(predictions) -> tuple[array, array]:
     joined = array("f")
     for row in rows:
         joined.extend(row)
-    running = {name: array("d", bytes(8 * len(rows[0]))) for name in ("mean", "variance", "count")}
+    running: LentRecord = {name: array("d", bytes(8 * len(rows[0]))) for name in ("mean", "variance", "count")}
     _cpu_backend().follow_averages(running, joined, 0.0)
     return running["mean"], running["variance"]

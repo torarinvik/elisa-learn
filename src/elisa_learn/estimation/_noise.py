@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 from array import array
+from typing import TYPE_CHECKING
 
 from .._layers import _cpu_backend
 from .._credit._buffers import flat
+
+if TYPE_CHECKING:
+    from .._types import LentRecord, Numbers
 
 
 class NoiseEstimate:
@@ -15,31 +19,31 @@ class NoiseEstimate:
     the oldest at `rate`. A value that is not a number is missing.
     """
 
-    def __init__(self, features: int, *, rate: float = 0.01):
+    def __init__(self, features: int, *, rate: float = 0.01) -> None:
         if int(features) < 1 or not 0.0 < rate <= 1.0:
             raise ValueError("NoiseEstimate needs at least one feature and a rate in (0, 1]")
-        self.rate = float(rate)
-        self._running = {name: array("d", bytes(8 * int(features))) for name in ("mean", "variance", "count")}
+        self.rate: float = float(rate)
+        self._running: LentRecord = {name: array("d", bytes(8 * int(features))) for name in ("mean", "variance", "count")}
 
     @property
-    def mean(self) -> array:
+    def mean(self) -> array[float]:
         return self._running["mean"]
 
     @property
-    def variance(self) -> array:
+    def variance(self) -> array[float]:
         return self._running["variance"]
 
     @property
-    def count(self) -> array:
+    def count(self) -> array[float]:
         """How many values each feature has had."""
         return self._running["count"]
 
-    def observe(self, values) -> None:
+    def observe(self, values: Numbers) -> None:
         """Take in one or more rows of values, one value for each feature."""
         if not _cpu_backend().follow_averages(self._running, flat(values), self.rate):
             raise ValueError("values must be whole rows of features")
 
-    def precision(self, *, floor: float = 1e-3, even: bool = True) -> array:
+    def precision(self, *, floor: float = 1e-3, even: bool = True) -> array[float]:
         """How far to trust each feature's errors: one over its variance plus `floor`.
 
         With even=True the trusts average one, so that they say which features
