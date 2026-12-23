@@ -27,6 +27,12 @@ module Noise:
         def fraction(key: u32, index: u32) -> f32:
             (mix(key ^ mix(index + GOLDEN_RATIO)) >> 8).f32() * UNIT_PER_COUNT
 
+        # A whole number below `bound`, as likely as any other to one part in 2^32, from element `index` of stream `key`.
+        def below(key: u32, index: u32, bound: u32) -> u32:
+            requires bound > 0
+            ensure result < bound
+            ((mix(key ^ mix(index + GOLDEN_RATIO)).u64() * bound.u64()) >> 32).u32()
+
         # The uniform draw of row `row` at step `step` of a run seeded with `seed`.
         def chance(seed: usize, step: usize, row: usize) -> f64:
             fraction(key(seed.u32(), step.u32(), 0), row.u32()).f64()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import sys
+from array import array
 from ctypes import POINTER, c_char_p, c_int32, c_uint32
 from functools import lru_cache
 from pathlib import Path
@@ -74,6 +75,23 @@ def lent(values: Buffer, kind: type[_SimpleCData[Any]], letter: str) -> tuple[Bo
     array = kind * count
     borrowed = array.from_buffer_copy(view) if view.readonly else array.from_buffer(view)
     return ctypes.cast(borrowed, POINTER(kind)), count
+
+
+def address(values: Buffer, held: list[object]) -> tuple[int, int]:
+    """Where a flat, contiguous buffer of numbers is, for a struct that has a place for the address, and how many it has.
+
+    `held` keeps the buffer where it is until the call is over. One that cannot be written to is copied, since the
+    library only reads it.
+    """
+    view = memoryview(values)
+    held.append(view)
+    if type(values) is array:
+        return values.buffer_info()
+    if not view.nbytes:
+        return 0, 0
+    first = ctypes.c_char.from_buffer(bytearray(view) if view.readonly else view)
+    held.append(first)
+    return ctypes.addressof(first), len(view)
 
 
 def explained(status: int) -> str:

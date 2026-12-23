@@ -183,59 +183,51 @@ The first number of each is its weight. `losses` then holds what each aim
 found, and `sizes` how strongly it pulls, so each can be judged alone. Set
 `aims["variety"].weight = 0` to turn one off.
 
-Check `aims.native_batch` to see whether active objectives run in one native call.
-A batch can contain any number of `Sparsity`, `Invariance`, `VarianceFloor`,
-`NormalLikelihood`, `MixtureLikelihood`, `ChoiceLikelihood`, `YesNoLikelihood`, `QuantileError`,
-`SquaredError`, `Decorrelation`, `TripletContrast`, `Recognition`, `DistanceContrast`
-and `CosineContrast` objectives. Distance and cosine pair corresponding rows
-in the two halves of each step. Supply one `alike` mark per pair, either
-shared across steps or concatenated in step order.
-Each step must split into three equal groups for active triplet objectives
-and two equal groups of at least two rows for active recognition objectives.
-Standalone and collected objectives use the same native comparisons. A
-standalone call crosses into Elisa once for the entire block. Each step
-compares only its own rows, and the returned loss averages the step losses.
-Recognition reuses its likelihood workspace across the steps in a block.
-Each member keeps its own parameters. Members that use the same named input
-share its buffer, so its shape must satisfy all of them.
-Elisa visits the objectives in declaration order and reuses a scratch buffer
-for their signals. Disabled objectives require no inputs. Each squared error
-borrows its own precision buffer unless the block supplies a shared one.
-Elisa draws each active decorrelation permutation in the same native call,
-reusing one index buffer across terms. Each term shares one numerical
-workspace across its groups, sized for the largest group. Seeding preserves
-the sequence of Python's `Random.shuffle`. Reusing one objective under two names draws
-twice from its stream in declaration order. A zero weight or a group
-covering the whole width consumes no draws.
+One native call evaluates all of them, in the order you gave. Any number may be of
+the same kind, each with settings of its own. Those that use the same named
+input share its buffer, so its shape must satisfy all of them. One that is
+turned off needs no inputs. Each squared error has its own `precision`, unless
+the block brings one for all. A block that does not fit an objective is refused
+before anything changes.
 
-Native callers can include `objectives/grouping.elisa`. Initialize a
-625-word buffer with `Grouping::seed_shuffle(seed, state)` for an unsigned
-64-bit seed. For wider seeds, `Grouping::seed_shuffle_words(key, state)`
-takes the magnitude as u32 words, least significant first. An empty key,
-a redundant high zero or a wrong state length returns false without writes.
-The Python API uses native initialization for all plain integers and
-preserves Python initialization for other supported seed formats. Use
-`Grouping::permute` to fill a u32 index buffer or `Grouping::shuffle`
-to reorder existing elements in place. Both take the same mutable MT19937
-state (624 words and the next word index) and return false before writing
-if the state shape or cursor is invalid. An empty or singleton shuffle
-leaves the stream unchanged.
+Distance and cosine pair corresponding rows in the two halves of each step. Supply
+one `alike` mark per pair, either shared across steps or concatenated in step
+order. A step must split into three equal parts for `TripletContrast` and into two
+for the other comparisons, of at least two rows for `Recognition`. Each step
+compares only its own rows, and the loss averages the steps.
+
+`Decorrelation(group=...)` and `Consequences` draw random numbers with the
+library's own generator. The seed and the number of draws so far decide each
+draw, so a copy goes on as the original would. A decorrelation that is turned
+off, or whose group covers the whole width, draws nothing.
 
 For independent blocks, call `Decorrelation.add_blocks(rates, signals, losses)`
 with contiguous FP32 rates shaped `(blocks, rows, width)`, matching FP32
 signals and a separate FP64 vector with one entry per block. Each block
-needs at least two rows. Elisa adds to the signals and overwrites the losses
-in order, reusing one workspace. Calling `add` on the same three-dimensional
-input instead takes one covariance over all rows. Invalid shapes leave
-the outputs and stream untouched. A numerical failure can leave partial
-results and an advanced stream.
+needs at least two rows and draws groups of its own. The call adds to the
+signals and overwrites the losses. Calling `add` on the same three-dimensional
+input instead takes one covariance over all rows.
 
-Active custom Python objectives and unsupported combinations use individual calls.
-Setting all custom weights to zero restores batching for the built-in members.
-Disabled members retain their report positions with zero loss and size.
-Each active objective receives a zeroed scratch buffer. Write only the entries
-you need and leave the buffer at its original length. Copy any values you need
-after the call because the next objective reuses that storage.
+An objective of your own is a class made from `Objective` or any ready one. Its
+`add` gets the rates, the inputs and a zeroed buffer for its signals. Write only
+the entries you need, scaled by `self.weight`, keep the buffer's length, and
+return the loss without the weight. Copy what you need after the call, because
+the next objective reuses the buffer. An exception ends the call.
+
+In Elisa, include `src/dense.elisa` and `src/objectives/objectives.elisa` and name an
+`Objective` with all that it needs. `Objectives::aim_all` takes several, each with a
+weight, and `Objectives::aim` one:
+
+```elisa
+aims: WeightedObjective[2] = [
+    WeightedObjective{objective: Objective.SquaredError(targets[:], precision[:]), weight: 1.0},
+    WeightedObjective{objective: Objective.VarianceFloor(1.0), weight: 0.1}]
+loss = try Objectives::aim_all(aims[:], rates, width, batch, signals, scratch, ObjectiveReport{losses: losses[:], sizes: sizes[:]})
+```
+
+`Objectives::Aimed` puts a ready one among objectives of your own, which the rest of
+this section describes. [Objectives from C](library.md#objectives-from-c) shows the
+same for other languages.
 
 To use custom objectives without the network or Python runtime, include
 `std:elisacore_math.elisa`, `src/matrices/rows.elisa` and

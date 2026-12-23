@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 from array import array
+from copy import deepcopy
 from math import exp, isnan, log
+from pickle import dumps, loads
 from random import Random
 from typing import TYPE_CHECKING, Any
 import unittest
 
 from elisa_learn import DenseGLE, MultilayerGLE
 from elisa_learn.objectives import (
-    ChoiceLikelihood, Consequences, CosineContrast, Decorrelation, DistanceContrast, Invariance, MixtureLikelihood,
-    NormalLikelihood, Objectives, QuantileError, Recognition, Sparsity, SquaredError, TripletContrast, VarianceFloor,
+    ChoiceLikelihood, Consequences, CosineContrast, Decorrelation, DistanceContrast, Invariance, LocalObjective,
+    MixtureLikelihood, NormalLikelihood, Objectives, QuantileError, Recognition, Sparsity, SquaredError, TripletContrast, VarianceFloor,
     YesNoLikelihood, teach)
 
 if TYPE_CHECKING:
@@ -156,7 +158,7 @@ class SlopeTests(unittest.TestCase):
 
 
 class CollectionTests(unittest.TestCase):
-    def test_native_batch_matches_individual_contributions_in_order(self) -> None:
+    def test_one_call_matches_individual_contributions_in_order(self) -> None:
         from unittest.mock import patch
         from elisa_learn import _cpu
 
@@ -183,7 +185,7 @@ class CollectionTests(unittest.TestCase):
                 losses[name] = loss
                 sizes[name] = _cpu.add_signals(expected, contribution)
                 total += member.weight * loss
-            with patch.object(_cpu, "add_sampled_objectives", wraps=_cpu.add_sampled_objectives) as native:
+            with patch.object(_cpu, "add_objectives", wraps=_cpu.add_objectives) as native:
                 self.assertEqual(batch.add(rates, actual, **inputs), total)
                 native.assert_called_once()
             self.assertEqual(actual, expected)
@@ -198,7 +200,6 @@ class CollectionTests(unittest.TestCase):
         members: dict[str, Any] = dict(distance=DistanceContrast(0.4), angle=CosineContrast(0.8, margin=0.2),
                        another=DistanceContrast(0.3, margin=0.5), quiet=Sparsity())
         batch = Objectives(**members)
-        self.assertTrue(batch.native_batch)
         for marks in (array("f", [1, 0, 1]), array("f", [1, 0, 1, 0, 1, 0, 1, 1, 0])):
             actual = noise(72, 2)
             expected = actual[:]
@@ -209,7 +210,7 @@ class CollectionTests(unittest.TestCase):
                 losses[name] = member.add(rates, part, alike=marks)
                 sizes[name] = _cpu.add_signals(expected, part)
                 total += member.weight * losses[name]
-            with patch.object(_cpu, "add_marked_objectives", wraps=_cpu.add_marked_objectives) as native:
+            with patch.object(_cpu, "add_objectives", wraps=_cpu.add_objectives) as native:
                 self.assertEqual(batch.add(rates, actual, alike=marks), total)
                 native.assert_called_once()
             self.assertEqual(actual, expected)
@@ -225,7 +226,6 @@ class CollectionTests(unittest.TestCase):
 
     def test_contrast_partition_depends_on_active_members(self) -> None:
         batch = Objectives(match=Recognition(), near=TripletContrast(0))
-        self.assertTrue(batch.native_batch)
         batch.add(shaped(noise(24), 2, 4, 3), noise(24))
         batch["near"].weight = 0.5
         with self.assertRaisesRegex(ValueError, "TripletContrast.*3 equal parts"):
@@ -236,7 +236,6 @@ class CollectionTests(unittest.TestCase):
 
     def test_repeated_pairs_validate_only_active_members(self) -> None:
         batch = Objectives(first=Invariance(), second=Invariance(0), quiet=Sparsity())
-        self.assertTrue(batch.native_batch)
         rates = shaped(noise(12), 3, 4)
         signals = array("f", [0.0]) * 12
         with self.assertRaisesRegex(ValueError, "2 equal parts"):
@@ -248,7 +247,6 @@ class CollectionTests(unittest.TestCase):
 
     def test_independent_configurations_keep_their_own_parameters(self) -> None:
         batch = Objectives(low=VarianceFloor(floor=0.1), high=VarianceFloor(floor=2))
-        self.assertTrue(batch.native_batch)
         batch.add(shaped(noise(12), 3, 4), noise(12))
         self.assertLess(batch.losses["low"], batch.losses["high"])
 
@@ -277,7 +275,6 @@ class CollectionTests(unittest.TestCase):
         expected = noise(144, 2)
         actual = expected[:]
         batch = Objectives(a=QuantileError(4, knee=0.2), b=QuantileError(4, 0.7, knee=1.2))
-        self.assertTrue(batch.native_batch)
         losses, sizes = {}, {}
         total = 0.0
         for name in batch:
@@ -310,7 +307,6 @@ class CollectionTests(unittest.TestCase):
         for members, inputs in cases:
             with self.subTest(members=members):
                 batch = Objectives(**members)
-                self.assertTrue(batch.native_batch)
                 expected = noise(24, 3)
                 actual = expected[:]
                 total = 0.0
@@ -325,7 +321,7 @@ class CollectionTests(unittest.TestCase):
                 self.assertEqual(batch.losses, losses)
                 self.assertEqual(batch.sizes, sizes)
 
-    def test_disabled_custom_member_preserves_native_batch_and_report_order(self) -> None:
+    def test_a_disabled_member_of_the_callers_own_is_not_asked(self) -> None:
         from unittest.mock import patch
         from elisa_learn import _cpu
 
@@ -338,19 +334,17 @@ class CollectionTests(unittest.TestCase):
         rates = shaped(noise(12), 3, 4)
         with patch.object(_cpu, "add_objectives", wraps=_cpu.add_objectives) as native:
             expected = noise(12)
-            self.assertTrue(batch.native_batch)
             total = batch.add(rates, expected)
             native.assert_called_once()
             self.assertEqual(tuple(batch.losses), tuple(batch))
             self.assertEqual(tuple(batch.sizes), tuple(batch))
             batch["custom"].weight = 2.0
-            self.assertFalse(batch.native_batch)
             self.assertAlmostEqual(batch.add(rates, noise(12)), total + 6.0)
             self.assertEqual(batch.losses["custom"], 3.0)
             batch["custom"].weight = 0
             actual = noise(12)
             self.assertEqual(batch.add(rates, actual), total)
-            self.assertEqual(native.call_count, 2)
+            self.assertEqual(native.call_count, 3)
             self.assertEqual(actual, expected)
             self.assertEqual(batch.losses["custom"], 0.0)
             self.assertEqual(batch.sizes["custom"], 0.0)
@@ -362,7 +356,6 @@ class CollectionTests(unittest.TestCase):
                 return 1.0
 
         batch = Objectives(first=Partial(), second=Partial(0.5), disabled=SquaredError(0))
-        self.assertFalse(batch.native_batch)
         for width in (4, 4, 8):
             signals = array("f", [1.0]) * width
             rates = shaped(noise(width), 1, width)
@@ -381,93 +374,81 @@ class CollectionTests(unittest.TestCase):
             batch.add(rates, noise(24))
         with self.assertRaisesRegex(ValueError, "NormalLikelihood"):
             batch.add(rates, noise(24), targets=noise(3))
-        self.assertTrue(Objectives(a=SquaredError(), b=SquaredError()).native_batch)
 
-    def test_grouped_stream_matches_seeded_shuffle_across_blocks(self) -> None:
-        from elisa_learn import _cpu
-
-        for seed in (0, -19, 2**97 + 3):
-            random = Random(seed)
-            member = Decorrelation(group=3, seed=seed)
-            batch = Objectives(left=member, right=member)
-            for width, count in ((8, 1), (3, 2), (17, 0), (1025, 2), (1025, 1), (16, 2)):
-                values = noise(4 * width)
-                rates = shaped(values, 4, width)
-                actual = noise(len(values), 13)
-                expected = actual[:]
-                member.weight = 1.0 if count else 0.0
-                total = 0.0
-                for _ in range(count):
-                    order = array("I")
-                    if width > member.group:
-                        order = array("I", range(width))
-                        random.shuffle(order)
-                    # A single objective accumulates directly. A collection
-                    # rounds each contribution in its scratch buffer first.
-                    part = expected if count == 1 else array("f", [0]) * len(values)
-                    total += _cpu.decorrelation_signals(values, width, order, member.group, 1.0, part)
-                    if count != 1:
-                        _cpu.add_signals(expected, part)
-                result = (member if count == 1 else batch).add(rates, actual)
-                self.assertEqual(result, total)
+    def test_groups_are_drawn_anew_alone_and_together(self) -> None:
+        for seed in (0, -19, 2**97 + 3, "stream"):
+            alone, member = Decorrelation(group=3, seed=seed), Decorrelation(group=3, seed=seed)
+            batch = Objectives(member=member)
+            losses = []
+            for width in (8, 3, 17, 1025, 16, 16):
+                rates = shaped(noise(4 * width), 4, width)
+                actual, expected = array("f", bytes(16 * width)), array("f", bytes(16 * width))
+                losses.append(alone.add(rates, expected))
+                self.assertEqual(batch.add(rates, actual), losses[-1])
                 self.assertEqual(actual, expected)
-                self.assertEqual(tuple(member._state), random.getstate()[1])
+            # The same rates in other groups.
+            self.assertNotEqual(losses[-1], losses[-2])
 
-    def test_shuffle_seed_matches_python_before_the_first_draw(self) -> None:
-        from elisa_learn import _cpu
+    def test_random_groups_compare_every_pair_as_often(self) -> None:
+        """On average a group of g out of n neurons shares (g - 1) of the n - 1 that each one has to differ from."""
+        rates, signals = shaped(noise(48), 8, 6), array("f", bytes(192))
+        whole = Decorrelation().add(rates, signals)
+        for group in (2, 3):
+            member = Decorrelation(group=group, seed=11)
+            mean = sum(member.add(rates, signals) for _ in range(6000)) / 6000
+            self.assertAlmostEqual(mean / whole, (group - 1) / 5, delta=0.02)
 
-        for seed in (0, 1, -19, 2**32 - 1, 2**32, 2**64 - 1, -2**64, 2**97, -(2**19968 + 7), "stream"):
-            expected = array("I", Random(seed).getstate()[1])
-            self.assertEqual(Decorrelation(group=2, seed=seed)._state, expected)
-        for length in (0, 624, 626):
-            state = array("I", [7]) * length
-            before = state[:]
-            self.assertFalse(_cpu.seed_shuffle(7, state))
-            self.assertFalse(_cpu.seed_shuffle_words(array("I", [7]), state))
-            self.assertEqual(state, before)
-        state = array("I", [7]) * 625
-        before = state[:]
-        with self.assertRaises(ValueError):
-            _cpu.seed_shuffle_words(state, state)
-        self.assertEqual(state, before)
-        for key in ([], [1, 0]):
-            self.assertFalse(_cpu.seed_shuffle_words(array("I", key), state))
-            self.assertEqual(state, before)
+    def test_random_pairs_of_consequences_are_as_likely_as_each_other(self) -> None:
+        """Two of four rows are alike, so that pairs a distance of 1, 2 or 3 apart tell which one was drawn."""
+        rates, following = shaped(array("f", [0, 1, 3, 7]), 4, 1), array("f", bytes(16))
+        rewards, member = array("f", [0, 0, 0, 0]), Consequences(gamma=0.0, seed=4)
+        found: dict[float, int] = {}
+        for _ in range(6000):
+            loss = member.add(rates, array("f", bytes(16)), following=following, rewards=rewards)
+            found[loss] = found.get(loss, 0) + 1
+        # Rows 1 and 3 apart make the same pairs.
+        self.assertEqual(len(found), 2)
+        self.assertAlmostEqual(min(found.values()) / 6000, 1 / 3, delta=0.03)
 
-    def test_bad_shuffle_storage_is_rejected_before_draws(self) -> None:
-        from elisa_learn import _cpu
-
-        seed = array("I", Random(19).getstate()[1])
-        invalid = seed[:]
-        invalid[-1] = 625
-        for state, width in ((seed[:-1], 4), (invalid, 4), (seed, 3)):
-            permutation = array("I", [9]) * width
-            signals = noise(16)
-            before = state[:], permutation[:], signals[:]
-            loss = _cpu.sampled_decorrelation(noise(16), 4, state, 2, permutation, 1.0, signals)
-            self.assertTrue(isnan(loss))
-            self.assertEqual((state, permutation, signals), before)
-
-    def test_grouped_workspace_and_state_follow_active_terms(self) -> None:
+    def test_draws_follow_active_terms(self) -> None:
         first, second = Decorrelation(0, group=2, seed=13), Decorrelation(group=8, seed=17)
         batch = Objectives(first=first, second=second)
         rates = shaped(noise(32), 4, 8)
-        original = first._state[:], second._state[:]
+        for weight, group, turns in ((0, 8, (0, 0)), (1, 8, (1, 0)), (0, 4, (1, 1))):
+            first.weight, second.group = weight, group
+            batch.add(rates, noise(32))
+            self.assertEqual((first._draw[1], second._draw[1]), turns)
+
+    def test_copies_go_on_by_themselves(self) -> None:
+        batch = Objectives(apart=Decorrelation(group=2, seed=3), near=LocalObjective(8, spread=1.0, decorrelate=0.5))
+        rates = shaped(noise(32), 4, 8)
         batch.add(rates, noise(32))
-        self.assertEqual((first._state, second._state), original)
-        self.assertFalse(batch._batch.permutation)
-        first.weight = 1
-        batch.add(rates, noise(32))
-        workspace = batch._batch.permutation
-        self.assertEqual(len(workspace), 8)
-        self.assertNotEqual(first._state, original[0])
-        self.assertEqual(second._state, original[1])
-        first.weight, second.group = 0, 4
-        previous = first._state[:]
-        batch.add(rates, noise(32))
-        self.assertIs(batch._batch.permutation, workspace)
-        self.assertEqual(first._state, previous)
-        self.assertNotEqual(second._state, original[1])
+        for other in (deepcopy(batch), loads(dumps(batch))):
+            again = deepcopy(batch)
+            self.assertEqual(other.add(rates, noise(32)), again.add(rates, noise(32)))
+            self.assertEqual(other["near"]._local, again["near"]._local)
+        # What the copies learned stays with them.
+        self.assertNotEqual(batch["near"]._local, other["near"]._local)
+        self.assertEqual(batch["apart"]._draw[1], 1)
+
+    def test_own_objectives_raise_through_the_library(self) -> None:
+        class Broken(Sparsity):
+            def add(self, rates: memoryview[float], signals: array[float], **inputs: object) -> float:
+                raise KeyError("mine")
+
+        batch = Objectives(quiet=Sparsity(), broken=Broken())
+        with self.assertRaisesRegex(KeyError, "mine"):
+            batch.add(shaped(noise(12), 3, 4), noise(12))
+        batch["broken"].weight = 0
+        batch.add(shaped(noise(12), 3, 4), noise(12))
+
+    def test_refused_blocks_change_nothing(self) -> None:
+        batch = Objectives(quiet=Sparsity(), error=SquaredError(), apart=Decorrelation(group=2))
+        signals = noise(24)
+        with self.assertRaisesRegex(ValueError, "SquaredError"):
+            batch.add(shaped(noise(24), 4, 6), signals, targets=noise(5))
+        self.assertEqual(signals, noise(24))
+        self.assertEqual(batch["apart"]._draw[1], 0)
 
     def test_repeated_buffers_and_shuffles_match_individual_objectives(self) -> None:
         from unittest.mock import patch
@@ -479,7 +460,6 @@ class CollectionTests(unittest.TestCase):
 
         batch = Objectives(**members())
         reference = members()
-        self.assertTrue(batch.native_batch)
         for step, enabled in enumerate((True, False, True, True)):
             rates = shaped(noise(64, step), 2, 4, 8)
             inputs: dict[str, Any] = dict(targets=noise(64, 12))
@@ -498,7 +478,7 @@ class CollectionTests(unittest.TestCase):
                 total += member.weight * loss
                 losses[name] = loss
                 sizes[name] = _cpu.add_signals(expected, part)
-            with patch.object(_cpu, "add_sampled_objectives", wraps=_cpu.add_sampled_objectives) as native:
+            with patch.object(_cpu, "add_objectives", wraps=_cpu.add_objectives) as native:
                 self.assertEqual(batch.add(rates, actual, **inputs), total)
                 native.assert_called_once()
             self.assertEqual(actual, expected)

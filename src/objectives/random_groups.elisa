@@ -1,0 +1,43 @@
+"""Different neurons say different things, judged in random groups of them, so that a wide layer costs far less."""
+include "../noise.elisa"
+include "./representations.elisa"
+
+# A choice that the library's own generator makes. The caller counts the turns, so the same one can be had again.
+struct Draw:
+    seed: u32
+    turn: u32
+
+extend Representations:
+    public:
+        # The objective `decorrelation` within groups of GROUP neurons that DRAW picks, or of all where they are no fewer.
+        def random_decorrelation(rates: view[f32], width: usize, group: usize, draw: Draw, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]:
+            order: darray[u32] = random_order(draw, width if grouped(group, width) else 0)
+            decorrelation(rates, width, order[:], group if grouped(group, width) else width, weight, signals)
+
+        # The same for as many blocks as there are LOSSES, each with groups of its own, the first by DRAW and the others by the turns after it.
+        def decorrelate_blocks(rates: view[f32], width: usize, group: usize, draw: Draw, weight: f32, signals: mutable view[f32], losses: mutable view[f64]) -> bool can[Memory.Allocate, Abort.Panic]:
+            return false if losses.len == 0 or width == 0 or signals.len != rates.len or rates.len % losses.len != 0
+            span = rates.len / losses.len
+            return false if span % width != 0 or span / width < 2
+            size = group if grouped(group, width) else width
+            room: mutable darray[f32] = workspace(span / width, size)
+            return false if room.count == 0
+            for block in 0..<losses.len |valid: bool = true, room, signals, losses| -> valid:
+                losses[block] <-
+                    first = block * span
+                    order: darray[u32] = random_order(Draw{..draw, turn: draw.turn + block.u32()}, width if size < width else 0)
+                    group_losses(rates[first:first + span], width, order[:], size, weight, signals[first:first + span], room[:])
+                valid <- losses[block] == losses[block]
+                break if not valid
+
+        # Whether groups of GROUP neurons leave a layer in more than one of them, so that a turn is taken to pick them.
+        def grouped(group: usize, width: usize) -> bool:
+            group > 0 and group < width
+
+        # The numbers below COUNT in an order that is as likely as any other.
+        def random_order(draw: Draw, count: usize) -> darray[u32] can[Memory.Allocate, Abort.Panic]:
+            for place in 0..<count |order: darray[u32] = [number.u32() for number in 0..<count], key: u32 = Noise::key(draw.seed, draw.turn, 0)| -> order:
+                chosen = Noise::below(key, place.u32(), place.u32() + 1).usize()
+                kept = order[place]
+                order[place] <- order[chosen]
+                order[chosen] <- kept

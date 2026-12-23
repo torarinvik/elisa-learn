@@ -1,4 +1,4 @@
-# Moving to networks that the library owns
+# Moving to the library's own networks and objectives
 
 What a Python program may have to change now that the library owns the
 algorithms and the memory. Each line says what is different and what to write
@@ -36,3 +36,15 @@ Checkpoints and pickles from before can be read, and go on as they would have.
 | `with retain_route_parameters(experts):` | Gone. Delete the line and keep its body: nothing is packed for a call. |
 | `split(...)` and `SpecialisingExperts` drew a copy's weights with Python's `random` | They draw with the library's generator, just as wide around the old weights, but a seed gives other numbers. Save a team rather than making it again from its seeds. |
 | `mixture.experts` was a list | It is a tuple. Use `split`, `remove` or a new `ExpertNetwork` to change the experts. |
+
+## Objectives
+
+| Before | Now |
+| --- | --- |
+| `Decorrelation(group=...)` and `Consequences` drew with Python's `random` | They draw with the library's generator, so the same seed gives other groups and pairs, just as evenly spread. Compare averages with older runs, not single numbers. |
+| One `Decorrelation` under two names in `Objectives` drew twice | Both names get the same groups. Make two objectives with seeds of their own. |
+| `Objectives.native_batch` | Gone. Delete the check: every collection is one native call, with your own objectives in it. |
+| `objectives.losses["a"] = value` | `losses` and `sizes` report the latest `add()` in a new dict each time. Keep a dict of your own to write to. |
+| An objective of your own that returns NaN | `add()` raises `ValueError`. Return a finite loss. |
+| A block that fits some of the objectives | Refused before any signal is added. Before, those that came first had added theirs. |
+| An objective that was pickled before | Not readable. Make it again from its settings. |

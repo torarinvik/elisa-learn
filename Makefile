@@ -87,6 +87,8 @@ test-native-objectives:
 	./build/test_outcomes
 	"$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit exe -o build/test_grouping tests/objectives/grouping.elisa
 	./build/test_grouping
+	"$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit exe $(CPU_LIBRARIES) -o build/test_ready_objectives tests/objectives/ready.elisa
+	./build/test_ready_objectives
 
 .PHONY: test
 test: $(CPU_MODULE) library
@@ -272,14 +274,16 @@ MIXTURE_SOURCES := src/interface/elisa_learn_mixtures.elisa src/interface/expert
 	$(wildcard src/experts/*.elisa) $(wildcard src/experts/mixtures/*.elisa) $(wildcard src/checkpoints/*.elisa) $(wildcard src/credit/*.elisa) \
 	src/estimation/linear.elisa src/estimation/progress.elisa src/exploration/random_numbers.elisa src/objectives/outcomes.elisa \
 	$(NETWORK_SOURCES)
+OBJECTIVE_SOURCES := src/interface/elisa_learn_objectives.elisa src/interface/objective_tables.elisa $(filter-out src/cpu.elisa src/python_%,$(wildcard src/*.elisa)) \
+	$(wildcard src/objectives/*.elisa) $(wildcard src/credit/*.elisa) $(wildcard src/matrices/*.elisa)
 # The predictions step networks too, and their corrections fuse as in the module Python loads.
 PREDICTION_SOURCES := src/interface/elisa_learn_predictions.elisa src/interface/successors.elisa src/interface/corrections.elisa \
 	$(patsubst %,src/interface/%.elisa,searches successor_search contexts worlds plans goals hierarchies adapters contingencies) $(wildcard src/prediction/*.elisa) $(wildcard src/hierarchy/*.elisa) $(wildcard src/credit/*.elisa) src/plasticity/context_adapters.elisa src/objectives/outcomes.elisa \
 	$(patsubst %,src/estimation/%.elisa,distances exact_sum linear planning square_root_ridge) \
 	$(patsubst %,src/reward/%.elisa,actor_batch actor_credit hidden_credit) src/exploration/random_numbers.elisa $(NETWORK_SOURCES)
-LIBRARY_OBJECTS := build/elisa_learn.o build/elisa_learn_networks.o build/elisa_learn_policies.o build/elisa_learn_credit.o build/elisa_learn_exploration.o build/elisa_learn_estimation.o build/elisa_learn_mixtures.o build/elisa_learn_predictions.o
+LIBRARY_OBJECTS := build/elisa_learn.o build/elisa_learn_networks.o build/elisa_learn_policies.o build/elisa_learn_credit.o build/elisa_learn_exploration.o build/elisa_learn_estimation.o build/elisa_learn_mixtures.o build/elisa_learn_predictions.o build/elisa_learn_objectives.o
 LIBRARY_HEADERS := build/elisa_learn.h build/elisa_learn_networks.h build/elisa_learn_policies.h build/elisa_learn_credit.h build/elisa_learn_exploration.h build/elisa_learn_estimation.h \
-	build/elisa_learn_mixtures.h build/elisa_learn_predictions.h
+	build/elisa_learn_mixtures.h build/elisa_learn_predictions.h build/elisa_learn_objectives.h
 # What a program that holds the library links besides it: a Mac's own library takes the large matrix products.
 SYSTEM_LIBRARIES := -lm -lpthread $(if $(filter Darwin,$(shell uname -s 2>/dev/null)),-framework Accelerate)
 LIBRARY := src/elisa_learn/_library$(if $(filter Windows_NT,$(OS)),.dll,$(if $(filter Darwin,$(shell uname -s 2>/dev/null)),.dylib,.so))
@@ -338,6 +342,14 @@ build/elisa_learn_predictions.h: $(PREDICTION_SOURCES)
 	mkdir -p build
 	"$(ELISAC)" -emit header -o "$@" "$<"
 
+build/elisa_learn_objectives.o: $(OBJECTIVE_SOURCES)
+	mkdir -p build
+	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
+
+build/elisa_learn_objectives.h: $(OBJECTIVE_SOURCES)
+	mkdir -p build
+	"$(ELISAC)" -emit header -o "$@" "$<"
+
 build/elisa_learn_policies.h: $(POLICY_SOURCES)
 	mkdir -p build
 	"$(ELISAC)" -emit header -o "$@" "$<"
@@ -378,6 +390,7 @@ LIBRARY_TESTS := build/ridge_direct \
 	build/block_consumer \
 	build/device_fit_consumer \
 	build/credit_consumer \
+	build/objective_consumer \
 	build/protection_consumer \
 	build/policy_consumer \
 	build/actor_consumer \
@@ -416,6 +429,7 @@ test-library: library $(LIBRARY_TESTS)
 	./build/block_consumer build/library_test/block $(BUILT_GPU)
 	./build/device_fit_consumer $(BUILT_GPU)
 	./build/credit_consumer $(BUILT_GPU)
+	./build/objective_consumer
 	./build/protection_consumer
 	./build/policy_consumer build/library_test/policy
 	./build/actor_consumer build/library_test/actor

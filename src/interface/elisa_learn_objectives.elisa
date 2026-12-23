@@ -1,0 +1,74 @@
+"""
+The C interface of the objectives, from which `make library` also generates
+`elisa_learn_objectives.h`. It is part of the same library as `elisa_learn.elisa`,
+whose rules on ownership, buffers, errors, threads and compatibility hold here
+too.
+
+An objective turns a network's rates into signals: how much better things would
+be for a little more of each rate, as `elisa_learn_credit_reverse` takes them.
+Rates are rows of WIDTH values, BATCH rows for each step.
+
+`ElisaLearnObjective` says what to aim at. Its KIND is one of these, which read
+what stands after them, and nothing else of the struct or the inputs:
+
+     1 squared error            targets, precision
+     2 normal likelihood        targets, floor, even
+     3 mixture likelihood       targets, size: how many guesses, floor
+     4 choice likelihood        answers, any_right
+     5 yes-or-no likelihood     targets
+     6 quantile error           targets, size: how many quantiles, knee
+     7 sparsity
+     8 variance floor           floor
+     9 decorrelation            size: the neurons in a random group, or 0 for all, seed, turn
+    10 invariance
+    11 distance contrast        alike, margin
+    12 cosine contrast          alike, margin
+    13 triplet contrast         margin
+    14 recognition              temperature
+    15 consequences             following, rewards, gamma, seed, turn
+    16 local wishes             kept
+
+`src/objectives/objectives.elisa` says how large each input is and what the
+numbers mean. The precision among the inputs counts before the objective's own.
+WEIGHT scales the signals. TURN picks the random numbers of SEED, and goes up by
+one for each time the objective draws some, so that a program that keeps both
+goes on where it was.
+
+`aim` adds one objective's signals to SIGNALS, and LOSS, one number, receives its
+loss without the weight. `add` does so for several, whose weighted losses add up to
+TOTAL. One whose weight is zero is left out. SCRATCH is as long as the rates. LOSSES
+and SIZES have a number for each objective: its loss without the weight, and the
+root mean square of its signals. FAILED receives the place of the objective that a
+status other than 0 is about, or how many there are where it is about none.
+
+An objective of KIND 0 is the caller's own. `add` lets OWN handle it, on the
+thread of the call: the scratch it is lent is zero and takes its signals, already
+weighted, and it answers its loss without the weight. Where there is none, OWN is
+null.
+
+Status 1 is for buffers of other sizes than the rates and the settings ask for, 2
+for a rate that is not a number or a loss that is none. With status 1 nothing has
+changed.
+
+`decorrelate` lets an objective of kind 9 judge as many blocks of rates as there are
+LOSSES, each on its own and with groups of its own.
+
+`probabilities` and `variances` turn scores and spreads into what they stand for,
+`guesses` one row of a mixture likelihood into its guesses, the most probable first:
+SHARES has one number for each, and MEANS and VARIANCES a row for each. `measure`
+fills FOUND with three numbers: how many neurons' worth of directions the rates use,
+the share of neurons whose standard deviation is below QUIET, and the mean squared
+correlation between different neurons. RATE receives from `stable_rate` the largest
+learning rate at which the decorrelation of an objective of kind 16 is sure to
+settle.
+"""
+include "./objective_tables.elisa"
+
+export fn elisa_learn_objectives_aim(objective: mutable ElisaLearnObjective&, inputs: ElisaLearnObjectiveInputs&, rates: view[f32], width: u64, batch: u64, signals: mutable view[f32], loss: mutable view[f64]) -> i32 = ObjectiveInterface::aim
+export fn elisa_learn_objectives_add(objectives: mutable view[ElisaLearnObjective], own: ElisaLearnOwnObjectives&?, inputs: ElisaLearnObjectiveInputs&, rates: view[f32], width: u64, batch: u64, signals: mutable view[f32], scratch: mutable view[f32], losses: mutable view[f64], sizes: mutable view[f64], total: mutable view[f64], failed: mutable view[u64]) -> i32 = ObjectiveInterface::add
+export fn elisa_learn_objectives_decorrelate(objective: mutable ElisaLearnObjective&, rates: view[f32], width: u64, signals: mutable view[f32], losses: mutable view[f64]) -> i32 = ObjectiveInterface::decorrelate
+export fn elisa_learn_objectives_probabilities(scores: view[f32], options: u64, shares: mutable view[f32]) -> i32 = ObjectiveInterface::probabilities
+export fn elisa_learn_objectives_variances(spreads: view[f32], floor: f32, variance: mutable view[f32]) -> i32 = ObjectiveInterface::variances
+export fn elisa_learn_objectives_guesses(row: view[f32], floor: f32, shares: mutable view[f32], means: mutable view[f32], variance: mutable view[f32]) -> i32 = ObjectiveInterface::guesses
+export fn elisa_learn_objectives_measure(rates: view[f32], width: u64, quiet: f32, found: mutable view[f64]) -> i32 = ObjectiveInterface::measure
+export fn elisa_learn_objectives_stable_rate(objective: ElisaLearnObjective&, rate: mutable view[f64]) -> i32 = ObjectiveInterface::stable_rate

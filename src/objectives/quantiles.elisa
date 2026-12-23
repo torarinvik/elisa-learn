@@ -27,6 +27,7 @@ module Quantiles:
                 total <- total + teach_taken(quantiles, taken, targets, row, knee, weight, lesson, signals) / taken.len.f64()
 
         # Every feature has one target and uses all its quantiles. No action index is needed.
+        @inline(never)
         def teach_features(quantiles: view[f32], width: usize, count: usize, targets: view[f32], knee: f32, weight: f32, signals: mutable view[f32]) -> f64:
             return 0.0 / 0.0 if count == 0 or width == 0 or width % count != 0 or quantiles.len % width != 0
             return 0.0 / 0.0 if targets.len == 0 or quantiles.len / count != targets.len or signals.len != quantiles.len or not knee > 0.0

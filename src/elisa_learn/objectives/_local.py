@@ -3,18 +3,22 @@
 from __future__ import annotations
 
 from array import array
-from typing import TYPE_CHECKING, TypedDict
+from ctypes import addressof
+from typing import TYPE_CHECKING, Any, TypedDict
 
 from .._arguments import _finite_fp32
 from .._layers import _cpu_backend
+from .._library_binding import address
 from ._objective import Objective
 from ._outcomes import _positive
+from ._records import Kind, LocalWishes
 
 if TYPE_CHECKING:
     from types import ModuleType
 
     from .._types import Floats, Lent
     from ._objective import Block
+    from ._records import Record
 
 
 class Preferences(TypedDict):
@@ -48,6 +52,8 @@ class LocalObjective(Objective):
     time.
     """
 
+    _kind = Kind.LOCAL
+
     def __init__(self, width: int, weight: float = 1.0, *, rate: float = 0.01, floor: float = 1.0, spread: float = 0.0,
                  decorrelate: float = 0.0, target: float = 0.0, homeostasis: float = 0.0, sparse: float = 0.0,
                  group: int | None = None) -> None:
@@ -63,11 +69,35 @@ class LocalObjective(Objective):
         lateral = width * group if decorrelate else 0
         self._local: _LocalState = {"mean": array("f", bytes(4 * width)), "variance": array("f", bytes(4 * width)),
                                     "lateral": array("f", bytes(4 * lateral)), "group": group}
+        self._keep()
 
     @property
     def stable_rate(self) -> float:
         """The largest learning rate at which the decorrelation is sure to settle, from what it has seen so far."""
         return _cpu_backend().streaming_stable_rate(self._local, abs(self.wishes["decorrelate"] * self.weight))
+
+    def _keep(self) -> None:
+        """Let the library find the arrays, which stay where they are as long as this objective."""
+        self._held: list[object] = []
+        mean, width = address(self._local["mean"], self._held)
+        lateral, connections = address(self._local["lateral"], self._held)
+        self._places = (mean, address(self._local["variance"], self._held)[0], lateral, width, connections,
+                        self._local["group"])
+        self._kept = LocalWishes()
+        self._record.kept = addressof(self._kept)
+
+    def __getstate__(self) -> dict[str, Any]:
+        state = vars(self).copy()
+        del state["_held"], state["_kept"], state["_places"]
+        return state
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        vars(self).update(state)
+        self._keep()
+
+    def _lend(self, record: Record, held: list[object]) -> None:
+        # The caller may have changed a wish since the last block.
+        self._kept.__init__(*self._places, **self.wishes)  # type: ignore[misc]  # it fills the same struct again
 
     def _add(self, backend: ModuleType, block: Block, signals: Floats, weight: float) -> float:
         return backend.streaming_block(self._local, block.rates, block.width, block.batch, self.wishes, weight, signals)

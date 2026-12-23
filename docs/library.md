@@ -34,7 +34,7 @@ that uses the library needs none of these.
 
 `make library` writes `build/elisa_learn.h`, `build/elisa_learn_networks.h`,
 `build/elisa_learn_credit.h`, `build/elisa_learn_policies.h`,
-`build/elisa_learn_exploration.h`, `build/elisa_learn_estimation.h`, `build/elisa_learn_mixtures.h`,
+`build/elisa_learn_exploration.h`, `build/elisa_learn_estimation.h`, `build/elisa_learn_mixtures.h`, `build/elisa_learn_objectives.h`,
 `build/elisa_learn_predictions.h`, `build/libelisa_learn.a` and the shared library
 that the Python bindings load.
 The compiler generates the headers from the interface's own source, so the two
@@ -102,6 +102,28 @@ blocks on a GPU that `elisa_learn_device_open` opened, each from rest.
 [`elisa_learn_credit.elisa`](../src/interface/elisa_learn_credit.elisa) is the
 contract, and [`credit_consumer.c`](../tests/interface/credit_consumer.c) a
 complete program.
+
+## Objectives from C
+
+`elisa_learn_objectives.h` turns common aims into such signals. Say what to aim at
+and what to compare the rates with:
+
+```c
+#include "elisa_learn_objectives.h"
+
+ElisaLearnObjective aims[2] = {{.kind = 1, .weight = 1}, {.kind = 8, .weight = 0.1, .floor = 1}};  /* error, variety */
+ElisaLearnObjectiveInputs inputs = {.targets = targets, .target_count = rate_count};
+double losses[2], sizes[2], total;
+uint64_t failed;
+elisa_learn_objectives_add(aims, 2, NULL, &inputs, rates, rate_count, 4, 8, signals, rate_count, scratch, rate_count,
+                           losses, 2, sizes, 2, &total, 1, &failed, 1);        /* rows of 4 rates, 8 rows a step */
+```
+
+An `ElisaLearnOwnObjectives` in place of `NULL` lets a function of yours be one of them.
+[`elisa_learn_objectives.elisa`](../src/interface/elisa_learn_objectives.elisa) lists
+the kinds and what each reads, and
+[`objective_consumer.c`](../tests/interface/objective_consumer.c) is a complete
+program.
 
 ## Policies from C
 

@@ -54,20 +54,6 @@ def _shuffle_words(magnitude: int) -> array[int]:
     return words
 
 
-def _shuffle_state(seed: int) -> array[int]:
-    """Seed the native shuffle with all words of a Python integer."""
-    magnitude = abs(seed)
-    bits = magnitude.bit_length()
-    state = array("I", [0]) * 625
-    if bits <= 64:
-        seeded = _cpu_backend().seed_shuffle(magnitude, state)
-    else:
-        seeded = _cpu_backend().seed_shuffle_words(_shuffle_words(magnitude), state)
-    if not seeded:
-        raise RuntimeError("invalid shuffle state layout")
-    return state
-
-
 # Every change to any layer's settings or buffers takes the next number, and _latest_change holds the last one taken.
 _CHANGES, _latest_change = count(1), [0]
 

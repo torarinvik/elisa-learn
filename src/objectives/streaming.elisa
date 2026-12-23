@@ -78,6 +78,10 @@ module LocalObjectives:
                 largest <- reach if reach > largest else largest
             2.0 / (strength * largest).f64() if strength * largest > 0.0 else 1.0 / 0.0
 
+        # Whether what the neurons keep has a place for each of them, and for each connection where there are any.
+        def whole(local: LocalState) -> bool:
+            local_fits(local)
+
     private:
         # Compensated sum of the nonnegative deficits in the final standard deviations.
         def shortfall(variances: view[f32], floor: f64) -> f64:

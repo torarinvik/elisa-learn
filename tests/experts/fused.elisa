@@ -6,7 +6,7 @@ include "../../src/credit/amounts.elisa"
 include "../../src/objectives/representations.elisa"
 include "../../src/objectives/pairs.elisa"
 include "../../src/objectives/quantiles.elisa"
-include "../../src/objectives/collection.elisa"
+include "../../src/objectives/objectives.elisa"
 include "../../src/experts/team.elisa"
 include "../../src/experts/blocks.elisa"
 include "../../src/experts/teaching.elisa"
@@ -216,7 +216,7 @@ def exercise(length: usize, capacity: usize, share: f32, stop: usize = 4, rate_c
     signals: mutable darray[f32] = [7.0, 7.0]
     below: mutable darray[f32] = [0.0, 0.0]
     targets: darray[f32] = [10.0, 2.0]
-    target = Objectives::Squared{targets: targets[:], precision: empty[:]}
+    target = Objectives::Aimed{objective: Objective.SquaredError(targets[:], empty[:]), batch: 1}
     objectives: array[dyn SignalObjective, 1] = [dyn SignalObjective(&target)]
     order: darray[u8] = [0]
     scales: darray[f64] = [0.5]

@@ -1,0 +1,183 @@
+"""
+Objectives in structs that a program in another language fills in, as
+`elisa_learn_objectives.elisa` describes them. The module that Python loads takes
+the same structs, and its buffers as they are.
+"""
+include "../dense.elisa"
+include "../objectives/objectives.elisa"
+
+# What neurons keep for themselves: a mean and a variance for each, and connections within groups of so many.
+struct ElisaLearnLocalWishes layout(c):
+    mean: mutable f32&?
+    variance: mutable f32&?
+    lateral: mutable f32&?
+    width: u64
+    lateral_length: u64
+    group: u64
+    rate: f64
+    floor: f64
+    spread: f64
+    decorrelate: f64
+    target: f64
+    homeostasis: f64
+    sparse: f64
+
+struct ElisaLearnObjective layout(c):
+    kind: u32
+    any_right: u32
+    weight: f64
+    size: u64
+    seed: u32
+    turn: mutable u32
+    floor: f32
+    even: f32
+    knee: f32
+    margin: f32
+    temperature: f32
+    gamma: f32
+    precision: f32&?
+    precision_length: u64
+    kept: ElisaLearnLocalWishes&?
+
+# What the rates are compared with. What no objective reads may be null.
+struct ElisaLearnObjectiveInputs layout(c):
+    targets: f32&?
+    target_count: u64
+    precision: f32&?
+    precision_count: u64
+    answers: f32&?
+    answer_count: u64
+    alike: f32&?
+    alike_count: u64
+    following: f32&?
+    following_count: u64
+    rewards: f32&?
+    reward_count: u64
+
+# The caller's own objectives: PLACE says which one, and SCRATCH takes its signals. It answers the loss.
+struct ElisaLearnOwnObjectives layout(c):
+    context: mutable void&?
+    add: fn(mutable void&?, u64, f32&?, u64, u64, f64, mutable f32&?) -> f64
+
+module ObjectiveInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Nonfinite: i32 = 2
+        const Own: u32 = 0
+        const Decorrelates: u32 = 9
+        const FollowsConsequences: u32 = 15
+        const Wishes: u32 = 16
+
+        # The numbers at PLACE, or none where it is nowhere.
+        def lent(place: f32&?, length: u64) -> view[f32] can[Unsafe.PointerCast]:
+            view_from_parts[f32](place.cast[void&?], length.usize() if place is not null else 0)
+
+        def kept(place: mutable f32&?, length: u64) -> mutable view[f32] can[Unsafe.PointerCast]:
+            view_from_parts[f32](place.cast[void&?], length.usize() if place is not null else 0)
+
+        def draw_of(one: ElisaLearnObjective&) -> Draw:
+            Draw{seed: one.seed, turn: one.turn}
+
+        def precision_of(one: ElisaLearnObjective&, inputs: ElisaLearnObjectiveInputs&) -> view[f32] can[Unsafe.PointerCast]:
+            lent(inputs.precision, inputs.precision_count) if inputs.precision is not null else lent(one.precision, one.precision_length)
+
+        def state_of(wishes: ElisaLearnLocalWishes&) -> LocalObjectives::LocalState can[Unsafe.PointerCast]:
+            LocalObjectives::LocalState{mean: kept(wishes.mean, wishes.width), variance: kept(wishes.variance, wishes.width), lateral: kept(wishes.lateral, wishes.lateral_length), group: wishes.group.usize()}
+
+        def local_of(wishes: ElisaLearnLocalWishes&) -> Objective can[Unsafe.PointerCast]:
+            Objective.Local(state_of(wishes), LocalObjectives::Preferences{rate: wishes.rate, floor: wishes.floor, spread: wishes.spread, decorrelate: wishes.decorrelate, target: wishes.target, homeostasis: wishes.homeostasis, sparse: wishes.sparse})
+
+        # What a caller's struct asks for. An unknown kind asks for a shape that no rates have.
+        def asked(one: ElisaLearnObjective&, inputs: ElisaLearnObjectiveInputs&) -> Objective can[Unsafe.PointerCast]:
+            targets = lent(inputs.targets, inputs.target_count)
+            alike = lent(inputs.alike, inputs.alike_count)
+            match one.kind:
+                1: Objective.SquaredError(targets, precision_of(one, inputs))
+                2: Objective.NormalLikelihood(targets, one.floor, one.even)
+                3: Objective.MixtureLikelihood(targets, one.size.usize(), one.floor)
+                4: Objective.ChoiceLikelihood(lent(inputs.answers, inputs.answer_count), one.any_right != 0)
+                5: Objective.YesNoLikelihood(targets)
+                6: Objective.QuantileError(targets, one.size.usize(), one.knee)
+                7: Objective.Sparsity
+                8: Objective.VarianceFloor(one.floor)
+                9: Objective.Decorrelation(one.size.usize(), draw_of(one))
+                10: Objective.Invariance
+                11: Objective.DistanceContrast(alike, one.margin)
+                12: Objective.CosineContrast(alike, one.margin)
+                13: Objective.TripletContrast(one.margin)
+                14: Objective.Recognition(one.temperature)
+                15: Objective.Consequences(lent(inputs.following, inputs.following_count), lent(inputs.rewards, inputs.reward_count), one.gamma, draw_of(one))
+                16: local_of(one.kept) if one.kept is not null else Objective.Recognition(0.0)
+                _: Objective.Recognition(0.0)
+
+        # Aim at one objective, which moves on to its next turn where it drew any random numbers.
+        def aimed(one: mutable ElisaLearnObjective&, inputs: ElisaLearnObjectiveInputs&, rates: view[f32], width: usize, batch: usize, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            loss = Objectives::aimed(asked(one, inputs), rates, width, batch, one.weight, signals)
+            one.turn <- one.turn + 1 if loss == loss and (one.kind == FollowsConsequences or one.kind == Decorrelates and Representations::grouped(one.size.usize(), width))
+            loss
+
+        # Whether an objective is switched off or has what it needs.
+        def ready(one: ElisaLearnObjective&, own: bool, inputs: ElisaLearnObjectiveInputs&, rates: usize, width: usize, batch: usize) -> bool can[Unsafe.PointerCast]:
+            return true if one.weight == 0.0
+            own if one.kind == Own else Objectives::fits(asked(one, inputs), rates, width, batch)
+
+        # The objectives in the caller's table, and its own ones among them.
+        handler static Tabled(objectives: mutable view[ElisaLearnObjective], inputs: ElisaLearnObjectiveInputs&, own: ElisaLearnOwnObjectives&?, batch: usize) for Objectives::Contribution:
+            def apply(index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64:
+                one = &objectives[index]
+                return aimed(one, inputs, rates, width, batch, signals) if one.kind != Own
+                callers: ElisaLearnOwnObjectives& = get own else return 0.0 / 0.0
+                callers.add(callers.context, index.u64(), &rates[0], width.u64(), batch.u64(), one.weight, &signals[0])
+
+    public:
+        def aim(one: mutable ElisaLearnObjective&, inputs: ElisaLearnObjectiveInputs&, rates: view[f32], width: u64, batch: u64, signals: mutable view[f32], loss: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            return Shape if loss.len != 1 or signals.len != rates.len or not Objectives::fits(asked(one, inputs), rates.len, width.usize(), batch.usize())
+            loss[0] <- aimed(one, inputs, rates, width.usize(), batch.usize(), signals)
+            Success if loss[0] == loss[0] else Nonfinite
+
+        def add(objectives: mutable view[ElisaLearnObjective], own: ElisaLearnOwnObjectives&?, inputs: ElisaLearnObjectiveInputs&, rates: view[f32], width: u64, batch: u64, signals: mutable view[f32], scratch: mutable view[f32], losses: mutable view[f64], sizes: mutable view[f64], total: mutable view[f64], failed: mutable view[u64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if total.len != 1 or failed.len != 1
+            failed[0] <- objectives.len.u64()
+            for place in 0..<objectives.len:
+                continue if ready(&objectives[place], own is not null, inputs, rates.len, width.usize(), batch.usize())
+                failed[0] <- place.u64()
+                return Shape
+            weights: darray[f64] = [one.weight for one in objectives]
+            can Objectives::Contribution with Tabled(objectives, inputs, own, batch.usize()):
+                catch Objectives::judged(weights[:], rates, width.usize(), signals, scratch, ObjectiveReport{losses: losses, sizes: sizes}) can[Memory.Allocate, Abort.Panic]:
+                    found:
+                        total[0] <- found
+                        return Success
+                    ObjectiveError.Nonfinite(place):
+                        failed[0] <- place.u64()
+                        return Nonfinite
+                    error _:
+                        return Shape
+
+        def decorrelate(one: mutable ElisaLearnObjective&, rates: view[f32], width: u64, signals: mutable view[f32], losses: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            return Shape if one.kind != Decorrelates or width == 0 or losses.len == 0 or signals.len != rates.len or rates.len % (losses.len * width.usize()) != 0 or rates.len / losses.len / width.usize() < 2
+            valid = Representations::decorrelate_blocks(rates, width.usize(), one.size.usize(), draw_of(one), one.weight.f32(), signals, losses)
+            one.turn <- one.turn + losses.len.u32() if valid and Representations::grouped(one.size.usize(), width.usize())
+            Success if valid else Nonfinite
+
+        def probabilities(scores: view[f32], options: u64, shares: mutable view[f32]) -> i32:
+            Success if Outcomes::probabilities(scores, options.usize(), shares) else Shape
+
+        def variances(spreads: view[f32], floor: f32, variance: mutable view[f32]) -> i32:
+            Success if Outcomes::variances(spreads, floor, variance) else Shape
+
+        def guesses(row: view[f32], floor: f32, shares: mutable view[f32], means: mutable view[f32], variance: mutable view[f32]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            Success if Outcomes::guesses(row, floor, shares, means, variance) else Shape
+
+        def measure(rates: view[f32], width: u64, quiet: f32, found: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            Success if Representations::measure(rates, width.usize(), quiet, found) else Shape
+
+        def stable_rate(one: ElisaLearnObjective&, rate: mutable view[f64]) -> i32 can[Unsafe.PointerCast]:
+            return Shape if rate.len != 1 or one.kind != Wishes
+            state, strength =
+                wishes: ElisaLearnLocalWishes& = get one.kept else return Shape
+                (state_of(wishes), (one.weight * wishes.decorrelate).f32())
+            return Shape if not LocalObjectives::whole(state)
+            rate[0] <- LocalObjectives::stable_rate(state, strength if strength > 0.0 else -strength)
+            Success

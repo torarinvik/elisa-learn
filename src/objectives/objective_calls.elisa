@@ -1,0 +1,45 @@
+"""
+Objectives for the module Python loads, which hands over an array faster than the
+C interface could be called. What draws random numbers keeps its draw as two
+numbers: the seed and how many turns there have been. A call moves the draw on
+where it has used a turn.
+"""
+include "../interface/objective_tables.elisa"
+
+module ObjectiveCalls:
+    public:
+        # `elisa_learn_objectives_add` for a table of `ElisaLearnObjective` and the address of an `ElisaLearnOwnObjectives`, or 0.
+        # Inputs that no objective reads are empty.
+        # The answer is no number where the library refused, and FAILED says which objective that was about.
+        def add(table: mutable view[u8], own: usize, rates: view[f32], width: u64, batch: u64, targets: view[f32], precision: view[f32], answers: view[f32], alike: view[f32], following: view[f32], rewards: view[f32], signals: mutable view[f32], scratch: mutable view[f32], losses: mutable view[f64], sizes: mutable view[f64], failed: mutable view[u64]) -> f64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return 0.0 / 0.0 if table.len == 0 or table.len % size_of(ElisaLearnObjective) != 0
+            objectives = view_from_parts[ElisaLearnObjective]((&table[0]).cast[void&?], table.len / size_of(ElisaLearnObjective))
+            inputs = ElisaLearnObjectiveInputs{targets: start(targets), target_count: targets.len.u64(), precision: start(precision), precision_count: precision.len.u64(),
+                                               answers: start(answers), answer_count: answers.len.u64(), alike: start(alike), alike_count: alike.len.u64(),
+                                               following: start(following), following_count: following.len.u64(), rewards: start(rewards), reward_count: rewards.len.u64()}
+            total: mutable f64[1] = [0.0]
+            status = ObjectiveInterface::add(objectives, own.uintptr().cast[ElisaLearnOwnObjectives&?], &inputs, rates, width, batch, signals, scratch, losses, sizes, total[:], failed)
+            total[0] if status == 0 else 0.0 / 0.0
+
+        def random_decorrelation(rates: view[f32], width: usize, group: usize, draw: mutable view[u32], weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]:
+            return 0.0 / 0.0 if draw.len != 2
+            loss = Representations::random_decorrelation(rates, width, group, Draw{seed: draw[0], turn: draw[1]}, weight, signals)
+            draw[1] <- draw[1] + 1 if loss == loss and Representations::grouped(group, width)
+            loss
+
+        def decorrelate_blocks(rates: view[f32], width: usize, group: usize, draw: mutable view[u32], weight: f32, signals: mutable view[f32], losses: mutable view[f64]) -> bool can[Memory.Allocate, Abort.Panic]:
+            return false if draw.len != 2
+            valid = Representations::decorrelate_blocks(rates, width, group, Draw{seed: draw[0], turn: draw[1]}, weight, signals, losses)
+            draw[1] <- draw[1] + losses.len.u32() if valid and Representations::grouped(group, width)
+            valid
+
+        def random_consequences(rates: view[f32], following: view[f32], rewards: view[f32], gamma: f32, draw: mutable view[u32], weight: f32, signals: mutable view[f32]) -> f64 can[Abort.Panic]:
+            return 0.0 / 0.0 if draw.len != 2
+            loss = Pairs::random_consequences(rates, following, rewards, gamma, Draw{seed: draw[0], turn: draw[1]}, weight, signals)
+            draw[1] <- draw[1] + 1 if loss == loss
+            loss
+
+    private:
+        # Where numbers begin, or nowhere if there are none.
+        def start(numbers: view[f32]) -> f32&?:
+            &numbers[0] if numbers.len > 0 else null
