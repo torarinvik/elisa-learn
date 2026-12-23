@@ -110,13 +110,30 @@ class NativeFitTest(unittest.TestCase):
                     self.assertEqual(ours.state_dict(), theirs.state_dict())
 
     def test_python_takes_what_the_library_lacks(self) -> None:
-        for model, settings in ((network(), {"seed": 2**128 - 3}), (network(), {"vectorized": True}),
-                                (MultilayerGLE([OwnLayer.initialized(BATCH, 3, 2)]), {})):
-            history, calls = self.fits(model, self.inputs, self.targets, **settings)
-            self.assertEqual((len(history), calls), (12, 0))
+        history, calls = self.fits(MultilayerGLE([OwnLayer.initialized(BATCH, 3, 2)]), self.inputs, self.targets)
+        self.assertEqual((len(history), calls), (12, 0))
 
-    def test_the_library_shuffles_from_any_seed_of_128_bits(self) -> None:
-        for seed in (-3, 2**64 - 2, -2**64 + 2, 2**70 + 5, 2**128 - 13):
+    def test_wide_rows_sum_in_any_order_as_in_python(self) -> None:
+        widths, steps, learned = (150, 96, 70, 2), 10, []
+        inputs, targets = (memoryview(array("f", (draw.gauss(0, 1) for _ in range(steps * 24 * width))))
+                           .cast("B").cast("f", (steps, 24, width)) for draw, width in ((Random(1), 150), (Random(2), 2)))
+        for settings in ({"threads": 1}, {"threads": 3}, {"threads": 3, "optimizer": "adam", "chunk_steps": 4},
+                         {"shuffle": True, "seed": 2**70, "validation": (inputs, targets), "restore_best": True}):
+            with self.subTest(settings=settings):
+                ours, theirs, plain = (MultilayerGLE.from_widths(24, widths, seed=5) for _ in range(3))
+                plan = {"epochs": 4, "eta": 0.01, **settings}
+                native, calls = self.fits(ours, inputs, targets, vectorized=True, **plan)
+                python, none = self.python_fits(theirs, inputs, targets, vectorized=True, **plan)
+                self.fits(plain, inputs, targets, **plan)
+                self.assertEqual((calls, none), (1, 0))
+                self.assertEqual((list(native), native.validation), (list(python), python.validation))
+                self.assertEqual(ours.state_dict(), theirs.state_dict())
+                self.assertNotEqual(ours.state_dict(), plain.state_dict())
+                learned.append(ours.state_dict())
+        self.assertEqual(learned[0], learned[1])
+
+    def test_the_library_shuffles_from_any_seed(self) -> None:
+        for seed in (-3, 2**64 - 2, -2**64 + 2, 2**70 + 5, 2**128 - 3, -2**128 + 4, 3**500, -(2**320)):
             with self.subTest(seed=seed):
                 ours, theirs = network(), network()
                 native, calls = self.fits(ours, self.inputs, self.targets, shuffle=True, seed=seed)

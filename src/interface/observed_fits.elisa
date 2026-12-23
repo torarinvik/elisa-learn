@@ -178,7 +178,7 @@ module ObservedFits:
             can Cancellation with Flagged(cancelled):
                 can Companions with Alone():
                     can Observation with Observing(observer, solutions, record, memory, status[:]):
-                        catch DeviceFits::observed(network, NetworkSettings::rule_of(rule), NetworkSettings::plan_of(plan, rates), NetworkFitting::Lessons{inputs: inputs, targets: targets}, NetworkFitting::Lessons{inputs: held_inputs, targets: held_targets}, record, memory, place, runs, message, cancelled):
+                        catch DeviceFits::observed(network, DeviceFits::rule_at(place, rule), DeviceFits::plan_at(place, plan, rates), NetworkFitting::Lessons{inputs: inputs, targets: targets}, NetworkFitting::Lessons{inputs: held_inputs, targets: held_targets}, record, memory, place, runs, message, cancelled):
                             _:
                                 Success
                             error reason:

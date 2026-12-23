@@ -57,6 +57,8 @@ struct NetworkRule:
     time_rate: f64
     # The most threads wide layers spread over. The result does not depend on it.
     threads: u32
+    # Sum the products of wide rows in any order while learning, which is faster and rounds differently.
+    vectorized: bool = false
 
 module DenseNetworks:
     private:
@@ -178,8 +180,8 @@ module DenseNetworks:
                 places = NetworkLayout::places(network.counts)
                 [buffers(one, place) for one in population for place in places]
             kinds: darray[DenseLayer::LayerModel] = [kind for one in population for kind in models(one, rule)]
-            return DenseLayer::train_population(layers, kinds, inputs, targets, losses, population.len, network.counts[0].usize(), steps, rule.dt.f32(), rule.tau_m.f32(), rule.tau_r.f32(), rule.eta.f32(), rule.feedback.eta.f32(), weight_keep(rule), rule.momentum.f32(), rule.nesterov, adam_of(network, rule), alignment(network, rule.feedback), false, rule.threads.usize()) if population.len > 1
-            losses[0] <- DenseLayer::train_sequence(layers, kinds, inputs, targets, network.cells[0:0], layers.count, network.counts[0].usize(), steps, rule.dt.f32(), rule.tau_m.f32(), rule.tau_r.f32(), rule.eta.f32(), rule.feedback.eta.f32(), weight_keep(rule), rule.momentum.f32(), rule.nesterov, adam_of(network, rule), alignment(network, rule.feedback), false, rule.threads.usize())
+            return DenseLayer::train_population(layers, kinds, inputs, targets, losses, population.len, network.counts[0].usize(), steps, rule.dt.f32(), rule.tau_m.f32(), rule.tau_r.f32(), rule.eta.f32(), rule.feedback.eta.f32(), weight_keep(rule), rule.momentum.f32(), rule.nesterov, adam_of(network, rule), alignment(network, rule.feedback), rule.vectorized, rule.threads.usize()) if population.len > 1
+            losses[0] <- DenseLayer::train_sequence(layers, kinds, inputs, targets, network.cells[0:0], layers.count, network.counts[0].usize(), steps, rule.dt.f32(), rule.tau_m.f32(), rule.tau_r.f32(), rule.eta.f32(), rule.feedback.eta.f32(), weight_keep(rule), rule.momentum.f32(), rule.nesterov, adam_of(network, rule), alignment(network, rule.feedback), rule.vectorized, rule.threads.usize())
             true
 
         # Learn from one chunk of frames for each network, and count its steps.

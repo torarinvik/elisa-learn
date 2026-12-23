@@ -113,7 +113,7 @@ static int32_t heard(void *context, uint64_t pass, uint32_t stage, double *value
 }
 
 /* A fit that calls back, stops halfway and goes on from its file ends as one that never
-   stopped, also with a seed below zero that takes more than 64 bits. */
+   stopped, also with a seed below zero that takes 160 bits. */
 static void observed_on(uint64_t device) {
     double losses[2][PASSES], validation[PASSES], seconds[PASSES];
     Fit whole = begun(1, 0), halves = begun(1, 0);
@@ -131,8 +131,8 @@ static void observed_on(uint64_t device) {
         ElisaLearnFitPlan asked = plan;
         asked.patience = 0;
         asked.below = 1;
-        asked.seed_above = 1;
-        ElisaLearnFitPlace place = {.device = device};
+        uint32_t above[3] = {1, 0, 7};
+        ElisaLearnFitPlace place = {.device = device, .seed_above = above, .seed_words = 3, .vectorized = 1};
         uint8_t message[256] = "";
         const int32_t status = elisa_learn_network_fit_observed_on(
             fit->counts, LENGTH, fit->cells, fit->size, &rule, &asked, &observer, rates, PASSES, inputs, FRAMES * BATCH * INPUTS,

@@ -51,11 +51,12 @@ module NetworkFitting:
             # How many steps each frame lasts.
             copies: usize
             # Take the frames in a new order each pass, HOLD at a time. Pass P draws its order from the seed SEED + P,
-            # where SEED_ABOVE are the bits above the lowest 64, or from the distance between P and SEED for one BELOW zero.
+            # where SEED_ABOVE holds any bits above the lowest 64 as 32-bit words from the lowest on, or from the distance
+            # between P and SEED for one BELOW zero.
             shuffled: bool
             hold: usize
             seed: u64
-            seed_above: u64
+            seed_above: view[u32]? = null
             below: bool
             # Start each pass from rest.
             rested: bool
@@ -161,16 +162,34 @@ module NetworkFitting:
             order: mutable darray[u64] = [0 for _ in 0..<(frames / plan.hold)]
             _ =
                 seed = seed_of(plan, pass_number)
-                Grouping::epoch_order_from_wide_seed(seed.low, seed.high, order[:])
+                last = (index if word != 0 else last for index, word in seed.enumerate() with last: usize = 0)
+                Grouping::epoch_order_from_words(seed[0:last + 1], order[:])
             order
 
-        # The size of the seed that pass PASS_NUMBER draws its order from.
-        def seed_of(plan: FitPlan, pass_number: u64) -> (low: u64, high: u64):
-            if not plan.below:
-                low = plan.seed + pass_number
-                return (low: low, high: plan.seed_above + (1 if low < pass_number else 0))
-            return (low: pass_number - plan.seed, high: 0) if plan.seed_above == 0 and plan.seed <= pass_number
-            (low: plan.seed - pass_number, high: plan.seed_above - (1 if plan.seed < pass_number else 0))
+        def halves(value: u64) -> darray[u32] can[Memory.Allocate]:
+            [(value & 0xffffffff).u32(), (value >> 32).u32()]
+
+        # The size of the plan's seed as 32-bit words, from the lowest on.
+        def seed_words(plan: FitPlan) -> darray[u32] can[Abort.Panic, Memory.Allocate]:
+            lowest = halves(plan.seed)
+            above = get plan.seed_above else return lowest
+            [lowest[place] if place < 2 else above[place - 2] for place in 0..<2 + above.len]
+
+        # The number that WORDS spell with CHANGE added to it, or taken from it where it gets LESS. It never gets less than zero.
+        def moved(words: view[u32], change: u64, less: bool) -> darray[u32] can[Abort.Panic, Memory.Allocate]:
+            for word in words |found: darray[u32] = [], rest: u64 = change| -> found.push(rest.u32()) if rest != 0 else found:
+                sum =
+                    part = rest & 0xffffffff
+                    word.u64() + (0x100000000 - part if less else part)
+                found <- found.push((sum & 0xffffffff).u32())
+                # What the next word carries, or lends to this one.
+                rest <- (rest >> 32) + (1 - (sum >> 32) if less else sum >> 32)
+
+        # The size of the seed that pass PASS_NUMBER draws its order from, as words like those of `seed_words`.
+        def seed_of(plan: FitPlan, pass_number: u64) -> darray[u32] can[Abort.Panic, Memory.Allocate]:
+            words = seed_words(plan)
+            passes_zero = plan.below and plan.seed < pass_number and not (any word in words[2:words.count] where word != 0)
+            halves(pass_number - plan.seed) if passes_zero else moved(words[:], pass_number, plan.below)
 
         # Write the steps FIRST up to LAST of the frames, each as often as it lasts.
         def repeated(network: DenseNetwork, copies: usize, lessons: Lessons, first: usize, last: usize, inputs: mutable view[f32], targets: mutable view[f32]) -> bool can[Abort.Panic]:
@@ -193,7 +212,7 @@ module NetworkFitting:
                     raise translated(reason)
 
         def evaluated(network: DenseNetwork, rule: NetworkRule, lessons: Lessons, losses: mutable view[f64]) -> void error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            catch DenseNetworks::evaluate(network, rule, lessons.inputs, lessons.targets, losses):
+            catch DenseNetworks::evaluate(network, NetworkRule{..rule, vectorized: false}, lessons.inputs, lessons.targets, losses):
                 _:
                     pass
                 error reason:

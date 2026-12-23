@@ -13,7 +13,8 @@ include "./flag.elisa"
 include "./network_settings.elisa"
 include "../networks/gpu_fit.elisa"
 
-# Where a fit's networks learn: on this processor where all fields are zero.
+# Where a fit's networks learn, and what else its rule and plan have no room for. All zeros for a fit on this
+# processor by the rule and plan alone.
 struct ElisaLearnFitPlace layout(c):
     # What `elisa_learn_device_open` answered, for a trainer of the fit's own, or zero.
     device: u64
@@ -28,7 +29,13 @@ struct ElisaLearnFitPlace layout(c):
     # How many steps a block of networks that do not learn has, or zero to have them take a step at a time.
     block: u64
     # Receives how long the latest chunk that learned ran on that trainer.
-    seconds: mutable f64
+    seconds: mutable f64 = 0.0
+    # The bits of a longer seed than the plan has room for, above the lowest 64: so many 32-bit words, from the lowest on.
+    seed_above: u32&? = null
+    seed_words: u64 = 0
+    # Nonzero to let this processor sum the products of wide rows in any order while the networks learn, which is
+    # faster and rounds differently.
+    vectorized: u32 = 0
 
 module DeviceFits:
     private:
@@ -85,7 +92,21 @@ module DeviceFits:
             place: u32& = get flag else return 0
             place.cast[uintptr]
 
+        # The words of a longer seed, which the caller keeps during the fit.
+        def seed_above(place: ElisaLearnFitPlace&) -> view[u32]? can[Unsafe.PointerCast]:
+            first: u32& = get place.seed_above else return null
+            view_from_parts[u32](first.cast[void&], place.seed_words.usize()) can Unsafe.PointerCast
+
     public:
+        # The rule and the plan with what PLACE says besides them.
+        def rule_at(place: ElisaLearnFitPlace&, rule: ElisaLearnNetworkRule&) -> NetworkRule:
+            own = NetworkSettings::rule_of(rule)
+            NetworkRule{..own, vectorized: place.vectorized != 0}
+
+        def plan_at(place: ElisaLearnFitPlace&, plan: ElisaLearnFitPlan&, rates: view[f64]) -> NetworkFitting::FitPlan can[Unsafe.PointerCast]:
+            own = NetworkSettings::plan_of(plan, rates)
+            NetworkFitting::FitPlan{..own, seed_above: seed_above(place)}
+
         # `NetworkFitting::observed` at PLACE.
         def observed(network: DenseNetwork, rule: NetworkRule, plan: NetworkFitting::FitPlan, lessons: NetworkFitting::Lessons, held_out: NetworkFitting::Lessons, record: NetworkFitting::FitRecord, memory: NetworkFitting::FitMemory, place: mutable ElisaLearnFitPlace&, runs: view[u32], message: mutable view[u8], cancelled: u32&?) -> void error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, Cancellation, Companions, Observation]:
             return try on_lent(place, runs, Asked{network: network, rule: rule, plan: plan, lessons: lessons, held_out: held_out, record: record, memory: memory}, message, address_of(cancelled)) if place.trainer != 0

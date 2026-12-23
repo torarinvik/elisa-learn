@@ -79,7 +79,7 @@ class DeviceFitTests(unittest.TestCase):
                          for first in (1, 11))
         for settings in ({}, {"shuffle": True, "hold": 2}, {"repeat": 3, "validation": held}, {"optimizer": "adam", "shuffle": True},
                          {"momentum": 0.9, "nesterov": True, "weight_decay": 0.1}, {"chunk_steps": None},
-                         {"shuffle": True, "seed": -2}, {"shuffle": True, "seed": 2**64 - 2}, {"shuffle": True, "seed": -2**70},
+                         {"shuffle": True, "seed": -2}, {"shuffle": True, "seed": 2**64 - 2}, {"shuffle": True, "seed": -2**170},
                          {"eta": 0.0, "repeat": 40, "chunk_steps": 100}, {"vectorized": True},
                          {"validation": held, "restore_best": True, "patience": 1, "eta": 0.9},
                          {"schedule": "watcher", "validation": held, "restore_best": True, "reset_each_epoch": False}):

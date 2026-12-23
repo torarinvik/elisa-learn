@@ -19,6 +19,7 @@ from ._population_fit import PopulationFitting
 from ._gpu_training._sequences import train_sequences
 from ._schedules import foreseeable
 from .networks import _native_fit
+from .networks._dense_network import WIDE_SEED
 from ._workflow import _FITTED_BY, _chunk, _fit_history, _fitting_threads, _repeat, _shuffled_population
 
 
@@ -374,15 +375,16 @@ class GLEPopulation(PopulationFitting):
 
     def _native_fit(self, *fit, **plan):
         """The history of every pass, taken in one call to the library, or None where Python has to take them."""
-        take = self._prepared_fit(*fit, **plan)
+        take = self._prepared_fit(*fit, alone=True, **plan)
         return None if take is None else _fit_history(take())
 
-    def _prepared_fit(self, lessons, sequences, steps, epochs, schedule, timing, validation, settings, **plan):
+    def _prepared_fit(self, lessons, sequences, steps, epochs, schedule, timing, validation, settings, *,
+                      alone=False, **plan):
         """A function that has the library take every pass, or None where Python has to take them.
 
-        `take(companions=...)` takes them together with networks elsewhere.
+        `take(companions=...)` takes them together with networks elsewhere, unless this population is `alone`.
         """
-        if not self._fits_natively() or "eta_tau" in settings:
+        if not self._fits_natively() or "eta_tau" in settings or not (alone or abs(plan["seed"]) < WIDE_SEED):
             return None
         if "between" not in plan and (self._gpu is not None or not (schedule is None or foreseeable(schedule))):
             return None

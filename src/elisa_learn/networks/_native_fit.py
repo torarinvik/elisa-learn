@@ -30,7 +30,6 @@ from ._dense_network import (
     _CANCELLED,
     _DIVERGED,
     _STORAGE,
-    LARGEST_SEED,
     PARTS,
     DenseNetwork,
     DensePopulation,
@@ -48,7 +47,7 @@ if TYPE_CHECKING:
 
 # The settings of `train` the library has. A fit with any other one is taken in Python.
 _SETTINGS: Final = frozenset({"weight_decay", "momentum", "nesterov", "optimizer", "betas", "epsilon", "threads",
-                              "eta_backward", "pal_noise", "pal_rate", "pal_decay", "pal_seed", "eta_tau"})
+                              "eta_backward", "pal_noise", "pal_rate", "pal_decay", "pal_seed", "eta_tau", "vectorized"})
 
 
 class LibraryFit(ABC):
@@ -275,7 +274,7 @@ def settled(owner: Any, layers: Sequence[Any], epochs: int, schedule: Callable[[
     """
     if not epochs or not settings.keys() <= _SETTINGS:
         return None
-    if abs(seed) + epochs > LARGEST_SEED or owner._adam_steps + epochs * steps > _ADAM_STEP_LIMIT:
+    if owner._adam_steps + epochs * steps > _ADAM_STEP_LIMIT:
         return None
     dt, tau_m, tau_r, eta = timing
     try:
@@ -293,7 +292,8 @@ def settled(owner: Any, layers: Sequence[Any], epochs: int, schedule: Callable[[
             ("optimizer", "sgd"), ("momentum", 0.0), ("nesterov", False), ("betas", None), ("epsilon", None))),
             owner._adam_steps)
         rule = {"dt": dt, "tau_m": tau_m, "tau_r": tau_r, "weight_decay": settings.get("weight_decay", 0.0),
-                "momentum": momentum, "nesterov": nesterov, "threads": threads}
+                "momentum": momentum, "nesterov": nesterov, "threads": threads,
+                "vectorized": bool(settings.get("vectorized", False))}
         alignment = _alignment(*(settings.get(name, default) for name, default in (
             ("pal_noise", 0.0), ("pal_rate", 0.0), ("pal_decay", None), ("pal_seed", 0))), owner._steps)
         rule |= {"eta_backward": _finite_fp32(settings.get("eta_backward", 0.0), "eta_backward"),
@@ -315,6 +315,9 @@ def native_fit(owner: Any, members: Callable[[], Sequence[MultilayerGLE]], epoch
     members = reference()
     first: Sequence[DenseGLE] = members[0]._layers
     layers = [layer for member in members for layer in member._layers]
+    if population and "vectorized" in settings:
+        # Only `MultilayerGLE.train` has the setting.
+        return None
     if any(member._gpu is not None for member in members) or any(type(layer) is not DenseGLE for layer in layers):
         return None
     activations, extras = [layer.activation for layer in first], [_extras(layer) for layer in first]

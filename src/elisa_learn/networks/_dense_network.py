@@ -24,7 +24,7 @@ from operator import index
 from typing import TYPE_CHECKING, Any, Final, Generic, TypeVar
 
 from .. import _library_binding
-from .._layers import _ACTIVATIONS
+from .._layers import _ACTIVATIONS, _shuffle_words
 from ._observed_fit import FitArrays, Observation, Observer
 
 if TYPE_CHECKING:
@@ -40,8 +40,8 @@ _CANCELLED: Final = 5
 _STORAGE: Final = 6
 _DIVERGED: Final = 12
 _DEVICE: Final = 21
-# The size of the largest seed that a fit's passes draw from.
-LARGEST_SEED: Final = 2**128 - 1
+# A seed of this size or more has bits that `ElisaLearnFitPlan` has no room for.
+WIDE_SEED: Final = 2**64
 # What each way to descend keeps for every weight, as the library counts it.
 _MOMENTS: Final = {"sgd": 0, "momentum": 1, "adam": 2}
 # What a layer may have besides its weights, as the library adds it up.
@@ -66,15 +66,14 @@ class Plan(Structure):
 
     _fields_ = [("margin", c_double),
                 *((name, c_uint64) for name in ("chunk", "copies", "hold", "seed", "patience")),
-                *((name, c_uint32) for name in ("shuffled", "rested", "restored", "below")),
-                ("seed_above", c_uint64)]
+                *((name, c_uint32) for name in ("shuffled", "rested", "restored", "below"))]
 
 
 class FitPlace(Structure):
-    """`ElisaLearnFitPlace`: a trainer on a GPU whose networks a fit teaches."""
+    """`ElisaLearnFitPlace`: a trainer on a GPU whose networks a fit teaches, and what a fit's rule and plan cannot say."""
 
     _fields_ = [*((name, c_uint64) for name in ("device", "library", "trainer", "layout", "state", "block")),
-                ("seconds", c_double)]
+                ("seconds", c_double), ("seed_above", POINTER(c_uint32)), ("seed_words", c_uint64), ("vectorized", c_uint32)]
 
 
 _COUNTS = (POINTER(c_uint64), c_size_t)
@@ -149,11 +148,20 @@ class Companions:
 
 
 class Elsewhere:
-    """A trainer on a GPU for a fit, and which runs of the networks' cells its state holds where."""
+    """A trainer on a GPU for a fit, and which runs of the networks' cells its state holds where.
 
-    def __init__(self, place: FitPlace, runs: array[int]) -> None:
-        self.place, self.message = place, create_string_buffer(1024)
-        self._runs = _library_binding.lent(runs, c_uint32, "I")
+    Without them the fit stays on the CPU, and may still say more than its rule and plan have room for.
+    """
+
+    def __init__(self, place: FitPlace | None = None, runs: array[int] | None = None) -> None:
+        self.place, self.message = FitPlace() if place is None else place, create_string_buffer(1024)
+        self._runs = _library_binding.lent(array("I") if runs is None else runs, c_uint32, "I")
+
+    def tell(self, seed: int, vectorized: bool) -> None:
+        """Say how to sum, and the bits of the size of `seed` above the lowest 64."""
+        above = _shuffle_words(abs(seed) // WIDE_SEED)
+        self.place.seed_above, self.place.seed_words = _library_binding.lent(above, c_uint32, "I")
+        self.place.vectorized = vectorized
 
     def lent(self) -> tuple[Any, ...]:
         """The trainer, the runs and the room for a refusal, as the library takes them."""
@@ -355,21 +363,24 @@ class NetworkArrays(Generic[Loss]):
             restore_best: bool = False, chunk_steps: int = 0, repeat: int = 1, shuffle: bool = False, hold: int = 1,
             seed: int = 0, reset_each_epoch: bool = True, cancelled: Cancellation | None = None,
             companions: Companions | None = None, observation: Observation | None = None,
-            elsewhere: Elsewhere | None = None, **rule: Any) -> Fitted[Loss]:
+            elsewhere: Elsewhere | None = None, vectorized: bool = False, **rule: Any) -> Fitted[Loss]:
         """Take one pass over the frames for each of `rates`, the passes' learning rates, in one call.
 
         The other settings mean what they do in `MultilayerGLE.fit`, and the losses are the same. chunk_steps is
         how often a cancellation is looked for, and zero takes a pass whole. A fit that is cancelled or diverges
         raises FitStopped. With `companions`, networks elsewhere take the same passes. An `observation` says what
         happens between the passes, for networks that are all here. `elsewhere` names a GPU's trainer to take the
-        passes on.
+        passes on. `vectorized` sums as it does in `MultilayerGLE.train`.
         """
         if min(patience, chunk_steps, repeat, hold) < 0:
             raise ValueError("patience, chunk_steps, repeat and hold are not negative")
-        if abs(seed) + len(rates) > LARGEST_SEED:
-            raise ValueError("a fit's seeds take at most 128 bits")
-        if elsewhere is not None and observation is None:
-            observation = Observation()
+        if vectorized or abs(seed) >= WIDE_SEED:
+            if companions is not None:
+                raise ValueError("a fit in several places takes seeds of at most 64 bits, and sums in order")
+            elsewhere = Elsewhere() if elsewhere is None else elsewhere
+        if elsewhere is not None:
+            elsewhere.tell(seed, vectorized)
+            observation = Observation() if observation is None else observation
         if companions is None:
             companions = Companions(self._networks, _functions()["fit"], _library_binding.explained)
         elif observation is not None:
@@ -382,8 +393,8 @@ class NetworkArrays(Generic[Loss]):
                            losses[:] if observed and observation.scored else array("d"), array("d", bytes(8 * len(rates))),
                            array("Q", self._counts if kept else ()), array("f", self._cells if kept else ()))
         held_inputs, held_targets = (array("f"), array("f")) if validation is None else validation
-        plan = Plan(min_delta, chunk_steps, repeat, hold, abs(seed) % 2**64, patience, shuffle, reset_each_epoch, restore_best,
-                    seed < 0, abs(seed) // 2**64)
+        plan = Plan(min_delta, chunk_steps, repeat, hold, abs(seed) % WIDE_SEED, patience, shuffle, reset_each_epoch,
+                    restore_best, seed < 0)
         given = (*_reals(array("d", rates)), *_frames(inputs), *_frames(targets), *_frames(held_inputs),
                  *_frames(held_targets))
         record = (*_reals(arrays.seconds), arrays.passes, 2)

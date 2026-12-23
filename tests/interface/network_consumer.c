@@ -41,6 +41,10 @@ static void released(Network *network) {
     free(network->cells);
 }
 
+/* Published functions take these, so they keep the sizes that programs were built with. */
+_Static_assert(sizeof(ElisaLearnNetworkRule) == 13 * sizeof(double) + 4 * sizeof(uint32_t), "the rule has another size");
+_Static_assert(sizeof(ElisaLearnFitPlan) == 6 * sizeof(uint64_t) + 4 * sizeof(uint32_t), "the plan has another size");
+
 int main(int count, char **values) {
     /* Whether exactly one of two inputs is on, held for STEPS steps. */
     static const float rows[BATCH][INPUTS] = {{0, 0}, {0, 1}, {1, 0}, {1, 1}}, answers[BATCH] = {0, 1, 1, 0};

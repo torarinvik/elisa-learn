@@ -62,6 +62,11 @@ the rows at the end of every `hold` frames are scored. There may be fewer labels
 than rows. `best_counts` and `best_cells` are as long as the network's own where
 the plan ends with the best pass, and else empty.
 
+`fit_observed_on` takes an `ElisaLearnFitPlace` too, which says where the
+networks learn and what the rule and the plan have no room for: a shuffled fit's
+seed above its lowest 64 bits, and `vectorized`. With a place of zeros it is
+`fit_observed`.
+
 `watch` is called on the thread of the fit. Stage 1 comes before a pass, with its
 learning rate to read or change. Stage 2 comes after a pass where `measure` is
 zero, with a score to fill in for each network. Stage 4 comes last, once the
