@@ -10,8 +10,9 @@ The ridge learner fits a linear map to rows of features and responses, a few
 rows at a time. Learners and networks can stop, save what they have learned,
 and carry on later in another process or another language.
 
-Some of what this documentation describes still needs Python, such as single steps
-on a GPU, and the policies and signals of networks that live there.
+Some of what this documentation describes still needs Python, mostly on a GPU:
+single steps, policies and signals of networks that live there, and layers there
+whose feedback or time constants learn.
 
 ## Build and test
 

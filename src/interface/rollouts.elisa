@@ -22,7 +22,8 @@ of the choices that `limit` held back.
 rollouts of STEPS steps as `reports` has room for four numbers each act in an
 `ElisaLearnEnvironment`, which says at number 0 what every rollout begins with.
 `completed` receives how many were learned from. The record needs room for one more
-frame than the steps.
+frame than the steps. `cancelled` and status 5 are those of `elisa_learn_policy_practise`,
+and the steps of a rollout that was ended stay on record until the next one starts.
 
 Status 30 says that `start` has to come first, and 32 that the record is full:
 `move` copies it, wherever it has got to, into one with room for its frames.

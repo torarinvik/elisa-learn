@@ -67,7 +67,9 @@ int32_t answer(void *context, ElisaLearnTurn *turn) {
 
 One call answers for all environments. Rewards start at 0, no episode ends
 unless you say so, and `elapsed` is 1 where an action does not take longer.
-Where an episode ended, show the first observation of the next one. Anything but
+Where an episode ended, show the first observation of the next one. `number` tells
+you only whether there were actions: Python takes long practice in several calls,
+and it starts again at 1 in each, so count turns in your `context`. Anything but
 0 ends `practise()`, which then returns the turns before. With several
 [critics](delayed_rewards.md#look-ahead-by-several-distances) an environment has
 a reward for each, side by side.

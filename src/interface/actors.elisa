@@ -36,7 +36,8 @@ the pending action.
 `practise` takes as many turns as `gained` has rows of one reward for each environment.
 In each, every environment without a pending action chooses one of them all, an
 `ElisaLearnEnvironment` answers them together, and each then learns, in their order,
-as `choose` and `reward` would. Where an episode ends, the next one begins.
+as `choose` and `reward` would. Where an episode ends, the next one begins. `turns`,
+`cancelled` and status 5 are those of `elisa_learn_policy_practise`.
 
 A caller that runs its networks itself gives `show` and `reward_shown` the rates
 that the critics read, and what each action shows where the plan has a layer for

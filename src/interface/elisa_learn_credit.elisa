@@ -30,13 +30,17 @@ for it, counted from 1, or 0 where that is 0. `filled` has a number for each inp
 `practise` learns from many examples in rows of `rows` for as many rounds as `losses`
 has room for, and stops after `patience` of them, where that is above 0, without a
 loss that is lower by more than `margin`. The network answers every row on its own.
-`completed` receives how many rounds it took. `practise_blocks` learns the same way from
-blocks of `block.steps` steps in their order, as if each were run, judged by the aim of
-`practice`, reversed and stepped by hand: `inputs` and `targets` have a frame for every
-step, the last block takes what is left, and `count` is the number of rows. It reads
-neither `rows`, `count`, `seed` nor `threads` of `practice`, whose examples it does not
-shuffle. With `decays` the credit is by traces, and without it is exact. `follow` moves the weights and biases of
-one network a share of the way to those of another of the same shape.
+`completed` receives how many rounds it took.
+
+`practise_blocks` learns the same way from blocks of `block.steps` steps in their
+order, as if each were run, judged by the aim of `practice`, reversed and stepped by
+hand. `inputs` and `targets` have a frame for every step, and the last block of a
+round takes what is left. It reads neither `rows`, `count`, `seed` nor `threads` of
+`practice`, and refuses to shuffle. With `decays` the credit is by traces, and without
+them it is exact.
+
+`follow` moves the weights and biases of one network a share of the way to those of
+another of the same shape.
 
 The rows of a block may be more or fewer than the network's batch where no step
 depends on the one before. Refused arguments change nothing.
