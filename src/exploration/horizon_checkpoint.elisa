@@ -1,0 +1,37 @@
+"""
+A checkpoint of the choice of a horizon, in the format of `checkpoints/words.elisa`. What
+is resumed goes on as if it had never stopped, also in the middle of an episode.
+"""
+include "../checkpoints/words.elisa"
+include "./horizon_choice.elisa"
+
+module HorizonCheckpoints:
+    private:
+        # What stands for no critic while no episode runs.
+        const Nobody: u64 = 0xffffffffffffffff
+
+        def magic() -> sview:
+            "ELHORIZ1"
+
+        def taken(left: mutable WordsLeft&) -> HorizonChoice error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            critic = try WordFiles::one(left)
+            raise CheckpointError.Format if critic > 0xffffffff and critic != Nobody
+            episode = try WordFiles::numbers(left, 3)
+            cells = try WordFiles::counted(left)
+            catch HorizonChoices::resumed(cells[:], episode[0], null if critic == Nobody else critic.u32(), episode[1], episode[2]):
+                choice: return move choice
+                error _: raise CheckpointError.Format
+
+    public:
+        def save(choice: HorizonChoice&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            words: darray[u64] =
+                critic: u64 = critic.u64() if choice.chosen is critic else Nobody
+                episode: f64[3] = [choice.discount, choice.earned, choice.scale]
+                WordFiles::with_counted(WordFiles::with_numbers([critic], episode[:]), choice.cells[:])
+            try WordFiles::save(words[:], magic(), path)
+
+        def load(path: cstr) -> HorizonChoice error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            left: mutable WordsLeft = try WordFiles::load(magic(), path)
+            choice = try taken(&left)
+            try WordFiles::finish(&left)
+            move choice

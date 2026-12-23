@@ -45,7 +45,7 @@ knows contexts by their places there, so save both together.
 Status 30 says that there is no example yet, 40 that a setting is outside its range, and
 52 that there is no memory for another learner.
 """
-include "../handles/handles.elisa"
+include "./owned_learners.elisa"
 include "../exploration/contextual_checkpoints.elisa"
 include "../plasticity/learning_on_checkpoints.elisa"
 
@@ -53,17 +53,9 @@ module ContextualLearnerInterface:
     private:
         const Success: i32 = 0
         const Shape: i32 = 1
-        const Storage: i32 = 6
-        const Format: i32 = 7
         const Empty: i32 = 30
         const Setting: i32 = 40
-        const Memory: i32 = 52
         const Sources: usize = 6
-
-        def keeping(reason: CheckpointError) -> i32:
-            match reason:
-                CheckpointError.Storage: Storage
-                CheckpointError.Format: Format
 
         def rehearsing(reason: RehearsalError) -> i32:
             match reason:
@@ -75,19 +67,6 @@ module ContextualLearnerInterface:
             match reason:
                 PlasticityError.Setting: Setting
                 PlasticityError.Shape: Shape
-
-        def keep[Value](value: Value, handle: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
-            catch Handles::keep[Value](move value):
-                number:
-                    handle[0] <- number
-                    Success
-                error _:
-                    Memory
-
-        def close[Value](handle: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
-            return Success if handle == 0
-            Handles::release[Value](handle)
-            Success
 
         def weights_of(numbers: view[f64]) -> Progress::Contributions can[Abort.Panic]:
             Progress::Contributions{learning: numbers[0], competence: numbers[1], information: numbers[2], novelty: numbers[3], controllability: numbers[4], transfer: numbers[5]}
@@ -114,7 +93,7 @@ module ContextualLearnerInterface:
         def open_progress(quick: f64, slow: f64, confidence: f64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return Shape if handle.len != 1
             catch ContextProgress::begin(ProgressRule{quick: quick, slow: slow, confidence: confidence}):
-                progress: return keep[ContextualProgress](move progress, handle)
+                progress: return OwnedLearners::keep[ContextualProgress](move progress, handle)
                 error _: Setting
 
         def take(progress: u64, context: u64, errors: view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
@@ -144,14 +123,14 @@ module ContextualLearnerInterface:
             Success
 
         def close_progress(progress: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
-            close[ContextualProgress](progress)
+            OwnedLearners::close[ContextualProgress](progress)
 
         def open_curious(weights: view[f64], failures: view[f64], handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return Shape if handle.len != 1 or weights.len != Sources or failures.len != 3
             catch ContextProgress::begin(ProgressRule{quick: failures[0], slow: failures[1], confidence: failures[2]}):
                 followed:
                     catch ContextualCuriosities::begin(weights_of(weights), move followed):
-                        curiosity: return keep[ContextualCuriosity](move curiosity, handle)
+                        curiosity: return OwnedLearners::keep[ContextualCuriosity](move curiosity, handle)
                         error _: Setting
                 error _:
                     Setting
@@ -170,12 +149,12 @@ module ContextualLearnerInterface:
             Success
 
         def close_curious(curiosity: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
-            close[ContextualCuriosity](curiosity)
+            OwnedLearners::close[ContextualCuriosity](curiosity)
 
         def open_regulator(low: f64, preserve: f64, doubt: f64, speed: f64, settle: u64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return Shape if handle.len != 1
             catch PlasticityRegulators::begin(RegulatorRule{low: low, preserve: preserve, doubt: doubt, speed: speed, settle: settle.usize()}):
-                regulator: return keep[PlasticityRegulator](move regulator, handle)
+                regulator: return OwnedLearners::keep[PlasticityRegulator](move regulator, handle)
                 error reason: regulating(reason)
 
         def observe(regulator: u64, progress: u64, context: u64, errors: view[f32], shares: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
@@ -195,12 +174,12 @@ module ContextualLearnerInterface:
             PlasticityRegulators::share(Handles::at[PlasticityRegulator](regulator), Handles::at[ContextualProgress](progress), context)
 
         def close_regulator(regulator: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
-            close[PlasticityRegulator](regulator)
+            OwnedLearners::close[PlasticityRegulator](regulator)
 
         def open_chooser(shares: view[f64], confidence: f64, seed: u64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return Shape if handle.len != 1
             catch PlasticityChoices::begin(shares, confidence, seed):
-                chooser: return keep[PlasticityChooser](move chooser, handle)
+                chooser: return OwnedLearners::keep[PlasticityChooser](move chooser, handle)
                 error reason: regulating(reason)
 
         def choose(chooser: u64, progress: u64, context: u64, changed: u32, option: mutable view[u32], chosen: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
@@ -222,13 +201,13 @@ module ContextualLearnerInterface:
                 error reason: regulating(reason)
 
         def close_chooser(chooser: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
-            close[PlasticityChooser](chooser)
+            OwnedLearners::close[PlasticityChooser](chooser)
 
         def open_rehearsal(capacity: u64, widths: view[u64], seed: u32, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return Shape if handle.len != 1
             sizes: darray[usize] = [width.usize() for width in widths]
             catch RehearsalStores::begin(capacity.usize(), sizes[:], seed):
-                store: return keep[RehearsalStore](move store, handle)
+                store: return OwnedLearners::keep[RehearsalStore](move store, handle)
                 error reason: rehearsing(reason)
 
         def add(rehearsal: u64, examples: u64, rows: view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
@@ -258,67 +237,67 @@ module ContextualLearnerInterface:
             Handles::at[RehearsalStore](rehearsal).seen.u64()
 
         def close_rehearsal(rehearsal: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
-            close[RehearsalStore](rehearsal)
+            OwnedLearners::close[RehearsalStore](rehearsal)
 
         def save_progress(progress: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             return Shape if progress == 0
             catch ProgressCheckpoints::save(Handles::at[ContextualProgress](progress), path):
                 _: Success
-                error reason: keeping(reason)
+                error reason: OwnedLearners::keeping(reason)
 
         def load_progress(path: cstr, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             return Shape if handle.len != 1
             catch ProgressCheckpoints::load(path):
-                loaded: return keep[ContextualProgress](move loaded, handle)
-                error reason: keeping(reason)
+                loaded: return OwnedLearners::keep[ContextualProgress](move loaded, handle)
+                error reason: OwnedLearners::keeping(reason)
 
         def save_curious(curiosity: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             return Shape if curiosity == 0
             catch CuriosityCheckpoints::save(Handles::at[ContextualCuriosity](curiosity), path):
                 _: Success
-                error reason: keeping(reason)
+                error reason: OwnedLearners::keeping(reason)
 
         def load_curious(path: cstr, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             return Shape if handle.len != 1
             catch CuriosityCheckpoints::load(path):
-                loaded: return keep[ContextualCuriosity](move loaded, handle)
-                error reason: keeping(reason)
+                loaded: return OwnedLearners::keep[ContextualCuriosity](move loaded, handle)
+                error reason: OwnedLearners::keeping(reason)
 
         def save_regulator(regulator: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             return Shape if regulator == 0
             catch RegulatorCheckpoints::save(Handles::at[PlasticityRegulator](regulator), path):
                 _: Success
-                error reason: keeping(reason)
+                error reason: OwnedLearners::keeping(reason)
 
         def load_regulator(path: cstr, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             return Shape if handle.len != 1
             catch RegulatorCheckpoints::load(path):
-                loaded: return keep[PlasticityRegulator](move loaded, handle)
-                error reason: keeping(reason)
+                loaded: return OwnedLearners::keep[PlasticityRegulator](move loaded, handle)
+                error reason: OwnedLearners::keeping(reason)
 
         def save_chooser(chooser: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             return Shape if chooser == 0
             catch ChooserCheckpoints::save(Handles::at[PlasticityChooser](chooser), path):
                 _: Success
-                error reason: keeping(reason)
+                error reason: OwnedLearners::keeping(reason)
 
         def load_chooser(path: cstr, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             return Shape if handle.len != 1
             catch ChooserCheckpoints::load(path):
-                loaded: return keep[PlasticityChooser](move loaded, handle)
-                error reason: keeping(reason)
+                loaded: return OwnedLearners::keep[PlasticityChooser](move loaded, handle)
+                error reason: OwnedLearners::keeping(reason)
 
         def save_rehearsal(rehearsal: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             return Shape if rehearsal == 0
             catch RehearsalCheckpoints::save(Handles::at[RehearsalStore](rehearsal), path):
                 _: Success
-                error reason: keeping(reason)
+                error reason: OwnedLearners::keeping(reason)
 
         def load_rehearsal(path: cstr, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             return Shape if handle.len != 1
             catch RehearsalCheckpoints::load(path):
-                loaded: return keep[RehearsalStore](move loaded, handle)
-                error reason: keeping(reason)
+                loaded: return OwnedLearners::keep[RehearsalStore](move loaded, handle)
+                error reason: OwnedLearners::keeping(reason)
 
         def judge_regulated(regulator: u64, progress: u64, context: u64, verdict: mutable view[u32]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
             return Shape if regulator == 0 or progress == 0 or verdict.len != 1

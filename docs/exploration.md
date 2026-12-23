@@ -146,7 +146,10 @@ without advancing the interactive random generator. A live environment
 that only reveals the selected reward can still use `choose` and `learn`.
 
 `HorizonChooser` uses a bandit to learn which of a learner's critics
-should teach it, and `ExplorationRate` says how often to explore at all:
+should teach it. It draws from what it knows of each critic, or works on a
+copy of a `bandit=` of your own; `best`, `episodes` and `returns` say what it
+found. `save(path)` and `HorizonChooser.load(path, learner)` keep it, also within
+an episode. `ExplorationRate` says how often to explore at all:
 more when unsure and getting somewhere, less when neither.
 
 For a sequence, `rate.update_into(uncertainty, rates, progress=progress, changed=changed)`

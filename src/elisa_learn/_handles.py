@@ -30,13 +30,13 @@ def done(status: int) -> None:
 class Handle:
     """One learner of the library, which goes when nothing refers to this any more.
 
-    `kind` names the library's functions for it: `open` takes `settings`, and `close` gives the learner back.
+    `kind` names the library's functions for it: `open`, or another that `how` names, takes `settings`, and `close` gives the learner back.
     """
 
     __slots__ = ("number", "_kind", "_close")
 
-    def __init__(self, kind: str, *settings: Any) -> None:  # noqa: ANN401 - what ctypes passes as it is
-        self._hold(kind, "open", *settings)
+    def __init__(self, kind: str, *settings: Any, how: str = "open") -> None:  # noqa: ANN401 - what ctypes passes as it is
+        self._hold(kind, how, *settings)
 
     @classmethod
     def load(cls, kind: str, path: FilePath) -> Self:

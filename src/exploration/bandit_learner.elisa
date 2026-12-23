@@ -265,6 +265,10 @@ module BanditLearners:
                         false
             raise BanditError.Shape if not played
 
+        # How often an option was tried, where older results count less if the bandit forgets.
+        def count(learner: BanditLearner, arm: usize) -> f64 can[Abort.Panic]:
+            BanditLayout::held(learner, BanditPart::Counts, arm)
+
         # What an option has brought on average, or zero before its first try.
         def mean(learner: BanditLearner, arm: usize) -> f64 can[Abort.Panic]:
             count = BanditLayout::held(learner, BanditPart::Counts, arm)

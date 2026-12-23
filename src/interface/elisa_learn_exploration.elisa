@@ -7,3 +7,4 @@ threads and compatibility hold here too.
 include "./bandits.elisa"
 include "./contextual_learners.elisa"
 include "./curiosity.elisa"
+include "./horizons.elisa"

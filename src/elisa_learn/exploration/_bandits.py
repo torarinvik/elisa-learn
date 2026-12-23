@@ -149,6 +149,12 @@ class Bandit:
         """Keep the context for delayed feedback. Override for mutable inputs."""
         return context
 
+    def cells(self) -> array[float]:
+        """A copy of everything the bandit knows, as the native library works on it."""
+        if self._shown is not None:
+            self._take_counts(self._shown)
+        return self._cells[:]
+
     def mean(self, arm: int) -> float:
         """What an option has brought on average, or zero before its first try."""
         count = self._cells[_FIRST + range(self.arms)[arm]] if self._shown is None else self._shown[arm]
