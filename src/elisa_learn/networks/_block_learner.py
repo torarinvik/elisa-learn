@@ -74,14 +74,19 @@ class BlockPlan(Structure):
                 *((name, c_double) for name in ("forgetting", "whiten", "whiten_cut", "whiten_band", "damping",
                                                 "damping_floor", "curvature_decay", "step_bound")),
                 *((name, c_uint32) for name in ("calibrated", "curvature", "probe_every", "invert_every",
-                                                "curvature_block", "probe_seed", "trust")),
-                ("samples", SampleRange), ("device", PassPlan)]
+                                                "curvature_block", "probe_seed", "trust", "halves"))]
+
+
+class BlockDetails(Structure):
+    """`ElisaLearnBlockDetails`."""
+
+    _fields_ = [("samples", SampleRange), ("device", PassPlan)]
 
 
 _LEARNER: Final = (*_NETWORK, *_COUNTS, *_REALS)
 SIGNATURES: Final = {
     "begin": (*_LEARNER, POINTER(BlockPlan)),
-    "train": (*_LEARNER, POINTER(Rule), POINTER(BlockPlan), *_REALS, *_CELLS, *_CELLS, *_REALS, *_REALS, c_uint64,
+    "train_detailed": (*_LEARNER, POINTER(Rule), POINTER(BlockPlan), POINTER(BlockDetails), *_REALS, *_CELLS, *_CELLS, *_REALS, *_REALS, c_uint64,
               c_char_p, c_size_t, POINTER(c_uint32)),
     "save": (*_LEARNER, c_char_p),
     "saved": (c_char_p, *_COUNTS),
@@ -170,7 +175,8 @@ class BlockLearner(Generic[Loss]):
         self._plan = BlockPlan(block, sequence, forgetting, whiten, whiten_cut or 0.0, whiten_band, damping,
                                damping_floor, curvature_decay, step_bound or 0.0, boundary == "calibrated",
                                _CURVATURES[curvature], probe_every, invert_every, curvature_block,
-                               probe_seed % 2**32, trust, device=PassPlan(products=_PRODUCTS[matrix_precision]))
+                               probe_seed % 2**32, trust)
+        self._details = BlockDetails(device=PassPlan(products=_PRODUCTS[matrix_precision]))
         self.times = BlockTimes(0.0, 0.0, 0.0, 0.0)
         count = _values()(*network._lent_counts(), network._networks, byref(self._plan))
         self._progress, self._kept = array("Q", bytes(8 * _PROGRESS)), array("d", bytes(8 * count))
@@ -206,7 +212,7 @@ class BlockLearner(Generic[Loss]):
         networks = self.network._networks
         losses, seconds = array("d", bytes(8 * networks * len(rates))), array("d", bytes(8 * 4))
         message = create_string_buffer(_MESSAGE)
-        status = _functions()["train"](*self._lent(), self.network._rule(**rule), byref(self._plan),
+        status = _functions()["train_detailed"](*self._lent(), self.network._rule(**rule), byref(self._plan), byref(self._details),
                                        *_reals(array("d", rates)), *_frames(inputs), *_frames(targets),
                                        *_reals(losses), *_reals(seconds), self._device, message, _MESSAGE,
                                        _library_binding.flag(cancelled))

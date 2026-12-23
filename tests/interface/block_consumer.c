@@ -96,36 +96,27 @@ static void stepped(void) {
     released(&learner);
 }
 
-/* A choice without a meaning makes no learner, and samples outside their whole batch teach none. */
+static int32_t detailed(Learner *learner, ElisaLearnBlockDetails details, double *loss) {
+    double seconds[4];
+    return elisa_learn_blocks_train_detailed(learner->counts, learner->length, learner->cells, learner->size, learner->progress, PROGRESS,
+                                             learner->values, learner->kept, &rule, &plan, &details, rates, 1, inputs,
+                                             STEPS * BATCH * INPUTS, targets, STEPS * BATCH, loss, 1, seconds, 4, 0, NULL, 0, NULL);
+}
+
+/* Neither a choice without a meaning nor samples outside their whole batch teach anything. */
 static void chosen(void) {
-    const ElisaLearnBlockPlan sound = plan;
-    Learner learner = begun();
-    double loss, seconds[4];
-    for (int choice = 0; choice < 4; choice++) {
-        plan = sound;
-        if (choice == 0) plan.device.passes = 4;
-        if (choice == 1) plan.device.products = 3;
-        if (choice == 2) plan.device.input_halves = 3;
-        if (choice == 3) plan.device.half_rates = 1; /* without products that read halves */
-        REQUIRE(elisa_learn_blocks_values(learner.counts, learner.length, 1, &plan) == 0);
-    }
-    const ElisaLearnSampleRange outside[] = {{1, 0}, {1, BATCH}, {0, BATCH - 1}, {0, UINT32_MAX}};
-    for (size_t index = 0; index < sizeof outside / sizeof *outside; index++) {
-        plan = sound;
-        plan.samples = outside[index];
-        REQUIRE(elisa_learn_blocks_train(learner.counts, learner.length, learner.cells, learner.size, learner.progress, PROGRESS,
-                                         learner.values, learner.kept, &rule, &plan, rates, 1, inputs, STEPS * BATCH * INPUTS, targets,
-                                         STEPS * BATCH, &loss, 1, seconds, 4, 0, NULL, 0, NULL) == 11);
-    }
+    Learner learner = begun(), numbered = begun();
+    double loss, again, seconds[4];
+    const ElisaLearnBlockDetails refused[] = {
+        {.device = {.passes = 4}}, {.device = {.products = 3}}, {.device = {.input_halves = 3}},
+        {.device = {.half_rates = 1}}, /* without products that read halves */
+        {.samples = {1, 0}}, {.samples = {1, BATCH}}, {.samples = {0, BATCH - 1}}, {.samples = {0, UINT32_MAX}}};
+    for (size_t index = 0; index < sizeof refused / sizeof *refused; index++)
+        REQUIRE(detailed(&learner, refused[index], &loss) == 11);
     /* The whole batch numbered as itself draws the probes of one that is not numbered. */
-    Learner numbered = begun();
-    double again;
-    plan = sound;
     trained(&learner, 1, 0, &loss, seconds);
-    plan.samples = (ElisaLearnSampleRange){0, BATCH};
-    trained(&numbered, 1, 0, &again, seconds);
+    REQUIRE(detailed(&numbered, (ElisaLearnBlockDetails){.samples = {0, BATCH}}, &again) == 0 && again == loss);
     REQUIRE(memcmp(learner.cells, numbered.cells, learner.size * sizeof *learner.cells) == 0);
-    plan = sound;
     released(&learner);
     released(&numbered);
 }

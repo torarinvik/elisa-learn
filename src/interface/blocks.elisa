@@ -18,7 +18,8 @@ that carries on from call to call. `losses` receives every network's mean loss
 of each pass. `seconds` receives how long the call took, how much of that it
 spent in calls to the device, how long the device says it was working, and
 how much processor time this process used. The second less the third is what
-waiting for the device and copying cost.
+waiting for the device and copying cost. `train_detailed` also takes which part of
+a larger batch the lessons are, and how a GPU takes the blocks.
 
 `train` runs on the processor where its device is zero, and else on the GPU
 that `elisa_learn_device_open` opened. Each call hands the learner to the GPU
@@ -44,7 +45,7 @@ struct ElisaLearnSampleRange layout(c):
 struct ElisaLearnPassPlan layout(c):
     # 0 for the fastest, 1 for a layer at a time, 2 for spans or 3 for wavefronts, where the network and the GPU allow it.
     passes: u32
-    # What wide matrix products read: 0 for single precision, 1 for halves with the remainder of each layer's inputs,
+    # What wide matrix products read: 0 for what the plan's `halves` says and else single precision, 1 for halves with the remainder of each layer's inputs,
     # or 2 for halves alone.
     products: u32
     # Where those keep the halves of the inputs: 0 for the fastest place, 1 for one to each layer or 2 for a shared one.
@@ -78,6 +79,11 @@ struct ElisaLearnBlockPlan layout(c):
     probe_seed: u32
     # Nonzero to keep only the steps that lower their block's loss.
     trust: u32
+    # Nonzero to let wide matrix products on a GPU read half-precision operands, as 1 does in `ElisaLearnPassPlan`.
+    halves: u32
+
+# What a plan has no room for. With zeros, `train_detailed` is `train`.
+struct ElisaLearnBlockDetails layout(c):
     samples: ElisaLearnSampleRange
     device: ElisaLearnPassPlan
 
@@ -143,12 +149,16 @@ module BlockInterface:
         def device_of(plan: ElisaLearnPassPlan&) -> PassRule:
             PassRule{passes: passes_of(plan.passes), products: products_of(plan.products), input_halves: input_halves_of(plan.input_halves), rates: ScanGroups::Rates.Half if plan.half_rates != 0 else ScanGroups::Rates.Single}
 
+        def device_known(plan: ElisaLearnPassPlan&) -> bool:
+            plan.passes <= 3 and plan.products <= 2 and plan.input_halves <= 2
+
         # Whether every choice in a plan is one of those there are.
         def known(plan: ElisaLearnBlockPlan&) -> bool:
-            plan.curvature <= 2 and plan.device.passes <= 3 and plan.device.products <= 2 and plan.device.input_halves <= 2
+            plan.curvature <= 2
 
         # A plan's rule. The numbers without a meaning become a length of zero, which no learner takes.
         def rule_of(plan: ElisaLearnBlockPlan&, dt: f64) -> BlockRule:
+            fastest = BlockRules::fastest()
             BlockRule{
                 length: plan.length.usize() if known(plan) else 0,
                 sequence: plan.sequence.usize(),
@@ -156,8 +166,19 @@ module BlockInterface:
                 forgetting: plan.forgetting.f32(),
                 whitening: BlockLayout::Whitening{strength: plan.whiten.f32(), cut: (plan.whiten_cut if plan.whiten_cut != 0.0 else dt).f32(), band: plan.whiten_band.f32()},
                 curvature: CurvatureRule{source: source_of(plan.curvature), damping: plan.damping, floor: plan.damping_floor, decay: plan.curvature_decay, bound: plan.step_bound, probe_every: plan.probe_every, invert_every: plan.invert_every, block: plan.curvature_block, seed: plan.probe_seed, trust: plan.trust != 0},
-                samples: SampleRange{first: plan.samples.first, whole: plan.samples.whole},
-                device: device_of(&plan.device)
+                samples: SampleRange{first: 0, whole: 0},
+                device: PassRule{..fastest, products: BlockHost::Products.Half if plan.halves != 0 else BlockHost::Products.Single}
+            }
+
+        # The same with what the plan has no room for.
+        def detailed(plan: ElisaLearnBlockPlan&, details: ElisaLearnBlockDetails&, dt: f64) -> BlockRule:
+            rule = rule_of(plan, dt)
+            device = device_of(&details.device)
+            BlockRule{
+                ..rule,
+                length: rule.length if device_known(&details.device) else 0,
+                samples: SampleRange{first: details.samples.first, whole: details.samples.whole},
+                device: PassRule{..device, products: rule.device.products if details.device.products == 0 else device.products}
             }
 
         def learner_of(counts: mutable view[u64], cells: mutable view[f32], progress: mutable view[u64], values: mutable view[f64]) -> BlockLearner:
@@ -240,16 +261,20 @@ module BlockInterface:
                 _: Success
                 error reason: refused(reason)
 
-        def train(counts: mutable view[u64], cells: mutable view[f32], progress: mutable view[u64], values: mutable view[f64], rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, rates: view[f64], inputs: view[f32], targets: view[f32], losses: mutable view[f64], seconds: mutable view[f64], device: u64, message: mutable view[u8], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+        def train_detailed(counts: mutable view[u64], cells: mutable view[f32], progress: mutable view[u64], values: mutable view[f64], rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, details: ElisaLearnBlockDetails&, rates: view[f64], inputs: view[f32], targets: view[f32], losses: mutable view[f64], seconds: mutable view[f64], device: u64, message: mutable view[u8], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             return Shape if seconds.len != 4
             seconds[0] <- -now()
             seconds[1] <- 0.0
             seconds[2] <- 0.0
             seconds[3] <- -processor_seconds()
-            status = cancellable(learner_of(counts, cells, progress, values), NetworkSettings::rule_of(rule), rule_of(plan, rule.dt), BlockLessons{rates: rates, inputs: inputs, targets: targets}, losses, device, seconds[1:3], message, cancelled)
+            status = cancellable(learner_of(counts, cells, progress, values), NetworkSettings::rule_of(rule), detailed(plan, details, rule.dt), BlockLessons{rates: rates, inputs: inputs, targets: targets}, losses, device, seconds[1:3], message, cancelled)
             seconds[0] <- seconds[0] + now()
             seconds[3] <- seconds[3] + processor_seconds()
             status
+
+        def train(counts: mutable view[u64], cells: mutable view[f32], progress: mutable view[u64], values: mutable view[f64], rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, rates: view[f64], inputs: view[f32], targets: view[f32], losses: mutable view[f64], seconds: mutable view[f64], device: u64, message: mutable view[u8], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            nothing = ElisaLearnBlockDetails{samples: ElisaLearnSampleRange{first: 0, whole: 0}, device: ElisaLearnPassPlan{passes: 0, products: 0, input_halves: 0, half_rates: 0}}
+            train_detailed(counts, cells, progress, values, rule, plan, &nothing, rates, inputs, targets, losses, seconds, device, message, cancelled)
 
         def save(counts: mutable view[u64], cells: mutable view[f32], progress: mutable view[u64], values: mutable view[f64], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             catch BlockCheckpoints::save(learner_of(counts, cells, progress, values), path):
@@ -276,6 +301,7 @@ module BlockInterface:
 export fn elisa_learn_blocks_values(counts: view[u64], networks: u64, plan: ElisaLearnBlockPlan&) -> u64 = BlockInterface::values
 export fn elisa_learn_blocks_begin(counts: mutable view[u64], cells: mutable view[f32], progress: mutable view[u64], values: mutable view[f64], plan: ElisaLearnBlockPlan&) -> i32 = BlockInterface::begin
 export fn elisa_learn_blocks_train(counts: mutable view[u64], cells: mutable view[f32], progress: mutable view[u64], values: mutable view[f64], rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, rates: view[f64], inputs: view[f32], targets: view[f32], losses: mutable view[f64], seconds: mutable view[f64], device: u64, message: mutable view[u8], cancelled: u32&?) -> i32 = BlockInterface::train
+export fn elisa_learn_blocks_train_detailed(counts: mutable view[u64], cells: mutable view[f32], progress: mutable view[u64], values: mutable view[f64], rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, details: ElisaLearnBlockDetails&, rates: view[f64], inputs: view[f32], targets: view[f32], losses: mutable view[f64], seconds: mutable view[f64], device: u64, message: mutable view[u8], cancelled: u32&?) -> i32 = BlockInterface::train_detailed
 export fn elisa_learn_blocks_save(counts: mutable view[u64], cells: mutable view[f32], progress: mutable view[u64], values: mutable view[f64], path: cstr) -> i32 = BlockInterface::save
 export fn elisa_learn_blocks_saved(path: cstr, sizes: mutable view[u64]) -> i32 = BlockInterface::saved
 export fn elisa_learn_blocks_load(counts: mutable view[u64], cells: mutable view[f32], progress: mutable view[u64], values: mutable view[f64], path: cstr) -> i32 = BlockInterface::resume

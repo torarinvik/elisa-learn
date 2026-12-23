@@ -134,7 +134,8 @@ there without Python. `"rocm"` takes CUDA's path, but no such device has tested
 it. Each call copies the learner to the GPU and back, so let one call take many
 passes.
 
-A plan's `samples` say which part of a larger batch the lessons are, so that a
+`elisa_learn_blocks_train_detailed` also takes an `ElisaLearnBlockDetails`. Its
+`samples` say which part of a larger batch the lessons are, so that a
 curvature's probes draw the same noise however the batch is shared out. Its
 `device` says how a GPU takes the blocks: which passes, and what its matrix
 products read and its tapes keep in half precision, as
