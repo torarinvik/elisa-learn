@@ -80,14 +80,15 @@ test-native-objectives:
 test: $(CPU_MODULE) library
 	PYTHONPATH="src$${PYTHONPATH:+:$$PYTHONPATH}" "$(PYTHON)" -m unittest discover -s tests -v
 
-# What needs no compiler: ruff on the code, and that no Python file loops more than its entry in
-# tests/python_loops.txt. The private packages import what they pass on; E731 and F402 still have older findings.
+# What needs no compiler: ruff on the code, that no Python file loops more than its entry in
+# tests/python_loops.txt, and that the C interface still has what tests/published_interface.txt lists. The private packages import what they pass on; E731 and F402 still have older findings.
 RUFF ?= ruff
 
 .PHONY: check
 check:
 	$(RUFF) check --select E4,E7,E9,F --ignore E731,F402 --per-file-ignores '__init__.py:F401' .
 	"$(PYTHON)" tests/test_python_loops.py
+	"$(PYTHON)" tests/test_published_interface.py
 
 # The GPU tests under NVIDIA's compute-sanitizer: a run fails where any kernel or copy reaches device memory outside
 # an allocation (memcheck) or reads device memory that nothing wrote (initcheck).
