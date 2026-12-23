@@ -245,19 +245,19 @@ static void routes(void) {
     ElisaLearnGoalAim aim = {.actions = 3, .steps = 5, .proposals = 2, .width = 4, .close = 0.1};
     uint64_t forward[9], inverse[9], steps = 9;
     size_t forward_size, inverse_size;
-    uint32_t choices[5];
+    uint32_t choices[5], *chosen = choices;
     float codes[5], jumped[5], *forward_cells = answering(forward, 4, 1, moves, &forward_size),
                                *inverse_cells = answering(inverse, 2, 3, wanted, &inverse_size);
     double distance = 9;
 #define ROUTE(most, taken, vectors, taken_vectors) elisa_learn_goal_route(forward, 9, forward_cells, forward_size, inverse, 9, inverse_cells, \
         inverse_size, &aim, &start, 1, &goal, 1, taken, taken ? most : 0, vectors, taken_vectors, codes, most, &steps, &distance)
-    REQUIRE(ROUTE(5, choices, NULL, 0) == 0 && steps == 3 && distance == 0);
+    REQUIRE(ROUTE(5, chosen, NULL, 0) == 0 && steps == 3 && distance == 0);
     for (int step = 0; step < 3; ++step) REQUIRE(choices[step] == 2 && codes[step] == (float)(step + 1));
     aim.steps = 2;
-    REQUIRE(ROUTE(2, choices, NULL, 0) == 0 && steps == 2 && distance == 1);
-    REQUIRE(ROUTE(5, choices, NULL, 0) == SHAPE);
+    REQUIRE(ROUTE(2, chosen, NULL, 0) == 0 && steps == 2 && distance == 1);
+    REQUIRE(ROUTE(5, chosen, NULL, 0) == SHAPE);
     aim.proposals = 0;
-    REQUIRE(ROUTE(2, choices, NULL, 0) == SETTING);
+    REQUIRE(ROUTE(2, chosen, NULL, 0) == SETTING);
     free(forward_cells), free(inverse_cells);
     forward_cells = answering(forward, 2, 1, jumps, &forward_size), inverse_cells = answering(inverse, 2, 3, lengths, &inverse_size);
     aim = (ElisaLearnGoalAim){.actions = 1, .parts = 1, .steps = 5, .proposals = 2, .width = 4, .close = 0.1};
