@@ -1,0 +1,100 @@
+"""
+A team whose experts and router are actors that the library owns, as part of
+`elisa_learn_mixtures.elisa`. `teams.elisa` describes the team, whose cells these
+functions take too. No callback is needed: a whole turn is one call.
+
+`members` has three numbers for each of them, the experts first and then the router: what
+stands for the actor, as `elisa_learn_agent_open` writes it, and for two networks, as
+`elisa_learn_network_own` does. The first is the actor's network for environment 0 and the
+second the one for the environment of the call, which may be the same. No two members
+share any of them.
+
+`choose` lets the router choose an expert, and that one an action from `menu`, or from
+all there are where it is empty. `observations` is what is seen now, always, since
+whoever acts next may not have seen it yet. `called` names the experts that it calls for,
+among whom the router then chooses. `chosen` receives the expert and the action. `reward`
+tells what came of the action: `rewards` has one for each critic, of which all members
+have as many, `charged` names the critics beside the first whose reward is the task's too,
+from which the price of the expert that acted is taken as well, `ending` is 0 where the episode goes on, 1 where it has ended and 2 where it
+was broken off, and `observations` is what followed. `error` receives what taught whoever
+acted. The networks count the steps that they run.
+
+A member that refuses ends the call with the status of `elisa_learn_actors.h` that says
+why. What was done before in the call stays.
+"""
+include "../experts/actor_teams.elisa"
+include "../reward/actor_calls.elisa"
+include "../reward/owned_actor.elisa"
+include "../networks/network_handles.elisa"
+include "../handles/handles.elisa"
+
+module ActorTeamInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Setting: i32 = 11
+        const Device: i32 = 21
+        # How many numbers stand for a member.
+        const Numbers: usize = 3
+
+        def team(cells: mutable view[f64]) -> Team:
+            Team{cells: cells}
+
+        def network(number: u64) -> DenseNetwork error[NetworkHandleError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            DenseNetworks::views(try NetworkHandles::current(number))
+
+        def member(numbers: view[u64], threads: u32) -> TeamMember error[NetworkHandleError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            actor = OwnedActors::lent(Handles::at[OwnedActor](numbers[0]))
+            own = try network(numbers[2])
+            TeamMember{actor: actor, own: own, network: ActorNetworks::shared(try network(numbers[1]), own, actor, threads.usize())}
+
+        def members_of(numbers: view[u64], threads: u32) -> darray[TeamMember] error[NetworkHandleError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            for place in 0..<numbers.len / Numbers |all: mutable darray[TeamMember] = []| -> all:
+                all <- all.push(try member(numbers[place * Numbers:(place + 1) * Numbers], threads))
+
+        def whole(numbers: view[u64]) -> bool:
+            numbers.len > 0 and numbers.len % Numbers == 0 and not any number in numbers where number == 0
+
+        def index(number: u64) -> usize:
+            (number if number < 0xffffffff else 0xffffffff).usize()
+
+        def ending_of(number: u32) -> ActorEnding?:
+            match number:
+                0: ActorEnding.Open
+                1: ActorEnding.Ended
+                2: ActorEnding.BrokenOff
+                _: null
+
+        def chosen_by(cells: mutable view[f64], environment: u64, members: view[TeamMember], scene: TeamScene, menu: view[u32], chosen: mutable view[u32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            catch ActorTeams::choose(team(cells), members, index(environment), scene, menu):
+                choice:
+                    chosen[0] <- choice.expert.u32()
+                    chosen[1] <- choice.action
+                    Success
+                error reason:
+                    ActorCalls::refused(reason)
+
+        def rewarded_by(cells: mutable view[f64], environment: u64, members: view[TeamMember], scene: TeamScene, found: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            catch ActorTeams::reward(team(cells), members, index(environment), scene):
+                error_value:
+                    found[0] <- error_value
+                    Success
+                error reason:
+                    ActorCalls::refused(reason)
+
+    public:
+        def choose(cells: mutable view[f64], environment: u64, members: view[u64], threads: u32, observations: view[f32], called: view[u32], menu: view[u32], chosen: mutable view[u32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if chosen.len != 2 or not whole(members)
+            catch members_of(members, threads):
+                lent: chosen_by(cells, environment, lent[:], TeamScene{seen: observations, called: called, amounts: cells[0:0], charged: called[0:0]}, menu, chosen)
+                error _: Device
+
+        def reward(cells: mutable view[f64], environment: u64, members: view[u64], threads: u32, observations: view[f32], rewards: view[f64], charged: view[u32], elapsed: f64, ending: u32, found: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if found.len != 1 or not whole(members)
+            came = get ending_of(ending) else return Setting
+            catch members_of(members, threads):
+                lent: rewarded_by(cells, environment, lent[:], TeamScene{seen: observations, called: charged[0:0], amounts: rewards, charged: charged, elapsed: elapsed, ending: came}, found)
+                error _: Device
+
+export fn elisa_learn_actor_teams_choose(cells: mutable view[f64], environment: u64, members: view[u64], threads: u32, observations: view[f32], called: view[u32], menu: view[u32], chosen: mutable view[u32]) -> i32 = ActorTeamInterface::choose
+export fn elisa_learn_actor_teams_reward(cells: mutable view[f64], environment: u64, members: view[u64], threads: u32, observations: view[f32], rewards: view[f64], charged: view[u32], elapsed: f64, ending: u32, error: mutable view[f64]) -> i32 = ActorTeamInterface::reward

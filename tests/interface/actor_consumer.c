@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "elisa_learn.h"
+#include "elisa_learn_mixtures.h"
 #include "elisa_learn_networks.h"
 #include "elisa_learn_policies.h"
 
@@ -273,7 +274,57 @@ static void practised(void) {
     released(&other);
 }
 
+/* Three experts and a router that the library owns take turns in the second room. A light says which action pays. */
+static void team(void) {
+    enum { EXPERTS = 3, MEMBERS = EXPERTS + 1, STEPS = 1500 };
+    const uint32_t ways[EXPERTS] = {0, 1, 2};
+    const double prices[EXPERTS] = {0, 0, 0};
+    const size_t length = (size_t)elisa_learn_teams_cells(EXPERTS, ROOMS);
+    double *cells = zeros(length, sizeof *cells), error, rewards[CRITICS] = {0};
+    uint64_t numbers[3 * MEMBERS] = {0}, found[4];
+    uint32_t chosen[2];
+    const uint32_t both = 1; /* The second critic adds up the task's rewards too. */
+    int right = 0;
+    REQUIRE(elisa_learn_teams_begin(cells, length, ways, EXPERTS, prices, EXPERTS, ROOMS, 4, 4) == 0);
+    for (size_t member = 0; member < MEMBERS; member++) {
+        Agent agent = begun();
+        const size_t size = agent.size / ROOMS;
+        REQUIRE(elisa_learn_agent_open(ACTOR(agent), &numbers[3 * member], 1) == 0);
+        for (size_t room = 0; room < 2; room++)
+            REQUIRE(elisa_learn_network_own(agent.network, agent.network_length, agent.weights + room * size, size, &numbers[3 * member + 1 + room], 1) == 0);
+        released(&agent);
+    }
+    REQUIRE(elisa_learn_actor_teams_reward(cells, length, 1, numbers, 3 * MEMBERS, 0, NULL, 0, rewards, CRITICS, &both, 1, 1, ENDED, &error, 1) == UNSTARTED);
+    for (int turn = 0; turn < STEPS; turn++) {
+        float seen[INPUTS] = {0};
+        seen[light_of(turn)] = 1;
+        REQUIRE(elisa_learn_actor_teams_choose(cells, length, 1, numbers, 3 * MEMBERS, 0, seen, INPUTS, NULL, 0, menu, ACTIONS, chosen, 2) == 0);
+        REQUIRE(chosen[0] < EXPERTS && chosen[1] < ACTIONS && elisa_learn_teams_acting(cells, length, 1) == chosen[0]);
+        right += turn >= STEPS - 200 && chosen[1] == light_of(turn);
+        rewards[0] = rewards[1] = chosen[1] == light_of(turn) ? 1 : -1;
+        REQUIRE(elisa_learn_actor_teams_reward(cells, length, 1, numbers, 3 * MEMBERS, 0, NULL, 0, rewards, CRITICS, &both, 1, 1, ENDED, &error, 1) == 0);
+        REQUIRE(isfinite(error));
+    }
+    REQUIRE(right > 140);
+    /* The router has seen every turn in this room and none in the first. */
+    REQUIRE(elisa_learn_network_lend(numbers[3 * EXPERTS + 2], found, 4) == 0 && ((uint64_t *)(uintptr_t)found[0])[2] == STEPS);
+    REQUIRE(elisa_learn_network_lend(numbers[3 * EXPERTS + 1], found, 4) == 0 && ((uint64_t *)(uintptr_t)found[0])[2] == 0);
+
+    /* A call out of turn is refused in the words of actors, and one with a number missing at once. */
+    const float light[INPUTS] = {1, 0, 0};
+    const uint32_t called = 1;
+    REQUIRE(elisa_learn_actor_teams_choose(cells, length, 1, numbers, 3 * MEMBERS, 0, light, INPUTS, &called, 1, NULL, 0, chosen, 2) == 0 && chosen[0] == called);
+    REQUIRE(elisa_learn_actor_teams_choose(cells, length, 1, numbers, 3 * MEMBERS, 0, light, INPUTS, NULL, 0, NULL, 0, chosen, 2) == EARLY);
+    REQUIRE(elisa_learn_actor_teams_choose(cells, length, 1, numbers, 3 * MEMBERS - 1, 0, light, INPUTS, NULL, 0, NULL, 0, chosen, 2) == SHAPE);
+    REQUIRE(elisa_learn_actor_teams_reward(cells, length, 1, numbers, 3 * MEMBERS, 0, light, INPUTS, rewards, CRITICS, &both, 1, 1, 3, &error, 1) == SETTING);
+    for (size_t member = 0; member < MEMBERS; member++)
+        REQUIRE(elisa_learn_agent_close(numbers[3 * member]) == 0 && elisa_learn_network_disown(numbers[3 * member + 1]) == 0 &&
+                elisa_learn_network_disown(numbers[3 * member + 2]) == 0);
+    free(cells);
+}
+
 int main(int count, char **arguments) {
+    team();
     REQUIRE(count == 2 && elisa_learn_abi_version() == 1);
     Agent agent = begun();
     const float seen[INPUTS] = {1, 0, 0};

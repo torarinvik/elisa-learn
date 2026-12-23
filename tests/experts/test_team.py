@@ -8,8 +8,9 @@ from random import Random
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 import unittest
+from unittest.mock import patch
 
-from elisa_learn import ActorCritic, MultilayerGLE
+from elisa_learn import ActorCritic, Critic, MultilayerGLE
 from elisa_learn.experts import ExpertTeam
 from reinforcement.reference_actor import critic, critic_traces, policy
 
@@ -217,6 +218,67 @@ class LearningTests(unittest.TestCase):
         team = ExpertTeam(experts, Forced([5]))
         with self.assertRaisesRegex(ValueError, "does not have"):
             team.select_action(frame(1, 0, 0))
+
+    def pair(self) -> list[ExpertTeam]:
+        """The same team twice: one that the library runs in one call, and one whose learners it asks by callbacks."""
+        teams = []
+        for _ in range(2):
+            options: dict[str, Any] = dict(environments=2, lambda_actor=0.8, lambda_critic=0.7, hidden_learning_rate=0.05,
+                                           lambda_hidden=0.8, timing=SLOW, critics={"novelty": Critic(0.5, 0.3, "novelty"), "far": Critic(0.99, 0.1)})
+            teams.append(ExpertTeam([learner(3, 2, seed=1, **options), learner(3, 2, seed=2, **options)],
+                                    learner(3, 2, seed=3, **options), sleep=["slow", "decay"], half_life=2.0, slowdown=2,
+                                    price=0.1, wake={1: lambda seen: seen[0][0][0] > 0.8}, environments=2))
+        asked = patch.object(teams[1], "_members", return_value=None)
+        asked.start()
+        self.addCleanup(asked.stop)
+        self.assertIsNotNone(teams[0]._members(1))
+        return teams
+
+    def test_one_call_does_what_the_callbacks_do(self) -> None:
+        teams, generator = self.pair(), Random(8)
+        shown = [frame(*(generator.random() for _ in range(3))) for _ in range(400)]
+        for turn in range(200):
+            place, ended = turn % 2, turn // 2 % 9 == 8
+            told = []
+            for team in teams:
+                fresh = team._seen[place] is None
+                decision = team.select_action(shown[turn] if fresh else None, environment=place,
+                                              available_actions=[1, 0] if turn % 7 == 0 else None)
+                delta = team.report_reward(turn % 5 - 2.0, shown[turn + 200], streams={"novelty": turn % 3}, elapsed=1.0 + turn % 2,
+                                           terminated=ended and turn % 4 == 0, truncated=ended, environment=place)
+                told.append((decision, delta, team.acting(environment=place), team.usage, team.errors))
+            self.assertEqual(*told)
+        for one, other in zip(*([*team.experts, team.router] for team in teams)):
+            self.assertEqual([model.state_dict() for model in one._models], [model.state_dict() for model in other._models])
+            self.assertEqual((one.actor_weights, one.critic_weights), (other.actor_weights, other.critic_weights))
+        self.assertGreater(min(teams[0].usage), 0)
+
+    def test_one_call_refuses_as_the_callbacks_do(self) -> None:
+        for team in self.pair():
+            with self.assertRaisesRegex(RuntimeError, "select an action"):
+                team.report_reward(1.0, frame(1, 0, 0))
+            team.select_action(frame(1, 0, 0))
+            with self.assertRaisesRegex(RuntimeError, "report the previous"):
+                team.select_action()
+            with self.assertRaisesRegex(ValueError, "next_inputs"):
+                team.report_reward(1.0)
+            with self.assertRaisesRegex(ValueError, "finite"):
+                team.report_reward(float("nan"), frame(1, 0, 0))
+
+    def test_a_wrong_menu_leaves_the_turn_open(self) -> None:
+        team = self.pair()[0]
+        with self.assertRaisesRegex(ValueError, "distinct"):
+            team.select_action(frame(1, 0, 0), available_actions=[2])
+        self.assertEqual(team.select_action(available_actions=[1]).action, 1)
+
+    def test_learners_that_share_a_network_are_asked(self) -> None:
+        experts = [learner(3, 2, seed=1), learner(3, 2, seed=2)]
+        experts[1]._models = experts[0]._models
+        self.assertIsNone(ExpertTeam(experts, learner(3, 2, seed=3))._members(0))
+
+    def test_learners_whose_critics_read_other_streams_are_asked(self) -> None:
+        experts = [learner(3, 2, seed=seed, critics={"far": Critic(0.9, 0.1, stream)}) for seed, stream in ((1, "reward"), (2, "far"))]
+        self.assertIsNone(ExpertTeam(experts, learner(3, 2, seed=3, critics={"far": Critic(0.9, 0.1)}))._members(0))
 
     def test_bad_teams_are_refused(self) -> None:
         experts = [learner(3, 2), learner(3, 2)]

@@ -338,7 +338,7 @@ ESTIMATION_SOURCES := src/interface/elisa_learn_estimation.elisa src/interface/w
 	src/interface/tracking.elisa $(patsubst %,src/estimation/%.elisa,averages belief_checkpoints beliefs calibration estimate_checkpoints kalman least_squares linear pooling situation_filter situations track watching) \
 	src/checkpoints/doubles.elisa src/checkpoints/files.elisa
 MIXTURE_SOURCES := src/interface/elisa_learn_mixtures.elisa src/interface/expert_networks.elisa src/interface/specialists.elisa \
-	src/interface/turns.elisa src/interface/teams.elisa \
+	$(patsubst %,src/interface/%.elisa,turns teams actor_teams) $(wildcard src/reward/*.elisa) src/handles/handles.elisa \
 	$(wildcard src/experts/*.elisa) $(wildcard src/experts/mixtures/*.elisa) $(wildcard src/checkpoints/*.elisa) $(wildcard src/credit/*.elisa) \
 	src/estimation/linear.elisa src/estimation/progress.elisa src/exploration/random_numbers.elisa src/objectives/outcomes.elisa \
 	$(NETWORK_SOURCES)

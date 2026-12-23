@@ -357,6 +357,10 @@ callbacks that say how each learner chooses, learns and rests, and it calls them
 the right order. Python's `ExpertTeam` is made of these calls.
 [`turn_consumer.c`](../tests/interface/turn_consumer.c) shows every call.
 
+Where the experts and the router are all actors that the library owns,
+`elisa_learn_actor_teams_choose` and `elisa_learn_actor_teams_reward` take a whole turn
+in one call, without callbacks.
+
 ## Learning from whole rollouts
 
 `elisa_learn_rollout_start`, `_step` and `_learn`, in `elisa_learn_policies.h`,
