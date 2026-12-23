@@ -101,8 +101,7 @@ module ContextualCuriosities:
         """
         def run(curiosity: mutable ContextualCuriosity&, progress: mutable ContextualProgress&, context: u64, observed: Progress::Observations, rewards: mutable view[f64]) -> void error[CuriosityError] can[Abort.Panic, Memory.Allocate]:
             raise CuriosityError.Shape if not fitting(observed, rewards.len)
-            for step in 0..<rewards.len |curiosity, progress, rewards|:
-                rewards[step] <- reward(curiosity, progress, context, found_at(observed, step))
+            rewards[:] <- [reward(curiosity, progress, context, found_at(observed, step)) for step in 0..<rewards.len]
 
         # How many contexts were visited.
         def contexts(curiosity: ContextualCuriosity&) -> usize:

@@ -15,8 +15,7 @@ module Amounts:
             any value in values where value > LARGEST or value < -LARGEST
 
         def scale(values: mutable view[f32], factor: f32) -> void:
-            for position in 0..<values.len:
-                values[position] <- values[position] * factor
+            values[:] *= factor
 
         # Keep the same rounding wherever this is called. Inlining beside another
         # division by WHOLE can turn both into multiplications by its reciprocal.

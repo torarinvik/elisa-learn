@@ -136,8 +136,7 @@ extend DenseLayer:
                             Matrices::fill(signals[:], 0.0)
                             losses[batch] <- judged(goal, rates[rates.count - signals.count:], targets[batch * wanted:(batch + 1) * wanted], outputs, signals[:])
                             return batch if losses[batch] != losses[batch]
-                            for position in 0..<signals.count:
-                                signals[position] <- signals[position] * share.f32()
+                            signals[:] *= share.f32()
                             Matrices::fill(gradients[:], 0.0)
                             return batch if not reverse_block(layers, models, frame, rates[:], signals[:], gradients[:], nothing[:], credit[:], block)
                         return batch if not adapt_contexts(tables, rows, credit[:], width, (1.0 / share).f32(), (eta / practice.rows.f64()).f32())

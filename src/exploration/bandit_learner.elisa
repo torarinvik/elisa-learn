@@ -153,8 +153,7 @@ module BanditLearners:
             BanditLayout::size(rule.arms.f64(), rule.features.f64()) <= BanditLayout::Largest
 
         def faded(values: mutable view[f64], discount: f64) -> void can[Abort.Panic]:
-            for index in 0..<values.len |values|:
-                values[index] <- values[index] * discount
+            values[:] *= discount
 
         def added(values: mutable view[f64], arm: usize, value: f64) -> void can[Abort.Panic]:
             values[arm] <- values[arm] + value
@@ -201,8 +200,7 @@ module BanditLearners:
         def begin(learner: BanditLearner, rule: BanditRule, seed: u64) -> void error[BanditError] can[Abort.Panic]:
             raise BanditError.Setting if not valid(rule)
             raise BanditError.Shape if learner.cells.len != cells(rule.arms.u64(), rule.features.u64())
-            for index in 0..<learner.cells.len:
-                learner.cells[index] <- 0.0
+            learner.cells[:] <- [0.0 for _ in learner.cells]
             for index, value in settings[:].enumerate() |settings: f64[BanditCell::NextWord] = [rule.kind.f64(), rule.arms.f64(), rule.features.f64(), rule.discount, rule.cost_limit, rule.confidence, rule.variance, rule.drift]|:
                 learner.cells[index] <- value
             KeptRandom::begin(random(learner), seed)

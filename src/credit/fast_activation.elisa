@@ -112,24 +112,19 @@ extend Activation:
 
         def each_softplus_slope(rates: view[f32], values: mutable view[f32]) -> void:
             requires rates.len == values.len
-            for position in 0..<values.len:
-                values[position] <- values[position] * (0.0 - fast_exponential(-rates[position]))
+            values[:] *= [(0.0 - fast_exponential(-rate)) for rate in rates[0:values.len]]
 
         def each_hyperbolic_tangent(values: mutable view[f32]) -> void:
-            for position in 0..<values.len:
-                values[position] <- fast_tangent(values[position])
+            values[:] <- [fast_tangent(value) for value in values]
 
         # The logistic function is the hyperbolic tangent of half the potential, moved onto zero to one.
         def each_logistic(values: mutable view[f32]) -> void:
-            for position in 0..<values.len:
-                values[position] <- 0.5 + 0.5 * fast_tangent(0.5 * values[position])
+            values[:] <- [0.5 + 0.5 * fast_tangent(0.5 * value) for value in values]
 
         @inline(always)
         def each_rate(kind: Kind, values: mutable view[f32]) -> void:
-            for position in 0..<values.len:
-                values[position] <- rate(kind, values[position])
+            values[:] <- [rate(kind, value) for value in values]
 
         @inline(always)
         def each_slope(kind: Kind, rates: view[f32], values: mutable view[f32]) -> void:
-            for position in 0..<values.len:
-                values[position] <- values[position] * slope(kind, rates[position])
+            values[:] *= [slope(kind, rate) for rate in rates[0:values.len]]

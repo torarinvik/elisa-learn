@@ -98,8 +98,7 @@ module HorizonChoices:
                 catch BanditLearners::choose(bandit(choice), weights[0:0], every[:]):
                     arm: arm
                     error reason: raise refused(reason)
-            for place in 0..<weights.len |weights|:
-                weights[place] <- 1.0 if place == critic.usize() else 0.0
+            weights[:] <- [1.0 if place == critic.usize() else 0.0 for place in 0..<weights.len]
             choice.chosen <- critic
             choice.earned <- 0.0
             choice.scale <- 1.0
