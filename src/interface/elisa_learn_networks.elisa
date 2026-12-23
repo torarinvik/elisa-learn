@@ -12,6 +12,17 @@ counts, `begin` the cells. The counts hold the batch, the layers, the steps
 taken, the Adam steps taken and the moments kept, then the widths, the
 activations and the extras. Copying both arrays copies the network.
 
+The library can own a network instead. `own` copies the two arrays into memory of
+its own, and HANDLE receives a number for them, which lasts until `disown`. `lend`
+says where the counts and cells are, for all calls that take them: FOUND_AT receives
+the address of the counts, how many there are, the address of the cells and how many
+there are. Ask again before reading after the network has learned on a device, since
+`lend` brings back what it learned there. `remember` keeps at least so many moments
+from then on, which moves the cells. FORMER then receives a number for the network
+as it was, whose cells stay where they are until it is disowned too, or else 0. While
+a device has a copy of the network, only that copy's functions change what the
+network keeps, and `disown` waits for them: status 53.
+
 Cells for several networks with the same counts, one after another, are a
 population. Its networks learn side by side, each from frames of its own, and
 share only the counts of steps. Every call takes a population in place of a
@@ -79,6 +90,7 @@ with `resumed` set goes on from there and ends with the same numbers. It may hav
 more `rates` than before.
 """
 include "./flag.elisa"
+include "./owned_networks.elisa"
 include "./network_settings.elisa"
 include "../networks/network_checkpoint.elisa"
 include "./observed_fits.elisa"
@@ -186,6 +198,10 @@ module NetworkInterface:
                 _: Success
                 error reason: keeping(reason)
 
+export fn elisa_learn_network_own(counts: mutable view[u64], cells: mutable view[f32], handle: mutable view[u64]) -> i32 = OwnedNetworkInterface::own
+export fn elisa_learn_network_lend(handle: u64, found_at: mutable view[u64]) -> i32 = OwnedNetworkInterface::lend
+export fn elisa_learn_network_remember(handle: u64, moments: u64, former: mutable view[u64]) -> i32 = OwnedNetworkInterface::remember
+export fn elisa_learn_network_disown(handle: u64) -> i32 = OwnedNetworkInterface::disown
 export fn elisa_learn_network_counts(layers: u64) -> u64 = NetworkInterface::counts
 export fn elisa_learn_network_describe(counts: mutable view[u64], batch: u64, widths: view[u64], activations: view[u64], extras: view[u64], moments: u64) -> i32 = NetworkInterface::describe
 export fn elisa_learn_network_cells(counts: view[u64]) -> u64 = NetworkInterface::cells

@@ -64,6 +64,14 @@ test-native-experts:
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_expert_mixtures tests/experts/mixtures.elisa
 	./build/test_expert_mixtures
 
+.PHONY: test-native-networks
+test-native-networks:
+	mkdir -p build
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_owned_networks tests/networks/owned.elisa
+	./build/test_owned_networks
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_network_handles tests/networks/handles.elisa
+	./build/test_network_handles
+
 .PHONY: test-native-rows
 test-native-rows:
 	mkdir -p build
@@ -239,7 +247,7 @@ LIBRARY_SOURCES := src/interface/elisa_learn.elisa src/estimation/ridge_checkpoi
 	src/interface/flag.elisa src/control/cancellation.elisa
 # The networks may fuse a product and a sum, as in the module Python loads. The rest must not.
 NETWORK_SOURCES := src/interface/elisa_learn_networks.elisa $(wildcard src/networks/*.elisa) src/checkpoints/files.elisa \
-	src/interface/flag.elisa src/interface/network_settings.elisa src/interface/observed_fits.elisa src/control/cancellation.elisa src/objectives/grouping.elisa \
+	src/interface/flag.elisa src/interface/owned_networks.elisa src/interface/network_settings.elisa src/interface/observed_fits.elisa src/control/cancellation.elisa src/objectives/grouping.elisa \
 	$(filter-out src/cpu.elisa src/python_buffer.elisa src/python_signals.elisa,$(wildcard src/*.elisa)) \
 	src/interface/capacity.elisa src/interface/neurons.elisa $(patsubst %,src/plasticity/%.elisa,capacity picking neurons) src/estimation/linear.elisa src/estimation/progress.elisa src/checkpoints/doubles.elisa \
 	src/matrices/system_library.elisa src/matrices/products.elisa src/matrices/matrices.elisa src/matrices/rows.elisa \
@@ -365,6 +373,7 @@ LIBRARY_TESTS := build/ridge_direct \
 	build/sample_consumer \
 	build/table_consumer \
 	build/network_consumer \
+	build/owned_network_consumer \
 	build/observed_fit_consumer \
 	build/block_consumer \
 	build/device_fit_consumer \
@@ -402,6 +411,7 @@ test-library: library $(LIBRARY_TESTS)
 	./build/sample_consumer
 	./build/table_consumer build/library_test/flowers.csv
 	./build/network_consumer build/library_test/network
+	./build/owned_network_consumer
 	./build/observed_fit_consumer build/library_test/best build/library_test/fit
 	./build/block_consumer build/library_test/block $(BUILT_GPU)
 	./build/device_fit_consumer $(BUILT_GPU)
