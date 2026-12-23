@@ -15,6 +15,7 @@ from ctypes import (
     c_ulonglong,
     create_string_buffer,
 )
+from time import perf_counter
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .._credit._buffers import Workspace
@@ -31,6 +32,8 @@ if TYPE_CHECKING:
     from ._gpu import GPUTraining
 
 _FAILED, _TAKEN = 0, 1
+# The seconds that a pass may keep Ctrl-C waiting.
+_BRIEF = 0.1
 
 
 class Course(NamedTuple):
@@ -97,8 +100,11 @@ def whole_pass(model: MultilayerGLE | GLEPopulation, course: Course, parameters:
         model._adam_steps += steps if descent[2]["stepping"] else 0
         return losses
 
-    # Ctrl-C ends a pass between its chunks.
-    return taken(None) if course.length >= course.steps else _interruptible(taken, None)
+    # Ctrl-C ends a long pass between its chunks. Python acts on it soon enough after a brief one.
+    started, brief = perf_counter(), course.length >= course.steps or course.steps * gpu.step_seconds < _BRIEF
+    losses = taken(None) if brief else _interruptible(taken, None)
+    gpu.step_seconds = (perf_counter() - started) / course.steps
+    return losses
 
 
 def train_pass(gpu: GPUTraining, course: Course, parameters: Sequence[float], alignment: dict[str, Any],

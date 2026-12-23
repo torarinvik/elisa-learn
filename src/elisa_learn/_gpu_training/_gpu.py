@@ -2,6 +2,7 @@
 from array import array
 from ctypes import (Structure, addressof, byref, c_double, c_float, c_int, c_uint, c_uint64, c_ulonglong, c_void_p,
                     create_string_buffer)
+from math import inf
 import os
 from struct import Struct
 import sys
@@ -127,6 +128,8 @@ class GPUTraining:
     _HALF_RATES = ("cuda", "rocm")
     # Where passes gather their chunks, from the first pass on.
     room = None
+    # How long each step of the latest pass took. No pass has been timed at first, so the first one may be long.
+    step_seconds = inf
 
     def __init__(self, device, layers, states, activations, networks=1):
         self._handle = None
