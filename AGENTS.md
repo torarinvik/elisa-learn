@@ -12,6 +12,8 @@
 - Everything is native Elisa: algorithms, training loops, lasting state, and also what runs once or seldom, such as reading files, data sets, histories, configuration and command line tools. That something runs rarely is no reason to write it in Python.
 - Python only calls this through the public API and its bindings. A binding may check and convert arguments, call, build the result, hold a handle and pass on a function that the caller wrote. It holds no algorithm, no loop over the work and no state of its own. Without the native code it says what to build and computes nothing itself.
 - Python under `src` that does more is unfinished work: replace it, and do not add to it. Tests, examples and benchmarks may be Python programs that use the API. Reference implementations in Python belong to the tests.
+- Elisa comes first. Design every interface for Elisa callers, with Elisa's types, enums, error unions, views, generics and effects. The C interface wraps it, and the Python API is a convenience on top for people who do not use Elisa. What C or Python needs never changes the shape of the Elisa code. Code that handles Python objects stays in the binding layer.
+- Do not copy a habit of Python, such as its random draws, its rounding or the equality of `1` and `True`, unless it is right for Elisa too. Comparing with an earlier Python version tests a port and does not define the result.
 
 ## Training computation
 
