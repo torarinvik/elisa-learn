@@ -372,7 +372,10 @@ one another.
 
 `teach(network, inputs, objectives, method=..., ...)` teaches one block by
 any of four ways of finding each weight's share, `"reverse"`, `"traces"`,
-`"forward"` and `"dynamics"`, so that they can be compared.
+`"forward"` and `"dynamics"`, so that they can be compared. In Elisa it is
+`Teaching::teach` in [`teaching.elisa`](../src/credit/teaching.elisa), which
+performs `BlockJudge.judged` once with the block's rates, and in C
+`elisa_learn_credit_teach`.
 
 ## How it runs
 

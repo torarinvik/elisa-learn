@@ -1,0 +1,43 @@
+"""
+Several estimators of one hidden thing, each trusted by how well it has expected
+what came. The estimators are the caller's, of any kinds.
+"""
+include "./beliefs.elisa"
+
+# Performed for each estimator in turn, whom PLACE names.
+effect Candidates:
+    # Let the estimator move its belief on.
+    def moved(place: usize) -> void
+    # Let the estimator take in what was seen, and answer its log likelihood.
+    def expected(place: usize) -> f64
+
+error TrustError:
+    # There are no estimators, or the chance is outside [0, 1).
+    Setting
+    # No trusted estimator allows what was seen.
+    Impossible
+
+module Trust:
+    public:
+        # A share of trust for each estimator, which add up to one.
+        def begin(estimators: usize) -> darray[f64] error[TrustError] can[Memory.Allocate]:
+            raise TrustError.Setting if estimators == 0
+            [1.0 / estimators.f64() for _ in 0..<estimators]
+
+        # Move every estimator on. SWITCHING is the chance that from now on another of them is the right one.
+        def predict(trust: mutable view[f64], switching: f64) -> void error[TrustError] can[Candidates]:
+            raise TrustError.Setting if trust.len == 0 or not (switching >= 0.0 and switching < 1.0)
+            Beliefs::switch_trust(trust, switching)
+            for place in 0..<trust.len:
+                Candidates.moved(place)
+
+        # Let every estimator take in what was seen, and trust those more that expected it. Answers the log likelihood of
+        # it under all of them. The trust stays where none allows it, though the estimators have seen it.
+        def correct(trust: mutable view[f64]) -> f64 error[TrustError] can[Candidates, Memory.Allocate]:
+            raise TrustError.Setting if trust.len == 0
+            evidence: mutable darray[f64] = [Candidates.expected(place) for place in 0..<trust.len]
+            score = Beliefs::combine_evidence(trust, evidence[:])
+            raise TrustError.Impossible if score != score
+            for place, share in evidence.enumerate():
+                trust[place] <- share
+            score

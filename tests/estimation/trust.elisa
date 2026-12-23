@@ -1,0 +1,61 @@
+include "std:elisacore_math.elisa"
+include "../../src/estimation/linear.elisa"
+include "../../src/estimation/trust.elisa"
+
+# Two estimators that expect 1 with their own chances, and count how often they were moved.
+handler static Coins(chances: view[f64], seen: usize, moves: mutable view[usize]) for Candidates:
+    def moved(place: usize) -> void:
+        moves[place] <- moves[place] + 1
+
+    def expected(place: usize) -> f64:
+        log(chances[place] if seen == 1 else 1.0 - chances[place])
+
+def near(value: f64, wanted: f64) -> bool:
+    value - wanted < 0.000000000001 and wanted - value < 0.000000000001
+
+def followed(trust: mutable view[f64], chances: view[f64], seen: usize, moves: mutable view[usize]) -> f64 can[Memory.Allocate]:
+    can Candidates with Coins(chances, seen, moves):
+        catch Trust::predict(trust, 0.1):
+            _: pass
+            error _: return 7.0
+        catch Trust::correct(trust):
+            score: score
+            error reason:
+                match reason:
+                    TrustError.Setting: 8.0
+                    TrustError.Impossible: 9.0
+
+def learned(trust: mutable view[f64]) -> i32 can[Memory.Allocate]:
+    chances: darray[f64] = [0.75, 0.0]
+    moves: mutable darray[usize] = [0, 0]
+    return 1 if not near(followed(trust, chances[:], 0, moves[:]), log(0.5 * 0.25 + 0.5))
+    return 2 if not near(trust[0], 0.2) or not near(trust[1], 0.8)
+    # A tenth of the trust changes sides before the next one.
+    return 3 if not near(followed(trust, chances[:], 1, moves[:]), log(0.26 * 0.75))
+    return 4 if not near(trust[0], 1.0) or trust[1] != 0.0
+    0 if moves[0] == 2 and moves[1] == 2 else 5
+
+# What nobody allows moves the trust by the switch alone.
+def refused(trust: mutable view[f64]) -> i32 can[Memory.Allocate]:
+    chances: darray[f64] = [0.0, 0.0]
+    moves: mutable darray[usize] = [0, 0]
+    return 6 if followed(trust, chances[:], 1, moves[:]) != 9.0
+    0 if near(trust[0], 0.9) and near(trust[1], 0.1) else 7
+
+def begun() -> i32 can[Memory.Allocate]:
+    catch Trust::begin(2):
+        trust:
+            shares: mutable darray[f64] = trust
+            status = learned(shares[:])
+            status if status != 0 else refused(shares[:])
+        error _:
+            8
+
+def nobody() -> i32 can[Memory.Allocate]:
+    catch Trust::begin(0):
+        _: 9
+        error _: 0
+
+def main() -> i32:
+    status = begun()
+    status if status != 0 else nobody()

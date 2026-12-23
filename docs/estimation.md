@@ -160,7 +160,10 @@ mixture checks every member's shape before advancing any of them. It then
 calls each member once per batch and updates trust in time order. Even a
 member with zero initial trust must advance because switching can restore
 its weight. Use the single-step API when a member depends on another
-member's intermediate predictions or on the mixture's current trust.
+member's intermediate predictions or on the mixture's current trust: that is
+`Trust` in [`trust.elisa`](../src/estimation/trust.elisa). `Trust::predict` and
+`Trust::correct` perform the effect `Candidates` once for each member, whose
+handler moves it on and answers its log likelihood.
 
 Implement `SequenceEstimator` for a model that accepts an `EstimatorShape`
 and writes one log likelihood per step, plus its final mean and marginal

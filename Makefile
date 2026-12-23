@@ -19,6 +19,8 @@ test-native-estimation:
 	mkdir -p build
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_estimation tests/estimation/extended.elisa
 	./build/test_estimation
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_trust tests/estimation/trust.elisa
+	./build/test_trust
 	"$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit exe -o build/test_centered_fit tests/estimation/centered_fit.elisa
 	./build/test_centered_fit
 	"$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit exe -o build/test_prototypes tests/estimation/prototypes.elisa
