@@ -393,15 +393,20 @@ candidates of one round and answers which of them to follow next.
 A correction learns, while an agent acts, what a trained predictor gets wrong,
 and says how sure it is. It is two arrays that you own. In Python,
 [`SuccessorAdapter`](continual_adaptation.md) holds one, and its `save` writes
-a file that `elisa_learn_correction_load` reads. With one correction for each
+a file that `elisa_learn_correction_load` reads. `elisa_learn_correction_follow`
+learns from a whole stretch of steps, once `_grown` and `_grow` have made room for
+its actions. With one correction for each
 context an agent may be in, `elisa_learn_context_observe` works out which holds,
-and `elisa_learn_context_spread` which action would tell, as
+and `elisa_learn_context_spread` which action would tell.
+`elisa_learn_context_follow` and `elisa_learn_context_probe` ask the corrections
+themselves, for a whole stretch of steps at once and in either precision, as
 [`SuccessorContextFilter`](context_recognition.md) does.
 
 A [`WorldModel`](world_models.md) learns how a world goes on that is seen in
 part and now and then. From C it is a network and one array of doubles.
 `elisa_learn_world_learn` takes a block of experience, `_predict`, `_correct` and
-`_belief` follow one world, and `_imagine` says where several plans would lead.
+`_belief` follow one world, `_follow` does so through a recorded stretch, and
+`_imagine` says where several plans would lead.
 The results are the same as in Python, bit for bit unless the model has several
 `parts`, its possible outcomes of a step:
 
@@ -418,7 +423,9 @@ elisa_learn_world_belief(counts, count, cells, size, memory, kept, means, 1, var
 round by round, as `BeliefPlanner` does. Score the plans yourself, or let
 `elisa_learn_plans_score` weigh what one or several models expect of them.
 `elisa_learn_world_plan` does it all with one model, and
-`elisa_learn_world_plan_with` with several. `elisa_learn_goal_route` finds
+`elisa_learn_world_plan_with` with several. `elisa_learn_worlds_plan` and
+`elisa_learn_worlds_score` also take models of yours, and a judge of yours that says
+what a forecast is worth, as functions that they call. `elisa_learn_goal_route` finds
 actions that lead from one code to another, as `GoalController` does, and the
 other `elisa_learn_goal_` functions turn a way that worked into examples.
 
@@ -437,8 +444,10 @@ fills in what was not seen.
 [`searches.elisa`](../src/interface/searches.elisa),
 [`corrections.elisa`](../src/interface/corrections.elisa),
 [`contexts.elisa`](../src/interface/contexts.elisa),
+[`context_filters.elisa`](../src/interface/context_filters.elisa),
 [`worlds.elisa`](../src/interface/worlds.elisa),
 [`plans.elisa`](../src/interface/plans.elisa),
+[`world_plans.elisa`](../src/interface/world_plans.elisa),
 [`goals.elisa`](../src/interface/goals.elisa),
 [`hierarchies.elisa`](../src/interface/hierarchies.elisa) and
 [`contingencies.elisa`](../src/interface/contingencies.elisa) are the contracts,

@@ -42,7 +42,10 @@ shared baseline forecast. A bounded cache reuses those distances across
 visits.
 
 `observe` combines the evidence with the previous belief and returns the
-new posterior. It processes one real transition per call. A positive
+new posterior. It processes one real transition per call; `follow` takes
+a recorded stretch of them at once and returns the chances after each. Give it
+the rates and features as buffers of either precision, such as `array("f")`, and
+the actions as 64-bit integers, and it reads them where they are. A positive
 `switch_probability` mixes in the prior at each transition, allowing
 strong evidence to identify a new regime after a long stay in the old
 one. Set it to zero when the context persists throughout an episode.

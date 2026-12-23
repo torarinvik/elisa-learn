@@ -3,6 +3,7 @@
 from ._goals import GoalController, GoalPolicy
 from ._planning import BeliefPlanner, Plan
 from ._predictive_encoder import PredictiveEncoder
-from ._world_model import Imagined, WorldModel
+from ._world_model import Followed, Imagined, WorldModel
 
-__all__ = ["BeliefPlanner", "GoalController", "GoalPolicy", "Imagined", "Plan", "PredictiveEncoder", "WorldModel"]
+__all__ = ["BeliefPlanner", "Followed", "GoalController", "GoalPolicy", "Imagined", "Plan", "PredictiveEncoder",
+           "WorldModel"]

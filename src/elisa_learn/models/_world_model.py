@@ -3,29 +3,36 @@
 from __future__ import annotations
 
 from array import array
-from typing import TYPE_CHECKING, Any, NamedTuple, SupportsIndex, TypedDict, Union
+from ctypes import Structure, byref, c_double, c_uint32, c_uint64
+from itertools import chain
+from math import isnan
+from operator import index
+from typing import TYPE_CHECKING, Any, Final, NamedTuple, SupportsIndex, Union
 
-from .._credit import LoopTrainer
-from .._credit._buffers import MISSING, Workspace, copied, frames_view, zeros
-from .._layers import _cpu_backend, _latest_change
+from .._arguments import _finite_fp32, _step_parameters, _thread_count
+from .._credit._buffers import MISSING, frames_view, zeros
+from .._descent import _descent, _wanted_moments
+from .._library_calls import fields, lend, quick, sizing, whole
 from .._network import MultilayerGLE
 from ..estimation._estimators import Belief, Estimator
-from ..objectives import MixtureLikelihood, NormalLikelihood
+from ..networks._resident import Resident, finished
+from ..objectives import MixtureLikelihood
 from ._buffers import Actions, rows_of
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Sequence
 
-    from typing_extensions import Unpack
-
-    from .._types import Dynamics, Floats, LayerModel, LayerRecord, LentRecord, Numbers, Optimizer, StepOptions
+    from .._types import Numbers, Optimizer
     from ._buffers import ActionRows, Taken
 
     # What a plan does at every step, None where that is not known.
     PlanSteps = Iterable[Union[SupportsIndex, Iterable[float], None]]
 
-_STEP = array("f", [1.0])
-_NOTHING = array("f")
+# The losses of a block, in the order the library gives them, and the status that says one of them is not a number.
+_LOSSES: Final = ("observation", "reward", "ended")
+_NOT_A_NUMBER: Final = 2
+# The memory holds numbers as doubles, which keep every whole number up to this one.
+_LARGEST_SEED: Final = 2**53 - 1
 
 
 class Imagined(NamedTuple):
@@ -41,14 +48,29 @@ class Imagined(NamedTuple):
     ended: memoryview[float]
 
 
-class _WorldShape(TypedDict):
-    """What the native code knows of the rows that the network reads and says."""
-    features: int
-    state: int
-    actions: int
-    parts: int
-    floor: float
-    timed: bool
+class Followed(NamedTuple):
+    """What a WorldModel expected at each step of a recorded stretch before it was shown what came.
+
+    means and variances have shape (steps, features), and likelihoods holds the log likelihood of each observation.
+    """
+
+    means: memoryview[float]
+    variances: memoryview[float]
+    likelihoods: memoryview[float]
+
+
+class _Shape(Structure):
+    """`ElisaLearnWorldShape`."""
+
+    _fields_ = [*fields(c_uint64, "features", "state", "actions", "parts", "seed"),
+                *fields(c_double, "floor", "withhold"), ("timed", c_uint32), ("reserved", c_uint32)]
+
+
+class _Rule(Structure):
+    """`ElisaLearnWorldRule`."""
+
+    _fields_ = [*fields(c_double, "dt", "tau_m", "tau_r", "eta", "weight_decay", "momentum", "second_decay", "epsilon"),
+                *fields(c_uint32, "nesterov", "adam", "threads", "reserved")]
 
 
 class WorldModel(Estimator):
@@ -62,50 +84,57 @@ class WorldModel(Estimator):
 
     As an Estimator, predict() takes an action and moves the belief on,
     correct() takes what was then observed, and belief() says what the model
-    expects to observe. imagine() follows whole plans without moving it.
+    expects to observe. follow() does so through a recorded stretch, and
+    imagine() follows whole plans without moving the belief.
 
     futures above one lets it expect several different outcomes of one step.
     """
-    observation_width: int
-    state: int
-    floor: float
-    withhold: float
-    timed: bool
 
     def __init__(self, observation_width: int, *, actions: SupportsIndex | None = None,
                  action_width: SupportsIndex | None = None, state: int = 16, hidden: Iterable[int] = (64,),
                  batch: int = 16, futures: int = 1, floor: float = 1e-3, withhold: float = 0.2, timed: bool = False,
                  dt: float = 1.0, tau_m: float = 1.0, tau_r: float = 1.0, seed: int = 0, optimizer: Optimizer = "adam",
-                 **options: Unpack[StepOptions]) -> None:
+                 momentum: float = 0.0, nesterov: bool = False, betas: tuple[float, float] | None = None,
+                 epsilon: float | None = None, weight_decay: float = 0.0, threads: SupportsIndex | None = None) -> None:
         self.actions: Actions = Actions(actions, action_width)
         self.observation_width, self.state = int(observation_width), int(state)
         if not 0.0 <= withhold < 1.0 or futures < 1 or self.state < 1 or self.observation_width < 1:
             raise ValueError("WorldModel needs features and a state, futures of at least one, and withhold in [0, 1)")
-        features = self.observation_width
-        self.floor, self.withhold, self.timed, self._seed = floor, withhold, bool(timed), seed
-        self._inputs = self.state + 2 * features + self.actions.width + self.timed
-        self._seen = NormalLikelihood(floor=floor) if futures == 1 else MixtureLikelihood(futures, floor=floor)
-        self._spread_at = self.state if futures == 1 else self.state + features
-        parts, self._spread = (0, 2 * features) if isinstance(self._seen, NormalLikelihood) else (
-            self._seen.parts, self._seen.outputs(features))
-        self._shares = zeros(parts)
-        self._reward_at = self._spread_at + self._spread
-        self._outputs = self._reward_at + 2
-        self._shape: _WorldShape = {"features": features, "state": self.state, "actions": self.actions.width,
-                                    "parts": parts, "floor": floor, "timed": self.timed}
-        self.network: MultilayerGLE = MultilayerGLE.from_widths(
-            batch, [self._inputs, *hidden, self._outputs], seed=seed)
-        self._timing: Dynamics = {"dt": dt, "tau_m": tau_m, "tau_r": tau_r}
-        # The state comes back as it was, and a missing feature as what was expected of it.
-        self._feedback = {place: place for place in range(self.state + features)}
-        self._trainer = LoopTrainer(self.network, self._feedback, optimizer=optimizer, **self._timing, **options)
-        self._learned, self._kept = 0, Workspace()
-        self._acting: LoopTrainer | None = None
-        self._latest: Floats | None = None
-        self._observed: Floats | None = None
-        self._ahead: dict[int, LoopTrainer] = {}
-        self._ahead_at = 0
-        self.reset()
+        if not 0 <= seed <= _LARGEST_SEED:
+            raise ValueError(f"seed must be from 0 to {_LARGEST_SEED}")
+        self.floor, self.withhold, self.timed = floor, withhold, bool(timed)
+        _, dt, tau_m, tau_r, _ = _step_parameters(1, dt, tau_m, tau_r, 0.0)
+        momentum, ahead, adam = _descent(optimizer, momentum, nesterov, betas, epsilon, 0)
+        self._rule = _Rule(dt, tau_m, tau_r, 0.0, weight_decay, momentum, adam["second_decay"], adam["epsilon"], ahead,
+                           adam["stepping"], _thread_count(threads), 0)
+        parts = 0 if futures == 1 else MixtureLikelihood(futures, floor=floor).parts
+        shape = _Shape(self.observation_width, self.state, self.actions.width, parts, seed, floor, withhold, self.timed, 0)
+        ends = array("Q", bytes(16))
+        finished(quick("world_widths")(byref(shape), *lend(ends)))
+        self.network: MultilayerGLE = MultilayerGLE.from_widths(batch, [ends[0], *hidden, ends[1]], seed=seed)
+        self._resident = Resident(self.network, len(_wanted_moments(momentum, adam)))
+        self._memory = array("d", bytes(8 * sizing("world_memory")(*self._resident.lent()[:2], byref(shape))))
+        finished(quick("world_begin")(*self._resident.lent(), *lend(self._memory), byref(shape)))
+        self._lend()
+
+    def _lend(self) -> None:
+        """Find once what every call hands the library: the memory, the rule and room for one row of each kind."""
+        width = self.observation_width
+        self._done: Taken = {"choices": array("I", [0] * self.actions.discrete),
+                             "vectors": zeros(0 if self.actions.discrete else self.actions.width)}
+        self._means, self._variances, self._held = (array("d", bytes(8 * size)) for size in (width, width, 1))
+        self._stands, self._runs = lend(self._memory), byref(self._rule)
+        self._action = *lend(self._done["choices"]), *lend(self._done["vectors"])
+        self._expects, self._likely = (*lend(self._means), *lend(self._variances)), lend(self._held)
+
+    def __getstate__(self) -> dict[str, Any]:
+        lent = ("_stands", "_runs", "_action", "_expects", "_likely", "_rule")
+        kept = {name: value for name, value in self.__dict__.items() if name not in lent}
+        return {**kept, "_rule": bytes(self._rule)}
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.__dict__.update(state, _rule=_Rule.from_buffer_copy(state["_rule"]))
+        self._lend()
 
     # Learning.
 
@@ -122,150 +151,99 @@ class WorldModel(Estimator):
         batch, features = self.network._layers[0].batch, self.observation_width
         shown = rows_of(observations, features, "observations")
         rows = len(shown) // features - batch
-        steps = rows // batch
-        if steps < 1 or rows % batch:
+        if rows < batch or rows % batch:
             raise ValueError("observations must have a row for every environment, at two steps or more")
-        lengths = None if elapsed is None else [float(length) for length in elapsed]
-        withheld: LentRecord = {"share": self.withhold, "spared": batch, "seed": self._seed, "lesson": self._learned}
-        seen: memoryview[float] = memoryview(shown)  # type: ignore[assignment]  # its values are FP32
-        frames = self._frames(self._trainer, seen[:rows * features], self.actions.rows(actions, rows), rows, lengths, withheld)
-        rates = self._trainer.forward(frames, elapsed=lengths and [length * self._timing["dt"] for length in lengths])
-        given: dict[str, Floats] = {"observation": seen[batch * features:]}
-        for name, brought in (("reward", rewards), ("ended", ended)):
-            if brought is not None:
-                given[name] = rows_of(brought, 1, name)
-        targets: LentRecord = {"observations": given["observation"], "rewards": given.get("reward", _NOTHING),
-                   "ended": given.get("ended", _NOTHING)}
-        found = array("d", bytes(24))
-        if not _cpu_backend().world_teach(self._shape, steps, rates.cast("B").cast("f"), targets,
-                                          self._trainer.signals, found):
-            raise ValueError("the network's outputs are not those of this model")
-        losses = {name: loss for name, loss in zip(("observation", "reward", "ended"), found) if name in given}
-        for name, loss in losses.items():
-            if loss != loss:
-                raise ValueError(f"{name} has values that do not fit the rows of the block")
-        self._trainer.learn(eta)
-        self._learned += 1
+        taken = self.actions.rows(actions, rows)
+        lengths = array("d", () if elapsed is None else elapsed)
+        brought = [array("f") if values is None else rows_of(values, 1, name)
+                   for name, values in zip(_LOSSES[1:], (rewards, ended))]
+        found = array("d", bytes(8 * len(_LOSSES)))
+        self._rule.eta = _finite_fp32(eta, "eta")
+        status = quick("world_learn")(*self._resident.lent(), *self._stands, self._runs, *lend(shown),
+                                      *lend(taken["choices"]), *lend(taken["vectors"]), *lend(lengths), *lend(brought[0]),
+                                      *lend(brought[1]), *lend(found))
+        losses = {name: loss for name, loss, given in zip(_LOSSES, found, (shown, *brought)) if len(given)}
+        if status == _NOT_A_NUMBER:
+            wrong = next((name for name, loss in losses.items() if isnan(loss)), None)
+            raise ValueError("a lesson takes no infinite numbers" if wrong is None else
+                             f"{wrong} has values that do not fit the rows of the block")
+        finished(status)
+        self._resident.ran()
         return losses
-
-    def _frames(self, trainer: LoopTrainer, observations: Floats, taken: Taken, rows: int,
-                elapsed: Iterable[float] | None = None, withheld: LentRecord | None = None) -> memoryview[float]:
-        """The network's inputs: its state, left for it to fill in, what is seen and that it is, and what is done.
-
-        elapsed is how long each step lasts, and withheld which observations are kept from the model.
-        """
-        frames = trainer.room_for(rows)
-        lengths = _STEP if elapsed is None else array("f", elapsed)
-        if not _cpu_backend().world_fill(self._shape, observations, taken, lengths,
-                                         withheld or {"share": 0.0, "spared": rows, "seed": 0, "lesson": 0}, frames):
-            raise ValueError("observations, actions and elapsed must have as many rows as each other")
-        return frames
 
     # Following one world.
 
     def reset(self) -> None:
         """Start following a world that nothing is known of yet."""
-        self._observed, self._latest = None, None
-        if self._acting is not None:
-            self._acting.network.reset_state()
-
-    def _following(self, rows: int) -> LoopTrainer:
-        """A trainer whose network has `rows` rows and the latest weights, to run one block."""
-        return LoopTrainer(self.network.with_batch(rows), self._feedback, **self._timing)
-
-    def _actor(self) -> LoopTrainer:
-        if self._acting is None:
-            self._acting, self._acting_at = self._following(1), self._learned
-        elif self._acting_at != self._learned:
-            self._refresh(self._acting)
-            self._acting_at = self._learned
-        return self._acting
-
-    def _standing(self) -> tuple[list[LayerRecord], list[LayerModel], LentRecord]:
-        """The layers of the network that follows the world, how they integrate, and what else a native search reads."""
-        own = self._actor()
-        layers, configured = own.network._cpu_bindings(self._timing["dt"])
-        return layers, configured, {"layers": len(layers), "settings": len(configured), "shape": self._shape,
-                                    "observed": self._pending(1), "pace": {**self._timing, "threads": own._threads}}
-
-    def _planner(self, rows: int) -> LoopTrainer:
-        """A trainer to follow so many plans with, kept for the next ones until some layer is made or set differently."""
-        if self._ahead_at != _latest_change[0] or len(self._ahead) > 3:
-            self._ahead.clear()
-        if rows in self._ahead:
-            self._refresh(self._ahead[rows])
-        else:
-            self._ahead[rows] = self._following(rows)
-        self._ahead_at = _latest_change[0]
-        return self._ahead[rows]
-
-    def _refresh(self, trainer: LoopTrainer) -> None:
-        for own, source in zip(trainer.network._layers, self.network._layers):
-            own.weights[:], own.bias[:] = source.weights, source.bias  # type: ignore[assignment]  # arrays of FP32 alike
+        finished(quick("world_reset")(*self._resident.lent(), *self._stands))
 
     def predict(self, action: SupportsIndex | Iterable[float] | None = None, dt: float = 1.0) -> None:
-        taken: Any = [action] if self.actions.discrete else (action or [MISSING] * self.actions.width)
-        actor = self._actor()
-        frame = self._frames(actor, self._pending(1), self.actions.rows(taken, 1), 1, [dt])
-        rates = actor.forward(frame, fresh=False, elapsed=[dt * self._timing["dt"]]).cast("B").cast("f")
-        self._latest, self._observed = copied(rates), None
-
-    def _pending(self, rows: int) -> array[float]:
-        seen = [MISSING] * self.observation_width if self._observed is None else self._observed
-        return array("f", seen) * rows
+        """Move the belief on, by an action that takes `dt` or, where that is None, by one that is not known."""
+        if self.actions.discrete:
+            choice = 0 if action is None else index(action) + 1  # type: ignore[arg-type]  # a TypeError says what is none
+            if not (action is None or 0 < choice <= self.actions.width):
+                raise ValueError("actions contains an index outside the model")
+            self._done["choices"][0] = choice  # type: ignore[index]  # an array of its own
+        else:
+            vector = array("f", [MISSING] * self.actions.width if action is None else action)  # type: ignore[arg-type]
+            if len(vector) != self.actions.width:
+                raise ValueError(f"an action is {self.actions.width} numbers")
+            self._done["vectors"][:] = vector  # type: ignore[index]  # an array of its own
+        finished(quick("world_predict")(*self._resident.lent(), *self._stands, self._runs, *self._action, c_double(dt)))
 
     def correct(self, observation: Numbers | None) -> float:
         """Take in what was observed, or None, and return its log likelihood, or zero before the first predict()."""
         if observation is None:
             return 0.0
-        self._observed = rows_of([observation], self.observation_width, "observation")
-        if len(self._observed) != self.observation_width:
+        seen = rows_of(observation, self.observation_width, "observation")
+        if len(seen) != self.observation_width:
             raise ValueError("an observation is one row of features")
-        if self._latest is None:
-            return 0.0
-        return _cpu_backend().world_likelihood(self._shape, self._said(self._latest), self._observed)
-
-    def _said(self, row: Iterable[float]) -> Floats:
-        """A row of the network's outputs as FP32."""
-        return row if isinstance(row, (array, memoryview)) else array("f", row)
-
-    def _expected(self, row: Iterable[float],
-                  observed: Floats = _NOTHING) -> tuple[tuple[float, ...], tuple[float, ...]]:
-        """The mean and the variance of every feature by a row of outputs, or by what was since observed."""
-        means, spreads = (array("d", bytes(8 * self.observation_width)) for _ in range(2))
-        _cpu_backend().world_expect(self._shape, self._said(row), observed, means, spreads)
-        return tuple(means), tuple(spreads)
+        finished(quick("world_correct")(*self._resident.lent(), *self._stands, *lend(seen), *self._likely))
+        return self._held[0]
 
     def belief(self) -> Belief:
         """What will be, or was just, observed. A feature that was is certain but for `floor`."""
-        return Belief(*self._expected(_NOTHING if self._latest is None else self._latest,
-                                      _NOTHING if self._observed is None else self._observed))
+        finished(quick("world_belief")(*self._resident.lent(), *self._stands, *self._expects))
+        return Belief(tuple(self._means), tuple(self._variances))
+
+    def follow(self, observations: Numbers, actions: ActionRows, *, elapsed: Iterable[float] | None = None) -> Followed:
+        """Go on through a recorded stretch: predict() each action and correct() by what was then observed, in one call.
+
+        observations have shape (steps, features), with None or NaN for what was not seen, and actions one for each step.
+        """
+        width = self.observation_width
+        seen = rows_of(observations, width, "observations")
+        steps = len(seen) // width
+        taken, lengths = self.actions.rows(actions, steps), array("d", () if elapsed is None else elapsed)
+        means, variances, held = (array("d", bytes(8 * size)) for size in (len(seen), len(seen), steps))
+        finished(quick("world_follow")(*self._resident.lent(), *self._stands, self._runs, *lend(taken["choices"]),
+                                       *lend(taken["vectors"]), *lend(lengths), *lend(seen), *lend(means),
+                                       *lend(variances), *lend(held)))
+        shape = steps, width
+        return Followed(memoryview(means).cast("B").cast("d", shape), memoryview(variances).cast("B").cast("d", shape),
+                        memoryview(held))
 
     def imagine(self, plans: Iterable[PlanSteps]) -> Imagined:
         """What each plan, a list of actions as long as the others, is expected to lead to from here."""
         listed = [list(plan) for plan in plans]
-        rows, steps = len(listed), len(listed[0]) if listed else 0
-        if not steps or any(len(plan) != steps for plan in listed):
-            raise ValueError("plans must be equally long and have at least one step")
-        taken: list[Any] = [plan[step] for step in range(steps) for plan in listed]
-        if not self.actions.discrete:
-            taken = [value for action in taken for value in (action or [MISSING] * self.actions.width)]
-        return self._imagined(self.actions.rows(taken, steps * rows), rows, steps)
-
-    def _imagined(self, taken: Taken, rows: int, steps: int) -> Imagined:
-        """What so many plans are expected to lead to, given every plan's first action, then the second."""
-        own, trainer = self._actor(), self._planner(rows)
-        for layer, source in zip(trainer.network._layers, own.network._layers):
-            layer.soma[:], layer.rates[:] = array("f", source.soma) * rows, array("f", source.rates) * rows  # type: ignore  # own arrays alone
-        features = self.observation_width
-        size = steps * rows
-        observed = self._pending(rows) + array("f", [MISSING]) * ((steps - 1) * rows * features)
-        rates = trainer.forward(self._frames(trainer, observed, taken, size), fresh=False).cast("B").cast("f")
-        means, spreads = zeros(size * features), zeros(size * features)
-        rewards, ended = zeros(size), zeros(size)
-        if not _cpu_backend().forecast(rates, self._spread_at, self.floor, self._shares,
-                                       means, spreads, rewards, ended):
-            raise ValueError("forecast rows do not fit this observation head")
-        shape = steps, rows
-        return Imagined(frames_view(means, (*shape, features)), frames_view(spreads, (*shape, features)),
+        rows = len(listed)
+        taken = self._in_turn(listed)
+        size, features = rows * len(listed[0]), self.observation_width
+        shape = len(listed[0]), rows
+        means, variances, rewards, ended = (zeros(length) for length in (size * features, size * features, size, size))
+        finished(quick("world_imagine")(*self._resident.lent(), *self._stands, self._runs, whole(rows),
+                                        *lend(taken["choices"]), *lend(taken["vectors"]), *lend(means), *lend(variances),
+                                        *lend(rewards), *lend(ended)))
+        return Imagined(frames_view(means, (*shape, features)), frames_view(variances, (*shape, features)),
                         frames_view(rewards, shape), frames_view(ended, shape))
+
+    def _in_turn(self, plans: Sequence[Sequence[Any]]) -> Taken:
+        """The first action of every plan and then the second, as the library reads them."""
+        steps = len(plans[0]) if plans else 0
+        if not steps or any(len(plan) != steps for plan in plans):
+            raise ValueError("plans must be equally long and have at least one step")
+        taken = list(chain.from_iterable(zip(*plans)))
+        if not self.actions.discrete:
+            unknown = [MISSING] * self.actions.width
+            taken = [unknown if action is None else action for action in taken]
+        return self.actions.rows(taken, steps * len(plans))

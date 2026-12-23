@@ -8,7 +8,7 @@ from operator import index
 from typing import TYPE_CHECKING, Final
 
 from .._library_binding import Cancellation, flag
-from .._library_calls import lend, quick
+from .._library_calls import lend, quick, sizing
 from ._dense_network import DenseNetwork
 from ._mixture_learner import ContestRule, MixtureCalls, MixtureLearner, _checked, _finished
 from ._native_fit import _interruptible
@@ -75,9 +75,7 @@ class CompetingMixture:
         if mixture.keep != (experts if candidates is None else min(candidates, experts)):
             raise ValueError("the mixture's keep must be how many experts compete for a row")
         self.mixture, self._candidates, self._nudge, self._seed = mixture, candidates, nudge, seed
-        cells = quick("specialists_cells")
-        cells.restype = c_uint64
-        self._specialists = array("d", bytes(8 * cells(c_uint64(max(experts, most)))))
+        self._specialists = array("d", bytes(8 * sizing("specialists_cells")(c_uint64(max(experts, most)))))
         _checked(quick("specialists_begin")(*lend(self._specialists), c_uint64(experts),
                                             byref(SpecialistRule(good, gain, idle, most, settle, least))))
 

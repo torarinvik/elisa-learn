@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import os
 from array import array
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from ctypes import POINTER, c_char_p, c_double, c_int32, c_size_t, c_uint64
 from functools import lru_cache
 from hashlib import sha256
-from itertools import repeat
+from itertools import chain, repeat
 from math import isfinite
 from operator import index
 from struct import Struct
@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple, SupportsIndex
 
 from .. import _library_binding
 from .._layers import _cpu_backend
+from .._library_calls import lend, lend_indices, lend_rows, quick
 from ._successor import _action_coefficients
 
 if TYPE_CHECKING:
@@ -26,7 +27,7 @@ if TYPE_CHECKING:
 
 _EMPTY: Final = array("d")
 # Where the library counts what `corrections.elisa` describes, and the statuses it answers.
-_ROOM, _HEADS, _REVISION, _LISTS = 5, 6, 7, 8
+_HEADS, _REVISION = 6, 7
 _NONFINITE, _FULL, _NO_ACTION = 2, 23, 24
 _CORRECTION: Final = (POINTER(c_uint64), c_size_t, POINTER(c_double), c_size_t)
 # The calls that take a path go through the library. The others are also in the module, which costs less for each call.
@@ -66,29 +67,29 @@ def _checked(status: int) -> None:
         raise ValueError(f"successor adaptation: {_library_binding.explained(status)}")
 
 
-class _Shape(NamedTuple):
-    """What `elisa_learn_correction_describe` takes before the room for heads."""
-
-    hidden: int
-    selected: array[int]
-    coefficients: int
-    actions: int
-    features: int
+def _indices(actions: Iterable[SupportsIndex]) -> array[int]:
+    try:
+        return array("Q", actions)  # type: ignore[arg-type]  # an array takes what has an index
+    except OverflowError as error:
+        raise ValueError("action index is outside the adapter's catalog") from error
 
 
 class _Correction:
     """The two arrays of a native correction, which `corrections.elisa` describes."""
 
-    __slots__ = ("_heads", "counts", "shape", "values")
+    __slots__ = ("counts", "values")
 
-    def __init__(self, shape: _Shape, room: int = 1) -> None:
+    def __init__(self, counts: int, values: int) -> None:
+        self.counts, self.values = array("Q", bytes(8 * counts)), array("d", bytes(8 * values))
+
+    @classmethod
+    def described(cls, hidden: int, selected: array[int], coefficients: int, actions: int, features: int,
+                  room: int) -> _Correction:
         backend = _cpu_backend()
-        owners = 1 if shape.coefficients else shape.actions
-        self.shape = shape
-        self.counts = array("Q", bytes(8 * backend.correction_counts(len(shape.selected), owners, room)))
-        _checked(backend.correction_describe(self.counts, *shape, room))
-        self.values = array("d", bytes(8 * backend.correction_values(self.counts)))
-        self._heads: tuple[int, int, int, Any] | None = None
+        correction = cls(backend.correction_counts(len(selected), 1 if coefficients else actions, room), 0)
+        _checked(backend.correction_describe(correction.counts, hidden, selected, coefficients, actions, features, room))
+        correction.values = array("d", bytes(8 * backend.correction_values(correction.counts)))
+        return correction
 
     def begin(self, precision: float, noise: float, catalog: array[float]) -> _Correction:
         _checked(_cpu_backend().correction_begin(self.counts, self.values, precision, noise, catalog))
@@ -115,40 +116,56 @@ class _Correction:
         learn = backend.correction_update if hidden.typecode == "f" else backend.correction_update_wide
         status = learn(self.counts, self.values, hidden, rates, action, target)
         if status == _FULL:
-            self._grow()
+            self._grow(lend_indices((action,)))
             status = learn(self.counts, self.values, hidden, rates, action, target)
         if status:
             _checked(status)
 
-    def _grow(self) -> None:
-        """Move to arrays with room for twice as many heads, at most one for each action."""
-        larger = _Correction(self.shape, min(2 * self.counts[_ROOM], self.shape.actions))
-        _checked(_cpu_backend().correction_move(self.counts, self.values, larger.counts, larger.values))
-        self.counts, self.values, self._heads = larger.counts, larger.values, None
+    def follow(self, hidden: Iterable[float], rates: Iterable[float], actions: Iterable[SupportsIndex],
+               features: Iterable[float]) -> None:
+        """Learn from every step of a stretch."""
+        taken = lend_indices(actions)
+        self._grow(taken)
+        _checked(quick("correction_follow")(*self.arrays(), *lend_rows(hidden), *lend_rows(rates), *taken, *lend_rows(features),
+                                            *lend(array("Q", bytes(8)))))
+
+    def _grow(self, actions: tuple[Any, Any]) -> None:
+        """Move to arrays with room for each of the actions to learn, where these have none."""
+        counts, values = self._lengths("grown", *actions)
+        if counts != len(self.counts):
+            larger = _Correction(counts, values)
+            _checked(quick("correction_grow")(*self.arrays(), *larger.arrays()))
+            self.counts, self.values = larger.counts, larger.values
+
+    def _lengths(self, question: str, *given: Any) -> array[int]:
+        lengths = array("Q", bytes(16))
+        _checked(quick(f"correction_{question}")(*lend(self.counts), *given, *lend(lengths)))
+        return lengths
 
     def factors(self) -> tuple[tuple[int, tuple[float, ...], tuple[float, ...]], ...]:
         """Each group that has learned, with its packed factor and its targets."""
-        counts, values = self.counts, self.values
-        if not counts[_HEADS]:
-            return ()
-        first = _LISTS + len(self.shape.selected)
-        learned = [(group, slot) for group, slot in enumerate(counts[first:len(counts) - counts[_ROOM]]) if slot]
-        if self._heads is None:
-            self._heads = self._laid_out(*learned[0])
-        start, size, factor, whole = self._heads
-        heads = [(group, whole(values, start + size * slot)) for group, slot in learned]
-        return tuple([(group, head[:factor], head[factor:]) for group, head in heads])
+        learned, (factor, block) = self.counts[_HEADS], self._lengths("rows")
+        groups = array("Q", bytes(8 * learned))
+        factors, targets = array("d", bytes(8 * learned * factor)), array("d", bytes(8 * learned * block))
+        _checked(quick("correction_shown")(*self.arrays(), *lend(groups), *lend(factors), *lend(targets)))
+        return tuple(zip(groups, Struct(f"={factor}d").iter_unpack(factors), Struct(f"={block}d").iter_unpack(targets)))
 
-    def _laid_out(self, group: int, slot: int) -> tuple[int, int, int, Any]:
-        """Where heads lie, one after another, each a factor, its targets and as many coefficients: in bytes, from before the first."""
-        found = array("Q", bytes(32))
-        _checked(_cpu_backend().correction_place(self.counts, group, found))
-        upper, factor, _, block = found
-        size = 8 * (factor + 2 * block)
-        return 8 * upper - slot * size, size, factor, Struct(f"={factor + block}d").unpack_from
+    def fill(self, heads: Sequence[tuple[SupportsIndex, Sequence[float], Sequence[float]]]) -> None:
+        """Take over what `factors` answered. The correction has learned nothing yet."""
+        owners, uppers, rows = zip(*heads) if heads else ((), (), ())
+        if {*zip(map(len, uppers), map(len, rows))} - {tuple(self._lengths("rows"))}:
+            raise ValueError("invalid successor adaptation factor")
+        groups = _indices(owners)
+        factors, targets = array("d", chain.from_iterable(uppers)), array("d", chain.from_iterable(rows))
+        _checked(quick("correction_filled")(*self.arrays(), *lend(groups), *lend(factors), *lend(targets)))
 
-    def restore(self, group: int, upper: array[float], targets: array[float]) -> None:
-        _checked(_cpu_backend().correction_restore(self.counts, self.values, group, upper, targets))
+    def alike(self, other: _Correction) -> bool:
+        """Whether the two differ at most in what they have learned."""
+        return not quick("correction_alike")(*self.arrays(), *other.arrays())
+
+    def arrays(self) -> tuple[Any, ...]:
+        """The arrays for the calls that small steps repeat."""
+        return (*lend(self.counts), *lend(self.values))
 
     def lent(self) -> tuple[object, ...]:
         """The arrays as the library's functions take them."""
@@ -205,9 +222,10 @@ class SuccessorAdapter:
         self._lock = RLock()
 
     def _unlearned(self, room: int = 1) -> _Correction:
-        shape = _Shape(self._widths[0], array("Q", self._indices), len(self._catalog[0]) if self._catalog else 0,
-                       self._actions, self._outputs)
-        return _Correction(shape, room).begin(self._precision, self._noise, self._packed_catalog)
+        coefficients = len(self._catalog[0]) if self._catalog else 0
+        correction = _Correction.described(self._widths[0], array("Q", self._indices), coefficients, self._actions,
+                                           self._outputs, room)
+        return correction.begin(self._precision, self._noise, self._packed_catalog)
 
     @property
     def predictor(self) -> SuccessorPredictor:
@@ -261,10 +279,7 @@ class SuccessorAdapter:
         """Action indices as the library takes them. It refuses those past the catalog."""
         if actions is None:
             return self._all_actions
-        try:
-            return array("Q", actions)  # type: ignore[arg-type]  # an array takes what has an index
-        except OverflowError as error:
-            raise ValueError("action index is outside the adapter's catalog") from error
+        return _indices(actions)
 
     def _forecast(self, activity: tuple[array[float], array[float]], actions: array[int], predict: bool,
                   uncertainty: bool) -> tuple[array[float], array[float]]:
@@ -342,6 +357,18 @@ class SuccessorAdapter:
         with self._lock:
             self._correction.update(*activity, action, target)
 
+    def follow(self, hidden: Iterable[float], rates: Iterable[float], executed_actions: Iterable[SupportsIndex],
+               next_features: Iterable[float]) -> None:
+        """Learn from a recorded stretch of real steps in one call, as update() does from each in turn.
+
+        hidden and rates are flat rows of the predictor's last two layers' rates before each step, as a snapshot has them,
+        and next_features flat rows of what each action led to. A step that is refused ends the call and teaches nothing,
+        and what the steps before it taught stays, but an action that does not exist ends it before the first. Buffers of
+        single or double precision, and of 64-bit integers for the actions, are read where they are.
+        """
+        with self._lock:
+            self._correction.follow(hidden, rates, executed_actions, next_features)
+
     def state_dict(self) -> dict[str, Any]:
         """Copy only the context's learned factors and compatibility information."""
         with self._lock:
@@ -365,11 +392,7 @@ class SuccessorAdapter:
         groups = 1 if self._catalog is not None else self._actions
         factors = tuple(state["factors"])
         correction = self._unlearned(min(max(1, len(factors)), groups))
-        for group, upper, targets in factors:
-            group = index(group)
-            if not 0 <= group < groups:
-                raise ValueError("invalid successor adaptation group")
-            correction.restore(group, array("d", upper), array("d", targets))
+        correction.fill(factors)
         return correction
 
     def save(self, path: str | os.PathLike[str]) -> None:
@@ -384,15 +407,9 @@ class SuccessorAdapter:
         """
         name, lengths = os.fsencode(path), array("Q", bytes(16))
         _checked(_files()["saved"](name, *_library_binding.lent(lengths, c_uint64, "Q")))
-        correction = self._unlearned()
-        fixed = 2 + len(self._packed_catalog)
-        described, settings = correction.counts[:_ROOM], correction.values[:fixed]
-        selected = slice(_LISTS, _LISTS + len(self._indices))
-        chosen = correction.counts[selected]
-        correction.counts, correction.values = array("Q", bytes(8 * lengths[0])), array("d", bytes(8 * lengths[1]))
+        correction = _Correction(*lengths)
         _checked(_files()["load"](*correction.lent(), name))
-        if (correction.counts[:_ROOM], correction.counts[selected], correction.values[:fixed]) != (
-                described, chosen, settings):
+        if not correction.alike(self._unlearned()):
             raise ValueError("the checkpoint holds a correction of another shape, prior or catalog")
         self._replace(correction)
 

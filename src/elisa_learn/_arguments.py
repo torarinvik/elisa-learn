@@ -9,6 +9,7 @@ from math import isfinite
 from operator import index
 from typing import TYPE_CHECKING, SupportsIndex
 import os
+from ._live import LiveValues, as_view
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -47,7 +48,7 @@ def _matrix(values: Matrix, rows: int, columns: int, name: str, *, state: Sequen
     if type(values) is array and not borrow and values.typecode == "f" and len(values) == rows * columns:
         return values[:]
     try:
-        view = memoryview(values)  # type: ignore[arg-type]  # a TypeError says that it is no buffer
+        view = as_view(values)  # type: ignore[arg-type]  # a TypeError says that it is no buffer
     except TypeError:
         if (isinstance(values, Sequence) and not isinstance(values, str) and len(values)
                 and isinstance(values[0], (Sequence, array))):
@@ -76,7 +77,7 @@ def _matrix(values: Matrix, rows: int, columns: int, name: str, *, state: Sequen
     # An array owns its allocation. Other exporters can hide a shared base
     # (for example through frombuffer), so snapshot those before state updates.
     if borrow and view.c_contiguous and type(view.obj) in (array, bytes) and all(
-        view.obj is not (field.obj if type(field) is memoryview else field) for field in state
+        view.obj is not (field.obj if type(field) is memoryview else field.view.obj if isinstance(field, LiveValues) else field) for field in state
     ):
         return view if view.ndim == 1 else view.cast("B").cast("f")  # type: ignore[return-value]  # FP32, as checked above
     result = array("f")

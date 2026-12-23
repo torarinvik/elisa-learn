@@ -2,6 +2,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "elisa_learn.h"
 #include "elisa_learn_predictions.h"
@@ -21,6 +22,8 @@ static const double weights[CONTEXTS] = {3, 1}, variances[CONTEXTS] = {0.02, 0.0
 static const double means[CONTEXTS * FEATURES] = {-1, 0.5, 1, 0.5};
 
 #define FORECASTS means, CONTEXTS *FEATURES, variances, CONTEXTS, baseline, FEATURES
+
+#define NOTHING NULL, 0
 
 static int near(double value, double expected) {
     return fabs(value - expected) < 1e-12;
@@ -85,8 +88,75 @@ static void refusals(void) {
     REQUIRE(elisa_learn_context_read(belief, LENGTH, chances, CANDIDATES) == 0 && near(chances[0], 0.75));
 }
 
+enum { ACTIONS = 2, HIDDEN = 3, COUNTS = 32, VALUES = 256, STEPS = 3 };
+
+/* Two contexts that have learned opposite outcomes of the first action, which the corrections themselves tell of. */
+static void corrections_say_what_to_expect(void) {
+    static const double hidden[STEPS * HIDDEN] = {0}, rates[STEPS * ACTIONS] = {0}, one[1] = {0};
+    static const double came[STEPS] = {0.8, 0.1, 0.9}, even[CONTEXTS] = {1, 1};
+    static const uint64_t taken[STEPS] = {0, 1, 0}, both[ACTIONS] = {0, 1}, wrong[1] = {ACTIONS}, beyond[2] = {0, ACTIONS};
+    static const double halves[STEPS] = {0.75, 0.125, 0.5};
+    static const float narrow[STEPS * HIDDEN] = {0}, narrow_halves[STEPS] = {0.75f, 0.125f, 0.5f};
+    static uint64_t counts[CONTEXTS][COUNTS];
+    static double values[CONTEXTS][VALUES];
+    ElisaLearnCorrection corrections[CONTEXTS];
+    double belief[LENGTH], single[LENGTH], chances[STEPS * CANDIDATES], step_chances[2 * CANDIDATES], kept[ACTIONS * PAIRS], fresh[ACTIONS], again[ACTIONS];
+    for (int context = 0; context < CONTEXTS; ++context) {
+        const double outcome = context ? 1 : -1;
+        const uint64_t length = elisa_learn_correction_counts(0, ACTIONS, ACTIONS);
+        uint64_t size;
+        REQUIRE(length > 0 && length <= COUNTS);
+        REQUIRE(elisa_learn_correction_describe(counts[context], length, HIDDEN, NULL, 0, 0, ACTIONS, 1, ACTIONS) == 0);
+        size = elisa_learn_correction_values(counts[context], length);
+        REQUIRE(size > 0 && size <= VALUES);
+        corrections[context] = (ElisaLearnCorrection){(void *)counts[context], length, values[context], size};
+        REQUIRE(elisa_learn_correction_begin(counts[context], length, values[context], size, 0.01, 0.04, NULL, 0) == 0);
+        REQUIRE(elisa_learn_correction_update_wide(counts[context], length, values[context], size, hidden, HIDDEN, rates, ACTIONS, 0, &outcome, 1) == 0);
+        REQUIRE(elisa_learn_correction_update_wide(counts[context], length, values[context], size, hidden, HIDDEN, rates, ACTIONS, 1, one, 1) == 0);
+    }
+#define CORRECTIONS corrections, CONTEXTS
+    REQUIRE(elisa_learn_context_begin(belief, LENGTH, 0.05, 0.1, 0.04, 4.0, even, CONTEXTS) == 0);
+    REQUIRE(elisa_learn_context_begin(single, LENGTH, 0.05, 0.1, 0.04, 4.0, even, CONTEXTS) == 0);
+    REQUIRE(elisa_learn_context_pairs(belief, LENGTH) == PAIRS);
+    REQUIRE(elisa_learn_context_follow(belief, LENGTH, CORRECTIONS, NOTHING, hidden, STEPS * HIDDEN, NOTHING, rates, STEPS * ACTIONS, taken, STEPS, NOTHING, came, STEPS,
+                                       chances, STEPS * CANDIDATES) == 0);
+    for (int step = 0; step < STEPS; ++step) {
+        REQUIRE(elisa_learn_context_follow(single, LENGTH, CORRECTIONS, NOTHING, hidden, HIDDEN, NOTHING, rates, ACTIONS, taken + step, 1, NOTHING, came + step, 1,
+                                           step_chances, CANDIDATES) == 0);
+        for (int candidate = 0; candidate < CANDIDATES; ++candidate)
+            REQUIRE(step_chances[candidate] == chances[step * CANDIDATES + candidate]);
+    }
+    REQUIRE(step_chances[1] > 0.95);
+
+    /* Single precision holds the same rows, and a step without such an action takes none of the others in. */
+    REQUIRE(elisa_learn_context_restart(single, LENGTH, even, CONTEXTS) == 0 && elisa_learn_context_restart(belief, LENGTH, even, CONTEXTS) == 0);
+    REQUIRE(elisa_learn_context_follow(belief, LENGTH, CORRECTIONS, NOTHING, hidden, 2 * HIDDEN, NOTHING, rates, 2 * ACTIONS, beyond, 2, NOTHING, came,
+                                       2, step_chances, 2 * CANDIDATES) == SETTING);
+    REQUIRE(memcmp(belief, single, sizeof belief) == 0);
+    REQUIRE(elisa_learn_context_follow(belief, LENGTH, CORRECTIONS, NOTHING, hidden, STEPS * HIDDEN, NOTHING, rates, STEPS * ACTIONS, taken, STEPS,
+                                       NOTHING, halves, STEPS, chances, STEPS * CANDIDATES) == 0);
+    REQUIRE(elisa_learn_context_follow(single, LENGTH, CORRECTIONS, narrow, STEPS * HIDDEN, NOTHING, narrow, STEPS * ACTIONS, NOTHING, taken, STEPS,
+                                       narrow_halves, STEPS, NOTHING, chances, STEPS * CANDIDATES) == 0);
+    REQUIRE(memcmp(belief, single, sizeof belief) == 0);
+    REQUIRE(elisa_learn_context_follow(single, LENGTH, CORRECTIONS, narrow, HIDDEN, hidden, HIDDEN, narrow, ACTIONS, NOTHING, taken, 1, narrow_halves, 1,
+                                       NOTHING, chances, CANDIDATES) == SHAPE);
+
+    /* Only the first action tells the contexts apart, and what is kept answers as well as new forecasts. */
+    REQUIRE(elisa_learn_context_restart(belief, LENGTH, even, CONTEXTS) == 0);
+    for (int place = 0; place < ACTIONS * PAIRS; ++place) kept[place] = NAN;
+    REQUIRE(elisa_learn_context_probe(belief, LENGTH, CORRECTIONS, NOTHING, hidden, HIDDEN, both, ACTIONS, NOTHING, fresh, ACTIONS) == 0);
+    for (int round = 0; round < 2; ++round) {
+        REQUIRE(elisa_learn_context_probe(belief, LENGTH, CORRECTIONS, NOTHING, hidden, HIDDEN, both, ACTIONS, kept, ACTIONS * PAIRS, again, ACTIONS) == 0);
+        REQUIRE(fresh[0] > fresh[1] && near(again[0], fresh[0]) && near(again[1], fresh[1]) && !isnan(kept[0]));
+    }
+    REQUIRE(elisa_learn_context_probe(belief, LENGTH, CORRECTIONS, NOTHING, hidden, HIDDEN, wrong, 1, NOTHING, fresh, 1) == SETTING);
+    REQUIRE(elisa_learn_context_probe(belief, LENGTH, corrections, 1, NOTHING, hidden, HIDDEN, both, ACTIONS, NOTHING, fresh, ACTIONS) == SHAPE);
+    REQUIRE(elisa_learn_context_follow(belief, LENGTH, CORRECTIONS, NOTHING, hidden, HIDDEN, NOTHING, rates, ACTIONS, taken, 1, NOTHING, came, 2, chances, CANDIDATES) == SHAPE);
+}
+
 int main(void) {
     belief_follows_bayes();
+    corrections_say_what_to_expect();
     probes_that_differ_tell_more();
     refusals();
     puts("contexts: success");

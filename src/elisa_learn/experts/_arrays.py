@@ -6,21 +6,19 @@ from array import array
 from ctypes import POINTER, Structure, byref, c_double, c_float, c_uint32, c_uint64
 from typing import TYPE_CHECKING, Any, Final
 
-from .._layers import DenseGLE
-from .._library_binding import explained, lent
+from .._library_binding import lent
 from .._library_calls import count, lend, quick
-from ..networks._dense_network import DenseNetwork, NetworkError
-from ..networks._native_fit import _extras
+from .._live import as_view, live
+from ..networks._resident import finished
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from .._network import MultilayerGLE
+    from ..networks._dense_network import DenseNetwork
 
 # What a layer learns, by the names of its attributes and of the library's parts.
 _LEARNED: Final = ("weights", "bias", "backward_weights", "aligned_weights", "plasticity", "velocity", "second_moment")
-# There is nothing to learn from, and gradients still wait for a step.
-_UNANSWERED, _WAITING = 30, 51
 
 
 class BindingRevision:
@@ -68,37 +66,6 @@ class MixtureArrays:
         self.room = rows, kept
 
 
-def finished(status: int) -> None:
-    """Raise what a status other than zero means."""
-    if status:
-        if status in (_UNANSWERED, _WAITING):
-            raise RuntimeError(explained(status))
-        raise NetworkError(status, explained(status))
-
-
-def moments_of(networks: Sequence[MultilayerGLE], wanted: int) -> int:
-    """How many moments the library keeps for these networks: those descent needs, and those that a layer already has."""
-    for network in networks:
-        for layer in network._layers:
-            wanted = max(wanted, 2 if len(layer.second_moment) else 1 if len(layer.velocity) else 0)
-    return wanted
-
-
-def described(network: MultilayerGLE, batch: int, moments: int, outputs: int | None = None) -> DenseNetwork:
-    """A network at rest of the same shape, or with other outputs, in the library's layout."""
-    network._validated_state()
-    widths, activations, extras = [network._layers[0].inputs], [], []
-    for layer in network._layers:
-        if type(layer) is not DenseGLE:
-            raise ValueError("a mixture takes networks whose layers are DenseGLE layers and none of their own kind")
-        widths.append(layer.outputs)
-        activations.append(layer.activation)
-        extras.append(_extras(layer))
-    if outputs is not None:
-        widths[-1] = outputs
-    return DenseNetwork._described(1, batch, widths, activations, extras, moments)
-
-
 def move_in(network: MultilayerGLE, native: DenseNetwork, clock: memoryview[Any], *, filled: bool = False) -> None:
     """Let a network keep what it learns in `native` from now on, and count Adam's steps in `clock`.
 
@@ -108,10 +75,10 @@ def move_in(network: MultilayerGLE, native: DenseNetwork, clock: memoryview[Any]
         views = {}
         for name in _LEARNED:
             own, values = native.part(position, name), getattr(layer, name)
-            if len(own) and not (type(values) is memoryview and values.obj is own.obj):
+            if len(own) and as_view(values).obj is not own.obj:
                 if not filled:
-                    own[:] = memoryview(values if len(values) else array("f", bytes(4 * len(own))))
-                views[name] = own
+                    own[:] = as_view(values if len(values) else array("f", bytes(4 * len(own))))
+                views[name] = live(own)
         if not filled:
             native.part(position, "eta_scale")[0] = layer.eta_scale
         if views:
