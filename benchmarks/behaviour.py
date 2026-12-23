@@ -77,6 +77,8 @@ def controls(size: Size) -> dict[str, Control]:
     activity, said, outcomes = noise(length * hidden, 30), noise(length * ACTIONS * 4, 31), noise(length * 4, 32)
     done = array("Q", choices(length, 2))
     return {
+        "corrections, learning a stretch": Control("correction_follow", lambda: adapter.follow(activity, said, done, outcomes), crossings={
+            "correction_grown": 1, "correction_follow": 1}),
         "contexts, following a stretch": Control("context_read", lambda: known.follow(activity, said, done, outcomes), crossings={
             "context_follow": 1, "context_read": 1}),
         "contexts, one probe": Control("context_probe", lambda: known.probe_scores(moment, actions=range(ACTIONS)),

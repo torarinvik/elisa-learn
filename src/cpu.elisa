@@ -413,9 +413,6 @@ export pymodule _cpu:
     fn correction_predict_one = CorrectionInterface::predict_one
     fn correction_update = CorrectionInterface::update
     fn correction_update_wide = CorrectionInterface::update_wide
-    fn correction_place = CorrectionInterface::place
-    fn correction_restore = CorrectionInterface::restore
-    fn correction_move = CorrectionInterface::move
     fn advance_belief = Beliefs::advance
     fn advance_belief_steps = Beliefs::advance_steps
     fn smooth_belief = Beliefs::smooth

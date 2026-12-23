@@ -28,8 +28,24 @@ actions apart its last bits can differ from `predict`'s. `update` learns from th
 features an action really led to. The functions whose names end in `wide` take
 the rates as doubles.
 
-Status 23 says that an action has no room for a head of its own: `move` copies
-the correction into one described with more. `place` receives where the factor
+Status 23 says that an action has no room for a head of its own. `grown` answers
+how many counts and values are needed for all of `actions` to learn: as many as
+there are where they have room, and else room for twice as many heads or for all
+that are missing. `grow` copies the correction into new arrays of these lengths, all
+zeros. `move` copies it into one the caller described with other room.
+
+`follow` learns from a stretch of steps in one call: rows of the last hidden
+rates and of the last layer's before each step, the actions, and rows of the
+features they led to, each kind in single precision or, as the `wide` argument
+after it, in double, and the other of the two empty. `taken` receives how many steps were learned from. A
+refused step changes nothing and ends the call. Ask `grown` with the same actions
+first, and status 23 does not come.
+
+`shown` copies the factors and targets of every action that has learned, a row
+for each, and which actions they are: count 6 says how many there are, and
+`rows` how long a factor and an action's targets are. `filled` gives them to a correction that has learned
+nothing. `alike` answers status 0 where two corrections differ at most in what
+they have learned and in their room, and 11 where they differ in more. `place` receives where the factor
 an action has learned begins among the values, how long it is, and the same for
 its targets, or four zeros, and `restore` gives them back to an action that has
 learned nothing.
@@ -126,6 +142,52 @@ module CorrectionInterface:
                 _: Success
                 error reason: refused(reason)
 
+        # The number of counts and of values that `grow` needs.
+        def grown(counts: mutable view[u64], actions: view[u64], lengths: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Shape if lengths.len != 2
+            catch Corrections::grown(counts, actions):
+                needed:
+                    lengths[0] <- needed.counts.u64()
+                    lengths[1] <- needed.values.u64()
+                    Success
+                error reason:
+                    refused(reason)
+
+        def grow(counts: mutable view[u64], values: mutable view[f64], larger_counts: mutable view[u64], larger_values: mutable view[f64]) -> i32 can[Abort.Panic]:
+            catch Corrections::grow(Correction{counts: counts, values: values}, Correction{counts: larger_counts, values: larger_values}):
+                _: Success
+                error reason: refused(reason)
+
+        def follow(counts: mutable view[u64], values: mutable view[f64], hidden: view[f32], wide_hidden: view[f64], rates: view[f32], wide_rates: view[f64], actions: view[u64], features: view[f32], wide_features: view[f64], taken: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch Corrections::follow(Correction{counts: counts, values: values}, CorrectionStretch{hidden: RecordedRows{singles: hidden, doubles: wide_hidden}, rates: RecordedRows{singles: rates, doubles: wide_rates}, actions: actions, features: RecordedRows{singles: features, doubles: wide_features}}, taken):
+                _: Success
+                error reason: refused(reason)
+
+        def rows(counts: view[u64], lengths: mutable view[u64]) -> i32 can[Abort.Panic]:
+            return Shape if lengths.len != 2
+            catch Corrections::rows(counts):
+                needed:
+                    lengths[0] <- needed.factor.u64()
+                    lengths[1] <- needed.block.u64()
+                    Success
+                error reason:
+                    refused(reason)
+
+        def shown(counts: mutable view[u64], values: mutable view[f64], owners: mutable view[u64], factors: mutable view[f64], targets: mutable view[f64]) -> i32 can[Abort.Panic]:
+            catch Corrections::shown(Correction{counts: counts, values: values}, CorrectionHeads{owners: owners, factors: factors, targets: targets}):
+                _: Success
+                error reason: refused(reason)
+
+        def filled(counts: mutable view[u64], values: mutable view[f64], owners: mutable view[u64], factors: mutable view[f64], targets: mutable view[f64]) -> i32 can[Abort.Panic]:
+            catch Corrections::filled(Correction{counts: counts, values: values}, CorrectionHeads{owners: owners, factors: factors, targets: targets}):
+                _: Success
+                error reason: refused(reason)
+
+        def alike(counts: mutable view[u64], values: mutable view[f64], other_counts: mutable view[u64], other_values: mutable view[f64]) -> i32 can[Abort.Panic]:
+            catch Corrections::alike(Correction{counts: counts, values: values}, Correction{counts: other_counts, values: other_values}):
+                same: Success if same else Setting
+                error reason: refused(reason)
+
         def save(counts: mutable view[u64], values: mutable view[f64], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             catch CorrectionCheckpoints::save(Correction{counts: counts, values: values}, path):
                 _: Success
@@ -162,3 +224,10 @@ export fn elisa_learn_correction_move(counts: mutable view[u64], values: mutable
 export fn elisa_learn_correction_save(counts: mutable view[u64], values: mutable view[f64], path: cstr) -> i32 = CorrectionInterface::save
 export fn elisa_learn_correction_saved(path: cstr, lengths: mutable view[u64]) -> i32 = CorrectionInterface::saved
 export fn elisa_learn_correction_load(counts: mutable view[u64], values: mutable view[f64], path: cstr) -> i32 = CorrectionInterface::resume
+export fn elisa_learn_correction_grown(counts: mutable view[u64], actions: view[u64], lengths: mutable view[u64]) -> i32 = CorrectionInterface::grown
+export fn elisa_learn_correction_grow(counts: mutable view[u64], values: mutable view[f64], larger_counts: mutable view[u64], larger_values: mutable view[f64]) -> i32 = CorrectionInterface::grow
+export fn elisa_learn_correction_follow(counts: mutable view[u64], values: mutable view[f64], hidden: view[f32], wide_hidden: view[f64], rates: view[f32], wide_rates: view[f64], actions: view[u64], features: view[f32], wide_features: view[f64], taken: mutable view[u64]) -> i32 = CorrectionInterface::follow
+export fn elisa_learn_correction_rows(counts: view[u64], lengths: mutable view[u64]) -> i32 = CorrectionInterface::rows
+export fn elisa_learn_correction_shown(counts: mutable view[u64], values: mutable view[f64], owners: mutable view[u64], factors: mutable view[f64], targets: mutable view[f64]) -> i32 = CorrectionInterface::shown
+export fn elisa_learn_correction_filled(counts: mutable view[u64], values: mutable view[f64], owners: mutable view[u64], factors: mutable view[f64], targets: mutable view[f64]) -> i32 = CorrectionInterface::filled
+export fn elisa_learn_correction_alike(counts: mutable view[u64], values: mutable view[f64], other_counts: mutable view[u64], other_values: mutable view[f64]) -> i32 = CorrectionInterface::alike

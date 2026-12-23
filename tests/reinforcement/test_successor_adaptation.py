@@ -311,6 +311,32 @@ class SuccessorAdaptation(unittest.TestCase):
             with self.subTest(factor=factor), self.assertRaises(ValueError):
                 adapter.load_state_dict({**state, "factors": ((0, factor, (0.0,)),)})
 
+    def test_a_stretch_teaches_what_its_steps_do(self) -> None:
+        random = Random(5)
+        for descriptors in (None, ((1.,), (-1.,), (.5,), (0.,), (2.,))):
+            predictor = SuccessorPredictor(1, 2, (3,), 5, 2, seed=38, action_descriptors=descriptors, **TIMING)
+            stepped, whole = (SuccessorAdapter(predictor, hidden_indices=(2, 0)) for _ in range(2))
+            start = stepped.capture()
+            hidden, rates, features = ([[random.uniform(-1, 1) for _ in range(width)] for _ in range(20)]
+                                       for width in (len(start.hidden), len(start.rates), 2))
+            actions = [random.randrange(5) for _ in range(20)]
+            for activity, read, action, row in zip(hidden, rates, actions, features):
+                stepped.update(start._replace(hidden=tuple(activity), rates=tuple(read)), action, row)
+            flat = [[value for row in rows for value in row] for rows in (hidden, rates, features)]
+            whole.follow(flat[0], flat[1], actions, flat[2])
+            self.assertEqual((whole.state_dict(), whole.revision), (stepped.state_dict(), 20))
+            with self.assertRaises(ValueError):
+                whole.follow(flat[0][1:], flat[1], actions, flat[2])
+            self.assertEqual(whole.state_dict(), stepped.state_dict())
+            features[7][0] = float("nan")
+            stopped, short = (SuccessorAdapter(predictor, hidden_indices=(2, 0)) for _ in range(2))
+            with self.assertRaises(FloatingPointError):
+                stopped.follow(flat[0], flat[1], actions, [value for row in features for value in row])
+            short.follow(flat[0][:7 * len(hidden[0])], flat[1][:7 * len(rates[0])], actions[:7], flat[2][:14])
+            self.assertEqual((stopped.state_dict(), stopped.revision), (short.state_dict(), 7))
+            short.follow((), (), (), ())
+            self.assertEqual(short.revision, 7)
+
     def test_checkpoint_carries_on_and_refuses_another_shape_or_prior(self) -> None:
         with TemporaryDirectory() as folder:
             path = Path(folder) / "correction"

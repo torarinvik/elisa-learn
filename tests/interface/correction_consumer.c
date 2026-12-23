@@ -129,6 +129,72 @@ static void refusals(Correction correction, uint64_t coefficients, const float *
     ended(other);
 }
 
+/* The same correction with room for all of these actions. */
+static Correction grown(Correction correction, const uint64_t *actions, size_t count) {
+    uint64_t lengths[2];
+    REQUIRE(elisa_learn_correction_grown(correction.counts, correction.length, actions, count, lengths, 2) == 0);
+    if (lengths[0] == correction.length) return correction;
+    Correction larger = lent((size_t)lengths[0], (size_t)lengths[1]);
+    REQUIRE(elisa_learn_correction_grow(WHOLE(correction), larger.counts, larger.length - 1, larger.values, larger.size) == SHAPE);
+    REQUIRE(elisa_learn_correction_grow(WHOLE(correction), WHOLE(larger)) == 0);
+    REQUIRE(elisa_learn_correction_alike(WHOLE(correction), WHOLE(larger)) == 0);
+    ended(correction);
+    return larger;
+}
+
+/* A stretch learned in one call, but for growing, is what its steps teach one by one, and all heads travel at once. */
+static void followed(uint64_t coefficients, const float *rates, size_t rate_count) {
+    enum { STRETCH = 40 };
+    double hidden[STRETCH * HIDDEN], wide_rates[STRETCH * FEATURES * COEFFICIENTS * ACTIONS], features[STRETCH * FEATURES];
+    float narrow[STRETCH * HIDDEN];
+    uint64_t actions[STRETCH], owners[ACTIONS], taken = 0;
+    REQUIRE(rate_count <= FEATURES * COEFFICIENTS * ACTIONS);
+    for (int step = 0; step < STRETCH; ++step) {
+        float row[HIDDEN];
+        observed(step, row);
+        actions[step] = (uint64_t)step % ACTIONS;
+        consequence(row, actions[step], features + step * FEATURES);
+        for (size_t index = 0; index < HIDDEN; ++index)
+            hidden[step * HIDDEN + index] = narrow[step * HIDDEN + index] = row[index];
+        for (size_t index = 0; index < rate_count; ++index)
+            wide_rates[step * rate_count + index] = rates[index];
+    }
+    Correction stepped = taught(begun(coefficients, 1), coefficients, rates, rate_count, 0, STRETCH), whole = begun(coefficients, 1);
+    for (size_t done = 0; done < STRETCH; done += taken) {
+        const size_t left = STRETCH - done;
+        const int32_t status = elisa_learn_correction_follow(WHOLE(whole), done ? NULL : narrow, done ? 0 : left * HIDDEN,
+                                                             done ? hidden + done * HIDDEN : NULL, done ? left * HIDDEN : 0, NULL, 0,
+                                                             wide_rates + done * rate_count, left * rate_count, actions + done, left,
+                                                             NULL, 0, features + done * FEATURES, left * FEATURES, &taken, 1);
+        REQUIRE(status == (done + taken < STRETCH ? FULL : 0));
+        if (status == FULL)
+            whole = grown(whole, actions + done + taken, 1);
+    }
+    REQUIRE(whole.length == stepped.length && memcmp(whole.counts, stepped.counts, whole.length * sizeof(uint64_t)) == 0);
+    uint64_t rows[2];
+    REQUIRE(elisa_learn_correction_rows(whole.counts, whole.length, rows, 2) == 0);
+    const size_t heads = (size_t)whole.counts[6], factor = heads * (size_t)rows[0], block = heads * (size_t)rows[1];
+    double *factors = calloc(2 * factor, sizeof *factors), *targets = calloc(2 * block, sizeof *targets);
+    REQUIRE(factors != NULL && targets != NULL);
+    REQUIRE(elisa_learn_correction_shown(WHOLE(whole), owners, heads, factors, factor, targets, block) == 0);
+    REQUIRE(elisa_learn_correction_shown(WHOLE(stepped), owners, heads, factors + factor, factor, targets + block, block) == 0);
+    REQUIRE(memcmp(factors, factors + factor, factor * sizeof *factors) == 0);
+    REQUIRE(memcmp(targets, targets + block, block * sizeof *targets) == 0);
+    Correction copy = begun(coefficients, coefficients ? 1 : ACTIONS);
+    REQUIRE(elisa_learn_correction_filled(WHOLE(copy), owners, heads, factors, factor - 1, targets, block) == SHAPE);
+    REQUIRE(elisa_learn_correction_filled(WHOLE(copy), owners, heads, factors, factor, targets, block) == 0);
+    REQUIRE(elisa_learn_correction_shown(WHOLE(copy), owners, heads, factors + factor, factor, targets + block, block) == 0);
+    REQUIRE(memcmp(factors, factors + factor, factor * sizeof *factors) == 0);
+    REQUIRE(memcmp(targets, targets + block, block * sizeof *targets) == 0);
+    copy.values[1] = 0.5;
+    REQUIRE(elisa_learn_correction_alike(WHOLE(copy), WHOLE(whole)) == SETTING);
+    free(factors);
+    free(targets);
+    ended(copy);
+    ended(whole);
+    ended(stepped);
+}
+
 /* Moves what every action has learned into a new correction, part by part. */
 static void restored(Correction correction, uint64_t coefficients) {
     Correction copy = begun(coefficients, coefficients ? 1 : ACTIONS);
@@ -167,6 +233,7 @@ static void corrected(uint64_t coefficients, const char *path) {
             memcmp(resumed.counts, correction.counts, resumed.length * sizeof(uint64_t)) == 0);
 
     refusals(correction, coefficients, rates, rate_count);
+    followed(coefficients, rates, rate_count);
     restored(correction, coefficients);
     ended(resumed);
     ended(correction);
