@@ -4,25 +4,31 @@ from __future__ import annotations
 
 from statistics import median
 from timeit import repeat
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
-from elisa_learn import TwoLayerGLE, _cpu, _matrix
+from elisa_learn import TwoLayerGLE, _cpu
+from elisa_learn._arguments import _matrix
+from elisa_learn._layers import _record
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    from elisa_learn._types import Floats
 
 
 def measure(batch: int, width: int, hidden: int, outputs: int, calls: int, eta: float) -> None:
     network = TwoLayerGLE(batch, width, hidden, outputs,
                           [.01] * (width * hidden), [.01] * (hidden * outputs))
     inputs, signals = [[.1] * width for _ in range(batch)], [[.2] * outputs for _ in range(batch)]
-    def convert() -> tuple[Any, Any]:
+
+    def convert() -> tuple[Floats, Floats]:
         return _matrix(inputs, batch, width, "inputs"), _matrix(signals, batch, outputs, "signals")
 
     x, e = convert()
+    first, second = (_record(layer, layer._state_buffers()) for layer in (network.hidden, network.output))
+
     def native(steps: int) -> None:
-        _cpu.advance_pair(network.hidden, network.output, x, e, batch, width, hidden,
-                          outputs, steps, .25, 2., 1., eta)
+        _cpu.advance_pair(first, second, x, e, batch, width, hidden, outputs, steps, .25, 2., 1., eta)
 
     def public(steps: int = 1) -> None:
         network.advance(inputs, signals, steps=steps, dt=.25, tau_m=2., tau_r=1., eta=eta)
