@@ -4,12 +4,10 @@ from __future__ import annotations
 
 import argparse
 from array import array
-import os
-from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 import platform
 import tracemalloc
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
 from random import Random
 from statistics import median
 from time import perf_counter
@@ -53,16 +51,13 @@ def measure(device: Device, networks: int, batch: int, widths: tuple[int, ...], 
           f"{step / networks * 1e6:8.2f} µs per network step{on_device}")
 
 
-def measure_fit(compiler: str, limit: int) -> int:
-    """Charge two shuffled epochs, including chunk preparation and all model updates."""
-    from benchmarks import _cpu_budget
-    from elisa_learn import _cpu
+def measure_fit(limit: int) -> int:
+    """Charge two shuffled epochs, which the C library takes in one call."""
+    from benchmarks import _cpu_budget, _library_budget
 
-    entries = ("epoch_order_from_seed", "shuffled_chunk", "train_population")
-    source = Path(__file__).resolve().parents[1] / "src/cpu.elisa"
     with TemporaryDirectory() as directory:
-        extension, clock = _cpu_budget.build(compiler, directory, source, "_cpu", entries)
-        budget = _cpu_budget.Budget(clock, limit)
+        clocks = _library_budget.build(directory)
+        budget = _cpu_budget.Budget(clocks, limit)
         for count, batch, widths, steps, chunk in ((4, 2, (2, 3, 1), 4096, None),
                                                   (8, 8, (16, 24, 4), 1024, 1001)):
             def population() -> GLEPopulation:
@@ -81,18 +76,16 @@ def measure_fit(compiler: str, limit: int) -> int:
                 return model.fit(inputs, targets, dt=.25, tau_m=2., tau_r=1., eta=.0001, threads=1,
                                  epochs=2, shuffle=True, hold=2, seed=177, repeat=3, chunk_steps=chunk)
 
-            reference, measured = population(), population()
+            reference = population()
             expected, results, durations = [], [], []
             for _ in range(6):
                 start = perf_counter()
                 expected.append(run(reference))
                 durations.append(perf_counter() - start)
             label = f"population fit {count=} {batch=} {widths=} {steps=} {chunk=}"
-            chunks = 1 if chunk is None else (steps * 3 + chunk - 1) // chunk
-            calls = {"epoch_order_from_seed": 2, "shuffled_chunk": 2 * chunks * count, "train_population": 2 * chunks}
-            with patch.multiple(_cpu, **{entry: getattr(extension, entry) for entry in entries}):
-                budget.check(label, "train_population", lambda: results.append(run(measured)), len(expected),
-                             expected_calls=calls)
+            with _library_budget.timed(clocks):
+                measured = population()
+                budget.check(label, "network_fit", lambda: results.append(run(measured)), len(expected))
             if results != expected or measured.state_dicts() != reference.state_dicts():
                 raise RuntimeError(f"instrumentation changed {label} losses or network state")
             traced = population()
@@ -115,12 +108,13 @@ def main() -> int | None:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--networks", type=int, nargs="+", default=(1, 4, 16, 64, 256))
     mode.add_argument("--cpu-budget", type=int, choices=(1, 5, 10))
-    parser.add_argument("--compiler", default=os.environ.get("ELISAC", "elisac-stage1"))
     args = parser.parse_args()
     if args.cpu_budget is not None:
         if args.devices != ["cpu"]:
             parser.error("--cpu-budget requires cpu alone")
-        return measure_fit(args.compiler, args.cpu_budget)
+        # The clocks count by thread, and a fit that the main thread asks for runs in another.
+        with ThreadPoolExecutor(1) as executor:
+            return executor.submit(measure_fit, args.cpu_budget).result()
     print(platform.platform(), platform.python_version())
     for batch, widths, steps in ((16, (8, 16, 4), 64), (100, (1, 8, 8, 8, 8, 8, 8, 10), 32)):
         for device in args.devices:
