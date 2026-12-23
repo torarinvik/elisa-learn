@@ -65,16 +65,20 @@ module GpuLibrary:
 
         # A trainer of the model state VALUES holds, ready for blocks.
         def trainer(device: GpuDevice&, values: view[f32], message: mutable view[u8]) -> uintptr error[GpuError] can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            if device.compiled != 0:
-                made = entry(device, "elisa_gpu_create_compiled").call_as[fn(uintptr, uintptr, usize, uintptr, usize) -> uintptr](device.compiled, Views::address(values), values.len, text_address(message), message.len)
-                raise GpuError.Unavailable if made == 0
-                return made
-            made = created(device, values, message)
-            raise GpuError.Unavailable if made == 0
-            if entry(device, "elisa_gpu_load_blocks").call_as[fn(uintptr, uintptr, uintptr, usize) -> i32](made, device.block_kernels, text_address(message), message.len) == 0:
+            made = try plain_trainer(device, values, message)
+            if device.compiled == 0 and not loaded_blocks(device, made, message):
                 released(device, made)
                 raise GpuError.Unavailable
             made
+
+        # A trainer that has to load the kernels of blocks before it takes any, unless every trainer shares them.
+        def plain_trainer(device: GpuDevice&, values: view[f32], message: mutable view[u8]) -> uintptr error[GpuError] can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            made = created(device, values, message) if device.compiled == 0 else entry(device, "elisa_gpu_create_compiled").call_as[fn(uintptr, uintptr, usize, uintptr, usize) -> uintptr](device.compiled, Views::address(values), values.len, text_address(message), message.len)
+            raise GpuError.Unavailable if made == 0
+            made
+
+        def loaded_blocks(device: GpuDevice&, trainer: uintptr, message: mutable view[u8]) -> bool can[Unsafe.PointerCast, Unsafe.IndirectCall]:
+            entry(device, "elisa_gpu_load_blocks").call_as[fn(uintptr, uintptr, uintptr, usize) -> i32](trainer, device.block_kernels, text_address(message), message.len) != 0
 
         def released(device: GpuDevice&, trainer: uintptr) -> void can[Unsafe.PointerCast, Unsafe.IndirectCall]:
             entry(device, "elisa_gpu_destroy").call_as[fn(uintptr) -> void](trainer)

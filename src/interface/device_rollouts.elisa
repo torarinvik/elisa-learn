@@ -42,7 +42,7 @@ extend RolloutInterface:
 
     public:
         def practise_device(network_counts: mutable view[u64], network_cells: mutable view[f32], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnRolloutRule&, environment: ElisaLearnEnvironment&, steps: u64, passes: u64, reports: mutable view[f64], completed: mutable view[u64], device: u64, message: mutable view[u8], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            return Shape if device == 0 or steps >= 0xffffffff or not DeviceNetworks::fits(network_counts)
+            return Shape if device == 0 or steps >= 0xffffffff or not LentNetworks::fits(network_counts)
             catch lent(network_counts, network_cells, rule):
                 _: pass
                 error reason: return RolloutCalls::refused(reason)
@@ -53,31 +53,31 @@ extend RolloutInterface:
             eta: f64[1] = [rule.eta]
             progress: mutable u64[8] = []
             seconds: mutable f64[2] = []
-            blocks = DeviceNetworks::rule(steps.usize() + 1, rule.dt)
-            network = DeviceNetworks::learner(network_counts, network_cells, progress[:], reports[0:0])
+            blocks = BlockRules::plain(steps.usize() + 1, rule.dt)
+            network = LentNetworks::learner(network_counts, network_cells, progress[:], reports[0:0])
             room: mutable GpuRoom = GpuBlocks::room(network, blocks, 1)
             brought_back(GpuBlocks::over(&room, network, rule_of(rule), blocks, unread(eta[:], network_cells), 1, device.uintptr(), trainer, seconds[:], message), learner(counts, choices, cells), environment, steps, passes, reports, completed, cancelled)
 
         def practise_live(live: view[u64], network_counts: mutable view[u64], ranges: view[u32], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnRolloutRule&, environment: ElisaLearnEnvironment&, steps: u64, passes: u64, reports: mutable view[f64], completed: mutable view[u64], message: mutable view[u8], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            return Shape if steps >= 0xffffffff or not LiveTrainers::fits(live, ranges) or not DeviceNetworks::fits(network_counts)
+            return Shape if steps >= 0xffffffff or not LiveTrainers::fits(live, ranges) or not LentNetworks::fits(network_counts)
             return Setting if not settled(rule)
             eta: f64[1] = [rule.eta]
             progress: mutable u64[8] = []
             seconds: mutable f64[2] = []
             library: mutable GpuDevice = LiveTrainers::device(live)
             room: mutable GpuRoom = LiveTrainers::room(live, network_counts, ranges)
-            work = GpuBlocks::over(&room, DeviceNetworks::learner(network_counts, cells[0:0], progress[:], reports[0:0]), rule_of(rule), DeviceNetworks::rule(steps.usize() + 1, rule.dt), unread(eta[:], cells), 1, (&library).cast[uintptr], LiveTrainers::trainer(live), seconds[:], message)
+            work = GpuBlocks::over(&room, LentNetworks::learner(network_counts, cells[0:0], progress[:], reports[0:0]), rule_of(rule), BlockRules::plain(steps.usize() + 1, rule.dt), unread(eta[:], cells), 1, (&library).cast[uintptr], LiveTrainers::trainer(live), seconds[:], message)
             practised_there(work, learner(counts, choices, cells), environment, steps, passes, reports, completed, cancelled)
 
         def learn_live(live: view[u64], network_counts: mutable view[u64], ranges: view[u32], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnRolloutRule&, passes: u64, report: mutable view[f64], message: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            return Shape if counts.len != RolloutCount::Fixed or not LiveTrainers::fits(live, ranges) or not DeviceNetworks::fits(network_counts)
+            return Shape if counts.len != RolloutCount::Fixed or not LiveTrainers::fits(live, ranges) or not LentNetworks::fits(network_counts)
             return Setting if not settled(rule)
             eta: f64[1] = [rule.eta]
             progress: mutable u64[8] = []
             seconds: mutable f64[2] = []
             library: mutable GpuDevice = LiveTrainers::device(live)
             room: mutable GpuRoom = LiveTrainers::room(live, network_counts, ranges)
-            work = GpuBlocks::over(&room, DeviceNetworks::learner(network_counts, cells[0:0], progress[:], report[0:0]), rule_of(rule), DeviceNetworks::rule(counts[RolloutCount::Frames].usize(), rule.dt), unread(eta[:], cells), 1, (&library).cast[uintptr], LiveTrainers::trainer(live), seconds[:], message)
+            work = GpuBlocks::over(&room, LentNetworks::learner(network_counts, cells[0:0], progress[:], report[0:0]), rule_of(rule), BlockRules::plain(counts[RolloutCount::Frames].usize(), rule.dt), unread(eta[:], cells), 1, (&library).cast[uintptr], LiveTrainers::trainer(live), seconds[:], message)
             catch RolloutLearners::learn_there(work, learner(counts, choices, cells), passes, report):
                 _: Success
                 error reason: RolloutCalls::refused(reason)

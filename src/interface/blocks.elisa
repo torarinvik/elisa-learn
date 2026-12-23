@@ -107,6 +107,8 @@ module BlockInterface:
         def processor_seconds() -> f64:
             clock().f64() / 1000000.0
 
+    public:
+        # The status that an error of block learning ends a call with.
         def refused(reason: BlockError) -> i32:
             match reason:
                 BlockError.Shape: Shape
@@ -116,6 +118,7 @@ module BlockInterface:
                 BlockError.Unsolved: Unsolved
                 BlockError.Device: Device
 
+    private:
         def keeping(reason: CheckpointError) -> i32:
             match reason:
                 CheckpointError.Storage: Storage
@@ -146,6 +149,7 @@ module BlockInterface:
                 2: BlockHost::InputHalves.Shared
                 _: BlockHost::InputHalves.Fastest
 
+    public:
         def device_of(plan: ElisaLearnPassPlan&) -> PassRule:
             PassRule{passes: passes_of(plan.passes), products: products_of(plan.products), input_halves: input_halves_of(plan.input_halves), rates: ScanGroups::Rates.Half if plan.half_rates != 0 else ScanGroups::Rates.Single}
 
@@ -181,6 +185,7 @@ module BlockInterface:
                 device: PassRule{..device, products: rule.device.products if details.device.products == 0 else device.products}
             }
 
+    private:
         def learner_of(counts: mutable view[u64], cells: mutable view[f32], progress: mutable view[u64], values: mutable view[f64]) -> BlockLearner:
             BlockLearner{network: DenseNetwork{counts: counts, cells: cells}, progress: progress, values: values}
 
@@ -226,7 +231,7 @@ module BlockInterface:
         def stopped_each(work: GpuWork, losses: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, Cancellation]:
             can BlockDevice with OnBackend(work):
                 can BlockPauses with Unwatched():
-                    catch BlockTraining::train_each(work.learner, work.rule, work.lessons.rates, losses):
+                    catch BlockTraining::train_each(work.learner, work.rule, work.network_rule.adam, work.lessons.rates, losses):
                         _: Success
                         error reason: refused(reason)
 

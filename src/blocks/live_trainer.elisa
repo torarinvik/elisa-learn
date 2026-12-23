@@ -34,12 +34,8 @@ module LiveTrainers:
         def room(live: view[u64], counts: view[u64], ranges: view[u32]) -> GpuRoom can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             GpuRoom{shapes: [], layout: layers_at(live[Layers], NetworkLayout::layers(counts)), ranges: [place for place in ranges], losses: [0.0], inputs: [], targets: [], held: [], settled: [0]}
 
-module DeviceNetworks:
+module LentNetworks:
     public:
-        # Blocks of up to LENGTH steps that take their credit from their own steps alone, and no curvature.
-        def rule(length: usize, dt: f64) -> BlockRule:
-            BlockRule{length: length, sequence: 0, boundary: BlockLayout::Boundary.Zero, forgetting: 1.0, whitening: BlockLayout::Whitening{strength: 0.0, cut: dt.f32(), band: 0.0}, curvature: CurvatureRule{source: CurvatureSource.Plain, damping: 0.0, floor: 0.0, decay: 0.0, bound: 0.0, probe_every: 1, invert_every: 1, block: 0, seed: 0, trust: false}, samples: SampleRange{first: 0, whole: 0}, device: BlockRules::fastest()}
-
         # A learner that keeps nothing besides its network. PROGRESS has `BlockProgress::Count` zeros.
         def learner(counts: mutable view[u64], cells: mutable view[f32], progress: mutable view[u64], nothing: mutable view[f64]) -> BlockLearner:
             BlockLearner{network: DenseNetwork{counts: counts, cells: cells}, progress: progress, values: nothing}

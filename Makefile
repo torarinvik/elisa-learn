@@ -78,6 +78,13 @@ test-native-networks:
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_network_handles tests/networks/handles.elisa
 	./build/test_network_handles
 
+# Networks on the GPU whose backend was built.
+.PHONY: test-native-devices
+test-native-devices:
+	mkdir -p build
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_device_networks tests/training/device_networks.elisa
+	./build/test_device_networks $(BUILT_GPU)
+
 .PHONY: test-native-rows
 test-native-rows:
 	mkdir -p build
@@ -257,7 +264,7 @@ NETWORK_SOURCES := src/interface/elisa_learn_networks.elisa $(wildcard src/netwo
 	$(filter-out src/cpu.elisa src/python_buffer.elisa src/python_signals.elisa,$(wildcard src/*.elisa)) \
 	src/interface/capacity.elisa src/interface/neurons.elisa $(patsubst %,src/plasticity/%.elisa,capacity picking neurons) src/estimation/linear.elisa src/estimation/progress.elisa src/checkpoints/doubles.elisa \
 	src/matrices/system_library.elisa src/matrices/products.elisa src/matrices/matrices.elisa src/matrices/rows.elisa \
-	src/interface/blocks.elisa src/interface/processor.elisa src/interface/live_blocks.elisa src/interface/device_fits.elisa $(wildcard src/blocks/*.elisa) src/matrices/curvature.elisa src/matrices/double_products.elisa \
+	src/interface/blocks.elisa src/interface/processor.elisa src/interface/live_blocks.elisa src/interface/device_networks.elisa src/interface/device_fits.elisa $(wildcard src/blocks/*.elisa) src/matrices/curvature.elisa src/matrices/double_products.elisa \
 	src/matrices/newton_blocks.elisa src/matrices/pivoted.elisa \
 	$(wildcard src/gpu/*.elisa src/gpu/blocks/*.elisa src/gpu/newton/*.elisa)
 # The policies step networks, and fuse as they do.
@@ -383,6 +390,7 @@ LIBRARY_TESTS := build/ridge_direct \
 	build/observed_fit_consumer \
 	build/block_consumer \
 	build/device_fit_consumer \
+	build/device_network_consumer \
 	build/credit_consumer \
 	build/protection_consumer \
 	build/policy_consumer \
@@ -421,6 +429,7 @@ test-library: library $(LIBRARY_TESTS)
 	./build/observed_fit_consumer build/library_test/best build/library_test/fit
 	./build/block_consumer build/library_test/block $(BUILT_GPU)
 	./build/device_fit_consumer $(BUILT_GPU)
+	./build/device_network_consumer $(BUILT_GPU)
 	./build/credit_consumer $(BUILT_GPU)
 	./build/protection_consumer
 	./build/policy_consumer build/library_test/policy

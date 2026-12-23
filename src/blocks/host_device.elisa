@@ -248,6 +248,9 @@ handler static OnProcessor(work: HostWork) for BlockDevice:
     def sequences(steps: usize, eta: f64, losses: mutable view[f64]) -> u32:
         0
 
+    def each_sequence(rates: view[f64], losses: mutable view[f64]) -> u32:
+        0
+
     def rested() -> bool:
         HostBlocks::rest(work)
         true

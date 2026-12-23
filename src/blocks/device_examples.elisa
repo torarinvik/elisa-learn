@@ -1,0 +1,76 @@
+"""
+Learning from sequences that are picked from examples. An example is one sample's
+inputs and targets at every step. Where the network's copy is on a device that
+has the examples too, only their numbers go there and the device gathers the
+sequences itself. Otherwise this program gathers the same sequences and hands
+them over.
+"""
+include "./device_learning.elisa"
+include "../objectives/grouping.elisa"
+
+# Where the device has the examples, if it does.
+enum ExamplePlace:
+    Nowhere
+    There(inputs: DeviceFrames, targets: DeviceFrames)
+
+struct ExampleLessons:
+    # What each sequence learns at.
+    rates: view[f64]
+    # The examples in this program's memory, one after another and step by step.
+    inputs: view[f32]
+    targets: view[f32]
+    place: ExamplePlace
+    # The number of each sample's example, one sequence after another.
+    batches: view[u32]
+
+extend DeviceNetworks:
+    private:
+        # How many examples there are, once everything is known to fit. Populations do not learn from examples.
+        def examples_of(network: DenseNetwork, rule: BlockRule, lessons: ExampleLessons&, losses: usize) -> usize error[BlockError] can[Abort.Panic]:
+            examples =
+                size = rule.sequence * NetworkLayout::width(network.counts, 0).usize()
+                raise BlockError.Shape if size == 0 or lessons.inputs.len == 0 or lessons.inputs.len % size != 0
+                lessons.inputs.len / size
+            raise BlockError.Shape if lessons.targets.len != examples * rule.sequence * NetworkLayout::width(network.counts, NetworkLayout::layers(network.counts)).usize()
+            raise BlockError.Shape if lessons.rates.len == 0 or losses != lessons.rates.len or (try count_of(network)) != 1
+            raise BlockError.Shape if lessons.batches.len != lessons.rates.len * network.counts[0].usize() or not placed_alike(lessons)
+            raise BlockError.Shape if any number in lessons.batches where number.usize() >= examples
+            examples
+
+        # Whether the device has just as many numbers as this program.
+        def placed_alike(lessons: ExampleLessons&) -> bool:
+            match lessons.place:
+                ExamplePlace.Nowhere: true
+                ExamplePlace.There(inputs, targets): inputs.count == lessons.inputs.len and targets.count == lessons.targets.len
+
+        # Whether the device takes every sequence in one call, which it does not with a curvature that the processor has.
+        def takes_sequences(held: DeviceNetwork&, rule: BlockRule) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            settled = going_on(held, rule) if curved(held) else rule
+            GpuBlocks::at_once(device_of(held), settled, GpuBlocks::keeps_curvature(device_of(held), held.trainer, settled.curvature))
+
+        # The examples as the device gathers them, or nothing where this program has to.
+        def gathered_there(held: DeviceNetwork&, rule: BlockRule, lessons: ExampleLessons&, examples: usize) -> Sequences::Kept? can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall, BlockPauses]:
+            match lessons.place:
+                ExamplePlace.Nowhere:
+                    null
+                ExamplePlace.There(inputs, targets):
+                    return null if BlockPauses.watched() or not within_reach(held, ChunkFrames.There(inputs, targets)) or not takes_sequences(held, rule)
+                    Sequences::Kept{inputs: inputs.memory.address, targets: targets.memory.address, examples: examples.u32(), batches: lessons.batches}
+
+        # The sequences that BATCHES pick from VALUES, which are as wide as the network is at NUMBER, from the inputs up.
+        def gathered_here(counts: view[u64], number: usize, values: view[f32], batches: view[u32], steps: usize) -> darray[f32] error[BlockError] can[Abort.Panic, Memory.Allocate]:
+            sequences: mutable darray[f32] = silence(batches.len * steps * NetworkLayout::width(counts, number).usize())
+            raise BlockError.Shape if not Grouping::gather_examples(values, batches, steps, counts[0].usize(), NetworkLayout::width(counts, number).usize(), sequences[:])
+            sequences
+
+        # Gather the sequences in this program, and take them.
+        def handed_over(held: mutable DeviceNetwork&, network_rule: NetworkRule, rule: BlockRule, lessons: ExampleLessons&, losses: mutable view[f64], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, BlockPauses, Cancellation]:
+            inputs: darray[f32] = try gathered_here(network_of(held).counts, 0, lessons.inputs, lessons.batches, rule.sequence)
+            targets: darray[f32] = try gathered_here(network_of(held).counts, NetworkLayout::layers(network_of(held).counts), lessons.targets, lessons.batches, rule.sequence)
+            try trained_each(held, network_rule, rule, BlockLessons{rates: lessons.rates, inputs: inputs[:], targets: targets[:]}, losses, message)
+
+    public:
+        # Take sequences of the examples that LESSONS pick, as `trained_each` does.
+        def trained_examples(held: mutable DeviceNetwork&, network_rule: NetworkRule, rule: BlockRule, lessons: ExampleLessons&, losses: mutable view[f64], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, BlockPauses, Cancellation]:
+            kept: Sequences::Kept = get gathered_there(held, rule, lessons, try examples_of(network_of(held), rule, lessons, losses.len)) else return try handed_over(held, network_rule, rule, lessons, losses, message)
+            try learned(held, network_rule, rule, BlockLessons{rates: lessons.rates, inputs: lessons.inputs[0:0], targets: lessons.targets[0:0]}, LessonOrder.Picked(kept), losses, message)

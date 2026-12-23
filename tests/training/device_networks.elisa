@@ -1,0 +1,195 @@
+"""
+Networks at work on a GPU, from a program in Elisa alone: a copy on the device
+learns by chunks, blocks and fits as the processor does, and gives the network back
+what it learned as soon as somebody reads it. The arguments are the device's name
+and the folder of its backend. Without them there is nothing to test.
+"""
+include "../../src/blocks/device_examples.elisa"
+include "../../src/blocks/device_fitting.elisa"
+include "../../src/blocks/host_device.elisa"
+include "std:elisacore_program.elisa"
+
+const Batch: usize = 4
+const Inputs: usize = 3
+const Hidden: usize = 12
+const Outputs: usize = 2
+const Steps: usize = 24
+const Near: f64 = 0.0001
+
+# Anything that a test runs into besides a wrong number.
+error Mishap:
+    Refused
+
+struct Frames:
+    inputs: darray[f32]
+    targets: darray[f32]
+
+def frames() -> Frames can[Abort.Panic, Memory.Allocate]:
+    inputs: darray[f32] = [(((index * 7919 + 311) % 2001).f64() / 1000.0 - 1.0).f32() for index in 0..<Steps * Batch * Inputs]
+    Frames{targets: [inputs[index / Outputs * Inputs] * 0.5 for index in 0..<Steps * Batch * Outputs], inputs: inputs}
+
+def pace(eta: f64, descent: Descent = Descent.Plain) -> NetworkRule:
+    rows = DenseNetworks::rule_for_rows(eta, descent)
+    NetworkRule{..rows, dt: 0.1, tau_m: 0.4, tau_r: 0.3}
+
+def blocks() -> BlockRule:
+    plain = CurvatureRule{source: CurvatureSource.Plain, damping: 0.1, floor: 0.01, decay: 0.95, bound: 0.0, probe_every: 1, invert_every: 1, block: 0, seed: 4, trust: false}
+    BlockRule{length: 6, sequence: 6, boundary: BlockLayout::Boundary.Zero, forgetting: 1.0, whitening: BlockLayout::Whitening{strength: 0.0, cut: 0.1, band: 0.0}, curvature: plain, samples: SampleRange{first: 0, whole: 0}, device: BlockRules::fastest()}
+
+def network(descent: Descent) -> OwnedNetwork error[Mishap] can[Abort.Panic, Memory.Allocate]:
+    layers: LayerPlan[2] = [LayerPlan{outputs: Hidden.u64(), activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: Outputs.u64()}]
+    catch DenseNetworks::made(Batch.u64(), Inputs.u64(), layers[:], descent, 3):
+        made: move made
+        error _: raise Mishap.Refused
+
+def held(descent: Descent) -> u64 error[Mishap] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    catch NetworkHandles::held(try network(descent)):
+        number: number
+        error _: raise Mishap.Refused
+
+def copied(network: u64, device: uintptr, message: mutable view[u8]) -> u64 error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    catch DeviceNetworks::lent(network, device, message):
+        copy: copy
+        error _: raise Mishap.Refused
+
+def near(left: view[f32], right: view[f32]) -> bool can[Abort.Panic]:
+    left.len == right.len and all index in 0..<left.len where fabs(left[index].f64() - right[index].f64()) < Near
+
+# Whether the network, once its copy has given back what it learned, is where the processor took EXPECTED. Lets go of both.
+def ends_as(copy: u64, network: u64, expected: DenseNetwork) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    alike =
+        catch NetworkHandles::current(network):
+            owned: near(owned.cells[:], expected.cells) and owned.counts[2] == expected.counts[2] and owned.counts[3] == expected.counts[3]
+            error _: false
+    DeviceNetworks::released(copy)
+    catch NetworkHandles::release(network):
+        _: alike
+        error _: false
+
+def learns_by_chunks(device: uintptr, descent: Descent, message: mutable view[u8]) -> bool error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    given = frames()
+    rule = pace(0.02, descent)
+    expected: mutable OwnedNetwork = try network(descent)
+    lent = try held(descent)
+    copy = try copied(lent, device, message)
+    chunk = DeviceChunk{frames: ChunkFrames.Here(given.inputs[:], given.targets[:]), supervised: true, recording: Recording.Nothing, pace: Pace.Fastest}
+    for _ in 0..<3 |losses: mutable f32[1] = [], means: mutable f64[1] = []|:
+        catch DeviceNetworks::ran(DeviceNetworks::lying_at(copy), rule, &chunk, losses[:], message):
+            _: pass
+            error _: raise Mishap.Refused
+        catch DenseNetworks::train(DenseNetworks::views(&expected), rule, given.inputs[:], given.targets[:], means[:]):
+            _: pass
+            error _: raise Mishap.Refused
+        return false if fabs(losses[0].f64() - means[0]) >= Near
+    ends_as(copy, lent, DenseNetworks::views(&expected))
+
+# Sequences picked from examples, on the device and on the processor.
+def learns_from_examples(device: uintptr, message: mutable view[u8]) -> bool error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    given = frames()
+    lent, other = (try held(Descent.Plain), try held(Descent.Plain))
+    copy, plain = (try copied(lent, device, message), try copied(other, device, message))
+    rates: f64[2] = [0.05, 0.02]
+    batches: u32[8] = [0, 7, 3, 3, 1, 2, 4, 5]
+    alike =
+        there = try kept(device, given, message)
+        taken = try picked(copy, ExampleLessons{rates: rates[:], inputs: given.inputs[:], targets: given.targets[:], place: ExamplePlace.There(there.inputs, there.targets), batches: batches[:]}, message)
+        let_go(there.inputs)
+        let_go(there.targets)
+        near_losses(taken, try picked(plain, ExampleLessons{rates: rates[:], inputs: given.inputs[:], targets: given.targets[:], place: ExamplePlace.Nowhere, batches: batches[:]}, message))
+    catch NetworkHandles::current(other):
+        expected: alike and ends_as(copy, lent, DenseNetworks::views(expected)) and ends_as(plain, other, DenseNetworks::views(expected))
+        error _: false
+
+struct Examples:
+    inputs: DeviceFrames
+    targets: DeviceFrames
+
+def kept(device: uintptr, given: Frames, message: mutable view[u8]) -> Examples error[Mishap] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    catch FramesOnDevice::kept(device, given.inputs[:], message):
+        inputs:
+            catch FramesOnDevice::kept(device, given.targets[:], message):
+                targets: Examples{inputs: inputs, targets: targets}
+                error _: raise Mishap.Refused
+        error _:
+            raise Mishap.Refused
+
+def let_go(frames: DeviceFrames) -> void can[Unsafe.PointerCast, Unsafe.IndirectCall]:
+    held: mutable DeviceFrames = frames
+    FramesOnDevice::released(&held)
+
+def picked(copy: u64, lessons: ExampleLessons, message: mutable view[u8]) -> (first: f64, second: f64) error[Mishap] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    losses: mutable f64[2] = []
+    can Cancellation with Uncancelled():
+        can BlockPauses with Unwatched():
+            catch DeviceNetworks::trained_examples(DeviceNetworks::lying_at(copy), pace(0.0), blocks(), &lessons, losses[:], message):
+                _: (first: losses[0], second: losses[1])
+                error _: raise Mishap.Refused
+
+def near_losses(left: (first: f64, second: f64), right: (first: f64, second: f64)) -> bool:
+    left.first > 0.0 and fabs(left.first - right.first) < Near and fabs(left.second - right.second) < Near
+
+# Three passes that end with the best one.
+def fits(device: uintptr, message: mutable view[u8]) -> bool error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    expected: mutable OwnedNetwork = try network(Descent.Plain)
+    lent = try held(Descent.Plain)
+    copy = try copied(lent, device, message)
+    there: mutable f64[3] = []
+    here: mutable f64[3] = []
+    try fitted(copy, DenseNetworks::views(&expected), there[:], message)
+    try fitted(0, DenseNetworks::views(&expected), here[:], message)
+    return false if any pass_number in 0..<3 where fabs(there[pass_number] - here[pass_number]) >= Near
+    ends_as(copy, lent, DenseNetworks::views(&expected))
+
+# Fit the network, or its likeness behind COPY where that is not zero.
+def fitted(copy: u64, network: DenseNetwork, losses: mutable view[f64], message: mutable view[u8]) -> void error[Mishap] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    given = frames()
+    rates: f64[3] = [0.05, 0.02, 0.01]
+    validation: mutable f64[3] = []
+    seconds: mutable f64[3] = []
+    passes: mutable u64[2] = []
+    best_counts: mutable darray[u64] = network.counts.clone()
+    best_cells: mutable darray[f32] = network.cells.clone()
+    plan = NetworkFitting::FitPlan{rates: rates[:], chunk: 0, copies: 2, shuffled: false, hold: 1, seed: 0, seed_above: null, below: false, rested: true, patience: 0, margin: 0.0, restored: true}
+    lessons = NetworkFitting::Lessons{inputs: given.inputs[:], targets: given.targets[:]}
+    record = NetworkFitting::FitRecord{losses: losses, validation: validation[:], seconds: seconds[:], passes: passes[:]}
+    memory = NetworkFitting::FitMemory{scores: losses[0:0], best: DenseNetwork{counts: best_counts[:], cells: best_cells[:]}, examination: NetworkFitting::Examination{inputs: given.inputs[0:0], hold: 1}, resumed: false}
+    can Cancellation with Uncancelled():
+        can Companions with Alone():
+            can Observation with Unobserved():
+                if copy == 0:
+                    catch NetworkFitting::observed(network, pace(0.0), plan, lessons, lessons, record, memory):
+                        _: pass
+                        error _: raise Mishap.Refused
+                else:
+                    catch DeviceNetworks::fitted(DeviceNetworks::lying_at(copy), pace(0.0), plan, lessons, lessons, record, memory, message, 0):
+                        _: pass
+                        error _: raise Mishap.Refused
+
+# The number of the first test that fails, or zero.
+def failing(device: uintptr, message: mutable view[u8]) -> i32 error[Mishap] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    return 1 if not try learns_by_chunks(device, Descent.Plain, message)
+    return 2 if not try learns_by_chunks(device, Descent.Adam(0.9, 0.999, 0.00000001), message)
+    return 3 if not try learns_from_examples(device, message)
+    return 4 if not try fits(device, message)
+    0
+
+def tested(name: cstr, folder: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall, SharedLibrary.Load]:
+    message: mutable u8[256] = []
+    chosen =
+        catch DeviceNames::chosen(sview(name, 0, -1)):
+            choice: choice
+            error _: return 10
+    device =
+        catch GpuLibrary::open(chosen, folder, message[:]):
+            handle: handle
+            error _: return 11
+    defer block:
+        GpuLibrary::close(device)
+    catch failing(device, message[:]):
+        found: found
+        error _: 12
+
+def main(argc: i64, argv: mutable void&) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.UncheckedIndex, Unsafe.IndirectCall, SharedLibrary.Load]:
+    given: darray[cstr] = Program::arguments(argc, argv)
+    return 0 if given.count < 3
+    tested(given[1], given[2])

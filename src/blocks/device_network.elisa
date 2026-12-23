@@ -1,0 +1,502 @@
+"""
+The copy of a network on a GPU, where it runs and learns while the network's
+own cells rest. A population is copied whole. The counts of steps go on in the
+network, and `NetworkHandles` brings back what the copy has learned before
+anybody reads the cells.
+
+A copy lasts until `released`, and the network outlives it. One thread at a time
+uses the two. After a device failed, the copy answers nothing more: what it had
+learned since the cells were last brought back is lost.
+"""
+include "./gpu_device.elisa"
+include "./device_frames.elisa"
+include "../networks/network_handles.elisa"
+
+# What a copy tells of its latest work.
+struct DeviceReport:
+    # Whether the device has failed.
+    failed: bool
+    # How long the latest chunk ran on the device, and the parts of that where they were asked for.
+    seconds: f64
+    phases: f64[3]
+    # How the backend took the latest blocks, as `BlockHost::Passes` numbers it.
+    passes: u32
+
+# What block learning on a copy goes on from, besides what the device keeps.
+struct DeviceLearning:
+    memory: owned region
+    # As `BlockProgress` says. The curvature is `Apart` or `Beside`.
+    progress: mutable darray[u64] @memory
+    values: mutable darray[f64] @memory
+    # The rule of the first step that a curvature divided.
+    curvature: CurvatureRule
+
+struct DeviceNetwork:
+    # The network's number among `NetworkHandles`.
+    network: u64
+    # What `GpuLibrary::open` answered.
+    device: uintptr
+    # The backend's trainer, or zero where it could make none.
+    trainer: mutable uintptr
+    # Whether the trainer has the kernels of blocks, which CUDA and ROCm load apart.
+    learns_blocks: mutable bool
+    # The longest step in time that the time constants are known to exceed.
+    longest: mutable f64
+    learning: mutable DeviceLearning
+    report: mutable DeviceReport
+
+# Whose rates a chunk writes down at every step.
+enum Recording:
+    Nothing
+    # Those of the layer at this place, for every step and every network, one network after another.
+    Layer(place: usize, rates: mutable view[f32])
+
+# How a device takes a chunk.
+enum Pace:
+    # In blocks where nothing learns and every trainer shares the kernels of blocks, and else a step at a time. Both answer alike.
+    Fastest
+    # A step at a time, with each phase of the work apart and timed.
+    Timed
+    # In blocks of up to LENGTH steps, which teach nothing. The layers do not hear from the ones above.
+    Blocks(length: usize, device: PassRule)
+
+# Where the steps of a chunk lie. The signals are what the last layer should answer where the chunk is supervised, and
+# else what drives it.
+enum ChunkFrames:
+    # In this program's memory.
+    Here(inputs: view[f32], signals: view[f32])
+    # On the copy's device, where a step is taken at a time. Whoever keeps them waits with letting go until the chunk is done.
+    There(inputs: DeviceFrames, signals: DeviceFrames)
+
+# Steps for every network, one network after another.
+struct DeviceChunk:
+    frames: ChunkFrames
+    supervised: bool
+    recording: Recording
+    pace: Pace
+
+module DeviceNetworks:
+    private:
+        const Unrecorded: u32 = 0xffffffff
+        # The most steps a block of networks that do not learn has.
+        const ForwardBlock: usize = 64
+
+        def held_at(copy: u64) -> mutable DeviceNetwork& can[Unsafe.PointerCast]:
+            copy.uintptr().cast[mutable DeviceNetwork&]
+
+        def device_of(held: DeviceNetwork&) -> GpuDevice& can[Unsafe.PointerCast]:
+            held.device.cast[GpuDevice&]
+
+        # The network, whose cells may lack what the copy has learned.
+        def network_of(held: DeviceNetwork&) -> DenseNetwork can[Abort.Panic, Unsafe.PointerCast]:
+            DenseNetworks::views(NetworkHandles::network(held.network))
+
+        def count_of(network: DenseNetwork) -> usize error[BlockError] can[Abort.Panic]:
+            catch DenseNetworks::networks(network):
+                count: count
+                error _: raise BlockError.Shape
+
+        # Note a failure, after which the copy answers nothing more.
+        def answered(held: mutable DeviceNetwork&, status: i32) -> void error[BlockError]:
+            if status == 0:
+                held.report <- DeviceReport{..held.report, failed: true}
+                raise BlockError.Device
+
+        def usable(held: DeviceNetwork&, message: mutable view[u8]) -> void error[BlockError]:
+            if held.report.failed:
+                GpuLibrary::say(message, "GPU training failed previously; restore a checkpoint to continue")
+                raise BlockError.Device
+
+        # The model state of a trainer for the networks: the cells of each, and the room behind them.
+        def state_of(network: DenseNetwork, count: usize) -> darray[f32] can[Abort.Panic, Memory.Allocate]:
+            room = DeviceLayouts::room(network.counts)
+            for index in 0..<count |state: mutable darray[f32] = [], size: usize = network.cells.len / count| -> state:
+                state <- state.extend(network.cells[index * size:(index + 1) * size])
+                state <- state.extend(silence(room)[:])
+
+        def silence(count: usize) -> darray[f32] can[Memory.Allocate]:
+            [0.0 for _ in 0..<count]
+
+        def trainer_for(device: GpuDevice&, network: DenseNetwork, count: usize, message: mutable view[u8]) -> uintptr error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            catch GpuLibrary::plain_trainer(device, (network.cells if DeviceLayouts::room(network.counts) == 0 else state_of(network, count)[:]), message):
+                made: made
+                error _: raise BlockError.Device
+
+        # Copy VALUES from or to the trainer's state or blocks, from its number FIRST on, by the entry NAME.
+        def copied(held: DeviceNetwork&, name: cstr, values: view[f32], first: usize, message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            raise BlockError.Device if GpuLibrary::entry(device_of(held), name).call_as[fn(uintptr, uintptr, usize, u32, uintptr, usize) -> i32](held.trainer, Views::address(values), values.len, first.u32(), GpuLibrary::text_address(message), message.len) == 0
+
+        def received(held: DeviceNetwork&, state: mutable view[f32], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            raise BlockError.Device if GpuLibrary::entry(device_of(held), "elisa_gpu_read").call_as[fn(uintptr, uintptr, usize, uintptr, usize) -> i32](held.trainer, Views::address(state), state.len, GpuLibrary::text_address(message), message.len) == 0
+
+        # Bring every network's cells back out of a state that has room behind them.
+        def parted(held: DeviceNetwork&, network: DenseNetwork, count: usize, message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            size = network.cells.len / count
+            stride = size + DeviceLayouts::room(network.counts)
+            state: mutable darray[f32] = silence(count * stride)
+            try received(held, state[:], message)
+            for index in 0..<count:
+                Matrices::copy_row(state[index * stride:index * stride + size], network.cells[index * size:(index + 1) * size])
+
+        # What `NetworkHandles` calls where somebody wants to read the cells.
+        def bring_back(copy: u64) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            nothing: mutable u8[1] = []
+            catch brought_back(held_at(copy), nothing[0:0]):
+                _: true
+                error _: false
+
+        # Keep a copy in memory of its own, and answer the number that stands for it.
+        def kept_at(room: u64, made: DeviceNetwork) -> u64 can[Unsafe.PointerCast]:
+            _ =
+                place = held_at(room)
+                place[0] <- move made
+            room
+
+        def input_frame(network: DenseNetwork) -> usize can[Abort.Panic]:
+            network.counts[0].usize() * NetworkLayout::width(network.counts, 0).usize()
+
+        def output_frame(network: DenseNetwork, layer: usize) -> usize can[Abort.Panic]:
+            network.counts[0].usize() * NetworkLayout::width(network.counts, layer + 1).usize()
+
+        # How many numbers a chunk's inputs and signals have.
+        def sizes_of(frames: ChunkFrames) -> (inputs: usize, signals: usize):
+            match frames:
+                ChunkFrames.Here(inputs, signals): (inputs: inputs.len, signals: signals.len)
+                ChunkFrames.There(inputs, signals): (inputs: inputs.count, signals: signals.count)
+
+        def addresses_of(frames: ChunkFrames) -> (inputs: uintptr, signals: uintptr) can[Unsafe.PointerCast]:
+            match frames:
+                ChunkFrames.Here(inputs, signals): (inputs: Views::address(inputs), signals: Views::address(signals))
+                ChunkFrames.There(inputs, signals): (inputs: inputs.memory.address, signals: signals.memory.address)
+
+        def here(frames: ChunkFrames) -> bool:
+            match frames:
+                ChunkFrames.Here(_, _): true
+                ChunkFrames.There(_, _): false
+
+        # Whether the copy's device can read the frames.
+        def within_reach(held: DeviceNetwork&, frames: ChunkFrames) -> bool:
+            match frames:
+                ChunkFrames.Here(_, _): true
+                ChunkFrames.There(inputs, signals): inputs.device == held.device and signals.device == held.device and inputs.memory.address != 0 and signals.memory.address != 0
+
+        # Whether there are inputs and signals for just so many FRAMES.
+        def whole(network: DenseNetwork, frames: usize, given: ChunkFrames) -> bool can[Abort.Panic]:
+            sizes = sizes_of(given)
+            sizes.inputs == frames * input_frame(network) and sizes.signals == frames * output_frame(network, NetworkLayout::layers(network.counts) - 1)
+
+        # How many steps a chunk has for each network, once it is known to fit.
+        def steps_of(network: DenseNetwork, count: usize, chunk: DeviceChunk&) -> usize error[BlockError] can[Abort.Panic]:
+            steps = sizes_of(chunk.frames).inputs / (count * input_frame(network))
+            raise BlockError.Shape if steps == 0 or steps.u64() > 0xfffffffe or not whole(network, steps * count, chunk.frames) or not records(network, steps * count, chunk.recording)
+            steps
+
+        # Whether what a chunk of so many FRAMES writes down fits.
+        def records(network: DenseNetwork, frames: usize, recording: Recording) -> bool can[Abort.Panic]:
+            match recording:
+                Recording.Nothing: true
+                Recording.Layer(place, rates): place < NetworkLayout::layers(network.counts) and rates.len == frames * output_frame(network, place)
+
+        def recorded(chunk: DeviceChunk&) -> (layer: u32, rates: uintptr) can[Abort.Panic, Unsafe.PointerCast]:
+            match chunk.recording:
+                Recording.Nothing: (layer: Unrecorded, rates: 0)
+                Recording.Layer(place, rates): (layer: place.u32(), rates: Views::address(rates))
+
+        def timed(pace: Pace) -> bool:
+            match pace:
+                Pace.Timed: true
+                _: false
+
+        # Whether a chunk by this rule changes nothing but the activity.
+        def still(rule: NetworkRule) -> bool:
+            rule.eta == 0.0 and rule.feedback.eta == 0.0 and rule.momentum == 0.0 and not rule.adam and rule.feedback.noise == 0.0 and rule.feedback.noise_rate == 0.0 and rule.time_rate == 0.0
+
+        # The layers with the descent of a chunk that begins where the network's counts are.
+        def layout_for(network: DenseNetwork, rule: NetworkRule) -> darray[Layout::LayerLayout] can[Abort.Panic, Memory.Allocate]:
+            [Layout::LayerLayout{..layer, time: Layout::TimeLayout{..layer.time, rate: rule.time_rate.f32()}, descent: DeviceLayouts::descent_of(rule, layer.descent.velocity, layer.descent.second_moment, layer.descent.eta_scale, network.counts[3])} for layer in DeviceLayouts::of(network)]
+
+        # Take a chunk a step at a time.
+        def stepped(held: mutable DeviceNetwork&, network: DenseNetwork, count: usize, rule: NetworkRule, chunk: DeviceChunk&, steps: usize, losses: mutable view[f32], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            seconds: mutable f64[1] = []
+            phases: mutable f64[3] = []
+            status = |seconds, phases|
+                memory: mutable u64[1] = []
+                layout = layout_for(network, rule)
+                written = recorded(chunk)
+                feedback = rule.feedback
+                frames = addresses_of(chunk.frames)
+                GpuLibrary::entry(device_of(held), "elisa_gpu_run_networks" if here(chunk.frames) else "elisa_gpu_run_networks_kept").call_as[fn(uintptr, uintptr, u32, u32, uintptr, uintptr, u32, u32, u32, u32, f32, f32, f32, f32, f32, f32, f32, f32, f32, u32, u32, uintptr, uintptr, uintptr, uintptr, uintptr, uintptr, usize) -> i32](held.trainer, Views::address(layout[:]), layout.count.u32(), count.u32(), frames.inputs, frames.signals, network.counts[0].u32(), steps.u32(), written.layer, 1 if chunk.supervised else 0, rule.dt.f32(), rule.tau_m.f32(), rule.tau_r.f32(), rule.eta.f32(), feedback.eta.f32(), HostDescent::weight_keep(rule.eta, rule.weight_decay), feedback.noise.f32(), feedback.noise_rate.f32(), feedback.noise_decay.f32(), feedback.noise_seed, (network.counts[2] & 0xffffffff).u32(), Views::address(losses), written.rates, Views::address(seconds[:]), Views::address(memory[:]), Views::address(phases[:]) if timed(chunk.pace) else 0, GpuLibrary::text_address(message), message.len)
+            held.report <- DeviceReport{..held.report, seconds: seconds[0], phases: phases}
+            try answered(held, status)
+
+        # Take a chunk that leaves the weights still in blocks of steps.
+        def forward(held: mutable DeviceNetwork&, network: DenseNetwork, count: usize, rule: NetworkRule, plan: BlockHost::Plan, chunk: DeviceChunk&, steps: usize, losses: mutable view[f32], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, Time.Read]:
+            started = monotonic_microseconds()
+            try taped(held, network, count, rule, plan, chunk, steps, losses, message)
+            held.report <- DeviceReport{..held.report, seconds: (monotonic_microseconds() - started).f64() / 1000000.0, phases: [0.0, 0.0, 0.0]}
+
+        # Blocks that only answer. HEARS says whether the layers hear from the ones above, as step by step.
+        def forward_plan(length: usize, device: PassRule, hears: bool, chunk: DeviceChunk&) -> BlockHost::Plan can[Abort.Panic, Unsafe.PointerCast]:
+            whitening = BlockLayout::Whitening{strength: 0.0, cut: 1.0, band: 0.0}
+            BlockHost::Plan{
+                length: length.u32(),
+                phases: BlockPhases::TAPES,
+                boundary: BlockLayout::Boundary.Zero,
+                probing: 0,
+                seed: 0,
+                continues: 0,
+                feeds_back: 1 if hears else 0,
+                supervised: 1 if chunk.supervised else 0,
+                record_layer: recorded(chunk).layer,
+                passes: device.passes,
+                forgetting: 0.0,
+                whitening: whitening,
+                products: device.products,
+                input_halves: device.input_halves,
+                first_sample: 0,
+                whole_batch: 0,
+                rates: device.rates
+            }
+
+        # Run a plan's phases on every block of a chunk. LOSSES receives each network's mean squared failure.
+        def taped(held: mutable DeviceNetwork&, network: DenseNetwork, count: usize, rule: NetworkRule, plan: BlockHost::Plan, chunk: DeviceChunk&, steps: usize, losses: mutable view[f32], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            try blocks_ready(held, message)
+            passes: mutable u32[1] = [0]
+            status = |passes|
+                layout = layout_for(network, rule)
+                asked: mutable BlockHost::Plan[1] = [plan]
+                frames = addresses_of(chunk.frames)
+                GpuLibrary::entry(device_of(held), "elisa_gpu_run_blocks").call_as[fn(uintptr, uintptr, u32, u32, uintptr, uintptr, u32, u32, f32, f32, f32, f32, f32, uintptr, uintptr, uintptr, uintptr, uintptr, usize) -> i32](held.trainer, Views::address(layout[:]), layout.count.u32(), count.u32(), frames.inputs, frames.signals, network.counts[0].u32(), steps.u32(), rule.dt.f32(), rule.tau_m.f32(), rule.tau_r.f32(), rule.eta.f32(), HostDescent::weight_keep(rule.eta, rule.weight_decay), Views::address(asked[:]), Views::address(losses), recorded(chunk).rates, Views::address(passes[:]), GpuLibrary::text_address(message), message.len)
+            held.report <- DeviceReport{..held.report, passes: passes[0]}
+            try answered(held, status)
+
+        # Give the trainer the kernels of blocks, once.
+        def blocks_ready(held: mutable DeviceNetwork&, message: mutable view[u8]) -> void error[BlockError] can[Unsafe.PointerCast, Unsafe.IndirectCall]:
+            if not held.learns_blocks:
+                raise BlockError.Device if not GpuLibrary::loaded_blocks(device_of(held), held.trainer, message)
+                held.learns_blocks <- true
+
+        # How many numbers each network keeps in the block buffer: its gradient, and three for each neuron.
+        def kept(network: DenseNetwork) -> usize can[Abort.Panic]:
+            HostLayers::parameters(network.counts) + 3 * HostLayers::neurons(network.counts)
+
+        # Where the gradient of the network at INDEX starts in the block buffer.
+        def gradient_place(held: DeviceNetwork&, index: usize, length: usize) -> usize error[BlockError] can[Abort.Panic, Unsafe.PointerCast]:
+            network = network_of(held)
+            raise BlockError.Shape if index >= (try count_of(network)) or length != HostLayers::parameters(network.counts)
+            index * kept(network)
+
+        # As `gradient_place`, for what the boundary keeps, which follows the gradient.
+        def boundary_place(held: DeviceNetwork&, index: usize, length: usize) -> usize error[BlockError] can[Abort.Panic, Unsafe.PointerCast]:
+            network = network_of(held)
+            raise BlockError.Shape if index >= (try count_of(network)) or length != 3 * HostLayers::neurons(network.counts)
+            index * kept(network) + HostLayers::parameters(network.counts)
+
+        def emptied(copy: u64) -> void can[Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            _ =
+                held = held_at(copy)
+                GpuLibrary::released(device_of(held), held.trainer) if held.trainer != 0
+            free(copy.uintptr().cast[heap void&])
+
+        def quiet() -> DeviceReport:
+            DeviceReport{failed: false, seconds: 0.0, phases: [0.0, 0.0, 0.0], passes: 0}
+
+        # A trainer for a network that has none yet.
+        def first_trainer(network: DenseNetwork, device: uintptr, message: mutable view[u8]) -> uintptr error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            if any layer in 0..<NetworkLayout::layers(network.counts) where NetworkLayout::extras(network.counts, layer) & NetworkExtra::Plasticity != 0:
+                GpuLibrary::say(message, "plasticity runs on the processor; a layer's learning scale slows or freezes it on a device")
+                raise BlockError.Setting
+            try trainer_for((device.cast[GpuDevice&] can Unsafe.PointerCast), network, try count_of(network), message)
+
+        # Nothing learned in blocks yet, by COUNT networks.
+        def beginning(count: usize) -> DeviceLearning can[Abort.Panic, Memory.Allocate]:
+            region memory(1024)
+            progress: mutable darray[u64] @memory = [(BlockProgress::Apart if number == BlockProgress::Curved else 0) for number in 0..<BlockProgress::Count]
+            values: mutable darray[f64] @memory = [0.0 for _ in 0..<count]
+            DeviceLearning{memory: move memory, progress: move progress, values: move values, curvature: BlockRules::undivided()}
+
+        # Whether some layer learns its time constants.
+        def learns_times(network: DenseNetwork) -> bool can[Abort.Panic]:
+            any layer in 0..<NetworkLayout::layers(network.counts) where NetworkLayout::extras(network.counts, layer) & NetworkExtra::LearnedTimes != 0
+
+        # Whether the rule suits the network. Time constants that the copy learned stayed above the steps it took, so they are
+        # looked at again only for a longer step.
+        def suits(held: mutable DeviceNetwork&, network: DenseNetwork, rule: NetworkRule, message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            if rule.dt > held.longest and learns_times(network):
+                try current(held, message)
+            catch DenseNetworks::checked(network, rule):
+                _: pass
+                error _: raise BlockError.Setting
+            held.longest <- held.longest if held.longest > rule.dt else rule.dt
+
+        # Take a chunk in whichever way suits it, and answer how many steps it had.
+        def taken(held: mutable DeviceNetwork&, network: DenseNetwork, rule: NetworkRule, chunk: DeviceChunk&, losses: mutable view[f32], message: mutable view[u8]) -> usize error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            raise BlockError.Shape if losses.len != try count_of(network)
+            steps = try steps_of(network, losses.len, chunk)
+            raise BlockError.Setting if not within_reach(held, chunk.frames)
+            match chunk.pace:
+                Pace.Timed:
+                    try stepped(held, network, losses.len, rule, chunk, steps, losses, message)
+                Pace.Blocks(length, passing):
+                    raise BlockError.Setting if length == 0 or length.u64() > 0xffffffff or not still(rule) or not here(chunk.frames)
+                    (try forward(held, network, losses.len, rule, forward_plan(length, passing, false, chunk), chunk, steps, losses, message)) can Time.Read
+                Pace.Fastest:
+                    if still(rule) and here(chunk.frames) and device_of(held).compiled != 0:
+                        (try forward(held, network, losses.len, rule, forward_plan(steps if steps < ForwardBlock else ForwardBlock, BlockRules::fastest(), true, chunk), chunk, steps, losses, message)) can Time.Read
+                    else:
+                        try stepped(held, network, losses.len, rule, chunk, steps, losses, message)
+            steps
+
+        # Let WIDER take the network's place, and answer a number for the network as it was.
+        def succeeded(held: mutable DeviceNetwork&, wider: OwnedNetwork, message: mutable view[u8]) -> u64 error[BlockError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            # The device may have no room for both.
+            GpuLibrary::released(device_of(held), held.trainer)
+            held.trainer <- 0
+            former =
+                catch NetworkHandles::replace(held.network, move wider):
+                    number: number
+                    error _: 0
+            held.trainer <- remade(held, message)
+            held.learns_blocks <- device_of(held).compiled != 0
+            try answered(held, 0 if held.trainer == 0 or former == 0 else 1)
+            former
+
+        # A trainer for the network as it is now, or 0.
+        def remade(held: DeviceNetwork&, message: mutable view[u8]) -> uintptr can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            network = network_of(held)
+            count =
+                catch count_of(network):
+                    count: count
+                    error _: return 0
+            catch trainer_for(device_of(held), network, count, message):
+                made: made
+                error _: 0
+
+    public:
+        # Copy the network behind the number NETWORK to a device that `GpuLibrary::open` opened. MESSAGE receives why not.
+        def lent(network: u64, device: uintptr, message: mutable view[u8]) -> u64 error[BlockError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            raise BlockError.Shape if network == 0 or device == 0
+            if NetworkHandles::followed(network):
+                GpuLibrary::say(message, "the network has a copy on a device already")
+                raise BlockError.Setting
+            copy =
+                lent = DenseNetworks::views(NetworkHandles::network(network))
+                trainer = try first_trainer(lent, device, message)
+                learning: DeviceLearning = beginning(try count_of(lent))
+                kept_at(take_room(1, size_of(DeviceNetwork)).u64(), DeviceNetwork{network: network, device: device, trainer: trainer, learns_blocks: (device.cast[GpuDevice&] can Unsafe.PointerCast).compiled != 0, longest: 0.0, learning: move learning, report: quiet()})
+            catch NetworkHandles::follow(network, NetworkCopy{copy: copy, bring_back: bring_back}):
+                _: copy
+                error _:
+                    emptied(copy)
+                    raise BlockError.Setting
+
+        # Let go of the copy, with whatever nobody has brought back.
+        def released(copy: u64) -> void can[Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            NetworkHandles::leave(held_at(copy).network)
+            emptied(copy)
+
+        # The copy that `lent` answered the number of.
+        def lying_at(copy: u64) -> mutable DeviceNetwork& can[Unsafe.PointerCast]:
+            held_at(copy)
+
+        # Give the network's cells what the copy has learned.
+        def brought_back(held: mutable DeviceNetwork&, message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            try usable(held, message)
+            network = network_of(held)
+            if DeviceLayouts::room(network.counts) == 0:
+                try received(held, network.cells, message)
+            else:
+                try parted(held, network, try count_of(network), message)
+            NetworkHandles::mark(held.network, false)
+
+        # Give the copy the network's cells, whatever it has learned itself.
+        def sent(held: mutable DeviceNetwork&, message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            try usable(held, message)
+            network = network_of(held)
+            if DeviceLayouts::room(network.counts) == 0:
+                try copied(held, "elisa_gpu_write", network.cells, 0, message)
+            else:
+                try copied(held, "elisa_gpu_write", state_of(network, try count_of(network))[:], 0, message)
+            held.learning.progress[BlockProgress::Continues] <- 0
+            NetworkHandles::mark(held.network, false)
+
+        # Keep at least so many moments of the gradient from now on: 1 for momentum and 2 for Adam. Answers a number for the
+        # network as it was, whose cells stay until that is released, or 0 where nothing changed. Blocks start anew.
+        def remembered(held: mutable DeviceNetwork&, moments: u64, message: mutable view[u8]) -> u64 error[BlockError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return 0 if network_of(held).counts[4] >= moments
+            try current(held, message)
+            catch DenseNetworks::remembering(NetworkHandles::network(held.network), moments):
+                wider: return try succeeded(held, move wider, message)
+                error _: raise BlockError.Setting
+
+        # Bring back what the copy has learned, if the cells lack it.
+        def current(held: mutable DeviceNetwork&, message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            try usable(held, message)
+            catch NetworkHandles::current(held.network):
+                _: pass
+                error _: raise BlockError.Device
+
+        # Start every network's trajectory from zero.
+        def rested(held: mutable DeviceNetwork&, message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            try usable(held, message)
+            ranges: darray[u32] =
+                network = network_of(held)
+                DeviceLayouts::trajectory(network, try count_of(network))
+            held.learning.progress[BlockProgress::Continues] <- 0
+            try answered(held, GpuLibrary::entry(device_of(held), "elisa_gpu_zero").call_as[fn(uintptr, uintptr, usize, uintptr, usize) -> i32](held.trainer, Views::address(ranges[:]), ranges.count, GpuLibrary::text_address(message), message.len))
+            NetworkHandles::mark(held.network, true)
+
+        # Have a layer of every network learn at SCALE times the rate from now on.
+        def scaled(held: mutable DeviceNetwork&, layer: usize, scale: f32, message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            try usable(held, message)
+            network = network_of(held)
+            raise BlockError.Setting if not (scale >= 0.0 and scale - scale == 0.0)
+            place =
+                catch DenseNetworks::place(network.counts, layer, NetworkPart::LearningScale):
+                    found: found.first
+                    error _: raise BlockError.Shape
+            for index in 0..<(try count_of(network)) |size: usize = network.cells.len / (try count_of(network))|:
+                network.cells[index * size + place] <- scale
+                try copied(held, "elisa_gpu_write", network.cells[index * size + place:index * size + place + 1], index * (size + DeviceLayouts::room(network.counts)) + place, message)
+
+        # Take every network through a chunk, learning as RULE says. LOSSES receives each one's mean squared failure where the
+        # chunk is supervised.
+        def ran(held: mutable DeviceNetwork&, rule: NetworkRule, chunk: DeviceChunk&, losses: mutable view[f32], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            try usable(held, message)
+            _ = |held, losses, message|
+                network = network_of(held)
+                try suits(held, network, rule, message)
+                steps = try taken(held, network, rule, chunk, losses, message)
+                network.counts[2] <- network.counts[2] + steps.u64()
+                network.counts[3] <- network.counts[3] + steps.u64() if rule.adam
+            held.learning.progress[BlockProgress::Continues] <- 0
+            NetworkHandles::mark(held.network, true)
+
+        # The gradient that the last block left of the network at INDEX: layer by layer, its weights row by row and then its biases.
+        def gradient(held: mutable DeviceNetwork&, index: usize, values: mutable view[f32], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            try usable(held, message)
+            try copied(held, "elisa_gpu_read_blocks", values, try gradient_place(held, index, values.len), message)
+
+        def replaced_gradient(held: mutable DeviceNetwork&, index: usize, values: view[f32], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            try usable(held, message)
+            try copied(held, "elisa_gpu_write_blocks", values, try gradient_place(held, index, values.len), message)
+
+        # What the calibrated boundary keeps of the network at INDEX: every neuron's sum of products, then the sums of squares, then the gains.
+        def boundary(held: mutable DeviceNetwork&, index: usize, values: mutable view[f32], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            try usable(held, message)
+            try copied(held, "elisa_gpu_read_blocks", values, try boundary_place(held, index, values.len), message)
+
+        def replaced_boundary(held: mutable DeviceNetwork&, index: usize, values: view[f32], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            try usable(held, message)
+            try copied(held, "elisa_gpu_write_blocks", values, try boundary_place(held, index, values.len), message)
+
+        # The bytes of every buffer that the copy holds on its device.
+        def held_bytes(held: DeviceNetwork&) -> u64 can[Unsafe.PointerCast, Unsafe.IndirectCall]:
+            GpuLibrary::entry(device_of(held), "elisa_gpu_held_bytes").call_as[fn(uintptr) -> u64](held.trainer) if held.trainer != 0 else 0
+
+        # Where the block buffer lies until the next blocks run: its address, how many numbers it holds, and the stream or
+        # command queue that orders work on it.
+        def block_memory(held: mutable DeviceNetwork&, place: mutable view[u64], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            try usable(held, message)
+            raise BlockError.Shape if place.len != 3
+            raise BlockError.Device if GpuLibrary::entry(device_of(held), "elisa_gpu_block_memory").call_as[fn(uintptr, uintptr, usize, uintptr, usize) -> i32](held.trainer, Views::address(place), place.len, GpuLibrary::text_address(message), message.len) == 0

@@ -88,16 +88,17 @@ module DeviceFits:
             raise FitError.Device if not GpuFits::looked_up(gpu)
             try on_gpu(gpu, asked)
 
-        def address_of(flag: u32&?) -> uintptr can[Unsafe.PointerCast]:
-            place: u32& = get flag else return 0
-            place.cast[uintptr]
-
         # The words of a longer seed, which the caller keeps during the fit.
         def seed_above(place: ElisaLearnFitPlace&) -> view[u32]? can[Unsafe.PointerCast]:
             first: u32& = get place.seed_above else return null
             view_from_parts[u32](first.cast[void&], place.seed_words.usize()) can Unsafe.PointerCast
 
     public:
+        # The address of a flag, or zero for none.
+        def address_of(flag: u32&?) -> uintptr can[Unsafe.PointerCast]:
+            place: u32& = get flag else return 0
+            place.cast[uintptr]
+
         # The rule and the plan with what PLACE says besides them.
         def rule_at(place: ElisaLearnFitPlace&, rule: ElisaLearnNetworkRule&) -> NetworkRule:
             own = NetworkSettings::rule_of(rule)

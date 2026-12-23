@@ -76,6 +76,14 @@ module BlockRules:
         def fastest() -> PassRule:
             PassRule{passes: BlockHost::Passes.Fastest, products: BlockHost::Products.Single, input_halves: BlockHost::InputHalves.Fastest, rates: ScanGroups::Rates.Single}
 
+        # No curvature.
+        def undivided() -> CurvatureRule:
+            CurvatureRule{source: CurvatureSource.Plain, damping: 0.0, floor: 0.0, decay: 0.0, bound: 0.0, probe_every: 1, invert_every: 1, block: 0, seed: 0, trust: false}
+
+        # Blocks of up to LENGTH steps that take their credit from their own steps alone, and no curvature.
+        def plain(length: usize, dt: f64) -> BlockRule:
+            BlockRule{length: length, sequence: 0, boundary: BlockLayout::Boundary.Zero, forgetting: 1.0, whitening: BlockLayout::Whitening{strength: 0.0, cut: dt.f32(), band: 0.0}, curvature: undivided(), samples: SampleRange{first: 0, whole: 0}, device: fastest()}
+
         # Whether BATCH samples lie in the whole batch that a rule names, whose noise 32 bits can number.
         def samples_fit(samples: SampleRange, batch: u64) -> bool:
             return samples.first == 0 if samples.whole == 0
