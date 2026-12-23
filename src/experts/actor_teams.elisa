@@ -5,10 +5,11 @@ of its own. `Teams` decides who acts and who learns from what.
 include "../reward/actor_learner.elisa"
 include "./teams.elisa"
 
+# A member in the environment that a call is about.
 struct TeamMember:
     actor: Actor
-    # One for every environment.
-    networks: darray[ActorNetwork]
+    # The network that the actor has for this environment.
+    network: ActorNetwork
 
 # What the members of a team find in an environment. What a call has no use for is empty.
 struct TeamScene:
@@ -31,24 +32,24 @@ module TeamMembers:
         def choose(member: TeamMember, environment: usize, seen: view[f32], menu: view[u32]) -> u32? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             offered: darray[u32] = everything(member.actor) if menu.len == 0 else [action for action in menu]
             nothing: darray[f64] = []
-            catch Actors::choose(member.actor, member.networks[environment], environment, seen, offered[:], nothing[:]):
+            catch Actors::choose(member.actor, member.network, environment, seen, offered[:], nothing[:]):
                 action: action
                 error _: null
 
         # COST is paid out of the first critic's reward.
         def reward(member: TeamMember, environment: usize, cost: f64, scene: TeamScene) -> f64? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             rewards: darray[f64] = [reward - cost if critic == 0 else reward for critic, reward in scene.amounts.enumerate()]
-            catch Actors::reward(member.actor, member.networks[environment], environment, ActorOutcome{rewards: rewards[:], elapsed: scene.elapsed, ending: scene.ending}, scene.seen):
+            catch Actors::reward(member.actor, member.network, environment, ActorOutcome{rewards: rewards[:], elapsed: scene.elapsed, ending: scene.ending}, scene.seen):
                 found: found
                 error _: null
 
         def learn(member: TeamMember, environment: usize, errors: view[f64], step: TeamStep) -> bool can[Abort.Panic]:
-            catch Actors::learn_from(member.actor, member.networks[environment], environment, errors, step.elapsed, step.ended):
+            catch Actors::learn_from(member.actor, member.network, environment, errors, step.elapsed, step.ended):
                 _: true
                 error _: false
 
         def watch(member: TeamMember, environment: usize, seen: view[f32]) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            catch Actors::watch(member.actor, member.networks[environment], environment, seen):
+            catch Actors::watch(member.actor, member.network, environment, seen):
                 _: true
                 error _: false
 
@@ -58,7 +59,7 @@ module TeamMembers:
                 error _: false
 
         def keep(member: TeamMember, environment: usize, share: f64) -> bool can[Abort.Panic]:
-            catch Actors::keep_activity(member.actor, member.networks[environment], environment, share):
+            catch Actors::keep_activity(member.actor, member.network, environment, share):
                 _: true
                 error _: false
 
@@ -104,7 +105,7 @@ module ActorTeams:
         # Whether every expert chooses among the same actions, the router among the experts, and all have such an environment.
         def matched(team: Team, members: view[TeamMember], environment: usize) -> void error[TeamError] can[Abort.Panic]:
             raise TeamError.Shape if not Teams::usable(team) or members.len != team.cells[TurnCell::Learners].usize() + 1
-            raise TeamError.Shape if any member in members where member.networks.count <= environment or ActorLayout::environments(member.actor.counts) <= environment
+            raise TeamError.Shape if any member in members where ActorLayout::environments(member.actor.counts) <= environment
             raise TeamError.Shape if members[members.len - 1].actor.counts[ActorCount::Actions].usize() != members.len - 1
             raise TeamError.Shape if any member in members[0:members.len - 1] where member.actor.counts[ActorCount::Actions] != members[0].actor.counts[ActorCount::Actions]
 

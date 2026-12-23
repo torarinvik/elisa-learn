@@ -47,7 +47,7 @@ def member(players: Players, index: usize) -> TeamMember can[Abort.Panic, Memory
     parts =
         size = players.networks.len / MEMBERS
         DenseNetworks::lent(DenseNetwork{counts: players.shape, cells: players.networks[index * size:(index + 1) * size]})
-    TeamMember{actor: actor(players, index), networks: [ActorNetwork{layers: parts.layers, models: parts.models, threads: 1}]}
+    TeamMember{actor: actor(players, index), network: ActorNetwork{layers: parts.layers, models: parts.models, threads: 1}}
 
 # How many values each actor has, once its counts say that it has one environment, the six rates of the first layer, two
 # actions and one critic.
