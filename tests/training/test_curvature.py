@@ -63,6 +63,7 @@ class CurvatureSelectionTests(unittest.TestCase):
         model = mock.Mock()
         model._gpu.networks = 1
         model._gpu.keeps_curvature = True
+        model._gpu.least_damping_floor = .001
         learner = BlockLearner(model)
         settings = dict(shapes=SHAPES, damping=.5, curvature_decay=.9, damping_floor=0.,
                         step_bound=None, curvature_block=0, invert_every=1)
