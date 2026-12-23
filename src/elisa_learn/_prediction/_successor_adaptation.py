@@ -75,9 +75,9 @@ def _indices(actions: Iterable[SupportsIndex]) -> array[int]:
         raise ValueError("action index is outside the adapter's catalog") from error
 
 
-def _single(*rates: Any) -> bool:
-    """Whether a slice of each copies it into an array of single precision, as those of arrays and of live values do."""
-    return all(isinstance(values, (array, LiveValues)) and values.typecode == "f" for values in rates)
+def _single(rates: object) -> bool:
+    """Whether a slice copies these into an array of single precision, as those of arrays and of live values do."""
+    return isinstance(rates, (array, LiveValues)) and rates.typecode == "f"
 
 
 class _Correction:
@@ -247,7 +247,7 @@ class SuccessorAdapter:
         """Read the most recent real observation without advancing the network."""
         activity, readout = self._predictor._network._layers[-2:]
         hidden, rates = activity.rates, readout.rates
-        if not _single(hidden, rates):
+        if not (_single(hidden) and _single(rates)):
             return self._capture(hidden, rates)
         hidden, rates = hidden[:], rates[:]
         # Derive the tuples and the library's arrays from the same copies.
@@ -263,7 +263,7 @@ class SuccessorAdapter:
         """Copies of the last two layers' rates."""
         activity, readout = self._predictor._network._layers[-2:]
         hidden, rates = activity.rates, readout.rates
-        if _single(hidden, rates):
+        if _single(hidden) and _single(rates):
             return hidden[:], rates[:]
         return array("d", hidden), array("d", rates)
 
