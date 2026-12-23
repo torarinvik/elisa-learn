@@ -81,6 +81,8 @@ test-native-rows:
 	./build/test_practice
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_signal_trainer tests/credit/signal_trainer.elisa
 	./build/test_signal_trainer
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_guarded_steps tests/plasticity/guarded_steps.elisa
+	./build/test_guarded_steps
 
 .PHONY: test-native-objectives
 test-native-objectives:
