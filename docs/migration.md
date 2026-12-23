@@ -34,5 +34,5 @@ Checkpoints and pickles from before can be read, and go on with the same numbers
 | `reward()` without `backward()` before it added up the rows | It takes their mean, as after `backward()`. For steps of the old size, multiply `eta` by the number of rows. |
 | `prepare_flat_routes(experts)` | Gone. Delete the call: the networks always lie side by side. |
 | `with retain_route_parameters(experts):` | Gone. Delete the line and keep its body: nothing is packed for a call. |
-| `split(..., seed=)` with a seed that is negative, beyond 64 bits or no whole number | It gives other random numbers than before. Seeds from 0 up to 2^64 give the same. |
+| `split(...)` and `SpecialisingExperts` drew a copy's weights with Python's `random` | They draw with the library's generator, just as wide around the old weights, but a seed gives other numbers. Save a team rather than making it again from its seeds. |
 | `mixture.experts` was a list | It is a tuple. Use `split`, `remove` or a new `ExpertNetwork` to change the experts. |
