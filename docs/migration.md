@@ -21,7 +21,7 @@ it. A `DenseGLE` that is in no network yet still has arrays of its own.
 | A buffer taken before the first step with momentum or Adam showed what was learned after it | It stays readable and keeps the values from before that step. Read `layer.weights` again. |
 | `velocity` and `second_moment` were kept for each layer apart | All layers of a network have them once one has. They are zero where nothing was learned. |
 
-Checkpoints and pickles from before can be read, and go on with the same numbers.
+Checkpoints and pickles from before can be read, and go on as they would have.
 
 ## Experts
 

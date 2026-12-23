@@ -170,8 +170,12 @@ class EarlierFilesTests(unittest.TestCase):
         expected = json.loads((BEFORE / "next_run.json").read_text())
         rates = model.run([values(6, 7), values(6, 8)], [values(4, 9), values(4, 10)], eta=0.01, momentum=0.9,
                           record_layer=1, **TIMING)
-        self.assertEqual(list(rates.cast("B").cast("f")), expected["rates"])
-        self.assertEqual([list(layer.weights) for layer in model.layers], expected["weights"])
+        # Another processor than the one that wrote the files may round the last bit differently.
+        for found, wanted in ((rates.cast("B").cast("f"), expected["rates"]),
+                              *((layer.weights, weights) for layer, weights in zip(model.layers, expected["weights"]))):
+            self.assertEqual(len(found), len(wanted))
+            for value, number in zip(found, wanted):
+                self.assertAlmostEqual(value, number, places=6)
         self.assertEqual(model.state_dict()["steps"], 4)
 
     def test_a_checkpoint_goes_on_as_it_would_have(self) -> None:
