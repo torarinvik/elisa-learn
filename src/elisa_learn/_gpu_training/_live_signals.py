@@ -32,7 +32,7 @@ from ..networks._dense_network import (
 from ._live_blocks import watched
 
 if TYPE_CHECKING:
-    from collections.abc import Buffer, Mapping
+    from collections.abc import Buffer, Callable, Mapping
 
 _MESSAGE: Final = 1024
 _FAILED: Final = 21
@@ -84,39 +84,51 @@ def _practise() -> Any:
         *lessons)}, c_int32)["practise_live"]
 
 
+def lent_out(network: Any, call: Callable[[tuple[Any, ...], tuple[Any, ...]], int]) -> int:
+    """The status of a call of the library on a network's trainer, or the error that the device raised.
+
+    `call` gets the arguments that say where the network is, and those that receive the device's message. The network
+    then counts the steps that the call took.
+    """
+    gpu, layers = network._gpu, network._layers
+    counts = described_counts(layers[0].batch, [layers[0].inputs, *(layer.outputs for layer in layers)], [0] * len(layers))
+    counts[2:4] = array("Q", (network._steps, network._adam_steps))
+    message = create_string_buffer(_MESSAGE)
+    live = array("Q", (gpu._library._handle, gpu._handle, addressof(gpu._layout), gpu._count))
+    with gpu._lock:
+        gpu._check_state()
+        gpu._hold_blocks()
+        gpu._set_time_rate(0.0)
+        try:
+            status = call((*lent(live, c_uint64, "Q"), *lent(counts, c_uint64, "Q"), gpu._dynamic, len(gpu._dynamic)),
+                          (message, _MESSAGE))
+        finally:
+            network._steps, network._adam_steps = counts[2:4]
+            network._block_learner.continues = False
+        gpu._failed = status == _FAILED
+    if status == _FAILED:
+        raise RuntimeError(message.value.decode(errors="replace") or explained(status))
+    return status
+
+
 def practise(network: Any, practice: Practice, inputs: Buffer, targets: Buffer, epochs: int) -> array[float] | None:
     """Learn from many blocks, each from rest, and return the mean loss of each epoch there was.
 
-    None says that something does not fit or that a loss is not a number. The network's counts tell what it took.
+    None says that something does not fit or that a loss is not a number.
     """
-    gpu, layers, goal, adam = network._gpu, network._layers, practice.goal, practice.adam
-    counts = described_counts(layers[0].batch, [layers[0].inputs, *(layer.outputs for layer in layers)], [0] * len(layers))
-    counts[2:4] = array("Q", (network._steps, network._adam_steps))
+    first, goal, adam = network._layers[0], practice.goal, practice.adam
     rule = _Rule(practice.eta, practice.weight_decay, practice.momentum, adam["second_decay"], adam["epsilon"],
                  practice.nesterov, adam["stepping"])
     block = _Block(*(practice.timing[name] for name in ("dt", "tau_m", "tau_r")), practice.block, 0, 1, 1)
     settings = _Practice(patience=practice.patience, margin=practice.margin, aim=goal["aim"], weight=goal["weight"],
                          floor=goal["floor"], even=goal["even"], parts=goal["parts"], any_right=goal["any_right"])
     losses, completed = array("d", bytes(8 * epochs)), array("Q", (0,))
-    message = create_string_buffer(_MESSAGE)
-    live = array("Q", (gpu._library._handle, gpu._handle, addressof(gpu._layout), gpu._count))
 
-    def taken(cancelled: Cancellation | None) -> int:
-        return _practise()(*lent(live, c_uint64, "Q"), *lent(counts, c_uint64, "Q"), gpu._dynamic, len(gpu._dynamic), byref(rule),
-                           byref(block), byref(settings), *_frames(goal["precision"]), *_frames(inputs), *_frames(targets),
-                           *_reals(losses), *lent(completed, c_uint64, "Q"), message, _MESSAGE, flag(cancelled))
+    def call(place: tuple[Any, ...], message: tuple[Any, ...]) -> int:
+        def taken(cancelled: Cancellation | None) -> int:
+            return _practise()(*place, byref(rule), byref(block), byref(settings), *_frames(goal["precision"]),
+                               *_frames(inputs), *_frames(targets), *_reals(losses), *lent(completed, c_uint64, "Q"),
+                               *message, flag(cancelled))
+        return watched(network._gpu, epochs * max(len(inputs) // (first.batch * first.inputs), 1), False, taken)
 
-    with gpu._lock:
-        gpu._check_state()
-        gpu._hold_blocks()
-        gpu._set_time_rate(0.0)
-        try:
-            status = watched(gpu, epochs * max(len(inputs) // (layers[0].batch * layers[0].inputs), 1), False, taken)
-        finally:
-            gpu._failed = bool(message.value)
-            network._steps, network._adam_steps = counts[2:4]
-            network._block_learner.continues = False
-    if status == _FAILED:
-        gpu._failed = True
-        raise RuntimeError(message.value.decode(errors="replace") or explained(status))
-    return None if status else losses[:completed[0]]
+    return None if lent_out(network, call) else losses[:completed[0]]

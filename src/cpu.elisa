@@ -466,7 +466,6 @@ export pymodule _cpu:
     fn rollout_start = RolloutCalls::start
     fn rollout_step = RolloutCalls::step
     fn rollout_note = RolloutCalls::note
-    fn rollout_ask = RolloutCalls::ask
     fn rollout_learn = RolloutCalls::learn
     fn rollout_finish = RolloutCalls::finish
     fn rollout_practise = EnvironmentCalls::roll_out

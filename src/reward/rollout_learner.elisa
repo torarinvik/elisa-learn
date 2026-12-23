@@ -24,6 +24,8 @@ error RolloutError:
     Unstarted
     # Every frame there was room for is taken: learn, or move to a larger record.
     Full
+    # The device that runs the network refused or failed.
+    Device
 
 # How the network integrates while it acts and learns.
 struct RolloutTiming:
@@ -159,17 +161,34 @@ module RolloutLearners:
                 outcome[room.rewards.len + index] <- span.f32()
 
         # Begin a rollout with what there is to see, and act for STEPS steps. False where the call should end before that.
-        def acted(network: TaughtNetwork, learner: RolloutLearner, given: RolloutTiming, environment: ElisaLearnEnvironment&, room: Environments::Room, outcome: mutable view[f32], steps: usize) -> bool error[RolloutError] can[Abort.Panic, Memory.Allocate, Cancellation]:
+        def acted(environment: ElisaLearnEnvironment&, room: Environments::Room, outcome: mutable view[f32], steps: usize) -> bool error[RolloutError] can[Acting, Abort.Panic, Memory.Allocate, Cancellation]:
             for index in 0..<room.actions.len |actions: mutable view[u32] = room.actions|:
                 actions[index] <- 0
             return false if not Environments::answered(environment, room, 0)
-            try start(network, learner, given, room.observations, room.actions)
+            try Acting.started(room.observations, room.actions)
             for turn in 0..<steps |rows: usize = room.actions.len| -> true:
                 return false if not Environments::answered(environment, room, turn + 1)
                 narrow(room, outcome)
-                try step(network, learner, given, RolloutOutcome{rewards: outcome[0:rows], elapsed: outcome[rows:], ended: room.ended}, room.observations, room.actions)
+                try Acting.stepped(RolloutOutcome{rewards: outcome[0:rows], elapsed: outcome[rows:], ended: room.ended}, room.observations, room.actions)
+
+        handler static OnProcessor(network: TaughtNetwork, learner: RolloutLearner, given: RolloutTiming, descent: RolloutDescent) for Acting:
+            def started(observations: view[f32], chosen: mutable view[u32]) -> void error[RolloutError]:
+                try start(network, learner, given, observations, chosen)
+
+            def stepped(outcome: RolloutOutcome, observations: view[f32], chosen: mutable view[u32]) -> void error[RolloutError]:
+                try step(network, learner, given, outcome, observations, chosen)
+
+            def learned(passes: u64, report: mutable view[f64]) -> void error[RolloutError]:
+                try learn(network, learner, given, descent, passes, report)
 
     public:
+        # What `practise` asks of the network, wherever it runs: to answer the first frame of a rollout, to
+        # answer the next one once the actions' outcome is known, and to learn, as `start`, `step` and `learn` do.
+        effect Acting:
+            def started(observations: view[f32], chosen: mutable view[u32]) -> void error[RolloutError]
+            def stepped(outcome: RolloutOutcome, observations: view[f32], chosen: mutable view[u32]) -> void error[RolloutError]
+            def learned(passes: u64, report: mutable view[f64]) -> void error[RolloutError]
+
         # What came of the actions chosen last, for each row.
         struct RolloutOutcome:
             rewards: view[f32]
@@ -341,6 +360,11 @@ module RolloutLearners:
         """
         def practise(network: TaughtNetwork, learner: RolloutLearner, given: RolloutTiming, descent: RolloutDescent, environment: ElisaLearnEnvironment&, steps: u64, passes: u64, reports: mutable view[f64], completed: mutable view[u64]) -> bool error[RolloutError] can[Abort.Panic, Memory.Allocate, Cancellation]:
             try paired(network, learner)
+            can Acting with OnProcessor(network, learner, given, descent):
+                return try practise_acting(learner, environment, steps, passes, reports, completed)
+
+        # As `practise`, wherever the network runs and learns.
+        def practise_acting(learner: RolloutLearner, environment: ElisaLearnEnvironment&, steps: u64, passes: u64, reports: mutable view[f64], completed: mutable view[u64]) -> bool error[RolloutError] can[Acting, Abort.Panic, Memory.Allocate, Cancellation]:
             raise RolloutError.Shape if reports.len % 4 != 0 or completed.len != 1
             raise RolloutError.Unstarted if steps == 0
             raise RolloutError.Full if steps >= learner.counts[RolloutCount::Room]
@@ -353,6 +377,6 @@ module RolloutLearners:
             outcome: mutable darray[f32] = [0.0 for _ in 0..<2 * chosen.count]
             room = Environments::Room{actions: chosen[:], rewards: rewards[:], elapsed: elapsed[:], ended: ended[:], observations: observations[:]}
             for rollout in 0..<reports.len / 4 |reports, completed| -> true:
-                return false if not (try acted(network, learner, given, environment, room, outcome[:], steps.usize()))
-                try learn(network, learner, given, descent, passes, reports[4 * rollout:4 * rollout + 4])
+                return false if not (try acted(environment, room, outcome[:], steps.usize()))
+                try Acting.learned(passes, reports[4 * rollout:4 * rollout + 4])
                 completed[0] <- (rollout + 1).u64()

@@ -21,6 +21,8 @@ from elisa_learn import (
 )
 from elisa_learn.networks import DenseNetwork, RolloutLearner
 
+from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
+
 ROWS, INPUTS, ACTIONS, TURNS = 3, 2, 3, 40
 TIMING = {"dt": 0.125, "tau_m": 0.25, "tau_r": 0.125}
 RATES = {"actor_learning_rate": 0.3, "critic_learning_rate": 0.2, "gamma": 0.9, "lambda_actor": 0.7,
@@ -121,6 +123,22 @@ class PractiseTest(unittest.TestCase):
                 reports = many.practise(PythonEnvironment(world.answer), 5, steps=7, eta=0.05, passes=2)
                 self.assertEqual(reports, tuple(self.rollout(single, by_hand) for _ in range(5)))
                 self.assertEqual(many.network.state_dict(), single.network.state_dict())
+
+    @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
+    def test_whole_rollouts_on_a_gpu(self) -> None:
+        for options in ({"optimizer": "adam", "weight_decay": 0.01}, {"momentum": 0.5, "continuing": True}):
+            with self.subTest(**options):
+                many, single = (PolicyTrainer(
+                    MultilayerGLE.from_widths(ROWS, (INPUTS, 6, ACTIONS + 1), seed=1, device=BLOCK_DEVICE), seed=3, clip=0.2,
+                    **TIMING, **options) for _ in range(2))
+                world, by_hand = World(), World()
+                reports = many.practise(PythonEnvironment(world.answer), 5, steps=7, eta=0.05, passes=2)
+                self.assertEqual(reports, tuple(self.rollout(single, by_hand) for _ in range(5)))
+                self.assertEqual(many.network.state_dict(), single.network.state_dict())
+                world.left = 3
+                with self.assertRaisesRegex(EOFError, "the world is over"):
+                    many.practise(PythonEnvironment(world.answer), 5, steps=7, eta=0.05)
+                self.assertEqual(many.steps, 3)
 
     @staticmethod
     def rollout(trainer: PolicyTrainer, world: World) -> object:

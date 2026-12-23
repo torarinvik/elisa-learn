@@ -150,8 +150,41 @@ static void practised(void) {
     free(other.cells);
 }
 
+/* The same rollouts with the network on a GPU of the backend `kind` in `folder`: it learns the task, and comes back whole. */
+static void practised_on_a_device(const char *kind, const char *folder) {
+    static double reports[4 * ROLLOUTS];
+    Network network = begun();
+    Record record = recorded(&network, ROOM);
+    World world = {.draw = 5};
+    ElisaLearnEnvironment environment = {.context = &world, .answer = lit};
+    uint64_t completed = 9, device = 0;
+    uint32_t cancelled = 0;
+    uint8_t message[256] = "";
+#define PRACTISE_ON(device)                                                                                                     \
+    elisa_learn_rollout_practise_device(NET(network), WHOLE(record), (ElisaLearnRolloutRule *)&rule, &environment, ROOM - 1, 1, \
+                                        reports, 4 * ROLLOUTS, &completed, 1, device, message, sizeof message, &cancelled)
+    REQUIRE(PRACTISE_ON(0) == SHAPE);
+    if (kind != NULL) {
+        REQUIRE(elisa_learn_device_open(kind, folder, &device, 1, message, sizeof message) == 0);
+        REQUIRE(PRACTISE_ON(device) == 0 && completed == ROLLOUTS && message[0] == 0);
+        REQUIRE(network.counts[2] == ROLLOUTS * 2 * ROOM && network.counts[3] == ROLLOUTS);
+        double first = 0, last = 0;
+        for (int number = 0; number < 10; number++) {
+            first += reports[4 * number] / 10;
+            last += reports[4 * (ROLLOUTS - 1 - number)] / 10;
+        }
+        REQUIRE(last > first);
+        cancelled = 1;
+        REQUIRE(PRACTISE_ON(device) == CANCELLED && completed == 0);
+        elisa_learn_device_close(device);
+    }
+    released(&record);
+    free(network.counts);
+    free(network.cells);
+}
+
 int main(int count, char **values) {
-    REQUIRE(count == 3 && elisa_learn_abi_version() == 1);
+    REQUIRE((count == 3 || count == 5) && elisa_learn_abi_version() == 1);
     Network network = begun();
     Record record = recorded(&network, ROOM);
     static const float dark[ROWS * INPUTS], nothing[ROWS];
@@ -217,5 +250,6 @@ int main(int count, char **values) {
     free(resumed.counts);
     free(resumed.cells);
     practised();
+    practised_on_a_device(count == 5 ? values[3] : NULL, count == 5 ? values[4] : NULL);
     return 0;
 }

@@ -63,7 +63,8 @@ learns for [many rollouts in one call](environments.md).
 To learn from rollouts without Python, or with a network that lives in the
 native library, see [the library](library.md#learning-from-whole-rollouts).
 
-The network may have a memory and run on a GPU. Pass `credit="traces"`,
+The network may have a memory and run on a GPU, which is worth it for wide
+layers and many environments: narrow ones step faster on the CPU. Pass `credit="traces"`,
 on the CPU, to learn from fading traces instead of reversing the rollout.
 
 ## Know more than the average

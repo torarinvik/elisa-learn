@@ -20,6 +20,7 @@ module RolloutCalls:
                 RolloutError.Setting: 11
                 RolloutError.Unstarted: 30
                 RolloutError.Full: 32
+                RolloutError.Device: 21
 
         # `RolloutLearners::sizes`, for a network with the dimensions that `RolloutCount` begins with.
         def sizes(shape: view[u64], room: u64, choices: mutable view[u64], cells: mutable view[u64]) -> i32 can[Abort.Panic]:
@@ -58,12 +59,6 @@ module RolloutCalls:
         # Record what a network that ran elsewhere answered.
         def note(counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], rates: view[f32], rewards: view[f32], elapsed: view[f32], ended: view[u32], observations: view[f32], actions: mutable view[u32]) -> i32 can[Abort.Panic, Memory.Allocate]:
             catch RolloutLearners::note(learner(counts, choices, cells), rates, RolloutLearners::RolloutOutcome{rewards: rewards, elapsed: elapsed, ended: ended}, observations, actions):
-                _: Success
-                error reason: refused(reason)
-
-        # What a rollout asks of the last layer of a network that learns elsewhere.
-        def ask(counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], answers: view[f32], advantages: mutable view[f32], returns: mutable view[f32], counted: mutable view[f32], first: bool, report: mutable view[f64], signals: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate]:
-            catch RolloutLearners::ask(learner(counts, choices, cells), answers, RolloutLearners::Judged{advantages: advantages, returns: returns, counts: counted}, first, report, signals):
                 _: Success
                 error reason: refused(reason)
 

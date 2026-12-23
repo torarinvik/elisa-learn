@@ -26,8 +26,6 @@ _NONE_ENDED: Final = array("I")
 _FIRST_ROOM = 16
 # Among the counts of a record, as `rollout_layout.elisa` lists them: how many frames it has room for, and how many it has.
 _COUNT, _ROOM, _FRAMES = 13, 5, 6
-# Where the observations begin in its cells, after the aims.
-_OBSERVATIONS = 16
 _CANCELLED: Final = 5
 
 
@@ -73,8 +71,7 @@ class PolicyTrainer:
     after one ends; otherwise the rest of its row teaches nothing.
 
     The record of a rollout is three arrays this object owns. Elisa fills them
-    and learns from them, except that a network on a GPU runs and learns there,
-    one call from here for each step and each pass.
+    and learns from them. A network on a GPU runs and learns there.
     """
 
     def __init__(self, network: MultilayerGLE, *, dt: float, tau_m: float, tau_r: float, gamma: float = 0.99,
@@ -205,7 +202,8 @@ class PolicyTrainer:
             network._steps, network._adam_steps = taken
             network._block_learner.continues = False
         else:
-            status = self._learn_on_gpu(eta, passes, report)
+            from .._gpu_training._live_rollouts import learn
+            status = learn(network, self._record, self._gpu_rule(eta), passes, report)
         if status:
             raise ValueError("the rollout must match the network")
         # Rollouts of one length then leave their rates as a block of that length has them.
@@ -220,28 +218,35 @@ class PolicyTrainer:
         Each rollout is what start(), as many calls of step() as it has
         steps, and learn() do, while environment answers the actions in
         place of the caller. There are fewer reports where the environment
-        ended a rollout. Needs a network on the CPU.
+        ended a rollout.
         """
         rollouts, steps, passes = map(index, (rollouts, steps, passes))
         if min(rollouts, steps, passes) < 1:
             raise ValueError("rollouts, steps and passes must be positive")
-        if not self._native:
-            raise ValueError("practise() needs a network on the CPU")
         network, trainer, reports = self.network, self._trainer, array("d", bytes(32 * rollouts))
-        rule = dict(zip(PACE, trainer._pace(eta)))
-        decays = trainer._trace_decays if trainer._credit == "traces" else _NOTHING
+        if self._native:
+            rule = dict(zip(PACE, trainer._pace(eta)))
+            decays = trainer._trace_decays if trainer._credit == "traces" else _NOTHING
+        else:
+            from .._gpu_training import _live_rollouts
+            rule = self._gpu_rule(eta)
         self._checked(_cpu_backend().rollout_finish(*self._record))
         if self._record[0][_ROOM] != steps + 1:
             self._move(steps + 1)
         completed, found = array("Q", (0,)), memoryview(reports)
 
         def piece(done: int, asked: int) -> int:
-            taken = self._taken()
-            status = _cpu_backend().rollout_practise(*network._cpu_bindings(self._timing["dt"]), taken, *self._record,
-                                                     self._pace, rule, decays, environment.address, steps, passes,
-                                                     found[4 * done:4 * (done + asked)], completed)
-            network._steps, network._adam_steps = taken
-            network._block_learner.continues = False
+            reported = found[4 * done:4 * (done + asked)]
+            if self._native:
+                taken = self._taken()
+                status = _cpu_backend().rollout_practise(*network._cpu_bindings(self._timing["dt"]), taken, *self._record,
+                                                         self._pace, rule, decays, environment.address, steps, passes,
+                                                         reported, completed)
+                network._steps, network._adam_steps = taken
+                network._block_learner.continues = False
+            else:
+                status = _live_rollouts.practise(network, self._record, rule, environment.address, steps, passes, reported,
+                                                 completed)
             environment.raise_failure()
             if status not in (0, _CANCELLED):
                 raise ValueError(f"the environments must match the network: {explained(status)}")
@@ -249,16 +254,8 @@ class PolicyTrainer:
 
         return tuple(PolicyReport(*found[4 * turn:4 * turn + 4]) for turn in range(in_pieces(rollouts, piece)))
 
-    def _learn_on_gpu(self, eta: float, passes: int, report: array[float]) -> int:
-        """Run and teach the network where it is, once for each pass."""
-        trainer, frames, rows = self._trainer, self._record[0][_FRAMES], self._environments
-        judged = [zeros((frames - 1) * rows) for _ in range(3)]
-        seen = memoryview(self._record[2])[_OBSERVATIONS:_OBSERVATIONS + frames * rows * self._inputs]
-        for turn in range(passes):
-            trainer.forward(frames_view(seen, (frames, rows, self._inputs)))
-            status = _cpu_backend().rollout_ask(*self._record, trainer._answers, *judged, not turn, report,
-                                                          trainer.signals)
-            if status:
-                return status
-            trainer.learn(eta)
-        return _cpu_backend().rollout_finish(*self._record)
+    def _gpu_rule(self, eta: float) -> Any:
+        """How the network runs and a step moves its weights on a GPU, which then keeps the moments that the step needs."""
+        from .._gpu_training._live_rollouts import rollout_rule
+        fine, _, *descent = self._trainer._pace(eta)
+        return rollout_rule(self._timing, fine, self._trainer._weight_decay, *descent)

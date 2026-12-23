@@ -72,8 +72,10 @@ module RolloutInterface:
     private:
         const Success: i32 = 0
         const Shape: i32 = 1
+        const Cancelled: i32 = 5
         const Storage: i32 = 6
         const Format: i32 = 7
+        const Setting: i32 = 11
 
         def rule_of(rule: ElisaLearnRolloutRule&) -> NetworkRule:
             NetworkRule{dt: rule.dt, tau_m: rule.tau_m, tau_r: rule.tau_r, eta: rule.eta, weight_decay: rule.weight_decay, momentum: rule.momentum, nesterov: rule.nesterov != 0, adam: rule.adam != 0, second_decay: rule.second_decay, epsilon: rule.epsilon, feedback: FeedbackRule{eta: 0.0, noise: 0.0, noise_rate: 0.0, noise_decay: 0.0, noise_seed: 0}, time_rate: 0.0, threads: rule.threads if rule.threads > 0 else 1}
@@ -189,6 +191,8 @@ module RolloutInterface:
                 _: Success
                 error reason: keeping(reason)
 
+include "./device_rollouts.elisa"
+
 export fn elisa_learn_rollout_sizes(network_counts: view[u64], room: u64, choices: mutable view[u64], cells: mutable view[u64]) -> i32 = RolloutInterface::sizes
 export fn elisa_learn_rollout_begin(counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], network_counts: view[u64], room: u64, aims: ElisaLearnRolloutAims&) -> i32 = RolloutInterface::begin
 export fn elisa_learn_rollout_move(network_counts: view[u64], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], new_counts: mutable view[u64], new_choices: mutable view[u32], new_cells: mutable view[f32]) -> i32 = RolloutInterface::move
@@ -196,6 +200,9 @@ export fn elisa_learn_rollout_start(network_counts: mutable view[u64], network_c
 export fn elisa_learn_rollout_step(network_counts: mutable view[u64], network_cells: mutable view[f32], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnRolloutRule&, rewards: view[f32], elapsed: view[f32], ended: view[u32], observations: view[f32], actions: mutable view[u32]) -> i32 = RolloutInterface::step
 export fn elisa_learn_rollout_learn(network_counts: mutable view[u64], network_cells: mutable view[f32], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnRolloutRule&, passes: u64, report: mutable view[f64]) -> i32 = RolloutInterface::learn
 export fn elisa_learn_rollout_practise(network_counts: mutable view[u64], network_cells: mutable view[f32], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnRolloutRule&, environment: ElisaLearnEnvironment&, steps: u64, passes: u64, reports: mutable view[f64], completed: mutable view[u64], cancelled: u32&?) -> i32 = RolloutInterface::practise
+export fn elisa_learn_rollout_practise_device(network_counts: mutable view[u64], network_cells: mutable view[f32], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnRolloutRule&, environment: ElisaLearnEnvironment&, steps: u64, passes: u64, reports: mutable view[f64], completed: mutable view[u64], device: u64, message: mutable view[u8], cancelled: u32&?) -> i32 = RolloutInterface::practise_device
+export fn elisa_learn_rollout_practise_live(live: view[u64], network_counts: mutable view[u64], ranges: view[u32], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnRolloutRule&, environment: ElisaLearnEnvironment&, steps: u64, passes: u64, reports: mutable view[f64], completed: mutable view[u64], message: mutable view[u8], cancelled: u32&?) -> i32 = RolloutInterface::practise_live
+export fn elisa_learn_rollout_learn_live(live: view[u64], network_counts: mutable view[u64], ranges: view[u32], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnRolloutRule&, passes: u64, report: mutable view[f64], message: mutable view[u8]) -> i32 = RolloutInterface::learn_live
 export fn elisa_learn_rollout_save(counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], path: cstr) -> i32 = RolloutInterface::save
 export fn elisa_learn_rollout_saved(path: cstr, choices: mutable view[u64], cells: mutable view[u64]) -> i32 = RolloutInterface::saved
 export fn elisa_learn_rollout_load(counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], path: cstr) -> i32 = RolloutInterface::resume

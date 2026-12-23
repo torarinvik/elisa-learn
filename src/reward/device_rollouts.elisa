@@ -1,0 +1,86 @@
+"""
+Whole rollouts of a network that runs and learns on a GPU. The device answers what
+the environments show, a frame at a time, while the record, the choices and what
+they were worth stay on the processor.
+"""
+include "./rollout_learner.elisa"
+include "../blocks/signal_practice.elisa"
+
+# Ask of a rollout's outputs what its rewards say. The first pass works out what every choice was worth.
+handler static ByRewards(learner: RolloutLearner, judged: RolloutLearners::Judged, first: bool, report: mutable view[f64]) for Judgement:
+    def judged(block: Stretch, rates: view[f32], signals: mutable view[f32]) -> f64:
+        catch RolloutLearners::ask(learner, rates, judged, first, report, signals):
+            _: 0.0
+            error _: 0.0 / 0.0
+
+extend RolloutLearners:
+    private:
+        # Room for the outputs of every frame of a record.
+        struct DeviceRoom:
+            rates: darray[f32]
+            signals: darray[f32]
+
+        def device_room(learner: RolloutLearner, frames: usize) -> DeviceRoom can[Abort.Panic, Memory.Allocate]:
+            size = frames * RolloutLayout::number(learner, RolloutCount::Rows) * RolloutLayout::number(learner, RolloutCount::OutputNeurons)
+            DeviceRoom{rates: [0.0 for _ in 0..<size], signals: [0.0 for _ in 0..<size]}
+
+        # Whether the record belongs to a network with these counts.
+        def recorded_of(counts: view[u64], learner: RolloutLearner) -> void error[RolloutError] can[Abort.Panic]:
+            try checked(learner)
+            raise RolloutError.Shape if learner.counts[RolloutCount::Rows] != counts[0] or learner.counts[RolloutCount::Inputs] != NetworkLayout::width(counts, 0) or learner.counts[RolloutCount::OutputNeurons] != NetworkLayout::width(counts, NetworkLayout::layers(counts))
+
+        def shown_there(work: GpuWork, inputs: view[f32]) -> GpuWork:
+            GpuWork{..work, lessons: BlockLessons{rates: work.lessons.rates, inputs: inputs, targets: inputs[0:0]}}
+
+        # What the network, which goes on from where it was, answers to one frame.
+        def answered_there(work: GpuWork, observations: view[f32], room: DeviceRoom) -> view[f32] error[RolloutError] can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            _ =
+                taken: mutable view[u64] = work.learner.network.counts
+                taken[2] <- taken[2] + 1
+            size = GpuBlocks::signal_room(work, 1)
+            raise RolloutError.Device if not GpuBlocks::recorded(shown_there(work, observations), Stretch{first: 0, steps: 1}, room.signals[0:size], room.rates[0:size])
+            room.rates[0:size]
+
+        handler static OnDevice(work: GpuWork, learner: RolloutLearner, room: DeviceRoom) for Acting:
+            def started(observations: view[f32], chosen: mutable view[u32]) -> void error[RolloutError]:
+                raise RolloutError.Device if not GpuBlocks::rest(work)
+                none = learner.cells[0:0]
+                try note(learner, (try answered_there(work, observations, room)), RolloutOutcome{rewards: none, elapsed: none, ended: chosen[0:0]}, observations, chosen)
+
+            def stepped(outcome: RolloutOutcome, observations: view[f32], chosen: mutable view[u32]) -> void error[RolloutError]:
+                try note(learner, (try answered_there(work, observations, room)), outcome, observations, chosen)
+
+            def learned(passes: u64, report: mutable view[f64]) -> void error[RolloutError]:
+                try learn_there(work, learner, passes, report)
+
+        # One pass over the rollout.
+        def taught_there(work: GpuWork, learner: RolloutLearner, judged: Judged, first: bool, room: GpuBlocks::SignalRoom, report: mutable view[f64]) -> void error[RolloutError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            can Judgement with ByRewards(learner, judged, first, report):
+                catch GpuBlocks::judged_block(work, Stretch{first: 0, steps: RolloutLayout::number(learner, RolloutCount::Frames)}, work.network_rule.eta, room):
+                    _: pass
+                    error reason:
+                        raise RolloutError.Shape if reason == BlockError.Diverged
+                        raise RolloutError.Device
+
+    public:
+        # As `learn`, on the device of WORK, whose blocks have room for the rollout.
+        def learn_there(work: GpuWork, learner: RolloutLearner, passes: u64, report: mutable view[f64]) -> void error[RolloutError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            try recorded_of(work.learner.network.counts, learner)
+            raise RolloutError.Shape if report.len != 4
+            raise RolloutError.Unstarted if learner.counts[RolloutCount::Frames] < 2
+            for index in 0..<report.len |report|:
+                report[index] <- 0.0
+            _ = |report|
+                room: mutable DeviceRoom = device_room(learner, RolloutLayout::number(learner, RolloutCount::Frames))
+                advantages: mutable darray[f32] = unjudged(learner)
+                returns: mutable darray[f32] = unjudged(learner)
+                counts: mutable darray[f32] = unjudged(learner)
+                for turn in 0..<passes |report, room, advantages, returns, counts|:
+                    try taught_there(shown_there(work, seen(learner)), learner, Judged{advantages: advantages[:], returns: returns[:], counts: counts[:]}, turn == 0, GpuBlocks::SignalRoom{rates: room.rates[:], signals: room.signals[:]}, report)
+            learner.counts[RolloutCount::Frames] <- 0
+
+        # As `practise`, on the device of WORK, whose blocks have a frame more than the steps.
+        def practise_there(work: GpuWork, learner: RolloutLearner, environment: ElisaLearnEnvironment&, steps: u64, passes: u64, reports: mutable view[f64], completed: mutable view[u64]) -> bool error[RolloutError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, Cancellation]:
+            try recorded_of(work.learner.network.counts, learner)
+            can Acting with OnDevice(work, learner, device_room(learner, 1)):
+                return try practise_acting(learner, environment, steps, passes, reports, completed)

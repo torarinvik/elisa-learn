@@ -81,7 +81,8 @@ helps to try an environment out, but Python then runs in every turn.
 
 `elisa_learn_policy_practise`, `elisa_learn_actor_practise` and
 `elisa_learn_rollout_practise` do the same for the
-[library's own learners](library.md#policies-from-c). They take an
+[library's own learners](library.md#policies-from-c), and
+`elisa_learn_rollout_practise_device` runs the network on a GPU. They take an
 `ElisaLearnEnvironment`, which holds the function and its context, or which
 `elisa_learn_recording_begin` fills in for a recording, and a flag that ends the
 call from another thread. The consumers in [`tests/interface`](../tests/interface)

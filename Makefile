@@ -237,7 +237,7 @@ NETWORK_SOURCES := src/interface/elisa_learn_networks.elisa $(wildcard src/netwo
 	$(wildcard src/gpu/*.elisa src/gpu/blocks/*.elisa src/gpu/newton/*.elisa)
 # The policies step networks, and fuse as they do.
 POLICY_SOURCES := src/interface/elisa_learn_policies.elisa $(wildcard src/reward/*.elisa) $(wildcard src/credit/*.elisa) \
-	src/interface/rollouts.elisa src/interface/actors.elisa src/interface/quantiles.elisa src/objectives/quantiles.elisa \
+	src/interface/rollouts.elisa src/interface/device_rollouts.elisa src/interface/actors.elisa src/interface/quantiles.elisa src/objectives/quantiles.elisa \
 	src/exploration/random_numbers.elisa src/plasticity/parameters.elisa src/objectives/outcomes.elisa $(NETWORK_SOURCES)
 CREDIT_SOURCES := src/interface/elisa_learn_credit.elisa src/interface/protection.elisa src/interface/device_signals.elisa \
 	$(patsubst %,src/plasticity/%.elisa,parameters importance rehearsal feature_gates) $(wildcard src/credit/*.elisa) $(wildcard src/objectives/*.elisa) \
@@ -395,7 +395,7 @@ test-library: library $(LIBRARY_TESTS)
 	./build/policy_consumer build/library_test/policy
 	./build/actor_consumer build/library_test/actor
 	./build/quantile_consumer
-	./build/rollout_consumer build/library_test/acting build/library_test/rollout
+	./build/rollout_consumer build/library_test/acting build/library_test/rollout $(if $(wildcard src/elisa_learn/_metal.dylib),metal src/elisa_learn)
 	./build/exploration_consumer build/library_test/exploration
 	./build/estimation_consumer
 	./build/mixture_consumer build/library_test/mixture
