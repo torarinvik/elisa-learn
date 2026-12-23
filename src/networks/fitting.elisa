@@ -207,9 +207,11 @@ module NetworkFitting:
                 return try trained(network, rule, lessons, losses) if as_given and last - first == steps
             inputs: mutable darray[f32] = [0.0 for _ in 0..<(losses.len * (last - first) * input_width(network))]
             targets: mutable darray[f32] = [0.0 for _ in 0..<(losses.len * (last - first) * target_width(network))]
-            for index in 0..<losses.len |inputs, targets|:
-                chunk = share_of(Lessons{inputs: inputs[:], targets: targets[:]}, losses.len, index)
-                raise FitError.Shape if not gathered(network, plan, share_of(lessons, losses.len, index), order, first, last, chunk.inputs, chunk.targets)
+            _ = |inputs, targets|
+                input_count = inputs.count / losses.len
+                target_count = targets.count / losses.len
+                for index in 0..<losses.len |inputs, targets|:
+                    raise FitError.Shape if not gathered(network, plan, share_of(lessons, losses.len, index), order, first, last, inputs[index * input_count:(index + 1) * input_count], targets[index * target_count:(index + 1) * target_count])
             try trained(network, rule, Lessons{inputs: inputs[:], targets: targets[:]}, losses)
 
         # Take one pass of STEPS steps. MEANS receives each network's mean loss.
