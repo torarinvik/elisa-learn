@@ -9,10 +9,15 @@ Metal lists a Mac's GPUs in.
 
 from __future__ import annotations
 
+import os
+from ctypes import POINTER, c_char_p, c_int32, c_size_t, c_uint64
 from functools import cache
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from ._types import Device
 
 # Every backend a network can name: the CPU, then the GPU backends.
@@ -47,8 +52,16 @@ def device_count(kind: str) -> int:
         raise ValueError(f"unknown backend {kind!r}; choose cpu, metal, cuda or rocm")
     if kind == "cpu":
         return 1
-    from ._gpu_training._native import device_count as gpu_count
-    return gpu_count(kind)
+    count, folder = (c_uint64 * 1)(), os.fsencode(Path(__file__).parent)
+    return 0 if _counting()(kind.encode(), folder, count, 1, None, 0) else count[0]
+
+
+@cache
+def _counting() -> Callable[..., int]:
+    """The library's function that counts a backend's devices."""
+    from . import _library_binding
+    signature = (c_char_p, c_char_p, POINTER(c_uint64), c_size_t, c_char_p, c_size_t)
+    return _library_binding.functions("device_", {"count": signature}, c_int32)["count"]
 
 
 @cache

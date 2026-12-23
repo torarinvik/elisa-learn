@@ -47,6 +47,13 @@ readable until `former` is disowned. Ask again too after the network has learned
 on a device: `lend` brings back what it learned there. In Elisa an `OwnedNetwork`
 of [`owned_network.elisa`](../src/networks/owned_network.elisa) owns the arrays
 itself, and is freed with the block that holds it.
+[`owned_copies.elisa`](../src/networks/owned_copies.elisa) makes such networks from
+others: a population of new networks or of copies, one network of it by itself, the
+same networks for another batch or with other time constants, and those that a
+checkpoint holds. [`populations.elisa`](../tests/networks/populations.elisa) uses them all.
+`DenseNetworks::advance_coupled` steps a network of two layers as Python's
+`TwoLayerGLE` does, under inputs and error signals that stay; see
+[`coupled.elisa`](../tests/networks/coupled.elisa).
 
 `elisa_learn_network_fit` takes many passes over the same frames in one call,
 each with its own learning rate. It can shuffle the frames, hold each for
@@ -68,6 +75,13 @@ is the contract, and
 [`network_consumer.c`](../tests/interface/network_consumer.c) a complete
 program. [`observed_fit_consumer.c`](../tests/interface/observed_fit_consumer.c)
 scores, keeps, resumes and watches a fit.
+
+In Elisa a `HeldOutScore` of
+[`held_out_score.elisa`](../src/networks/held_out_score.elisa) names the measure, the
+frames and the labels or numbers they should give. `HeldOutScores::of_networks`
+scores networks by themselves, and the handler `ScoresHeldOut` lets
+`NetworkFitting::observed` do so after each pass.
+[`scored_fit.elisa`](../tests/networks/scored_fit.elisa) is a complete program.
 
 With the same seed, settings and frames, these networks have the same
 weights, state and losses as Python's `MultilayerGLE` on the CPU, bit for bit,
@@ -124,11 +138,30 @@ populations are refused.
 program.
 
 The device argument is zero for the CPU. For a GPU it is a handle that
-`elisa_learn_device_open` answers, given `"metal"` and the folder where
-`make metal` put the backend. The library then owns the device, its buffers and
-the loop, so a C or Elisa program trains there without Python. `"cuda"` and
-`"rocm"` take the same path, but no such device has tested it. Each call copies
-the learner to the GPU and back, so let one call take many passes.
+`elisa_learn_device_open` answers, given a device's name and the folder where
+`make metal`, `make cuda` or `make rocm` put the backend. The name is
+`"metal"`, `"cuda"` or `"rocm"` for the default device, or has a number, as in
+`"cuda:1"`; `elisa_learn_device_count` says how many there are.
+[`devices.elisa`](../src/interface/devices.elisa) is the contract. The library
+then owns the device, its buffers and the loop, so a C or Elisa program trains
+there without Python. `"rocm"` takes CUDA's path, but no such device has tested
+it. Each call copies the learner to the GPU and back, so let one call take many
+passes.
+
+`elisa_learn_blocks_train_detailed` also takes an `ElisaLearnBlockDetails`. Its
+`samples` say which part of a larger batch the lessons are, so that a
+curvature's probes draw the same noise however the batch is shared out. Its
+`device` says how a GPU takes the blocks: which passes, and what its matrix
+products read and its tapes keep in half precision, as
+[`matrix_precision` and `tape_precision`](block_learning.md#settings) do.
+
+In Elisa, whoever wants to see each block's gradient before it is used handles
+the effect of [`block_pause.elisa`](../src/blocks/block_pause.elisa) around
+`BlockTraining::train`. The handler may replace the gradient and the losses, or
+give the training up. `BlockWatch.Numbers` has every pause bring the gradients to the
+handler, wherever they are, and take them back as it leaves them, which is how several
+machines add up theirs. `Unwatched` is the handler that does nothing. Run
+`make test-native-blocks` for an example.
 
 On Metal the weights are those of `MultilayerGLE.train_blocks`, bit for bit,
 except where a `damping_floor` below 0.001 leaves the curvature to the CPU: then
@@ -171,3 +204,44 @@ fit's seed above the lowest 64, and `vectorized` for a fit on the processor.
 the contract, and
 [`device_fit_consumer.c`](../tests/interface/device_fit_consumer.c) a program that
 compares both devices and resumes a fit on each.
+
+## A network that stays on a GPU
+
+A network that the library owns can be lent to a device, where it runs and learns
+from call to call without being copied back and forth. An Elisa program lends an
+`OwnedNetwork` that it has handed to `NetworkHandles`:
+
+```elisa
+include "src/blocks/device_examples.elisa"
+
+def improved(network: u64, device: uintptr, rule: NetworkRule, blocks: BlockRule, lessons: BlockLessons, losses: mutable view[f64], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+    copy = try DeviceNetworks::lent(network, device, message)
+    defer block:
+        DeviceNetworks::released(copy)
+    can Cancellation with Uncancelled():
+        can BlockPauses with Unwatched():
+            try DeviceNetworks::trained(DeviceNetworks::lying_at(copy), rule, blocks, lessons, losses, message)
+    try DeviceNetworks::brought_back(DeviceNetworks::lying_at(copy), message)
+```
+
+`GpuLibrary::open` opens the device. The network's own cells stay as they were until
+`brought_back`, or until somebody asks for them by `NetworkHandles::current`.
+Whoever writes to them calls `sent`. The curvature and the calibrated boundary stay
+with the copy. What else a copy can do is spread over these files:
+
+| File | What the copy does |
+| --- | --- |
+| [`device_network.elisa`](../src/blocks/device_network.elisa) | runs chunks of steps, learning or not |
+| [`device_frames.elisa`](../src/blocks/device_frames.elisa) | keeps frames on the device to use them again |
+| [`device_learning.elisa`](../src/blocks/device_learning.elisa) | learns in blocks, or from sequences with a rate each |
+| [`device_examples.elisa`](../src/blocks/device_examples.elisa) | gathers sequences from examples by their numbers |
+| [`device_fitting.elisa`](../src/blocks/device_fitting.elisa) | takes a whole fit, scored and watched |
+| [`device_practice.elisa`](../src/blocks/device_practice.elisa) | brings its outputs nearer to any aim that the processor judges |
+| [`device_replay.elisa`](../src/prediction/device_replay.elisa) | learns to predict what actions lead to, from a history kept on the device |
+| [`copy_rollouts.elisa`](../src/reward/copy_rollouts.elisa) | acts in an environment and learns from the rewards |
+
+From C, `elisa_learn_device_network_open` answers a number for the copy, which the
+functions of the same prefix take. They cover the first five files;
+[`device_networks.elisa`](../src/interface/device_networks.elisa) is their contract, and
+[`device_network_consumer.c`](../tests/interface/device_network_consumer.c) a complete
+program.

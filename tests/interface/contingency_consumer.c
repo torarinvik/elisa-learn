@@ -50,7 +50,7 @@ static int64_t outcomes(void *context, uint64_t tiger, uint64_t state, uint64_t 
     return 2;
 }
 
-static int64_t advance(void *context, uint64_t tiger, uint64_t state, uint64_t *observations, uint64_t count, uint64_t *states) {
+static int64_t advance(void *context, uint64_t tiger, uint64_t state, const uint64_t *observations, uint64_t count, uint64_t *states) {
     ++((Doors *)context)->moves;
     for (uint64_t place = 0; place < count; ++place) {
         REQUIRE(tiger < HYPOTHESES && (observations[place] == LEFT_GROWL || observations[place] == RIGHT_GROWL));
@@ -59,7 +59,7 @@ static int64_t advance(void *context, uint64_t tiger, uint64_t state, uint64_t *
     return 0;
 }
 
-static void planned(void *context, ElisaLearnContingentPlan *plan) {
+static void planned(void *context, const ElisaLearnContingentPlan *plan) {
     Doors *doors = context;
     ++doors->plans;
     doors->first = plan->decisions[plan->root];

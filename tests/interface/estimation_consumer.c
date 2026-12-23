@@ -9,7 +9,8 @@
 
 /* Where a track counts its steps, and where its belief begins. */
 enum { TAKEN = 2, BELIEF = 3 };
-enum { STEPS = 200, SHAPE = 1, FULL = 23, SETTING = 41, UNSOLVED = 42, IMPOSSIBLE = 43 };
+#define SAVED "build/estimate.checkpoint"
+enum { STEPS = 200, SHAPE = 1, STORAGE = 6, FORMAT = 7, FULL = 23, SETTING = 41, UNSOLVED = 42, IMPOSSIBLE = 43 };
 
 #define REQUIRE(condition)                                            \
     do {                                                              \
@@ -181,6 +182,24 @@ static void guesses(void) {
     REQUIRE(memcmp(trust, kept, sizeof trust) == 0);
 }
 
+/* What is saved goes on as if it had never stopped. */
+static void keeping(void) {
+    double mean[] = {0, 0}, covariance[] = {4, 0, 0, 4}, transition[] = {1, 1, 0, 1}, doubt[] = {0.01, 0, 0, 0.01}, cells[64] = {0}, saved[64] = {0};
+    uint64_t length = elisa_learn_track_cells(2, 1), count, guesses;
+    REQUIRE(length <= 64 && elisa_learn_track_begin(cells, length, 1, mean, 2, covariance, 4) == 0);
+    REQUIRE(elisa_learn_track_predict(cells, length, transition, 4, doubt, 4, 1, NULL, 0, NULL, 0) == 0);
+    REQUIRE(elisa_learn_track_save(cells, length, SAVED) == 0 && elisa_learn_track_saved(SAVED, &count, 1) == 0 && count == length);
+    REQUIRE(elisa_learn_track_load(saved, length, SAVED) == 0 && memcmp(saved, cells, sizeof cells) == 0);
+    REQUIRE(elisa_learn_track_load(saved, length - 1, SAVED) == FORMAT);
+
+    double states[] = {1, 2, 3, 4}, weights[] = {0.25, 0.75}, cloud[6];
+    REQUIRE(elisa_learn_particle_save(states, 4, weights, 2, SAVED) == 0 && elisa_learn_particle_saved(SAVED, &count, 1) == 0 && count == 6);
+    REQUIRE(elisa_learn_particle_load(cloud, 6, &guesses, 1, SAVED) == 0 && guesses == 2);
+    REQUIRE(memcmp(cloud, weights, sizeof weights) == 0 && memcmp(cloud + 2, states, sizeof states) == 0);
+    weights[0] = 0.5;
+    REQUIRE(elisa_learn_particle_save(states, 4, weights, 2, SAVED) == FORMAT);
+}
+
 static void watching(void) {
     double known[6] = {0}, watch[8] = {0}, calibration[4];
     float values[] = {1, 10, 3, NAN, 5, 30}, trust[2], steps[STEPS];
@@ -188,12 +207,22 @@ static void watching(void) {
     REQUIRE(known[0] == 3 && known[1] == 20 && known[4] == 3 && known[5] == 2);
     REQUIRE(elisa_learn_noise_precision(known, 6, 1e-3, 1, trust, 2) == 0 && fabsf(trust[0] + trust[1] - 2) < 1e-5f);
     REQUIRE(elisa_learn_noise_observe(known, 6, values, 5, 0) == SHAPE);
+    double kept[6] = {0}, rate = -1;
+    uint64_t cells;
+    REQUIRE(elisa_learn_noise_save(known, 6, 0.25, SAVED) == 0 && elisa_learn_noise_saved(SAVED, &cells, 1) == 0 && cells == 6);
+    REQUIRE(elisa_learn_noise_load(kept, 6, &rate, 1, SAVED) == 0 && rate == 0.25 && memcmp(kept, known, sizeof kept) == 0);
+    REQUIRE(elisa_learn_noise_load(kept, 3, &rate, 1, SAVED) == FORMAT && elisa_learn_changes_saved(SAVED, &cells, 1) == FORMAT);
+    REQUIRE(elisa_learn_noise_saved("build/no such file", &cells, 1) == STORAGE);
 
     ElisaLearnChangeRule rule = {.rate = 0.005, .settle = 50, .slack = 0.5, .limit = 10, .spike = 3};
     uint32_t random = 3, changed;
     uint64_t row;
     for (int step = 0; step < STEPS; step++) steps[step] = (float)(noise(&random) + (step >= 120 ? 4 : 0));
     REQUIRE(elisa_learn_changes_watch(watch, 8, steps, 120, &rule, &changed, 1, &row, 1) == 0 && row == 0);
+    ElisaLearnChangeRule same = {0};
+    double saved[8];
+    REQUIRE(elisa_learn_changes_save(watch, 8, &rule, SAVED) == 0 && elisa_learn_changes_load(saved, 8, &same, SAVED) == 0);
+    REQUIRE(memcmp(saved, watch, sizeof watch) == 0 && memcmp(&same, &rule, sizeof rule) == 0);
     REQUIRE(elisa_learn_changes_watch(watch, 8, steps + 120, STEPS - 120, &rule, &changed, 1, &row, 1) == 0);
     REQUIRE(row > 1 && row < 10 && changed == 1);
     rule.spike = 20;
@@ -203,6 +232,8 @@ static void watching(void) {
     for (int step = 0; step < 2000; step++) REQUIRE(elisa_learn_calibration_observe(calibration, 4, 1, 3 * noise(&random)) == 0);
     REQUIRE(calibration[0] > 2 && calibration[0] < 4 && calibration[1] > 0.95 && calibration[2] == 2000);
     REQUIRE(elisa_learn_calibration_observe(calibration, 4, 0, 1) == SETTING);
+    REQUIRE(elisa_learn_calibration_save(calibration, 4, SAVED) == 0 && elisa_learn_calibration_load(saved, 4, SAVED) == 0);
+    REQUIRE(memcmp(saved, calibration, sizeof calibration) == 0 && remove(SAVED) == 0);
 
     double design[] = {1, 0, 1, 1, 1, 2}, targets[] = {1, 3, 5}, solution[2];
     REQUIRE(elisa_learn_least_squares(design, 6, targets, 3, 2, 1e-12, solution, 2, &row, 1) == 0);
@@ -217,6 +248,7 @@ int main(void) {
     tracks();
     clouds();
     guesses();
+    keeping();
     watching();
     return 0;
 }

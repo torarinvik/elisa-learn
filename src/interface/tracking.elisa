@@ -20,16 +20,23 @@ how it changes with the state where `expected` says what the readings should hav
 `smooth` writes what the state was at the start and after each step, given everything
 seen before and after it: the means, and then the covariances.
 
-A call that is refused changes nothing. Status 23 says that there is no room for the
+`save` writes a track with all its steps to a file, and `load` fills one of as many cells
+as `saved` answers, which has no room for more steps.
+
+A call that is refused changes nothing. Status 6 says that a file could not be read or
+written, and 7 that it holds no whole track, or that what was to be saved is none. Status 23 says that there is no room for the
 steps: `move` copies the track into a longer array. Status 43 says that a covariance is
 not one.
 """
 include "../estimation/track.elisa"
+include "../estimation/belief_checkpoints.elisa"
 
 module TrackInterface:
     private:
         const Success: i32 = 0
         const Shape: i32 = 1
+        const Storage: i32 = 6
+        const Format: i32 = 7
         const Full: i32 = 23
         const Impossible: i32 = 43
 
@@ -38,6 +45,11 @@ module TrackInterface:
                 TrackError.Shape: Shape
                 TrackError.Full: Full
                 TrackError.Impossible: Impossible
+
+        def keeping(reason: CheckpointError) -> i32:
+            match reason:
+                CheckpointError.Storage: Storage
+                CheckpointError.Format: Format
 
         def whole(cells: mutable view[f64]) -> StateTrack:
             StateTrack{cells: cells}
@@ -90,6 +102,25 @@ module TrackInterface:
                 _: Success
                 error reason: refused(reason)
 
+        def save(track: mutable view[f64], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch BeliefCheckpoints::save_track(whole(track), path):
+                _: Success
+                error reason: keeping(reason)
+
+        def saved(path: cstr, count: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if count.len != 1
+            catch BeliefCheckpoints::track_cells(path):
+                cells:
+                    count[0] <- cells.u64()
+                    Success
+                error reason:
+                    keeping(reason)
+
+        def load(track: mutable view[f64], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch BeliefCheckpoints::load_track(whole(track), path):
+                _: Success
+                error reason: keeping(reason)
+
 export fn elisa_learn_track_cells(numbers: u64, room: u64) -> u64 = TrackInterface::cells
 export fn elisa_learn_track_begin(track: mutable view[f64], room: u64, mean: mutable view[f64], covariance: mutable view[f64]) -> i32 = TrackInterface::begin
 export fn elisa_learn_track_restart(track: mutable view[f64]) -> i32 = TrackInterface::restart
@@ -99,3 +130,6 @@ export fn elisa_learn_track_correct(track: mutable view[f64], seen: view[f64], n
 export fn elisa_learn_track_filter(track: mutable view[f64], transition: view[f64], noise: view[f64], elapsed: f64, control: view[f64], seen: view[f64], reading_noise: view[f64], actions: view[f64], readings: view[f64], scores: mutable view[f64]) -> i32 = TrackInterface::filter
 export fn elisa_learn_track_smooth(track: mutable view[f64], means: mutable view[f64], covariances: mutable view[f64]) -> i32 = TrackInterface::smooth
 export fn elisa_learn_track_move(track: mutable view[f64], larger: mutable view[f64], room: u64) -> i32 = TrackInterface::move
+export fn elisa_learn_track_save(track: mutable view[f64], path: cstr) -> i32 = TrackInterface::save
+export fn elisa_learn_track_saved(path: cstr, count: mutable view[u64]) -> i32 = TrackInterface::saved
+export fn elisa_learn_track_load(track: mutable view[f64], path: cstr) -> i32 = TrackInterface::load

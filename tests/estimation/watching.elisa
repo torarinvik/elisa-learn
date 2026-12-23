@@ -1,0 +1,107 @@
+include "../../src/estimation/estimate_checkpoints.elisa"
+
+const PATH: cstr = "build/test_watching.checkpoint"
+
+error Failure:
+    Case(number: i32)
+
+def require(sound: bool, number: i32) -> void error[Failure]:
+    raise Failure.Case(number) if not sound
+
+def same(left: view[f64], right: view[f64]) -> bool:
+    return false if left.len != right.len
+    for place, value in left.enumerate() |equal: bool = true| -> equal:
+        equal <- equal and value == right[place]
+
+def noise_seen(estimate: NoiseEstimate) -> void error[Failure, WatchingError] can[Abort.Panic, Memory.Allocate]:
+    values: darray[f32] = [1.0, 10.0, 3.0, 0.0 / 0.0, 1.0, 30.0]
+    try NoiseEstimates::observe(estimate, values[:])
+    # The third number of the second feature is missing.
+    try require(NoiseEstimates::count(estimate)[0] == 3.0 and NoiseEstimates::count(estimate)[1] == 2.0 and NoiseEstimates::mean(estimate)[1] == 20.0, 1)
+
+# Both take in the same, and know the same after it.
+def noise_goes_on(estimate: NoiseEstimate, resumed: NoiseEstimate) -> void error[Failure, WatchingError] can[Abort.Panic, Memory.Allocate]:
+    try require(resumed.rate == 0.25 and same(resumed.cells, estimate.cells), 2)
+    values: darray[f32] = [2.0, 15.0]
+    try NoiseEstimates::observe(estimate, values[:])
+    try NoiseEstimates::observe(resumed, values[:])
+    try require(same(resumed.cells, estimate.cells), 3)
+
+def noise_trusted(estimate: NoiseEstimate) -> void error[Failure, WatchingError] can[Abort.Panic, Memory.Allocate]:
+    trust: mutable darray[f32] = [0.0, 0.0]
+    try NoiseEstimates::precision(estimate, 0.001, true, trust[:])
+    try require(trust[0] > trust[1] and trust[0] + trust[1] > 1.999 and trust[0] + trust[1] < 2.001, 4)
+
+# A file of something else changes nothing.
+def noise_refused() -> void error[Failure] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    cells: mutable darray[f64] = [7.0 for _ in 0..<ChangeDetectors::cells(1)]
+    catch EstimateCheckpoints::load_detector(cells[:], PATH):
+        _: raise Failure.Case(5)
+        error reason: try require(reason == CheckpointError.Format and cells[0] == 7.0, 6)
+
+# A program that learns how noisy two features are, stops, and goes on from a file as if it had never stopped.
+def noise() -> void error[Failure, WatchingError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    _ =
+        cells: mutable darray[f64] = [0.0 for _ in 0..<NoiseEstimates::cells(2)]
+        estimate = NoiseEstimate{rate: 0.25, cells: cells[:]}
+        try noise_seen(estimate)
+        try noise_trusted(estimate)
+        try EstimateCheckpoints::save_noise(estimate, PATH)
+        again: mutable darray[f64] = [0.0 for _ in 0..<try EstimateCheckpoints::noise_cells(PATH)]
+        try noise_goes_on(estimate, NoiseEstimate{rate: try EstimateCheckpoints::load_noise(again[:], PATH), cells: again[:]})
+    try noise_refused()
+
+# Numbers around nought, and from the hundredth on around four.
+def numbers(first: usize, count: usize) -> darray[f32] can[Memory.Allocate]:
+    values: darray[f64] = [(0.5 if step % 2 == 0 else -0.5) + (4.0 if step >= 100 else 0.0) for step in first..<first + count]
+    [value.f32() for value in values]
+
+def watched(detector: ChangeDetector, first: usize, changed: mutable view[u32]) -> u64 error[WatchingError] can[Abort.Panic, Memory.Allocate]:
+    values = numbers(first, 100)
+    try ChangeDetectors::observe(detector, values[:], changed)
+
+def changes_go_on(detector: ChangeDetector, resumed: ChangeDetector) -> void error[Failure, WatchingError] can[Abort.Panic, Memory.Allocate]:
+    try require(resumed.alarm.limit == 10.0 and same(resumed.cells, detector.cells), 11)
+    changed: mutable darray[u32] = [0]
+    rows = try watched(resumed, 100, changed[:])
+    try require(rows > 0 and rows < 10 and changed[0] == 1, 12)
+    try require((try watched(detector, 100, changed[:])) == rows and same(resumed.cells, detector.cells), 13)
+
+def change_refused(cells: mutable view[f64]) -> void error[Failure] can[Abort.Panic, Memory.Allocate]:
+    changed: mutable darray[u32] = [0]
+    catch watched(ChangeDetector{alarm: Averages::Alarm{rate: 0.005, settle: 1.0, slack: 0.5, limit: 10.0, spike: 3.0}, cells: cells}, 0, changed[:]):
+        _: raise Failure.Case(14)
+        error reason: try require(reason == WatchingError.Setting, 15)
+
+def changes_saved(detector: ChangeDetector) -> void error[Failure, WatchingError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    _ =
+        changed: mutable darray[u32] = [0]
+        try require((try watched(detector, 0, changed[:])) == 0, 10)
+    try EstimateCheckpoints::save_detector(detector, PATH)
+    _ =
+        again: mutable darray[f64] = [0.0 for _ in 0..<try EstimateCheckpoints::detector_cells(PATH)]
+        try changes_go_on(detector, ChangeDetector{alarm: try EstimateCheckpoints::load_detector(again[:], PATH), cells: again[:]})
+
+def changes() -> void error[Failure, WatchingError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    cells: mutable darray[f64] = [0.0 for _ in 0..<ChangeDetectors::cells(1)]
+    try changes_saved(ChangeDetector{alarm: Averages::Alarm{rate: 0.005, settle: 50.0, slack: 0.5, limit: 10.0, spike: 3.0}, cells: cells[:]})
+    try change_refused(cells[:])
+
+def calibration() -> void error[Failure, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    cells: mutable darray[f64] = [0.0 for _ in 0..<Calibrations::Cells]
+    try require(Calibrations::begin(cells[:], 0.05) and Calibrations::observe(cells[:], 1.0, 3.0), 20)
+    try EstimateCheckpoints::save_calibration(cells[:], PATH)
+    again: mutable darray[f64] = [0.0 for _ in 0..<Calibrations::Cells]
+    try EstimateCheckpoints::load_calibration(again[:], PATH)
+    try require(same(again[:], cells[:]), 21)
+    try require(Calibrations::observe(cells[:], 2.0, 1.0) and Calibrations::observe(again[:], 2.0, 1.0) and same(again[:], cells[:]), 22)
+
+def run() -> void error[Failure, WatchingError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    try noise()
+    try changes()
+    try calibration()
+
+def main() -> i32:
+    catch run():
+        _: 0
+        error _: 1

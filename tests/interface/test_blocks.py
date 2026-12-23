@@ -11,7 +11,7 @@ from pathlib import Path
 from random import Random
 from typing import TYPE_CHECKING, Any
 
-from elisa_learn import GLEPopulation, MultilayerGLE, available_devices
+from elisa_learn import GLEPopulation, MultilayerGLE, available_devices, device_count
 from elisa_learn.networks import (
     BlockLearner,
     Cancellation,
@@ -105,6 +105,38 @@ class BlockLearnerTests(unittest.TestCase):
                             else:
                                 self.assert_close(network.part(place, part), layer[part], 1e-4)
                     self.assert_close(losses, expected, 1e-12 if device == GPU else 1e-5)
+
+    @unittest.skipUnless(GPU, NO_GPU)
+    def test_every_matrix_precision_learns_as_multilayer_gle_does(self) -> None:
+        """Blocks of 64 steps may run as spans, whose products and whose curvature's read halves."""
+        inputs, targets = lessons(3, steps=128)
+        curved: dict[str, Any] = {"boundary": "zero", "curvature": "gauss_newton", **CURVED}
+        for precision in ("single", "half", "plain_half"):
+            with self.subTest(precision=precision):
+                reference = MultilayerGLE.from_widths(BATCH, WIDTHS, activation=ACTIVATIONS[0], output_activation=ACTIVATIONS[1],
+                                                      seed=4, device=GPU)
+                loss = reference.train_blocks(shaped(inputs, 128, BATCH, WIDTHS[0]), shaped(targets, 128, BATCH, WIDTHS[-1]),
+                                              block=64, eta=1.0, matrix_precision=precision, **referred(curved, "sgd", {}))
+                network = DenseNetwork(BATCH, WIDTHS, ACTIVATIONS, seed=4)
+                learner = BlockLearner(network, block=64, device=GPU, matrix_precision=precision, **curved)
+                self.assert_close(learner.train(inputs, targets, rates=[1.0], **TIMING).losses, [loss], 1e-12)
+                for place, layer in enumerate(reference.state_dict()["layers"]):
+                    self.assertEqual(list(network.part(place, "weights")), list(layer["weights"]))
+
+    @unittest.skipUnless(GPU, NO_GPU)
+    def test_a_device_is_chosen_by_its_number(self) -> None:
+        inputs, targets = lessons(5)
+        kind = GPU.partition(":")[0]
+        ends = []
+        for device in (kind, f"{kind}:0"):
+            network = DenseNetwork(BATCH, WIDTHS, ACTIVATIONS, seed=6)
+            BlockLearner(network, block=6, device=device).train(inputs, targets, rates=[0.1], **TIMING)
+            ends.append(learned(network))
+        if device_count(kind) == 1:
+            self.assertEqual(*ends)
+        with self.assertRaisesRegex(NetworkError, "no device of that number") as raised:
+            BlockLearner(network, block=6, device=f"{kind}:{device_count(kind)}")
+        self.assertEqual(raised.exception.status, DEVICE)
 
     @unittest.skipUnless(GPU, NO_GPU)
     def test_a_population_learns_as_gle_population_does(self) -> None:

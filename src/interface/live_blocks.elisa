@@ -110,8 +110,8 @@ extend BlockInterface:
             room: mutable LiveRoom = room_of(learner.network.counts, networks, rule.length if rule.length < steps else steps, live.cells.usize() if rule.curvature.trust else 0, 0 if apart(learner) else HostLayers::parameters(learner.network.counts))
             layout: mutable darray[Layout::LayerLayout] = layers_at(live.layout, NetworkLayout::layers(learner.network.counts))
             seconds: mutable f64[2] = []
-            device: mutable GpuDevice = GpuDevice{library: SharedLibraryHandle{handle: live.library.uintptr().cast[mutable heap void&]}, compiled: 0, training_kernels: 0, block_kernels: 0} can Unsafe.PointerCast
-            work = GpuWork{device: (&device).cast[uintptr], trainer: live.trainer.uintptr(), learner: BlockLearner{network: DenseNetwork{counts: learner.network.counts, cells: room.cells[:]}, progress: learner.progress, values: learner.values}, rule: rule, settings: settings_at(live.settings), network_rule: network_rule, lessons: lessons, networks: networks, curves: apart(learner), shapes: room.shapes[:], layout: layout[:], ranges: ranges, losses: room.losses[:], inputs: room.inputs[:], targets: room.targets[:], held: room.held[:], settled: settled, seconds: seconds[:], message: message}
+            device: mutable GpuDevice = GpuLibrary::lent(live.library.uintptr())
+            work = GpuWork{device: (&device).cast[uintptr], trainer: live.trainer.uintptr(), learner: BlockLearner{network: DenseNetwork{counts: learner.network.counts, cells: room.cells[:]}, progress: learner.progress, values: learner.values}, rule: rule, settings: settings_at(live.settings), network_rule: network_rule, lessons: lessons, examples: GpuBlocks::no_examples(ranges), networks: networks, curves: apart(learner), shapes: room.shapes[:], layout: layout[:], ranges: ranges, losses: room.losses[:], inputs: room.inputs[:], targets: room.targets[:], held: room.held[:], settled: settled, seconds: seconds[:], message: message}
             stopped(work, steps, losses) if rule.sequence == 0 else stopped_each(work, losses)
 
         # Take the lessons as the plan says: one trajectory at one rate, or sequences with a rate each.

@@ -1,0 +1,68 @@
+"""What a learner at work on a GPU is made of, and the memory that it takes."""
+include "./block_training.elisa"
+include "./device_layout.elisa"
+
+# The memory of a learner at work on a GPU.
+struct GpuRoom:
+    shapes: darray[HostFactors::Shape]
+    layout: darray[Layout::LayerLayout]
+    # What a fresh state zeroes, as pairs of a first cell and a count.
+    ranges: darray[u32]
+    losses: darray[f32]
+    # One block of every network's inputs and targets, one network after another, where there is more than one.
+    inputs: darray[f32]
+    targets: darray[f32]
+    # Every network's gradient, where the processor divides it.
+    held: darray[f32]
+    settled: darray[u32]
+
+# How the targets of kept examples say what the last layer should have answered.
+enum KeptTargets:
+    # A row of all outputs for every sample and step.
+    Rows
+    # The action taken at every sample and step, counted from one, or 0 for none, and the so many features that it led to.
+    # The outputs are a group of features for each action, and only the group of the action taken learns.
+    Taken(features: u32)
+    # The features that the action led to, and its coefficients, or zeros for none. The outputs are a group of features for
+    # each coefficient, and their weighted sum learns.
+    Composed(features: u32)
+
+# What a trainer keeps for blocks besides the networks' state.
+enum BlockBuffers:
+    # Each network's gradient and what its boundary keeps, then what only one block needs.
+    Blocks
+    # Each network's factors, their inverses, and what the device needs to find them.
+    Curvature
+
+struct PickedExamples:
+    # Where the examples are, and which each sequence takes. No batches for lessons of the host's.
+    kept: Sequences::Kept
+    targets: KeptTargets
+
+struct GpuWork:
+    device: uintptr
+    trainer: uintptr
+    learner: BlockLearner
+    rule: BlockRule
+    # What the device is told of every block, besides its phases.
+    settings: BlockHost::Plan
+    network_rule: NetworkRule
+    lessons: BlockLessons
+    # What the device gathers sequences from in place of the lessons.
+    examples: PickedExamples
+    networks: usize
+    # Whether the device keeps the curvature.
+    curves: bool
+    # The layers of each network, as the processor's factors see them.
+    shapes: view[HostFactors::Shape]
+    layout: mutable view[Layout::LayerLayout]
+    ranges: view[u32]
+    losses: mutable view[f32]
+    inputs: mutable view[f32]
+    targets: mutable view[f32]
+    held: mutable view[f32]
+    # One number: how the backend took the last blocks, as `BlockHost::Passes` says.
+    settled: mutable view[u32]
+    # The seconds in calls to the device, and those the device reports.
+    seconds: mutable view[f64]
+    message: mutable view[u8]

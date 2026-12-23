@@ -1,0 +1,210 @@
+"""
+What a successor predictor has seen, kept on a GPU, and learning from it there. A
+history keeps for every step only the action taken and the features it led to, so
+a call sends the device nothing but the numbers of the examples to learn from.
+
+The network answers a group of features for each action. With a catalog, one row
+of coefficients for each action, it answers a group for each coefficient, and an
+action's features are their weighted sum. The network's copy has to lie on the
+device that has the history. One thread at a time uses the two.
+"""
+include "../blocks/device_examples.elisa"
+
+# How the outputs of a network say what each action leads to.
+struct SuccessorForm:
+    features: usize
+    actions: usize
+    # One row of coefficients for each action, or nothing for a group of outputs for each action.
+    catalog: view[f32]
+
+# What the actions led to.
+enum Outcomes:
+    # The features at every step, whatever they are where there is no action.
+    Dense(features: view[f32])
+    # The one feature that is 1 at every step, counted from one, or 0 where there is no action.
+    Events(events: view[u32])
+    # As `Events`, where ALLOWED has the events that the first action may lead to, then the second's, and OFFSETS where each
+    # action's begin and the last one's end. The events of an action rise.
+    Listed(events: view[u32], offsets: view[u64], allowed: view[u32])
+
+# What happened: at every step of every example the action taken, counted from one, or 0 where nobody saw what it led to.
+struct SuccessorHistory:
+    steps: usize
+    inputs: view[f32]
+    actions: view[u32]
+    outcomes: Outcomes
+
+struct DeviceReplay:
+    memory: owned region
+    inputs: mutable DeviceFrames
+    targets: mutable DeviceFrames
+    steps: usize
+    features: usize
+    # How many groups of features the outputs have, and whether they belong to coefficients rather than to actions.
+    groups: usize
+    composed: bool
+    # How many steps of each example somebody saw the end of.
+    observed: darray[u32] @memory
+
+error ReplayError:
+    # The arrays do not fit each other or the network.
+    Shape
+    Setting
+    # There is no such action or example.
+    Action
+    Example
+    # A feature is infinite or not a number.
+    Feature
+    # An action does not lead to such an event, or the lists of events are not whole.
+    Event
+    # The history, or one of the batches, holds no step that anybody saw the end of.
+    Empty
+    Cancelled
+    Diverged
+    Device
+
+module DeviceReplays:
+    private:
+        # The most numbers a call may lay out on the device unless its caller says otherwise: 64 MiB of them.
+        const Scratch: usize = 16777216
+        const Largest: u64 = 0xffffffff
+
+        def target_refused(reason: ReplayTargetError) -> ReplayError:
+            match reason:
+                ReplayTargetError.Action: ReplayError.Action
+                ReplayTargetError.Feature: ReplayError.Feature
+                ReplayTargetError.Schema: ReplayError.Event
+                ReplayTargetError.Empty: ReplayError.Empty
+                _: ReplayError.Shape
+
+        def refused(reason: BlockError) -> ReplayError:
+            match reason:
+                BlockError.Shape: ReplayError.Shape
+                BlockError.Setting: ReplayError.Setting
+                BlockError.Cancelled: ReplayError.Cancelled
+                BlockError.Diverged: ReplayError.Diverged
+                _: ReplayError.Device
+
+        # How many numbers the compact targets take.
+        def stored(form: SuccessorForm, rows: usize) -> usize can[Abort.Panic]:
+            return 1 + rows * (form.features + 1) if form.catalog.len == 0
+            rows * (form.features + form.catalog.len / form.actions)
+
+        def fitting(form: SuccessorForm, history: SuccessorHistory) -> void error[ReplayError] can[Abort.Panic]:
+            raise ReplayError.Shape if form.features == 0 or form.actions == 0 or form.catalog.len % form.actions != 0
+            raise ReplayError.Shape if history.steps == 0 or history.actions.len == 0 or history.actions.len % history.steps != 0
+            raise ReplayError.Shape if history.inputs.len == 0 or history.inputs.len % history.actions.len != 0
+            raise ReplayError.Setting if history.inputs.len.u64() > Largest or stored(form, history.actions.len).u64() > Largest
+
+        # The targets as the device reads them. OBSERVED receives how many steps of each example count.
+        def compact(form: SuccessorForm, history: SuccessorHistory, observed: mutable view[u32]) -> darray[f32] error[ReplayError] can[Abort.Panic, Memory.Allocate]:
+            written: mutable darray[f32] = [0.0 for _ in 0..<stored(form, history.actions.len)]
+            catch written_down(form, history, written[:], observed):
+                _: written
+                error reason: raise target_refused(reason)
+
+        def written_down(form: SuccessorForm, history: SuccessorHistory, output: mutable view[f32], observed: mutable view[u32]) -> void error[ReplayTargetError] can[Abort.Panic]:
+            match history.outcomes:
+                Outcomes.Dense(features):
+                    raise ReplayTargetError.Shape if features.len != history.actions.len * form.features
+                    try Grouping::replay_targets(history.actions, features, form.actions, form.catalog, output, observed)
+                Outcomes.Events(events):
+                    try Grouping::replay_event_codes(history.actions, events, form.actions, form.catalog, form.features, output, observed)
+                Outcomes.Listed(events, offsets, allowed):
+                    try Grouping::schema_replay_event_codes(history.actions, events, form.actions, form.catalog, form.features, offsets, allowed, output, observed)
+
+        def sent(device: uintptr, values: view[f32], message: mutable view[u8]) -> DeviceFrames error[ReplayError] can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            catch FramesOnDevice::kept(device, values, message):
+                frames: frames
+                error _: raise ReplayError.Device
+
+        # Both parts on the device, or neither.
+        def both(device: uintptr, inputs: view[f32], targets: view[f32], message: mutable view[u8]) -> (inputs: DeviceFrames, targets: DeviceFrames) error[ReplayError] can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            first: mutable DeviceFrames = try sent(device, inputs, message)
+            catch sent(device, targets, message):
+                second: (inputs: first, targets: second)
+                error reason:
+                    FramesOnDevice::released(&first)
+                    raise reason
+
+        def targets_of(replay: DeviceReplay&) -> KeptTargets:
+            return KeptTargets.Composed(replay.features.u32()) if replay.composed
+            KeptTargets.Taken(replay.features.u32())
+
+        def outputs(counts: view[u64]) -> usize can[Abort.Panic]:
+            NetworkLayout::width(counts, NetworkLayout::layers(counts)).usize()
+
+        # How many numbers one row of targets has where the device lays them out.
+        def target_width(replay: DeviceReplay&) -> usize:
+            replay.features + replay.groups if replay.composed else replay.features * replay.groups
+
+        # Whether the network answers what the history holds.
+        def answers(counts: view[u64], replay: DeviceReplay&) -> bool can[Abort.Panic]:
+            return false if outputs(counts) != replay.features * replay.groups or replay.inputs.count != replay.observed.count * replay.steps * NetworkLayout::width(counts, 0).usize()
+            not replay.composed or NetworkLayout::activation(counts, NetworkLayout::layers(counts) - 1) == 0
+
+        # What turns the mean over all outputs of each batch into the mean over the features somebody saw.
+        def scales(replay: DeviceReplay&, batches: view[u32], batch: usize) -> darray[f64] error[ReplayError] can[Abort.Panic, Memory.Allocate]:
+            raise ReplayError.Shape if batches.len == 0 or batches.len % batch != 0
+            raise ReplayError.Example if not Grouping::valid_examples(batches, replay.observed.count)
+            found: mutable darray[f64] = [0.0 for _ in 0..<batches.len / batch]
+            raise ReplayError.Empty if not Grouping::replay_scales(replay.observed[:], batches, batch, batch * replay.steps * target_width(replay), replay.features, found[:])
+            found
+
+        # How many batches go to the device in one call.
+        def together(counts: view[u64], replay: DeviceReplay&, most: usize) -> usize error[ReplayError] can[Abort.Panic]:
+            each = counts[0].usize() * replay.steps * (NetworkLayout::width(counts, 0).usize() + 2 * target_width(replay))
+            raise ReplayError.Setting if each.u64() > Largest
+            return (Scratch / each if Scratch > each else 1) if most == 0
+            most if most < Largest.usize() / each else Largest.usize() / each
+
+        # An example is one sequence and one block.
+        def one_block(replay: DeviceReplay&, dt: f64, blocks: PassRule) -> BlockRule:
+            whole = BlockRules::plain(replay.steps, dt)
+            BlockRule{..whole, sequence: replay.steps, device: blocks}
+
+        def one_call(copy: mutable DeviceNetwork&, rule: NetworkRule, blocks: BlockRule, replay: DeviceReplay&, batches: view[u32], losses: mutable view[f64], message: mutable view[u8]) -> void error[ReplayError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, Cancellation]:
+            catch DeviceNetworks::trained_picked(copy, rule, blocks, replay.inputs, replay.targets, replay.observed.count, targets_of(replay), batches, losses, message):
+                _: pass
+                error reason: raise refused(reason)
+
+        # Take the batches, LIMIT at a time.
+        def in_calls(copy: mutable DeviceNetwork&, rule: NetworkRule, blocks: BlockRule, replay: DeviceReplay&, batches: view[u32], limit: usize, losses: mutable view[f64], message: mutable view[u8]) -> void error[ReplayError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, Cancellation]:
+            for call in 0..<(losses.len + limit - 1) / limit |losses, batch: usize = batches.len / losses.len|:
+                raise ReplayError.Cancelled if Cancellation.requested()
+                first = call * limit
+                last = first + limit if first + limit < losses.len else losses.len
+                try one_call(copy, rule, blocks, replay, batches[first * batch:last * batch], losses[first:last], message)
+
+    public:
+        # Keep a history on a device that `GpuLibrary::open` opened, until `released`.
+        def kept(device: uintptr, form: SuccessorForm, history: SuccessorHistory, message: mutable view[u8]) -> DeviceReplay error[ReplayError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            try fitting(form, history)
+            region memory(4096)
+            observed: mutable darray[u32] @memory = [0 for _ in 0..<history.actions.len / history.steps]
+            there =
+                written: darray[f32] = try compact(form, history, observed[:])
+                try both(device, history.inputs, written[:], message)
+            composed = form.catalog.len != 0
+            DeviceReplay{memory: move memory, inputs: there.inputs, targets: there.targets, steps: history.steps, features: form.features, groups: form.catalog.len / form.actions if composed else form.actions, composed: composed, observed: move observed}
+
+        def released(replay: mutable DeviceReplay&) -> void can[Unsafe.PointerCast, Unsafe.IndirectCall]:
+            FramesOnDevice::released(&replay.inputs)
+            FramesOnDevice::released(&replay.targets)
+
+        """
+        Learn from batches of the history's examples in turn, each from rest and
+        with one step of the weights at the rule's rate. BATCHES has the number
+        of each sample's example, one batch after another. LOSSES receives each
+        batch's mean squared failure over the features that somebody saw. A call
+        to the device takes up to MOST batches, or for 0 as many as suit it. BLOCKS
+        says how the device takes its products.
+        """
+        def trained(copy: mutable DeviceNetwork&, rule: NetworkRule, blocks: PassRule, replay: DeviceReplay&, batches: view[u32], most: usize, losses: mutable view[f64], message: mutable view[u8]) -> void error[ReplayError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, Cancellation]:
+            counts = DeviceNetworks::counts(copy)
+            raise ReplayError.Shape if not answers(counts, replay)
+            scales: darray[f64] = try scales(replay, batches, counts[0].usize())
+            raise ReplayError.Shape if losses.len != scales.count
+            try in_calls(copy, rule, one_block(replay, rule.dt, blocks), replay, batches, try together(counts, replay, most), losses, message)
+            for place, scale in scales.enumerate() |losses|:
+                losses[place] <- losses[place] * scale

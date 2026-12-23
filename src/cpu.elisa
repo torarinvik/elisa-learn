@@ -17,7 +17,6 @@ include "./reward/rollout_calls.elisa"
 include "./reward/quantile_calls.elisa"
 include "./reward/environment_calls.elisa"
 include "./credit/block_practice.elisa"
-include "./estimation/averages.elisa"
 include "./estimation/progress.elisa"
 include "./estimation/least_squares.elisa"
 include "./estimation/square_root_ridge.elisa"
@@ -26,7 +25,6 @@ include "./interface/successors.elisa"
 include "./prediction/goal_routes.elisa"
 include "./prediction/goal_search.elisa"
 include "./interface/tracking.elisa"
-include "./estimation/calibration.elisa"
 include "./interface/following.elisa"
 include "./estimation/bandits.elisa"
 include "./exploration/bandit_calls.elisa"
@@ -383,10 +381,6 @@ export pymodule _cpu:
     fn judge_rollout = Rollouts::judge
     fn teach_rollout = Rollouts::teach
     fn trust_targets = Amounts::trust_targets
-    fn follow_averages = Averages::follow
-    fn feature_precision = Averages::precision
-    fn watch_changes = Averages::watch
-    fn calibrate = Calibrations::followed
     fn pool_beliefs = Pooling::pool
     fn track_cells = TrackInterface::cells
     fn track_begin = TrackInterface::begin
