@@ -51,6 +51,9 @@ itself, and is freed with the block that holds it.
 others: a population of new networks or of copies, one network of it by itself, the
 same networks for another batch or with other time constants, and those that a
 checkpoint holds. [`populations.elisa`](../tests/networks/populations.elisa) uses them all.
+`DenseNetworks::advance_coupled` steps a network of two layers as Python's
+`TwoLayerGLE` does, under inputs and error signals that stay; see
+[`coupled.elisa`](../tests/networks/coupled.elisa).
 
 `elisa_learn_network_fit` takes many passes over the same frames in one call,
 each with its own learning rate. It can shuffle the frames, hold each for

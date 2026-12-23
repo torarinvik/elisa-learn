@@ -79,6 +79,8 @@ test-native-networks:
 	./build/test_scored_fit
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_populations tests/networks/populations.elisa
 	./build/test_populations
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_coupled_layers tests/networks/coupled.elisa
+	./build/test_coupled_layers
 
 .PHONY: test-native-rows
 test-native-rows:

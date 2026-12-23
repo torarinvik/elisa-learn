@@ -1,0 +1,94 @@
+"""Two layers that learn together under inputs and error signals that stay, against the same steps worked out by hand."""
+include "../../src/dense.elisa"
+include "../../src/networks/owned_copies.elisa"
+
+error Failure:
+    Case(number: i32)
+
+def require(sound: bool, number: i32) -> void error[Failure]:
+    raise Failure.Case(number) if not sound
+
+def near(value: f32, expected: f64) -> bool:
+    away = value.f64() - expected
+    away < 0.000001 and away > -0.000001
+
+def rule() -> NetworkRule:
+    plain = DenseNetworks::rule_for_rows(0.125, Descent.Plain)
+    NetworkRule{..plain, dt: 0.25, tau_m: 2.0, tau_r: 1.0}
+
+# One layer of one neuron and one input, whose numbers a step moves as the equations say.
+struct Neuron:
+    weight: f64
+    bias: f64
+    soma: f64
+    error_state: f64
+    rate: f64
+    feedback: f64
+
+def stepped(neuron: Neuron, given: f64, signal: f64) -> Neuron:
+    slope = (neuron.weight * given + neuron.bias - neuron.soma) / 2.0
+    error_slope = signal - neuron.error_state
+    failure = neuron.error_state + 2.0 * error_slope
+    Neuron{
+        weight: neuron.weight + 0.125 * given * failure,
+        bias: neuron.bias + 0.125 * failure,
+        soma: neuron.soma + 0.25 * slope,
+        error_state: neuron.error_state + 0.25 * error_slope,
+        rate: neuron.soma + slope,
+        feedback: failure * neuron.weight
+    }
+
+# Give the one weight of a layer this value.
+def start(network: DenseNetwork, layer: usize, weight: f32) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+    weights = try DenseNetworks::values(network, 0, layer, NetworkPart::Weights)
+    weights[0] <- weight
+
+def number(network: DenseNetwork, layer: usize, part: usize) -> f32 error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+    (try DenseNetworks::values(network, 0, layer, part))[0]
+
+def agrees(network: DenseNetwork, layer: usize, neuron: Neuron) -> bool error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+    return false if not near(try number(network, layer, NetworkPart::Weights), neuron.weight) or not near(try number(network, layer, NetworkPart::Bias), neuron.bias)
+    near(try number(network, layer, NetworkPart::Soma), neuron.soma) and near(try number(network, layer, NetworkPart::Rates), neuron.rate)
+
+# Six steps, one or two at a time, are the six worked out by hand: the hidden layer hears of the errors one step late.
+def follows(network: DenseNetwork) -> void error[Failure, NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    try start(network, 0, 0.5)
+    try start(network, 1, -1.0)
+    given: f32[1] = [2.0]
+    signal: f32[1] = [0.5]
+    fresh = Neuron{weight: 0.5, bias: 0.0, soma: 0.0, error_state: 0.0, rate: 0.0, feedback: 0.0}
+    _ = for turn in 0..<3 |hidden: Neuron = fresh, output: Neuron = Neuron{..fresh, weight: -1.0}| -> (hidden, output):
+        for _ in 0..<2 |hidden, output|:
+            hidden <- stepped(hidden, 2.0, output.feedback)
+            output <- stepped(output, hidden.rate, 0.5)
+        try DenseNetworks::advance_coupled(network, rule(), given[:], signal[:], 2)
+        try require(network.counts[2] == 2 * turn.u64() + 2, 7)
+        try require(try agrees(network, 0, hidden), 1 + 2 * turn.i32())
+        try require(try agrees(network, 1, output), 2 + 2 * turn.i32())
+
+# Three layers, or a rule with moments, are refused before anything changes.
+def refused(network: DenseNetwork, rule: NetworkRule) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    one: f32[1] = [1.0]
+    catch DenseNetworks::advance_coupled(network, rule, one[:], one[:], 1):
+        _: false
+        error _: network.counts[2] == 0
+
+def made(layers: usize) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+    plans: darray[LayerPlan] = [LayerPlan{outputs: 1} for _ in 0..<layers]
+    try DenseNetworks::made(1, 1, plans[:], Descent.Momentum(0.9, false), 3)
+
+def run() -> void error[Failure, NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    _ =
+        owned: mutable OwnedNetwork = try made(2)
+        _ = |owned|
+            plain = rule()
+            try require(refused(DenseNetworks::views(&owned), NetworkRule{..plain, momentum: 0.9}), 8)
+        try follows(DenseNetworks::views(&owned))
+    _ =
+        deep: mutable OwnedNetwork = try made(3)
+        try require(refused(DenseNetworks::views(&deep), rule()), 9)
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    catch run():
+        _: 0
+        error _: 1
