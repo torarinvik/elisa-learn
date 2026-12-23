@@ -1,0 +1,70 @@
+"""
+A fair sample of all examples seen, to learn from again beside new ones. An example has
+one or more parts, such as what a network was given and what it should have answered,
+and `rehearsal.elisa` decides which examples stay.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "./rehearsal.elisa"
+
+error RehearsalError:
+    # There is no room for an example, or a part has no width.
+    Setting
+    # The parts are not those the store holds, or do not all have a row for every example.
+    Shape
+    # Nothing was kept yet.
+    Empty
+
+struct RehearsalStore:
+    # How many examples are kept at most, and how many numbers each part of one has.
+    capacity: usize
+    widths: darray[usize]
+    # Every example's row of the first part, then those of the second, and so on.
+    rows: mutable darray[f32]
+    seed: usize
+    # How many examples were ever taken in, and how often some were drawn.
+    seen: mutable usize
+    drawn: mutable usize
+
+module RehearsalStores:
+    private:
+        def total(widths: view[usize]) -> usize:
+            (sum + width for width in widths with sum: usize = 0)
+
+        # The rows of the part whose number is PART.
+        def held(store: mutable RehearsalStore&, part: usize) -> mutable view[f32] can[Abort.Panic]:
+            start = store.capacity * total(store.widths[0:part])
+            store.rows[start:start + store.capacity * store.widths[part]]
+
+        # How many examples the parts have together.
+        def examples(widths: view[usize], parts: view[view[f32]]) -> usize error[RehearsalError] can[Abort.Panic]:
+            raise RehearsalError.Shape if parts.len != widths.len
+            count = parts[0].len / widths[0]
+            raise RehearsalError.Shape if any part in 0..<parts.len where parts[part].len != count * widths[part]
+            count
+
+    public:
+        # A store without examples. SEED picks which ones will stay and which are drawn.
+        def begin(capacity: usize, widths: view[usize], seed: u32) -> RehearsalStore error[RehearsalError] can[Abort.Panic, Memory.Allocate]:
+            raise RehearsalError.Setting if capacity == 0 or widths.len == 0 or (any width in widths where width == 0)
+            RehearsalStore{capacity: capacity, widths: widths.clone(), rows: [0.0.f32() for _ in 0..<capacity * total(widths)], seed: seed.usize(), seen: 0, drawn: 0}
+
+        # How many examples are kept.
+        def count(store: RehearsalStore&) -> usize:
+            store.seen if store.seen < store.capacity else store.capacity
+
+        # Take in examples, given a row of every part for each. Refused parts change nothing.
+        def add(store: mutable RehearsalStore&, parts: view[view[f32]]) -> void error[RehearsalError] can[Abort.Panic]:
+            added = try examples(store.widths[:], parts)
+            for part, rows in parts.enumerate() |store|:
+                _ = Rehearsal::keep(held(store, part), store.widths[part], store.seen, rows, store.seed)
+            store.seen <- store.seen + added
+
+        # Fill the parts with examples, each drawn from all that are kept. A row of one part belongs to the same row of the others.
+        def sample(store: mutable RehearsalStore&, parts: view[mutable view[f32]]) -> void error[RehearsalError] can[Abort.Panic]:
+            raise RehearsalError.Empty if store.seen == 0
+            raise RehearsalError.Shape if parts.len != store.widths.count or parts[0].len % store.widths[0] != 0
+            raise RehearsalError.Shape if any part in 0..<parts.len where parts[part].len * store.widths[0] != parts[0].len * store.widths[part]
+            # Another seed than the one that decides which examples stay.
+            for part, rows in parts.enumerate() |store|:
+                _ = Rehearsal::draw(held(store, part), store.widths[part], count(store), store.seed ^ 1, store.drawn, rows)
+            store.drawn <- store.drawn + 1

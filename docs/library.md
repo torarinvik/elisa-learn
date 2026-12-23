@@ -478,6 +478,11 @@ For an agent's own rewards in any number of contexts, include
 `src/exploration/contextual_curiosity.elisa`, and
 `src/exploration/horizon_choice.elisa` to learn which of several critics should
 teach. [`curiosity.elisa`](../tests/exploration/curiosity.elisa) uses both.
+To go on learning without losing what is known, include
+`src/plasticity/contextual_plasticity.elisa`, which says how large a share of a
+step to take in each context, and `src/plasticity/rehearsal_store.elisa`, which
+keeps a fair sample of the examples seen.
+[`learning_on.elisa`](../tests/plasticity/learning_on.elisa) uses both.
 
 ## From Python
 

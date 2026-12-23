@@ -1,0 +1,171 @@
+include "../../src/plasticity/rehearsal_store.elisa"
+include "../../src/plasticity/contextual_plasticity.elisa"
+
+module LearningOnTests:
+    private:
+        const Unseen: f32 = 0.0 / 0.0
+
+        def near(first: f64, second: f64) -> bool:
+            fabs(first - second) < 1e-12
+
+        def rates() -> ProgressRule:
+            ProgressRule{quick: 0.1, slow: 0.01, confidence: 2.5}
+
+        def rule() -> RegulatorRule:
+            RegulatorRule{low: 0.1, preserve: 0.05, doubt: 0.3, speed: 0.2, settle: 50}
+
+        # The examples kept are among those seen, their parts still belong together, and early ones stay as often as late ones.
+        def fair_sample() -> bool error[RehearsalError] can[Abort.Panic, Memory.Allocate]:
+            early = for seed in 0.u32()..<200 |early: usize = 0| -> early:
+                store: mutable RehearsalStore = try RehearsalStores::begin(10, [2.usize(), 1][:], seed)
+                for block in 0..<20 |store|:
+                    inputs: f32[10] = [(block * 5 + place / 2).f32() for place in 0..<10]
+                    targets: f32[5] = [-(block * 5 + place).f32() for place in 0..<5]
+                    try RehearsalStores::add(&store, [inputs[:], targets[:]][:])
+                return false if store.seen != 100 or RehearsalStores::count(&store) != 10
+                for place in 0..<10:
+                    return false if store.rows[2 * place] != store.rows[2 * place + 1] or store.rows[20 + place] != -store.rows[2 * place]
+                early <- early + (sum + 1 for place in 0..<10 if store.rows[2 * place] < 50.0 with sum: usize = 0)
+            # 1,000 of 2,000 on average, with a deviation of about 21.
+            early > 890 and early < 1110
+
+        # Every row drawn is a kept example, whole, and each of them turns up about as often.
+        def fair_draws() -> bool error[RehearsalError] can[Abort.Panic, Memory.Allocate]:
+            often: usize[4] =
+                store: mutable RehearsalStore = try RehearsalStores::begin(8, [1.usize(), 2][:], 3)
+                try RehearsalStores::add(&store, [[0.0.f32(), 1.0, 2.0, 3.0][:], [0.0.f32(), 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0][:]][:])
+                for _ in 0..<500 |store, often: usize[4] = []| -> often:
+                    first: mutable f32[8] = []
+                    second: mutable f32[16] = []
+                    try RehearsalStores::sample(&store, [first[:], second[:]][:])
+                    for place, value in first.enumerate() |often|:
+                        return false if second[2 * place] != value or second[2 * place + 1] != value
+                        often[value.usize()] <- often[value.usize()] + 1
+            # 1,000 of 4,000 on average, with a deviation of about 27.
+            all count in often where count > 860 and count < 1140
+
+        def refuses_store(capacity: usize, widths: view[usize]) -> bool can[Abort.Panic, Memory.Allocate]:
+            catch RehearsalStores::begin(capacity, widths, 0):
+                _: false
+                error reason: reason == RehearsalError.Setting
+
+        def refuses_rows(store: mutable RehearsalStore&, parts: view[view[f32]]) -> bool can[Abort.Panic]:
+            catch RehearsalStores::add(store, parts):
+                _: false
+                error reason: reason == RehearsalError.Shape and store.seen == 0
+
+        def refuses_draw(store: mutable RehearsalStore&) -> bool can[Abort.Panic]:
+            row: mutable f32[2] = []
+            other: mutable f32[1] = []
+            catch RehearsalStores::sample(store, [row[:], other[:]][:]):
+                _: false
+                error reason: reason == RehearsalError.Empty
+
+        def store_refusals() -> bool error[RehearsalError] can[Abort.Panic, Memory.Allocate]:
+            store: mutable RehearsalStore = try RehearsalStores::begin(4, [2.usize(), 1][:], 0)
+            values: f32[4] = [1.0, 2.0, 3.0, 4.0]
+            return false if not refuses_store(0, [1.usize()][:]) or not refuses_store(1, [1.usize(), 0][:]) or not refuses_draw(&store)
+            refuses_rows(&store, [values[:]][:]) and refuses_rows(&store, [values[:], values[0:1]][:]) and refuses_rows(&store, [values[0:3], values[0:1]][:])
+
+        # The share after each of these errors.
+        def followed(regulator: mutable PlasticityRegulator&, context: u64, errors: view[f32]) -> darray[f64] error[PlasticityError] can[Abort.Panic, Memory.Allocate]:
+            shares: mutable darray[f64] = [0.0 for _ in errors]
+            try PlasticityRegulators::observe(regulator, context, errors, shares[:])
+            shares
+
+        def alone(errors: view[f32]) -> darray[f64] error[PlasticityError] can[Abort.Panic, Memory.Allocate]:
+            regulator: mutable PlasticityRegulator = try PlasticityRegulators::begin(rule(), rates())
+            try followed(&regulator, 5, errors)
+
+        # The share after so many more errors of one size.
+        def after(regulator: mutable PlasticityRegulator&, context: u64, size: f32, count: usize) -> f64 error[PlasticityError] can[Abort.Panic, Memory.Allocate]:
+            errors: darray[f32] = [size for _ in 0..<count]
+            (try followed(regulator, context, errors[:]))[count - 1]
+
+        # A context's share is what it would be alone, however its errors come between those of others and in whatever pieces.
+        def apart_and_together() -> bool error[PlasticityError] can[Abort.Panic, Memory.Allocate]:
+            mixed: mutable PlasticityRegulator = try PlasticityRegulators::begin(rule(), rates())
+            for context in 0.u64()..<3 |mixed| -> true:
+                errors: f32[120] = [Unseen if step % 11 == 10 else (1.0 / (1 + step * (context.usize() + 1)).f64()).f32() for step in 0..<120]
+                for step, wanted in (try alone(errors[:])).enumerate() |mixed|:
+                    one: mutable f64[1] = []
+                    try PlasticityRegulators::observe(&mixed, context << 40, errors[step:step + 1], one[:])
+                    return false if one[0] != wanted
+                    try PlasticityRegulators::observe(&mixed, 99, errors[0:1], one[:])
+
+        # Errors that stay low, that stay high, and too few to tell.
+        def settled_shares() -> bool error[PlasticityError] can[Abort.Panic, Memory.Allocate]:
+            regulator: mutable PlasticityRegulator = try PlasticityRegulators::begin(rule(), rates())
+            return false if (try after(&regulator, 1, 0.05, 49)) != 1.0 or not near(try after(&regulator, 1, 0.05, 1), 1.0 + 0.2 * (0.05 - 1.0))
+            return false if not near(try after(&regulator, 1, 0.05, 250), 0.05) or not near(try after(&regulator, 2, 2.0, 300), 0.3)
+            (try after(&regulator, 3, 2.0, 10)) == 1.0 and near(PlasticityRegulators::share(&regulator, 1), 0.05) and PlasticityRegulators::share(&regulator, 4) == 1.0
+
+        # A full step pays where something changed and none pays where nothing did. Scores arrive a turn late.
+        def learned_shares() -> bool error[PlasticityError] can[Abort.Panic, Memory.Allocate]:
+            chooser: mutable PlasticityChooser = try PlasticityChoices::begin([0.0, 0.3, 1.0][:], rates(), 1.0, 7)
+            ContextProgress::observe(&chooser.progress, 0, [1.0.f32(), 1.0, 1.0][:])
+            for turn in 0..<300 |chooser, right: usize = 0| -> right >= 95:
+                calm = try PlasticityChoices::choose(&chooser, 0, false)
+                stirred = try PlasticityChoices::choose(&chooser, 0, true)
+                return false if calm.situation[1] != 1.0 or calm.situation[3] != 0.0 or stirred.situation[3] != 1.0
+                try PlasticityChoices::report(&chooser, stirred, stirred.share)
+                try PlasticityChoices::report(&chooser, calm, -calm.share)
+                right <- right + 1 if turn >= 200 and calm.share == 0.0 and stirred.share == 1.0
+
+        def refuses_rule(rule: RegulatorRule, progress: ProgressRule) -> bool can[Abort.Panic, Memory.Allocate]:
+            catch PlasticityRegulators::begin(rule, progress):
+                _: false
+                error reason: reason == PlasticityError.Setting
+
+        def refuses_shares(shares: view[f64], confidence: f64) -> bool can[Abort.Panic, Memory.Allocate]:
+            catch PlasticityChoices::begin(shares, rates(), confidence, 0):
+                _: false
+                error reason: reason == PlasticityError.Setting
+
+        def rule_refusals() -> bool can[Abort.Panic, Memory.Allocate]:
+            sound = rule()
+            return false if not refuses_rule(RegulatorRule{..sound, preserve: 1.5}, rates()) or not refuses_rule(RegulatorRule{..sound, speed: 0.0}, rates())
+            refuses_rule(sound, ProgressRule{quick: 0.1, slow: 0.1, confidence: 1.0})
+
+        def choice_refusals() -> bool can[Abort.Panic, Memory.Allocate]:
+            none: darray[f64] = []
+            refuses_shares(none[:], 1.0) and refuses_shares([0.5, -0.1][:], 1.0) and refuses_shares([0.5][:], 1.0 / 0.0)
+
+        def store_holds() -> bool can[Abort.Panic, Memory.Allocate]:
+            catch fair_sample():
+                good: good
+                error _: false
+
+        def draws_hold() -> bool can[Abort.Panic, Memory.Allocate]:
+            catch fair_draws():
+                good: good
+                error _: false
+
+        def store_refuses() -> bool can[Abort.Panic, Memory.Allocate]:
+            catch store_refusals():
+                good: good
+                error _: false
+
+        def contexts_hold() -> bool can[Abort.Panic, Memory.Allocate]:
+            catch apart_and_together():
+                good: good
+                error _: false
+
+        def shares_hold() -> bool can[Abort.Panic, Memory.Allocate]:
+            catch settled_shares():
+                good: good
+                error _: false
+
+        def choices_hold() -> bool can[Abort.Panic, Memory.Allocate]:
+            catch learned_shares():
+                good: good
+                error _: false
+
+    public:
+        # The number of the first test that fails, or 0.
+        def run() -> i32 can[Abort.Panic, Memory.Allocate]:
+            for place, good in outcomes[:].enumerate() |outcomes: bool[8] = [store_holds(), draws_hold(), store_refuses(), contexts_hold(), shares_hold(), choices_hold(), rule_refusals(), choice_refusals()]| -> 0:
+                return place.i32() + 1 if not good
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate]:
+    LearningOnTests::run()
