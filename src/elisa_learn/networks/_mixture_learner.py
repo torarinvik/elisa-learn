@@ -182,12 +182,18 @@ class MixtureLearner:
         `min_delta`. Ctrl-C ends it between two batches. The other settings
         are those of learn().
         """
+        return self._practise(inputs, targets, objective, self._step(eta, **settings), epochs=epochs, explore=explore,
+                              shuffled=shuffled, seed=seed, patience=patience, min_delta=min_delta)
+
+    def _practise(self, inputs: Buffer, targets: Buffer, objective: Objective, step: Step, *, epochs: int, explore: bool,
+                  shuffled: bool, seed: int, patience: int | None, min_delta: float) -> array[float]:
+        """`fit` by a step that is ready for the library."""
         goal, epochs = objective._goal(), index(epochs)
         if epochs < 1:
             raise ValueError("epochs must be at least 1")
         practice = Practice(seed, _patience(patience) or 0, _min_delta(min_delta), goal["aim"], goal["weight"], goal["floor"],
                             goal["even"], goal["parts"], goal["any_right"], shuffled, explore)
-        losses, completed, step = array("d", bytes(8 * epochs)), array("Q", (0,)), self._step(eta, **settings)
+        losses, completed = array("d", bytes(8 * epochs)), array("Q", (0,))
         given = *_seen(goal["precision"]), *_seen(inputs), *_seen(targets), *lend(losses), *lend(completed)
 
         def taken(cancelled: Cancellation | None) -> int:

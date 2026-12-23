@@ -13,6 +13,7 @@ from .._layers import DenseGLE, _cpu_backend, _latest_change
 from .._network import MultilayerGLE
 from .._random_state import random_state
 from ..plasticity import resized
+from ._fit import fit
 from ._route_schedule import _ExpertBindingRevision, _NestedRoute, _PendingUpdates
 from ._routes import (
     prepare_flat_routes, refresh_route_binding, restore_cleared_moments, retain_route_parameters, train_routes,
@@ -191,6 +192,7 @@ class ExpertNetwork:
 
     prepare_flat_routes = prepare_flat_routes
     retain_route_parameters = retain_route_parameters
+    fit = fit
 
     def _fit_choice(self, places):
         if len(self._choice["chosen"]) != places or len(self._choice["places"]) != places:
