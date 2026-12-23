@@ -91,6 +91,37 @@ class ImportanceTests(unittest.TestCase):
             self.assertEqual(sum(values[0:3]) + values[12], 0.0)
             self.assertGreater(min(values[16:24]), 0.0)
 
+    def test_what_was_found_goes_on_from_a_file(self) -> None:
+        trainer = RowTrainer(network(3, 4, 2))
+        options: dict[str, Any]
+        with TemporaryDirectory() as folder:
+            for options in (dict(), dict(answers="choice"), dict(kind="sensitivity")):
+                whole, first, path = Importance(trainer, seed=5, **options), Importance(trainer, seed=5, **options), Path(folder, "found")
+                for seed in range(6):
+                    trainer.rows(noise(BATCH * 3, seed))
+                    whole.observe()
+                    first.observe()
+                    if seed == 2:
+                        first.save(path)
+                        first = Importance.load(path, trainer)
+                self.assertEqual(first.values, whole.values)
+            with self.assertRaisesRegex(ValueError, "other layers"):
+                Importance.load(path, RowTrainer(network(3, 5, 2)))
+            with self.assertRaises(OSError):
+                Importance.load(Path(folder, "nothing"), trainer)
+
+    def test_blocks_and_signals_that_do_not_fit_are_refused(self) -> None:
+        trainer = RowTrainer(network(3, 4, 2))
+        found = Importance(trainer)
+        trainer.rows(noise(BATCH * 3))
+        for signals in (array("f"), noise(BATCH * 2 - 1)):
+            with self.assertRaisesRegex(ValueError, "signals"):
+                found.observe(signals)
+        trainer.rows(noise(BATCH * 3), gates={0: [1.0, 0.0, 1.0]})
+        with self.assertRaisesRegex(ValueError, "gates"):
+            found.observe()
+        self.assertEqual(sum(found.values), 0.0)
+
     def test_the_fisher_information_of_a_linear_network(self) -> None:
         """It is the mean square of each weight's input, whatever the weights are."""
         trainer = RowTrainer(network(2, 1, batch=50))

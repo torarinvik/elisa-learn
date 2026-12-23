@@ -149,6 +149,10 @@ module SignalTrainers:
             count = trainer.inputs.count / width(network) * NetworkLayout::width(network.counts, NetworkLayout::layers(network.counts)).usize()
             trainer.rates[trainer.rates.count - count:]
 
+        # The shape and the time constants of the latest block.
+        def latest_timing(trainer: SignalTrainer&, network: DenseNetwork) -> DenseLayer::BlockTiming can[Abort.Panic]:
+            timing(trainer.rule, network, latest(trainer))
+
         # A layer's rates over the latest block, a row for each row of its inputs, or nothing before the first.
         def layer_rates(trainer: SignalTrainer&, network: DenseNetwork, layer: usize) -> view[f32] can[Abort.Panic]:
             return trainer.rates[0:0] if trainer.rows == 0 or layer >= NetworkLayout::layers(network.counts)

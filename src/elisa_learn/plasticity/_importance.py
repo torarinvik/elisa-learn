@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from array import array
+from ctypes import Structure, byref, c_double, c_uint32, c_uint64
 from typing import TYPE_CHECKING, Any, Literal
 
 from .._arguments import _finite_fp32
 from .._credit._buffers import copied, zeros
 from .._handles import Handle, done
 from .._layers import _cpu_backend
-from .._library_calls import choice, lend, measuring, quick, real, sizing
+from .._library_calls import choice, fields, lend, measuring, quick, real, sizing, whole
 from .._owned import at_home
 
 if TYPE_CHECKING:
@@ -38,6 +39,19 @@ def records(trainer: SignalTrainer) -> list[LayerRecord]:
     return trainer.network._cpu_bindings(trainer._timing["dt"])[0]
 
 
+class _Block(Structure):
+    """`ElisaLearnCreditBlock`."""
+
+    _fields_ = [*fields(c_double, "dt", "tau_m", "tau_r"), *fields(c_uint64, "steps", "rows"), *fields(c_uint32, "fresh", "threads")]
+
+
+def _latest(trainer: SignalTrainer) -> tuple[Any, ...]:
+    """The trainer's latest block, as the library takes it: its shape, its inputs, how long its steps lasted and all its rates."""
+    timing, block, (steps, rows) = trainer._timing, trainer._block, trainer._shape
+    shape = _Block(timing["dt"], timing["tau_m"], timing["tau_r"], steps, rows, 0, trainer._threads)
+    return byref(shape), *lend(trainer._frames), *lend(block["elapsed"]), *lend(trainer._rates)
+
+
 class Importance:
     """How much every weight and bias matters, from blocks that a SignalTrainer ran.
 
@@ -58,36 +72,44 @@ class Importance:
                  answers: Literal["normal", "choice"] = "normal", seed: int = 0) -> None:
         if kind not in self.KINDS or answers not in self.ANSWERS:
             raise ValueError(f"kind must be one of {', '.join(self.KINDS)} and answers of {', '.join(self.ANSWERS)}")
+        self._on(trainer)
+        self._handle = Handle("weighing", *lend(at_home(trainer.network).arrays()._counts), choice(self.KINDS.index(kind)),
+                              choice(self.ANSWERS.index(answers)), whole(seed))
+
+    def _on(self, trainer: SignalTrainer) -> None:
         if trainer.network.device != "cpu":
             raise ValueError("importance is measured on the CPU")
-        self._trainer, self._kind, self._answers, self._seed = trainer, kind, answers, seed
-        self._total, self._rows, self._seen = zeros(parameter_count(trainer.network)), 0, 0
+        self._trainer = trainer
+
+    @classmethod
+    def load(cls, path: FilePath, trainer: SignalTrainer) -> Self:
+        """What a file holds, for a trainer of the same network, whose blocks it goes on to take in."""
+        found = cls.__new__(cls)
+        found._on(trainer)
+        found._handle = Handle.load("weighing", path)
+        if sizing("weighing_parameters")(found._handle.number) != parameter_count(trainer.network):
+            raise ValueError("the file is about a network with other layers")
+        return found
+
+    def save(self, path: FilePath) -> None:
+        """Keep what was found out so far in a file, for load(). Keep the network too."""
+        self._handle.save(path)
 
     def observe(self, signals: Numbers | None = None) -> None:
         """Take in the trainer's latest block, through the signals given or those that `kind` says."""
-        trainer, backend = self._trainer, _cpu_backend()
+        trainer = self._trainer
         if trainer._rates is None:
             raise RuntimeError("run the trainer's forward() first")
-        if signals is None:
-            rates = trainer.rates().cast("B").cast("f")
-            signals = copied(rates)
-            if self._kind == "fisher":
-                backend.draw_signals(
-                    rates, trainer._outputs, self._answers == "choice", self._seed, self._seen, signals)
-        else:
-            signals = copied(signals)
-        bound = trainer.network._cpu_bindings(trainer._timing["dt"])
-        if not backend.weigh_parameters(*bound, trainer._frames, trainer._rates, signals, self._total,
-                                        self._kind == "sensitivity", trainer._block):
+        given = array("f") if signals is None else copied(signals)
+        if len(trainer._block["gates"]) or signals is not None and len(given) != len(trainer.signals):
             raise ValueError("signals must match the block's rates, and the block must have no gates")
-        self._rows += trainer._shape[1]
-        self._seen += 1
+        done(quick("weighing_observe")(self._handle.number, *_own(trainer), *_latest(trainer), *lend(given)))
 
     @property
     def values(self) -> array[float]:
         """The average importance of each weight and bias over the samples seen."""
-        values = self._total[:]
-        _cpu_backend().scale_values(values, 1.0 / max(1, self._rows))
+        values = zeros(parameter_count(self._trainer.network))
+        done(quick("weighing_values")(self._handle.number, *lend(values)))
         return values
 
 

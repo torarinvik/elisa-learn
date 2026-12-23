@@ -1,0 +1,82 @@
+"""
+How much every weight and bias of a network matters for what it knows, found out from
+blocks that it ran: from what answers drawn from its own predictions ask of the weights,
+from how far each of them moves the outputs, or from signals of the caller's.
+"""
+include "../credit/signal_trainer.elisa"
+include "./importance.elisa"
+
+# What the weights are judged by where the caller has no signals.
+struct ImportanceRule:
+    # How far they move the outputs' length, or else what drawn answers ask of them, which makes up their Fisher information.
+    lengths: bool
+    # Whether the outputs are scores to choose by, or else means of unit variance.
+    choices: bool
+    # What the answers are drawn from.
+    seed: u64
+
+# Its memory goes with it, so it can be moved but not copied.
+struct FoundImportance:
+    memory: owned region
+    rule: ImportanceRule
+    # The sum over all samples, laid out as gradients are.
+    total: mutable darray[f32] @memory
+    rows: mutable u64
+    blocks: mutable u64
+
+# A block that a network ran: what it showed, every layer's rates, and its shape.
+struct ImportanceBlock:
+    inputs: view[f32]
+    rates: view[f32]
+    timing: DenseLayer::BlockTiming
+
+module ImportanceLearning:
+    private:
+        # The last layer's rates over the block.
+        def answers(layers: darray[DenseLayer::LayerBuffers], block: ImportanceBlock) -> view[f32] error[SignalError] can[Abort.Panic]:
+            count = layers[layers.count - 1].bias.len * block.timing.batch * block.timing.steps
+            raise SignalError.Shape if count == 0 or count > block.rates.len
+            block.rates[block.rates.len - count:]
+
+        # The signals that the rule finds in the last layer's rates.
+        def own_signals(found: FoundImportance&, layers: darray[DenseLayer::LayerBuffers], block: ImportanceBlock) -> darray[f32] error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            signals: mutable darray[f32] = (try answers(layers, block)).clone()
+            return signals if found.rule.lengths
+            raise SignalError.Shape if not DenseLayer::draw_signals(try answers(layers, block), layers[layers.count - 1].bias.len, found.rule.choices, found.rule.seed.usize(), found.blocks.usize(), signals[:])
+            signals
+
+    public:
+        # Importance of so many weights and biases, of which nothing is known yet.
+        def begin(parameters: usize, rule: ImportanceRule) -> FoundImportance error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            raise SignalError.Shape if parameters > 0xffffffff
+            nothing: darray[f32] = [0.0 for _ in 0..<parameters]
+            try restored(nothing[:], rule, 0, 0)
+
+        # The one that remembers this.
+        def restored(total: view[f32], rule: ImportanceRule, rows: u64, blocks: u64) -> FoundImportance error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            raise SignalError.Shape if total.len == 0
+            raise SignalError.Setting if any value in total where not (value >= 0.0)
+            region memory(4096)
+            own: mutable darray[f32] @memory = total.clone()
+            FoundImportance{memory: move memory, rule: rule, total: move own, rows: rows, blocks: blocks}
+
+        # Take in a block of the network with these layers, by SIGNALS, one for each output, or where there are none by the rule's.
+        def weigh(found: mutable FoundImportance&, layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], block: ImportanceBlock, signals: view[f32]) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            raise SignalError.Shape if layers.count == 0
+            _ = |found|
+                asked: mutable darray[f32] = signals.clone() if signals.len > 0 else try own_signals(found, layers, block)
+                raise SignalError.Shape if not DenseLayer::weigh_parameters(layers, models, block.inputs, block.rates, asked[:], found.total[:], found.rule.lengths, block.timing)
+            found.rows <- found.rows + block.timing.batch.u64()
+            found.blocks <- found.blocks + 1
+
+        # The same for the trainer's latest block, which must have had no gates.
+        def observe(found: mutable FoundImportance&, trainer: SignalTrainer&, network: DenseNetwork, signals: view[f32]) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            raise SignalError.Unrun if trainer.rows == 0
+            own = DenseNetworks::lent(network)
+            try weigh(found, own.layers, own.models, ImportanceBlock{inputs: trainer.inputs[:], rates: trainer.rates[:], timing: SignalTrainers::latest_timing(trainer, network)}, signals)
+
+        # The average over the samples seen.
+        def average(found: FoundImportance&, values: mutable view[f32]) -> void error[SignalError] can[Abort.Panic]:
+            raise SignalError.Shape if values.len != found.total.count
+            for place, value in found.total.enumerate() |values, share: f32 = (1.0 / max(found.rows, 1).f64()).f32()|:
+                values[place] <- value * share

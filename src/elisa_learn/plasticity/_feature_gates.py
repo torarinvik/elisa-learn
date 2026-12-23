@@ -3,19 +3,16 @@
 from __future__ import annotations
 
 from array import array
-from typing import TYPE_CHECKING, TypedDict
+from typing import TYPE_CHECKING
 
 from .._credit._buffers import copied, zeros
-from .._layers import _cpu_backend
+from .._handles import Handle, done
+from .._library_calls import lend, measuring, quick, real, whole
 
 if TYPE_CHECKING:
-    from .._types import Lent, Numbers
+    from typing_extensions import Self
 
-
-class _GateScores(TypedDict):
-    """Every gate's score, and the spread of the noise around it."""
-    scores: Lent
-    spread: float
+    from .._types import FilePath, Numbers
 
 
 class FeatureGates:
@@ -31,17 +28,39 @@ class FeatureGates:
 
     def __init__(self, size: int, *, price: float = 0.03, spread: float = 0.5, start: float = 1.0,
                  seed: int = 0) -> None:
-        if size < 1 or price < 0.0 or not spread > 0.0:
-            raise ValueError("FeatureGates need a size, a price of at least zero and a positive spread")
-        self._record: _GateScores = {"scores": array("f", [start]) * size, "spread": float(spread)}
-        self.price: float = float(price)
-        self._gates = array("f")
-        self._seed, self._step = seed, 0
+        try:
+            self._hold(Handle("gating", whole(max(size, 0)), real(start), real(price), real(spread), whole(seed)))
+        except ValueError as error:
+            raise ValueError("FeatureGates need a size, a price of at least zero and a positive spread") from error
+
+    def _hold(self, handle: Handle) -> None:
+        self._handle, self._gates = handle, array("f")
+        self._scores, = handle.lent("f")
+
+    @classmethod
+    def load(cls, path: FilePath) -> Self:
+        """The gates that a file holds, which go on as if they had never stopped."""
+        gates = cls.__new__(cls)
+        gates._hold(Handle.load("gating", path))
+        return gates
+
+    def save(self, path: FilePath) -> None:
+        """Keep the gates in a file, for load(). Keep the network too."""
+        self._handle.save(path)
 
     @property
-    def scores(self) -> array[float]:
-        """Each gate's score, which a step of learning moves. At zero a gate is shut, and at one wide open."""
-        return self._record["scores"]
+    def scores(self) -> memoryview[float]:
+        """Each gate's score, live, which a step of learning moves. At zero a gate is shut, and at one wide open."""
+        return self._scores
+
+    @property
+    def price(self) -> float:
+        """What a gate that is likely to be open costs."""
+        return measuring("gating_price")(self._handle.number)
+
+    @price.setter
+    def price(self, value: float) -> None:
+        done(quick("gating_reprice")(self._handle.number, real(value)))
 
     @property
     def open(self) -> list[int]:
@@ -51,19 +70,21 @@ class FeatureGates:
     def settled(self) -> array[float]:
         """The gates without noise."""
         gates = zeros(len(self.scores))
-        _cpu_backend().settle_gates(self.scores, gates)
+        done(quick("gating_settle")(self._handle.number, *lend(gates)))
         return gates
 
     def draw(self, rows: int) -> array[float]:
         """Gates for rows to learn from, flat."""
+        if rows < 1:
+            raise ValueError("there must be rows to draw gates for")
         if len(self._gates) != rows * len(self.scores):
             self._gates = zeros(rows * len(self.scores))
-        if not rows or not _cpu_backend().draw_gates(self._record, self._seed, self._step, self._gates):
-            raise ValueError("there must be rows to draw gates for")
-        self._step += 1
+        done(quick("gating_draw")(self._handle.number, *lend(self._gates)))
         return self._gates
 
     def learn(self, eta: float, signals: Numbers) -> None:
         """Move the scores by what the rows asked of the gates drawn last, averaged, and by the price."""
-        if not _cpu_backend().learn_gates(self._record, self._gates, copied(signals), self.price, eta):
-            raise ValueError("signals must match the gates drawn last")
+        try:
+            done(quick("gating_learn")(self._handle.number, *lend(self._gates), *lend(copied(signals)), real(eta)))
+        except ValueError as error:
+            raise ValueError("signals must be finite and match the gates drawn last") from error

@@ -161,6 +161,69 @@ static void examples_are_kept(void) {
     REQUIRE(elisa_learn_rehearsal_draw(store, KEPT, 1, 0, 6, 0, again, 4) == SHAPE);
 }
 
+/* What the library's own finds out is what the functions for arrays add up, and goes on from a file. */
+static void importance_owned(void) {
+    const char *file = "build/library_test/weighing";
+    uint64_t weighing = 0, loaded = 0;
+    REQUIRE(elisa_learn_weighing_open(counts, LENGTH, 2, 0, 9, &weighing, 1) == SETTING && weighing == 0);
+    REQUIRE(elisa_learn_weighing_open(counts, LENGTH - 1, 0, 0, 9, &weighing, 1) != 0 && weighing == 0);
+    for (uint32_t kind = 0; kind < 2; ++kind) {
+        float expected[WEIGHTS] = {0}, found[WEIGHTS], asked[ROWS];
+        REQUIRE(elisa_learn_weighing_open(counts, LENGTH, kind, 0, 9, &weighing, 1) == 0);
+        REQUIRE(elisa_learn_weighing_parameters(weighing) == WEIGHTS && elisa_learn_weighing_parameters(0) == 0);
+        for (uint64_t step = 0; step < 6; ++step) {
+            uint64_t own = step < 3 ? weighing : loaded;
+            for (int index = 0; index < ROWS * INPUTS; ++index) inputs[index] = drawn();
+            REQUIRE(elisa_learn_credit_run(NETWORK, (ElisaLearnCreditBlock *)&rows, inputs, ROWS * INPUTS, NULL, 0, NULL, 0, rates, ROWS) == 0);
+            memcpy(asked, rates, sizeof asked);
+            if (step == 5) for (int row = 0; row < ROWS; ++row) asked[row] = signals[row] = drawn();
+            else if (kind == 0) REQUIRE(elisa_learn_importance_draw(rates, ROWS, 1, 0, 9, step, asked, ROWS) == 0);
+            REQUIRE(elisa_learn_importance_add(NETWORK, (ElisaLearnCreditBlock *)&rows, inputs, ROWS * INPUTS, rates, ROWS,
+                                               asked, ROWS, kind, expected, WEIGHTS) == 0);
+            REQUIRE(elisa_learn_weighing_observe(own, NETWORK, (ElisaLearnCreditBlock *)&rows, inputs, ROWS * INPUTS, NULL, 0, rates, ROWS,
+                                                 signals, step == 5 ? ROWS : 0) == 0);
+            if (step == 2) REQUIRE(elisa_learn_weighing_save(weighing, file) == 0 && elisa_learn_weighing_load(file, &loaded, 1) == 0);
+        }
+        /* A block that is refused is not taken in. */
+        REQUIRE(elisa_learn_weighing_observe(loaded, NETWORK, (ElisaLearnCreditBlock *)&rows, inputs, ROWS * INPUTS, NULL, 0, rates, ROWS,
+                                             signals, ROWS - 1) == SHAPE);
+        REQUIRE(elisa_learn_weighing_observe(loaded, NETWORK, (ElisaLearnCreditBlock *)&rows, inputs, ROWS * INPUTS - 1, NULL, 0, rates, ROWS,
+                                             NULL, 0) == SHAPE);
+        REQUIRE(elisa_learn_weighing_values(loaded, found, WEIGHTS) == 0 && elisa_learn_weighing_values(loaded, found, 1) == SHAPE);
+        for (int place = 0; place < WEIGHTS; ++place) REQUIRE(fabsf(found[place] - expected[place] / (6 * ROWS)) <= 1e-6f * found[place] && found[place] > 0);
+        REQUIRE(elisa_learn_weighing_close(weighing) == 0 && elisa_learn_weighing_close(loaded) == 0);
+    }
+    REQUIRE(elisa_learn_weighing_load("build/library_test/no_weighing", &loaded, 1) == STORAGE);
+    REQUIRE(elisa_learn_weighing_values(0, signals, WEIGHTS) == SHAPE && elisa_learn_weighing_close(0) == 0);
+}
+
+/* Gates of the library's draw, settle and learn as the functions for arrays do, and go on from a file. */
+static void gates_owned(void) {
+    const char *file = "build/library_test/gating";
+    float scores[2] = {1, 1}, gates[ROWS * 2], expected[ROWS * 2], asked[ROWS * 2], settled[2];
+    uint64_t gating = 0, loaded = 0, place[2];
+    REQUIRE(elisa_learn_gating_open(2, 1, -1, 0.5, 9, &gating, 1) == LIMITS && elisa_learn_gating_open(0, 1, 0, 0.5, 9, &gating, 1) == SHAPE);
+    REQUIRE(elisa_learn_gating_open(2, 1, 0, 0.5, 9, &gating, 1) == 0 && gating != 0);
+    REQUIRE(elisa_learn_gating_reprice(gating, 0.05) == 0 && elisa_learn_gating_reprice(gating, NAN) == LIMITS);
+    REQUIRE(elisa_learn_gating_price(gating) == 0.05 && elisa_learn_gating_price(0) < 0);
+    for (int index = 0; index < ROWS * 2; ++index) asked[index] = index % 2 ? 0 : 0.3f;
+    for (uint64_t step = 0; step < 60; ++step) {
+        uint64_t own = step < 30 ? gating : loaded;
+        REQUIRE(elisa_learn_gates_draw(scores, 2, 0.5, 9, step, expected, ROWS * 2) == 0);
+        REQUIRE(elisa_learn_gating_draw(own, gates, ROWS * 2) == 0 && memcmp(gates, expected, sizeof gates) == 0);
+        REQUIRE(elisa_learn_gates_learn(scores, 2, 0.5, expected, ROWS * 2, asked, ROWS * 2, 0.05, 0.5) == 0);
+        REQUIRE(elisa_learn_gating_learn(own, gates, ROWS * 2, asked, ROWS * 2, 0.5) == 0);
+        REQUIRE(elisa_learn_gating_lend(own, place, 2) == 0 && place[1] == 2);
+        REQUIRE(memcmp((const float *)(uintptr_t)place[0], scores, sizeof scores) == 0);
+        if (step == 29) REQUIRE(elisa_learn_gating_save(gating, file) == 0 && elisa_learn_gating_load(file, &loaded, 1) == 0);
+    }
+    REQUIRE(elisa_learn_gates_settle(scores, 2, expected, 2) == 0 && expected[0] > expected[1]);
+    REQUIRE(elisa_learn_gating_settle(loaded, settled, 2) == 0 && memcmp(settled, expected, sizeof settled) == 0);
+    REQUIRE(elisa_learn_gating_settle(loaded, settled, 1) == SHAPE && elisa_learn_gating_draw(loaded, gates, 3) == SHAPE);
+    REQUIRE(elisa_learn_gating_load("build/library_test/no_gating", &loaded, 1) == STORAGE);
+    REQUIRE(elisa_learn_gating_close(gating) == 0 && elisa_learn_gating_close(loaded) == 0 && elisa_learn_gating_close(0) == 0);
+}
+
 /* The first gate lets something useful through and the second nothing. */
 static void gates_shut(void) {
     float scores[2] = {1, 1}, gates[ROWS * 2], asked[ROWS * 2], settled[2];
@@ -193,7 +256,9 @@ int main(void) {
     REQUIRE(size > 0 && size <= 1024 && elisa_learn_network_begin(NETWORK, 1) == 0);
     weights_are_held();
     examples_are_kept();
+    importance_owned();
     gates_shut();
+    gates_owned();
     steps_are_shared();
     printf("protection: success\n");
     return 0;

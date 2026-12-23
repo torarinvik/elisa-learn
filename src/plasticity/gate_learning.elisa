@@ -1,0 +1,68 @@
+"""
+Gates that learn which values are worth reading, with all they remember. A lesson draws
+rows of gates, runs a network behind them, and tells the gates what the rows asked of
+them.
+"""
+include "../credit/signal_trainer.elisa"
+include "./feature_gates.elisa"
+
+# How gates learn: what one that is likely to be open costs, and how wide the noise around the scores is.
+struct GateRule:
+    price: mutable f64
+    spread: f64
+    # What the noise is drawn from.
+    seed: u64
+
+# Its memory goes with it, so it can be moved but not copied.
+struct LearnedGates:
+    memory: owned region
+    rule: mutable GateRule
+    # At zero a gate is shut, and at one wide open.
+    scores: mutable darray[f32] @memory
+    # How many times rows of gates have been drawn.
+    draws: mutable u64
+
+module GateLearning:
+    private:
+        def finite(value: f64) -> bool:
+            value - value == 0.0
+
+        def sound(rule: GateRule) -> bool:
+            rule.price >= 0.0 and finite(rule.price) and rule.spread.f32() > 0.0 and finite(rule.spread)
+
+        def lent(gates: mutable LearnedGates&) -> DenseLayer::GateScores can[Abort.Panic]:
+            DenseLayer::GateScores{scores: gates.scores[:], spread: gates.rule.spread.f32()}
+
+    public:
+        # Gates for so many values, all with the score START.
+        def begin(count: usize, start: f64, rule: GateRule) -> LearnedGates error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            raise SignalError.Shape if count > 0xffffffff
+            scores: darray[f32] = [start.f32() for _ in 0..<count]
+            try restored(scores[:], rule, 0)
+
+        # The gates that remember this.
+        def restored(scores: view[f32], rule: GateRule, draws: u64) -> LearnedGates error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            raise SignalError.Shape if scores.len == 0
+            raise SignalError.Setting if not sound(rule) or any score in scores where not finite(score.f64())
+            region memory(4096)
+            own: mutable darray[f32] @memory = scores.clone()
+            LearnedGates{memory: move memory, rule: rule, scores: move own, draws: draws}
+
+        # Let every gate that is likely to be open cost so much from now on.
+        def reprice(gates: mutable LearnedGates&, price: f64) -> void error[SignalError]:
+            raise SignalError.Setting if not (price >= 0.0 and finite(price))
+            gates.rule.price <- price
+
+        # Draw rows of gates to learn from, as many as DRAWN has room for.
+        def draw(gates: mutable LearnedGates&, drawn: mutable view[f32]) -> void error[SignalError] can[Abort.Panic]:
+            raise SignalError.Shape if drawn.len == 0 or not DenseLayer::draw_gates(lent(gates), gates.rule.seed.usize(), gates.draws.usize(), drawn)
+            gates.draws <- gates.draws + 1
+
+        # The gates without noise.
+        def settle(gates: LearnedGates&, settled: mutable view[f32]) -> void error[SignalError] can[Abort.Panic]:
+            raise SignalError.Shape if not DenseLayer::settle_gates(gates.scores[:], settled)
+
+        # Move the scores by what the rows asked of the gates DRAWN for them, on average, and by the price.
+        def learn(gates: mutable LearnedGates&, drawn: view[f32], signals: view[f32], eta: f64) -> void error[SignalError] can[Abort.Panic]:
+            raise SignalError.Setting if not finite(eta) or any signal in signals where not finite(signal.f64())
+            raise SignalError.Shape if not DenseLayer::learn_gates(lent(gates), drawn, signals, gates.rule.price.f32(), eta.f32())
