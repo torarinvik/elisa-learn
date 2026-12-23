@@ -236,7 +236,8 @@ NETWORK_SOURCES := src/interface/elisa_learn_networks.elisa $(wildcard src/netwo
 	$(wildcard src/gpu/*.elisa src/gpu/blocks/*.elisa src/gpu/newton/*.elisa)
 # The policies step networks, and fuse as they do.
 POLICY_SOURCES := src/interface/elisa_learn_policies.elisa $(wildcard src/reward/*.elisa) $(wildcard src/credit/*.elisa) \
-	src/interface/rollouts.elisa src/interface/actors.elisa src/plasticity/parameters.elisa src/objectives/outcomes.elisa $(NETWORK_SOURCES)
+	src/interface/rollouts.elisa src/interface/actors.elisa src/interface/quantiles.elisa src/objectives/quantiles.elisa \
+	src/exploration/random_numbers.elisa src/plasticity/parameters.elisa src/objectives/outcomes.elisa $(NETWORK_SOURCES)
 # Exploration fuses as the module Python loads does.
 EXPLORATION_SOURCES := src/interface/elisa_learn_exploration.elisa src/interface/bandits.elisa src/interface/curiosity.elisa \
 	$(wildcard src/exploration/*.elisa) $(wildcard src/checkpoints/*.elisa) \
@@ -351,6 +352,9 @@ build/policy_consumer: tests/interface/policy_consumer.c build/libelisa_learn.a 
 build/actor_consumer: tests/interface/actor_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
 	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
 
+build/quantile_consumer: tests/interface/quantile_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
+	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
+
 build/exploration_consumer: tests/interface/exploration_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
 	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
 
@@ -388,6 +392,7 @@ LIBRARY_TESTS := build/ridge_direct \
 	build/block_consumer \
 	build/policy_consumer \
 	build/actor_consumer \
+	build/quantile_consumer \
 	build/rollout_consumer \
 	build/exploration_consumer \
 	build/estimation_consumer \
@@ -410,6 +415,7 @@ test-library: library $(LIBRARY_TESTS)
 	./build/block_consumer build/library_test/block $(if $(wildcard src/elisa_learn/_metal.dylib),metal src/elisa_learn)
 	./build/policy_consumer build/library_test/policy
 	./build/actor_consumer build/library_test/actor
+	./build/quantile_consumer
 	./build/rollout_consumer build/library_test/acting build/library_test/rollout
 	./build/exploration_consumer build/library_test/exploration
 	./build/estimation_consumer

@@ -26,6 +26,10 @@ extend DenseNetworks:
         def lent_adam(network: DenseNetwork, rule: NetworkRule) -> DenseLayer::AdamRule can[Abort.Panic]:
             adam_of(network, rule)
 
+        # How one step moves the weights by the rule.
+        def lent_pace(network: DenseNetwork, rule: NetworkRule) -> DenseLayer::Pace can[Abort.Panic]:
+            DenseLayer::Pace{eta: rule.eta.f32(), weight_keep: weight_keep(rule), momentum: rule.momentum.f32(), nesterov: rule.nesterov, adam: adam_of(network, rule)}
+
         # Carry a checked network's trajectory on through INPUTS without learning, and count the steps.
         def shown(network: DenseNetwork, rule: NetworkRule, inputs: view[f32]) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             steps = try steps_of(network, 1, inputs)

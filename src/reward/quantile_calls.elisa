@@ -1,0 +1,38 @@
+"""
+`QuantileCritics` over buffers that a caller lends one by one, wherever the
+network's and its slow copy's may lie.
+"""
+include "./quantile_critic.elisa"
+
+module QuantileCalls:
+    private:
+        def network(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], taken: mutable view[u64]) -> TaughtNetwork:
+            TaughtNetwork{layers: layers, models: models, taken: taken}
+
+    public:
+        # How many doubles hold the random numbers.
+        const Draws: usize = MT_N + 3
+
+        # The random numbers among 627 doubles.
+        def drawn(draws: mutable view[f64]) -> KeptRandom::KeptState can[Abort.Panic]:
+            requires draws.len == Draws
+            KeptRandom::KeptState{words: draws[0:MT_N], next: draws[MT_N:MT_N + 1], normal: draws[MT_N + 1:]}
+
+        def value(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], taken: mutable view[u64], aims: QuantileAims, observations: view[f32], values: mutable view[f32]) -> bool can[Abort.Panic, Memory.Allocate]:
+            QuantileCritics::value(network(layers, models, taken), aims, observations, values)
+
+        def choose(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], taken: mutable view[u64], aims: QuantileAims, observations: view[f32], explore: f64, draws: mutable view[f64], chosen: mutable view[u32]) -> bool can[Abort.Panic, Memory.Allocate]:
+            return false if draws.len != Draws
+            QuantileCritics::choose(network(layers, models, taken), aims, observations, explore, drawn(draws), chosen)
+
+        # LOSS receives how far off the quantiles were.
+        def learn(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], taken: mutable view[u64], slow_layers: darray[DenseLayer::LayerBuffers], slow_models: darray[DenseLayer::LayerModel], slow_taken: mutable view[u64], aims: QuantileAims, descent: QuantileCritics::QuantileDescent, happened: Transitions, loss: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return 1 if loss.len != 1
+            catch QuantileCritics::learn(network(layers, models, taken), network(slow_layers, slow_models, slow_taken), aims, descent, happened):
+                missed:
+                    loss[0] <- missed
+                    0
+                error reason:
+                    match reason:
+                        QuantileError.Shape: 1
+                        QuantileError.Nonfinite: 2

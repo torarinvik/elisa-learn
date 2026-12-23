@@ -1,0 +1,56 @@
+"""
+A network lent for teaching from signals at its output, whoever owns its
+buffers: `DenseNetwork`, whose layers lie in one array, or a caller that keeps
+every buffer apart. A block runs, its signals turn into gradients, and a step
+descends along what the gradients have added up to.
+"""
+include "./rows.elisa"
+include "./traces.elisa"
+include "./scaling.elisa"
+
+struct TaughtNetwork:
+    layers: darray[DenseLayer::LayerBuffers]
+    models: darray[DenseLayer::LayerModel]
+    # How many steps the network has taken, and how many of them Adam has.
+    taken: mutable view[u64]
+
+module TaughtNetworks:
+    private:
+        # Past this many Adam steps the bias corrections are one in 32-bit numbers.
+        const AdamStepLimit: u64 = 2147483648
+
+        # Adam's settings, with its bias corrections where they are after TAKEN steps.
+        def corrected(adam: DenseLayer::AdamRule, taken: u64) -> DenseLayer::AdamRule:
+            DenseLayer::AdamRule{..adam, first_step: (taken if taken < AdamStepLimit else AdamStepLimit).u32()}
+
+    public:
+        # Whether a step's rates can depend on the steps before it.
+        def remembers(network: TaughtNetwork, timing: DenseLayer::BlockTiming) -> bool can[Abort.Panic]:
+            timing.dt < timing.tau_m or timing.tau_r != timing.tau_m or any model in network.models where model.tau_m.len != 0 or model.tau_r.len != 0
+
+        # Run a block from where the network is, or from rest where TIMING says so, and count its steps.
+        def run(network: TaughtNetwork, inputs: view[f32], rates: mutable view[f32], timing: DenseLayer::BlockTiming) -> bool can[Abort.Panic]:
+            return false if not DenseLayer::run_block(network.layers, network.models, inputs, rates, timing)
+            network.taken[0] <- network.taken[0] + timing.steps.u64()
+            true
+
+        # Add to GRADIENTS what the signals ask of the weights: exactly, by reversing the block, or by traces where there are DECAYS for them.
+        def reverse(network: TaughtNetwork, inputs: view[f32], rates: view[f32], signals: mutable view[f32], gradients: mutable view[f32], decays: view[f32], timing: DenseLayer::BlockTiming) -> bool can[Abort.Panic, Memory.Allocate]:
+            nothing: mutable darray[f32] = []
+            return DenseLayer::trace_block(network.layers, network.models, inputs, rates, signals, gradients, decays, nothing[:], timing) if decays.len > 0
+            no_gates: mutable darray[f32] = []
+            DenseLayer::reverse_block(network.layers, network.models, inputs, rates, signals, gradients, nothing[:], no_gates[:], timing)
+
+        # Move every weight along the gradient of COUNT rows, clear the gradient, and count Adam's step.
+        def descend(network: TaughtNetwork, pace: DenseLayer::Pace, gradients: mutable view[f32], count: usize) -> bool can[Abort.Panic]:
+            return false if not DenseLayer::step_block(network.layers, gradients, count, pace.eta, pace.weight_keep, pace.momentum, pace.nesterov, corrected(pace.adam, network.taken[1]))
+            network.taken[1] <- network.taken[1] + 1 if pace.adam.stepping
+            true
+
+        # Move every weight and bias of SLOW a share of the way to those of NETWORK.
+        def follow(slow: darray[DenseLayer::LayerBuffers], network: darray[DenseLayer::LayerBuffers], share: f32) -> bool can[Abort.Panic]:
+            return false if slow.count != network.count or any position, layer in slow.enumerate() where layer.weights.len != network[position].weights.len or layer.bias.len != network[position].bias.len
+            for position, layer in slow.enumerate():
+                _ = Amounts::blend(layer.weights, network[position].weights, share)
+                _ = Amounts::blend(layer.bias, network[position].bias, share)
+            true

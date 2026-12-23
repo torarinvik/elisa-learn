@@ -16,13 +16,6 @@ extend Amounts:
         def between(value: f32, least: f32, most: f32) -> f32:
             least if value < least else (most if value > most else value)
 
-        # Moves every value `share` of the way to `other`.
-        def blend(values: mutable view[f32], other: view[f32], share: f32) -> bool:
-            return false if values.len != other.len
-            for position in 0..<values.len:
-                values[position] <- values[position] + share * (other[position] - values[position])
-            true
-
         """
         Replaces each target that is a number by the rate plus the share of its
         miss that its feature's `precision` trusts. A plain squared error toward

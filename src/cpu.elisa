@@ -13,7 +13,8 @@ include "./credit/loop.elisa"
 include "./credit/amounts.elisa"
 include "./objectives/representations.elisa"
 include "./reward/rollouts.elisa"
-include "./reward/acting.elisa"
+include "./reward/rollout_calls.elisa"
+include "./reward/quantile_calls.elisa"
 include "./estimation/averages.elisa"
 include "./estimation/planning.elisa"
 include "./estimation/progress.elisa"
@@ -416,10 +417,17 @@ export pymodule _cpu:
     fn trace_block = DenseLayer::trace_block
     fn finite_fp32_bits = Amounts::finite_fp32_bits
     fn add_signals = Amounts::add_signals
-    fn blend = Amounts::blend
+    fn follow_network = TaughtNetworks::follow
     fn choose_actions = Rollouts::choose
-    fn act = Rollouts::act
-    fn note_actions = Rollouts::note
+    fn rollout_sizes = RolloutCalls::sizes
+    fn rollout_begin = RolloutCalls::begin
+    fn rollout_move = RolloutCalls::move
+    fn rollout_start = RolloutCalls::start
+    fn rollout_step = RolloutCalls::step
+    fn rollout_note = RolloutCalls::note
+    fn rollout_ask = RolloutCalls::ask
+    fn rollout_learn = RolloutCalls::learn
+    fn rollout_finish = RolloutCalls::finish
     fn judge_rollout = Rollouts::judge
     fn teach_rollout = Rollouts::teach
     fn trust_targets = Amounts::trust_targets
@@ -552,6 +560,10 @@ export pymodule _cpu:
     fn predict_level = PredictiveCoding::predict
     fn quantile_signals = Quantiles::teach_features
     fn teach_quantiles = Quantiles::teach
+    fn weigh_outcomes = QuantileCritics::weigh_outcomes
+    fn quantile_values = QuantileCalls::value
+    fn quantile_choose = QuantileCalls::choose
+    fn quantile_learn = QuantileCalls::learn
     fn weigh_quantiles = Quantiles::weigh
     fn best_options = Quantiles::best
     fn look_ahead = Quantiles::look_ahead

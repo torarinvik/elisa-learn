@@ -1,0 +1,182 @@
+"""
+A critic that learns how all the reward to come may turn out for each action,
+from what happened after actions that anything may have chosen. Its network
+answers every row on its own with some quantiles for each action, the first
+action's first, and a copy that follows it slowly says what those come to that
+the actions led to.
+"""
+include "../credit/taught_network.elisa"
+include "../credit/amounts.elisa"
+include "../objectives/quantiles.elisa"
+include "../exploration/random_numbers.elisa"
+
+error QuantileError:
+    # The rows do not fit the network or each other.
+    Shape
+    # The quantiles are no longer numbers.
+    Nonfinite
+
+struct QuantileAims:
+    actions: usize
+    # What reward one step later is worth.
+    discount: f32
+    # Misses beyond this count in proportion to their size, and smaller ones to their square.
+    knee: f32
+    # How far the slow copy goes toward the network with each step, from 0 to 1.
+    pace: f32
+    # How much each quantile counts where the critic chooses.
+    weights: view[f32]
+    threads: usize
+
+# What came of some actions, a row for each.
+struct Transitions:
+    observations: view[f32]
+    taken: view[u32]
+    rewards: view[f32]
+    # What was observed afterwards, though it does not matter where the row ended.
+    following: view[f32]
+    # Other than 0 where nothing followed, or empty where something always did.
+    ended: view[u32]
+    # How many discounted steps each action took, or empty where all took one.
+    elapsed: view[f32]
+    # The actions taken next, or empty for the best ones.
+    next: view[u32]
+
+module QuantileCritics:
+    private:
+        def width(network: TaughtNetwork) -> usize can[Abort.Panic]:
+            network.layers[0].weights.len / network.layers[0].bias.len
+
+        def outputs(network: TaughtNetwork) -> usize can[Abort.Panic]:
+            network.layers[network.layers.count - 1].bias.len
+
+        # How many whole rows of inputs these are, or 0.
+        def rows(network: TaughtNetwork, inputs: view[f32]) -> usize can[Abort.Panic]:
+            inputs.len / width(network) if inputs.len % width(network) == 0 else 0
+
+        # Whether the network has as many quantiles for each action as there are weights for them.
+        def fits(network: TaughtNetwork, aims: QuantileAims) -> bool can[Abort.Panic]:
+            return false if network.taken.len != 2 or network.layers.count == 0 or any layer in network.layers where layer.bias.len == 0
+            aims.actions > 0 and aims.weights.len > 0 and outputs(network) == aims.actions * aims.weights.len
+
+        def timing(network: TaughtNetwork, inputs: view[f32], threads: usize) -> DenseLayer::BlockTiming can[Abort.Panic]:
+            DenseLayer::BlockTiming{batch: rows(network, inputs), steps: 1, dt: 1.0, tau_m: 1.0, tau_r: 1.0, elapsed: inputs[0:0], gates: inputs[0:0], threads: threads, fresh: false}
+
+        # Room for every layer's rates over rows of inputs. One serves a whole call, since each answer is read before the next.
+        def room(network: TaughtNetwork, inputs: view[f32]) -> darray[f32] can[Abort.Panic, Memory.Allocate]:
+            [0.0 for _ in 0..<DenseLayer::neuron_count(network.layers) * rows(network, inputs)]
+
+        # Run the network over rows of inputs, and leave every layer's rates in RATES.
+        def answers(network: TaughtNetwork, inputs: view[f32], threads: usize, rates: mutable view[f32]) -> bool can[Abort.Panic, Memory.Allocate]:
+            rates.len > 0 and TaughtNetworks::run(network, inputs, rates, timing(network, inputs, threads))
+
+        # What the last layer says, among all the layers' rates.
+        def quantiles(network: TaughtNetwork, rates: view[f32], count: usize) -> view[f32] can[Abort.Panic]:
+            rates[rates.len - count * outputs(network):]
+
+        # What each action is worth in each row, or nothing where the inputs do not fit.
+        def worth(network: TaughtNetwork, aims: QuantileAims, inputs: view[f32], rates: mutable view[f32]) -> darray[f32] can[Abort.Panic, Memory.Allocate]:
+            return [] if not answers(network, inputs, aims.threads, rates)
+            found: mutable darray[f32] = [0.0 for _ in 0..<rows(network, inputs) * aims.actions]
+            return [] if not Quantiles::weigh(quantiles(network, rates, rows(network, inputs)), aims.weights, found[:])
+            found
+
+        def best(network: TaughtNetwork, aims: QuantileAims, inputs: view[f32], rates: mutable view[f32]) -> darray[u32] can[Abort.Panic, Memory.Allocate]:
+            chosen: mutable darray[u32] = [0 for _ in 0..<rows(network, inputs)]
+            _ = |chosen|
+                found = worth(network, aims, inputs, rates)
+                return [] if not Quantiles::best(found[:], chosen[:])
+            chosen
+
+        # What every row came to: its reward, and what the slow copy promises for the action that followed.
+        def came_to(network: TaughtNetwork, slow: TaughtNetwork, aims: QuantileAims, happened: Transitions, rates: mutable view[f32]) -> darray[f32] can[Abort.Panic, Memory.Allocate]:
+            targets: mutable darray[f32] = [0.0 for _ in 0..<happened.taken.len * aims.weights.len]
+            _ = |targets|
+                next: darray[u32] = best(network, aims, happened.following, rates) if happened.next.len == 0 else happened.next.clone()
+                gains = Quantiles::Gains{rewards: happened.rewards, ended: happened.ended, elapsed: happened.elapsed, gamma: aims.discount}
+                return [] if not answers(slow, happened.following, aims.threads, rates) or not Quantiles::look_ahead(quantiles(slow, rates, happened.taken.len), next[:], gains, targets[:])
+            targets
+
+        # Whether there is as much of everything as there are rows, for both networks.
+        def happened_fits(network: TaughtNetwork, slow: TaughtNetwork, aims: QuantileAims, happened: Transitions) -> bool can[Abort.Panic]:
+            return false if:
+                happened.taken.len == 0 or not fits(network, aims) or not fits(slow, aims)
+                DenseLayer::neuron_count(slow.layers) != DenseLayer::neuron_count(network.layers)
+                rows(network, happened.observations) != happened.taken.len or rows(slow, happened.following) != happened.taken.len
+                happened.rewards.len != happened.taken.len or (happened.next.len != 0 and happened.next.len != happened.taken.len)
+            true
+
+        # Take what the rows ask of the last layer to every weight, and step. A step divides by the network's batch, and the signals are those of all the rows.
+        def moved(network: TaughtNetwork, aims: QuantileAims, descent: QuantileDescent, observations: view[f32], rates: view[f32], signals: mutable view[f32]) -> bool can[Abort.Panic, Memory.Allocate]:
+            batch = network.layers[0].rates.len / network.layers[0].bias.len
+            _ = Amounts::scale(signals, (batch.f64() / rows(network, observations).f64()).f32())
+            TaughtNetworks::reverse(network, observations, rates, signals, descent.gradients, descent.decays, timing(network, observations, aims.threads)) and TaughtNetworks::descend(network, descent.pace, descent.gradients, batch)
+
+        # Turn how far each quantile is from what the rows came to into SIGNALS, and answer how far that is.
+        def taught(found: view[f32], taken: view[u32], aims: QuantileAims, targets: view[f32], signals: mutable view[f32]) -> f64 error[QuantileError] can[Abort.Panic, Memory.Allocate]:
+            raise QuantileError.Shape if any action in taken where action.usize() >= aims.actions
+            loss = Quantiles::teach(found, taken, aims.weights.len, targets, aims.knee, 1.0, signals)
+            raise QuantileError.Nonfinite if loss != loss
+            loss
+
+    public:
+        # How much each of some quantiles counts where only the outcomes from LOW to HIGH do, on a scale from the worst, 0, to the best, 1.
+        def weigh_outcomes(low: f64, high: f64, weights: mutable view[f32]) -> bool can[Abort.Panic]:
+            return false if not (low >= 0.0 and low < high and high <= 1.0) or weights.len == 0
+            for place in 0..<weights.len |count: f64 = weights.len.f64()|:
+                share =
+                    top = (place + 1).f64() / count
+                    bottom = place.f64() / count
+                    (high if high < top else top) - (bottom if bottom > low else low)
+                weights[place] <- ((share if share > 0.0 else 0.0) / (high - low)).f32()
+            true
+
+        # What each action is worth in each row by the outcomes that count.
+        def value(network: TaughtNetwork, aims: QuantileAims, observations: view[f32], values: mutable view[f32]) -> bool can[Abort.Panic, Memory.Allocate]:
+            return false if not fits(network, aims) or values.len == 0 or values.len != rows(network, observations) * aims.actions
+            found =
+                rates: mutable darray[f32] = room(network, observations)
+                worth(network, aims, observations, rates[:])
+            return false if found.count != values.len
+            for index, worth in found.enumerate() |values|:
+                values[index] <- worth
+            true
+
+        # The best action for each row, or any at all with the probability EXPLORE.
+        def choose(network: TaughtNetwork, aims: QuantileAims, observations: view[f32], explore: f64, draws: KeptRandom::KeptState, chosen: mutable view[u32]) -> bool can[Abort.Panic, Memory.Allocate]:
+            return false if not fits(network, aims) or chosen.len == 0 or chosen.len != rows(network, observations) or not KeptRandom::valid(draws)
+            _ = |chosen|
+                rates: mutable darray[f32] = room(network, observations)
+                found = best(network, aims, observations, rates[:])
+                return false if found.count != chosen.len
+                for row, action in found.enumerate() |chosen|:
+                    chosen[row] <- action
+            if explore != 0.0:
+                for row in 0..<chosen.len |chosen|:
+                    if KeptRandom::fraction(draws) < explore:
+                        chosen[row] <- KeptRandom::below(draws, aims.actions.u32())
+            true
+
+        """
+        Learn from transitions, on top of what GRADIENTS holds already, which is empty
+        afterwards. Returns how far off the quantiles were. A refusal leaves every
+        weight as it was.
+        """
+        def learn(network: TaughtNetwork, slow: TaughtNetwork, aims: QuantileAims, descent: QuantileDescent, happened: Transitions) -> f64 error[QuantileError] can[Abort.Panic, Memory.Allocate]:
+            raise QuantileError.Shape if not happened_fits(network, slow, aims, happened) or descent.gradients.len != DenseLayer::parameter_count(network.layers)
+            rates: mutable darray[f32] = room(network, happened.observations)
+            signals: mutable darray[f32] = [0.0 for _ in 0..<happened.taken.len * outputs(network)]
+            loss = |rates, signals|
+                targets = came_to(network, slow, aims, happened, rates[:])
+                raise QuantileError.Shape if targets.count == 0 or not answers(network, happened.observations, aims.threads, rates[:])
+                try taught(quantiles(network, rates[:], happened.taken.len), happened.taken, aims, targets[:], signals[:])
+            raise QuantileError.Shape if not moved(network, aims, descent, happened.observations, rates[:], signals[:]) or not TaughtNetworks::follow(slow.layers, network.layers, aims.pace)
+            loss
+
+        # How a step moves the weights.
+        struct QuantileDescent:
+            pace: DenseLayer::Pace
+            # What traces keep from step to step where they give the credit, or empty for exact credit.
+            decays: view[f32]
+            # The gradient of every weight and bias, a layer after another.
+            gradients: mutable view[f32]

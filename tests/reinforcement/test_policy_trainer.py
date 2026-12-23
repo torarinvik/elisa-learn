@@ -8,6 +8,8 @@ from elisa_learn import DenseGLE, MultilayerGLE, PolicyTrainer
 from elisa_learn._layers import _cpu_backend
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
 
+# Where a record counts whether only the trainer has run the network since the rollout began, as `rollout_layout.elisa` says.
+ALONE = 8
 INSTANT = dict(dt=0.1, tau_m=0.1, tau_r=0.1)
 AIMS = dict(gamma=0.9, reach=0.8, entropy=0.1, guess=0.5, limit=0.0, even=False, continuing=False)
 
@@ -191,14 +193,16 @@ class PolicyTests(unittest.TestCase):
                              [generator.random() < 0.1 for _ in range(environments)])
             self.assertEqual(trainer.steps, length)
             between(trainer)
+            passes, ran = 2 if options.get("clip") else 1, trainer.network._steps
+            trainer.learn(0.02, passes=passes)
             if remembers is not None:
-                self.assertEqual(trainer._remembered(), remembers)
-            trainer.learn(0.02, passes=2 if options.get("clip") else 1)
+                # The network runs the rollout again for each pass that cannot go by what acting found.
+                self.assertEqual(trainer.network._steps - ran, (passes - remembers) * (length + 1))
         return [value for layer in trainer.network.layers for part in (layer.weights, layer.bias) for value in part]
 
     def test_what_acting_found_need_not_be_found_again(self):
         def forget(trainer):
-            trainer._alone = False
+            trainer._record[0][ALONE] = 0
 
         for timing in (INSTANT, dict(dt=0.1, tau_m=0.4, tau_r=0.2)):
             for options in (dict(), dict(clip=0.2), dict(continuing=True)):

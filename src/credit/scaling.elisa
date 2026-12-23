@@ -1,7 +1,14 @@
-"""Scaling amounts in place, apart from `amounts.elisa` for code that needs nothing else of it."""
+"""Scaling and moving amounts in place, apart from `amounts.elisa` for code that needs nothing else of it."""
 
 module Amounts:
     public:
         def scale(values: mutable view[f32], factor: f32) -> void:
             for position in 0..<values.len:
                 values[position] <- values[position] * factor
+
+        # Moves every value `share` of the way to `other`.
+        def blend(values: mutable view[f32], other: view[f32], share: f32) -> bool:
+            return false if values.len != other.len
+            for position in 0..<values.len:
+                values[position] <- values[position] + share * (other[position] - values[position])
+            true

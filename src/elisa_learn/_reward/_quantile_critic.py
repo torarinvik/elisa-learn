@@ -3,13 +3,31 @@
 from __future__ import annotations
 
 from array import array
-from math import isnan
 from random import Random
+from typing import TYPE_CHECKING, Any, Final
 
 from .._credit import RowTrainer, SlowCopy
 from .._credit._buffers import flat, frames_view, zeros
+from .._credit._row_trainer import _PACE
 from .._layers import _cpu_backend
 from ._critics import unit_interval
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+    from typing import SupportsIndex
+
+    from .. import MultilayerGLE
+    from . import _Rows
+
+_NOTHING: Final = array("f")
+_NONE: Final = array("I")
+_NONFINITE = 2
+
+
+def _choices(values: Iterable[int] | None) -> array[int]:
+    if values is None:
+        return _NONE
+    return values if type(values) is array and values.typecode == "I" else array("I", values)
 
 
 class QuantileCritic:
@@ -26,64 +44,81 @@ class QuantileCritic:
     conditional value at risk), and (0.9, 1) the best tenth.
     """
 
-    def __init__(self, network, *, actions=1, gamma=0.99, outcomes=(0.0, 1.0), slow_rate=0.01, knee=1.0, seed=0,
-                 **options):
+    def __init__(self, network: MultilayerGLE, *, actions: SupportsIndex = 1, gamma: float = 0.99,
+                 outcomes: tuple[float, float] = (0.0, 1.0), slow_rate: float = 0.01, knee: float = 1.0, seed: int = 0,
+                 **options: Any) -> None:
         self.trainer = RowTrainer(network, **options)
         width = network._layers[-1].outputs
         self.actions = int(actions)
         if self.actions < 1 or width % self.actions:
             raise ValueError("the last layer must have as many quantiles for each action")
         self.quantile_count = width // self.actions
-        self._gamma, self._knee = unit_interval(gamma, "gamma"), float(knee)
         self._slow = SlowCopy(network, rate=slow_rate)
-        self._slow_trainer = RowTrainer(self._slow.network)
-        self._random, self.outcomes = Random(seed), outcomes
+        self._aims = {"actions": self.actions, "discount": unit_interval(gamma, "gamma"), "knee": float(knee),
+                      "pace": self._slow.rate, "weights": zeros(self.quantile_count), "threads": self.trainer._threads}
+        # The random numbers of Random(seed), which the library draws from here.
+        self._draws = array("d", (*Random(seed).getstate()[1], 0.0, 0.0))
+        self.outcomes = outcomes
 
     @property
-    def outcomes(self):
+    def outcomes(self) -> tuple[float, float]:
         """Which outcomes count, as a range from the worst, zero, to the best, one."""
         return self._outcomes
 
     @outcomes.setter
-    def outcomes(self, outcomes):
+    def outcomes(self, outcomes: tuple[float, float]) -> None:
         low, high = map(float, outcomes)
-        if not 0.0 <= low < high <= 1.0:
+        if not _cpu_backend().weigh_outcomes(low, high, self._aims["weights"]):
             raise ValueError("outcomes must be a range within zero and one")
-        self._outcomes, count = (low, high), self.quantile_count
-        self._weights = array("f", (max(0.0, min(high, (place + 1) / count) - max(low, place / count)) / (high - low)
-                                    for place in range(count)))
+        self._outcomes = low, high
 
-    def quantiles(self, observations):
+    def quantiles(self, observations: _Rows) -> memoryview:
         """How reward may turn out: an array of shape (rows, actions, quantiles)."""
         found = self.trainer.rows(flat(observations, "observations"))
         return frames_view(found, (len(found) // (self.actions * self.quantile_count), self.actions,
                                    self.quantile_count))
 
-    def values(self, observations):
+    def _rows(self, inputs: _Rows, name: str) -> tuple[Any, int]:
+        """Rows of what the network reads as one buffer, and how many they are."""
+        packed = flat(inputs, name)
+        rows, left = divmod(len(packed), self.trainer._inputs)
+        if left or not rows:
+            raise ValueError("inputs must be whole rows")
+        return packed, rows
+
+    @staticmethod
+    def _lent(network: MultilayerGLE) -> tuple[Any, ...]:
+        """The network's buffers, and how many steps it and Adam have taken."""
+        return *network._cpu_bindings(1.0), array("Q", (network._steps, network._adam_steps))
+
+    @staticmethod
+    def _ran(network: MultilayerGLE, taken: array[int]) -> None:
+        network._steps, network._adam_steps = taken
+        network._block_learner.continues = False
+
+    def values(self, observations: _Rows) -> memoryview:
         """What each action is worth by the outcomes that count: an array of shape (rows, actions)."""
-        values = self._worth(self.trainer.rows(flat(observations, "observations")))
-        return frames_view(values, (len(values) // self.actions, self.actions))
+        seen, rows = self._rows(observations, "observations")
+        network, values = self.trainer.network, zeros(rows * self.actions)
+        lent = self._lent(network)
+        if not _cpu_backend().quantile_values(*lent, self._aims, seen, values):
+            raise ValueError("inputs must match the network's dimensions")
+        self._ran(network, lent[-1])
+        return frames_view(values, (rows, self.actions))
 
-    def _worth(self, quantiles):
-        values = zeros(len(quantiles) // self.quantile_count)
-        _cpu_backend().weigh_quantiles(quantiles, self._weights, values)
-        return values
-
-    def _best(self, values):
-        chosen = array("I", bytes(4 * (len(values) // self.actions)))
-        _cpu_backend().best_options(values, chosen)
-        return chosen
-
-    def choose(self, observations, *, explore=0.0):
+    def choose(self, observations: _Rows, *, explore: float = 0.0) -> array[int]:
         """The best action for each row of observations, or any at all with the probability `explore`."""
-        chosen = self._best(self._worth(self.trainer.rows(flat(observations, "observations"))))
-        if explore:
-            for row in range(len(chosen)):
-                if self._random.random() < explore:
-                    chosen[row] = self._random.randrange(self.actions)
+        seen, rows = self._rows(observations, "observations")
+        network, chosen = self.trainer.network, array("I", bytes(4 * rows))
+        lent = self._lent(network)
+        if not _cpu_backend().quantile_choose(*lent, self._aims, seen, explore, self._draws, chosen):
+            raise ValueError("inputs must match the network's dimensions")
+        self._ran(network, lent[-1])
         return chosen
 
-    def learn(self, eta, observations, taken, rewards, following, *, ended=None, elapsed=None, then=None):
+    def learn(self, eta: float, observations: _Rows, taken: Iterable[int], rewards: _Rows, following: _Rows, *,
+              ended: Iterable[int] | None = None, elapsed: Iterable[float] | None = None,
+              then: Iterable[int] | None = None) -> float:
         """Learn from transitions, and return how far off the quantiles were.
 
         Each row has an observation, the action taken, the reward and the
@@ -91,21 +126,22 @@ class QuantileCritic:
         followed, elapsed gives how many discounted steps each took, and
         `then` the action taken next where that was not the best one.
         """
-        backend, following = _cpu_backend(), flat(following, "following")
-        taken = taken if type(taken) is array and taken.typecode == "I" else array("I", taken)
-        if then is None:
-            then = self._best(self._worth(self.trainer.rows(following)))
-        gains = dict(rewards=flat(rewards, "rewards"), ended=array("I", ended or ()), elapsed=array("f", elapsed or ()),
-                     gamma=self._gamma)
-        targets = zeros(len(taken) * self.quantile_count)
-        loss = float("nan")
-        if backend.look_ahead(self._slow_trainer.rows(following), array("I", then), gains, targets):
-            found = self.trainer.rows(flat(observations, "observations"))
-            loss = backend.teach_quantiles(found, taken, self.quantile_count, targets, self._knee, 1.0,
-                                           self.trainer.signals)
-        if isnan(loss):
-            raise ValueError("every row needs an observation, an action taken, a reward and what followed")
-        self.trainer.backward()
-        self.trainer.step(eta)
-        self._slow.follow()
-        return loss
+        trainer = self.trainer
+        network, slow = trainer.network, self._slow.network
+        happened = {"observations": self._rows(observations, "observations")[0], "taken": _choices(taken),
+                    "rewards": flat(rewards, "rewards"), "following": self._rows(following, "following")[0],
+                    "ended": _choices(ended), "elapsed": _NOTHING if elapsed is None else array("f", elapsed),
+                    "next": _choices(then)}
+        pace = dict(zip(_PACE, trainer._pace(eta)))
+        if trainer._gradients is None:
+            trainer._gradients = zeros(sum((layer.inputs + 1) * layer.outputs for layer in network._layers))
+        descent = {"pace": pace, "decays": trainer._trace_decays if trainer._credit == "traces" else _NOTHING,
+                   "gradients": trainer._gradients}
+        own, copy, loss = self._lent(network), self._lent(slow), array("d", (0.0,))
+        status = _cpu_backend().quantile_learn(*own, *copy, self._aims, descent, happened, loss)
+        self._ran(network, own[-1])
+        self._ran(slow, copy[-1])
+        if status:
+            raise ValueError("the quantiles are no longer numbers" if status == _NONFINITE else
+                             "every row needs an observation, an action taken, a reward and what followed")
+        return loss[0]

@@ -1,7 +1,14 @@
 """A copy of a network that follows it slowly."""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
 from .._arguments import _finite_fp32
 from .._layers import _cpu_backend
+
+if TYPE_CHECKING:
+    from .._network import MultilayerGLE
 
 
 class SlowCopy:
@@ -11,7 +18,7 @@ class SlowCopy:
     rate is the share of the way that one follow() goes.
     """
 
-    def __init__(self, network, *, rate=0.01):
+    def __init__(self, network: MultilayerGLE, *, rate: float = 0.01) -> None:
         if network.device != "cpu":
             raise ValueError("SlowCopy follows a CPU network")
         self.rate = _finite_fp32(rate, "rate")
@@ -20,10 +27,13 @@ class SlowCopy:
         self._source = network
         self.network = network.with_batch(network._layers[0].batch)
 
-    def follow(self):
+    def follow(self) -> None:
         """Move every weight and bias of the copy toward the network's."""
-        blend = _cpu_backend().blend
-        for own, source in zip(self.network._layers, self._source._layers):
-            for mine, other in ((own.weights, source.weights), (own.bias, source.bias)):
-                if not blend(mine, other, self.rate):
-                    raise ValueError("the network's layers must keep the shape they had when the copy was made")
+        if not _cpu_backend().follow_network(_lent(self.network), _lent(self._source), self.rate):
+            raise ValueError("the network's layers must keep the shape they had when the copy was made")
+
+
+def _lent(network: MultilayerGLE) -> list[dict[str, Any]]:
+    """A network's layers as a native call borrows them, for whatever time step they were lent before."""
+    bound = network._bound
+    return network._cpu_bindings(1.0 if bound is None else bound.dt, defer_models=True)[0]

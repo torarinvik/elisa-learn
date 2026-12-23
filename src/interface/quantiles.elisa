@@ -1,0 +1,131 @@
+"""
+The part of the C interface that learns how all the reward to come may turn out
+for each action, not only its average. `elisa_learn_policies.elisa` includes it
+and has the rules for all of it.
+
+The critic is a network of the caller's that answers every row on its own, so its
+layers have no time constants of their own, and stays usable as a network. Its last
+layer has some quantiles for each action, the first action's first: values that the
+reward falls below with evenly spaced probabilities. A second network of the same
+shape follows it slowly, and ELISA_LEARN_QUANTILE_DRAWS = 627 doubles hold the
+random numbers, which are those of Python's `random.Random(seed)`. `begin` makes both
+ready. To carry on later, save the two networks with `elisa_learn_network_save` and
+keep the doubles.
+
+`values` receives what each action is worth in each row by the outcomes that count,
+and `choose` the best one, or with the probability `explore` any at all. `learn` takes
+what came of some actions, seen just now or long ago: for each row an observation, the
+action, its reward and what was observed next. `ended` is other than 0 where nothing
+followed, `elapsed` says how many discounted steps each action took, and `next` which
+action was taken then; each of the three may be empty, and the best action counts for
+`next`. `loss` receives how far off the quantiles were.
+
+Status 2 says that the quantiles are no longer numbers. Then, and after any other
+refusal, the weights are as they were.
+"""
+include "../reward/quantile_calls.elisa"
+
+# What a quantile critic goes by.
+struct ElisaLearnQuantileAims layout(c):
+    # What a reward one step later is worth, from 0 to 1.
+    discount: f64
+    # The outcomes that count where the critic chooses, as a range from the worst, 0, to the best, 1. From 0 to 1 is the average, and from 0 to 0.1 the worst tenth.
+    low: f64
+    high: f64
+    # Misses beyond this count in proportion to their size, and smaller ones to their square.
+    knee: f64
+    # How far the slow network goes toward the other with each step, from 0 to 1.
+    pace: f64
+    actions: u32
+    # The most threads to use, and 0 for one.
+    threads: u32
+
+module QuantileInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Setting: i32 = 11
+
+        def share(value: f64) -> bool:
+            value >= 0.0 and value <= 1.0
+
+        def settings_valid(aims: ElisaLearnQuantileAims&) -> bool:
+            share(aims.discount) and share(aims.pace) and aims.low >= 0.0 and aims.low < aims.high and aims.high <= 1.0 and aims.knee.f32() > 0.0 and aims.knee.f32() < 1.0 / 0.0 and aims.actions > 0
+
+        # A caller's network, once it is known to be whole and to answer each row on its own.
+        def lent(counts: mutable view[u64], cells: mutable view[f32]) -> TaughtNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            network = DenseNetwork{counts: counts, cells: cells}
+            raise NetworkError.Shape if counts.len < 5 or cells.len != (try DenseNetworks::cells(counts))
+            raise NetworkError.Setting if not DenseNetworks::runs_at(network, 1.0, 1.0, 1.0)
+            own = DenseNetworks::lent(network)
+            raise NetworkError.Setting if any model in own.models where model.tau_m.len != 0 or model.tau_r.len != 0
+            TaughtNetwork{layers: own.layers, models: own.models, taken: counts[2:4]}
+
+        def outputs(counts: view[u64]) -> usize can[Abort.Panic]:
+            NetworkLayout::width(counts, NetworkLayout::layers(counts)).usize()
+
+        # How much each quantile counts, or nothing where there are not as many for each action.
+        def weights(counts: view[u64], aims: ElisaLearnQuantileAims&) -> darray[f32] can[Abort.Panic, Memory.Allocate]:
+            return [] if outputs(counts) % aims.actions.usize() != 0
+            weights: mutable darray[f32] = [0.0 for _ in 0..<outputs(counts) / aims.actions.usize()]
+            _ = QuantileCritics::weigh_outcomes(aims.low, aims.high, weights[:])
+            weights
+
+        def aims_of(aims: ElisaLearnQuantileAims&, weights: view[f32]) -> QuantileAims:
+            QuantileAims{actions: aims.actions.usize(), discount: aims.discount.f32(), knee: aims.knee.f32(), pace: aims.pace.f32(), weights: weights, threads: aims.threads.usize() if aims.threads > 0 else 1}
+
+        def refused(reason: NetworkError) -> i32:
+            match reason:
+                NetworkError.Shape: Shape
+                NetworkError.Setting: Setting
+
+    public:
+        def begin(network_counts: mutable view[u64], network_cells: mutable view[f32], slow_counts: mutable view[u64], slow_cells: mutable view[f32], draws: mutable view[f64], seed: u64) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Shape if draws.len != QuantileCalls::Draws
+            catch lent(network_counts, network_cells):
+                _: pass
+                error reason: return refused(reason)
+            catch DenseNetworks::copy_parameters(DenseNetwork{counts: network_counts, cells: network_cells}, DenseNetwork{counts: slow_counts, cells: slow_cells}):
+                _: pass
+                error reason: return refused(reason)
+            KeptRandom::begin(QuantileCalls::drawn(draws), seed)
+            Success
+
+        def value(network_counts: mutable view[u64], network_cells: mutable view[f32], aims: ElisaLearnQuantileAims&, observations: view[f32], values: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Setting if not settings_valid(aims)
+            catch lent(network_counts, network_cells):
+                network:
+                    weights = weights(network_counts, aims)
+                    Success if QuantileCritics::value(network, aims_of(aims, weights[:]), observations, values) else Shape
+                error reason:
+                    refused(reason)
+
+        def choose(network_counts: mutable view[u64], network_cells: mutable view[f32], draws: mutable view[f64], aims: ElisaLearnQuantileAims&, explore: f64, observations: view[f32], actions: mutable view[u32]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Setting if not settings_valid(aims) or not share(explore)
+            catch lent(network_counts, network_cells):
+                network:
+                    weights = weights(network_counts, aims)
+                    Success if QuantileCalls::choose(network.layers, network.models, network.taken, aims_of(aims, weights[:]), observations, explore, draws, actions) else Shape
+                error reason:
+                    refused(reason)
+
+        def learn(network_counts: mutable view[u64], network_cells: mutable view[f32], slow_counts: mutable view[u64], slow_cells: mutable view[f32], aims: ElisaLearnQuantileAims&, rule: ElisaLearnRolloutRule&, observations: view[f32], taken: view[u32], rewards: view[f32], following: view[f32], ended: view[u32], elapsed: view[f32], next: view[u32], loss: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Setting if not settings_valid(aims)
+            return Shape if loss.len != 1 or any place in 4..<network_counts.len where network_counts.len != slow_counts.len or network_counts[place] != slow_counts[place]
+            network = catch lent(network_counts, network_cells):
+                own: own
+                error reason: return refused(reason)
+            slow = catch lent(slow_counts, slow_cells):
+                own: own
+                error reason: return refused(reason)
+            pace = get RolloutInterface::pace(DenseNetwork{counts: network_counts, cells: network_cells}, rule) else return Setting
+            weights = weights(network_counts, aims)
+            gradients: mutable darray[f32] = [0.0 for _ in 0..<DenseLayer::parameter_count(network.layers)]
+            happened = Transitions{observations: observations, taken: taken, rewards: rewards, following: following, ended: ended, elapsed: elapsed, next: next}
+            descent = QuantileCritics::QuantileDescent{pace: pace, decays: network_cells[0:0], gradients: gradients[:]}
+            QuantileCalls::learn(network.layers, network.models, network.taken, slow.layers, slow.models, slow.taken, aims_of(aims, weights[:]), descent, happened, loss)
+
+export fn elisa_learn_quantile_begin(network_counts: mutable view[u64], network_cells: mutable view[f32], slow_counts: mutable view[u64], slow_cells: mutable view[f32], draws: mutable view[f64], seed: u64) -> i32 = QuantileInterface::begin
+export fn elisa_learn_quantile_values(network_counts: mutable view[u64], network_cells: mutable view[f32], aims: ElisaLearnQuantileAims&, observations: view[f32], values: mutable view[f32]) -> i32 = QuantileInterface::value
+export fn elisa_learn_quantile_choose(network_counts: mutable view[u64], network_cells: mutable view[f32], draws: mutable view[f64], aims: ElisaLearnQuantileAims&, explore: f64, observations: view[f32], actions: mutable view[u32]) -> i32 = QuantileInterface::choose
+export fn elisa_learn_quantile_learn(network_counts: mutable view[u64], network_cells: mutable view[f32], slow_counts: mutable view[u64], slow_cells: mutable view[f32], aims: ElisaLearnQuantileAims&, rule: ElisaLearnRolloutRule&, observations: view[f32], taken: view[u32], rewards: view[f32], following: view[f32], ended: view[u32], elapsed: view[f32], next: view[u32], loss: mutable view[f64]) -> i32 = QuantileInterface::learn

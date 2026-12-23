@@ -50,6 +50,7 @@ long: call the network's functions with them.
 include "../reward/policy_checkpoint.elisa"
 include "./rollouts.elisa"
 include "./actors.elisa"
+include "./quantiles.elisa"
 
 # How a policy learns. Its rates may be zero, and no decay is more than one.
 struct ElisaLearnPolicyRule layout(c):

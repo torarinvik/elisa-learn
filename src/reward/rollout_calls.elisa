@@ -1,0 +1,77 @@
+"""
+`RolloutLearners` over arrays that a caller lends one by one, with a status for
+an answer. The network's buffers may lie anywhere.
+"""
+include "./rollout_learner.elisa"
+
+module RolloutCalls:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+
+        def learner(counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32]) -> RolloutLearner:
+            RolloutLearner{counts: counts, choices: choices, cells: cells}
+
+    public:
+        def refused(reason: RolloutError) -> i32:
+            match reason:
+                RolloutError.Shape: Shape
+                RolloutError.Setting: 11
+                RolloutError.Unstarted: 30
+                RolloutError.Full: 32
+
+        # `RolloutLearners::sizes`, for a network with the dimensions that `RolloutCount` begins with.
+        def sizes(shape: view[u64], room: u64, choices: mutable view[u64], cells: mutable view[u64]) -> i32 can[Abort.Panic]:
+            return Shape if choices.len != 1 or cells.len != 1
+            catch RolloutLearners::sizes(shape, room):
+                sizes:
+                    choices[0] <- sizes.choices.u64()
+                    cells[0] <- sizes.cells.u64()
+                    Success
+                error reason:
+                    refused(reason)
+
+        # SETTINGS holds `RolloutAim`.
+        def begin(counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], shape: view[u64], room: u64, settings: view[f32], even: bool, continuing: bool, seed: u64) -> i32 can[Abort.Panic]:
+            return Shape if settings.len != RolloutAim::Count
+            aims = Rollouts::Aims{gamma: settings[RolloutAim::Discount], reach: settings[RolloutAim::Reach], entropy: settings[RolloutAim::Entropy], guess: settings[RolloutAim::Guess], limit: settings[RolloutAim::Limit], even: even, continuing: continuing}
+            catch RolloutLearners::begin(learner(counts, choices, cells), shape, room, RolloutLearners::RolloutPlan{aims: aims, seed: seed}):
+                _: Success
+                error reason: refused(reason)
+
+        def move(widths: view[u64], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], new_counts: mutable view[u64], new_choices: mutable view[u32], new_cells: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch RolloutLearners::move(widths, learner(counts, choices, cells), learner(new_counts, new_choices, new_cells)):
+                _: Success
+                error reason: refused(reason)
+
+        def start(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], taken: mutable view[u64], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], timing: RolloutTiming, observations: view[f32], actions: mutable view[u32]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch RolloutLearners::start(TaughtNetwork{layers: layers, models: models, taken: taken}, learner(counts, choices, cells), timing, observations, actions):
+                _: Success
+                error reason: refused(reason)
+
+        def step(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], taken: mutable view[u64], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], timing: RolloutTiming, rewards: view[f32], elapsed: view[f32], ended: view[u32], observations: view[f32], actions: mutable view[u32]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch RolloutLearners::step(TaughtNetwork{layers: layers, models: models, taken: taken}, learner(counts, choices, cells), timing, RolloutLearners::RolloutOutcome{rewards: rewards, elapsed: elapsed, ended: ended}, observations, actions):
+                _: Success
+                error reason: refused(reason)
+
+        # Record what a network that ran elsewhere answered.
+        def note(counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], rates: view[f32], rewards: view[f32], elapsed: view[f32], ended: view[u32], observations: view[f32], actions: mutable view[u32]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch RolloutLearners::note(learner(counts, choices, cells), rates, RolloutLearners::RolloutOutcome{rewards: rewards, elapsed: elapsed, ended: ended}, observations, actions):
+                _: Success
+                error reason: refused(reason)
+
+        # What a rollout asks of the last layer of a network that learns elsewhere.
+        def ask(counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], answers: view[f32], advantages: mutable view[f32], returns: mutable view[f32], counted: mutable view[f32], first: bool, report: mutable view[f64], signals: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch RolloutLearners::ask(learner(counts, choices, cells), answers, RolloutLearners::Judged{advantages: advantages, returns: returns, counts: counted}, first, report, signals):
+                _: Success
+                error reason: refused(reason)
+
+        def finish(counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32]) -> i32 can[Abort.Panic]:
+            catch RolloutLearners::finish(learner(counts, choices, cells)):
+                _: Success
+                error reason: refused(reason)
+
+        def learn(layers: darray[DenseLayer::LayerBuffers], models: darray[DenseLayer::LayerModel], taken: mutable view[u64], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], timing: RolloutTiming, pace: DenseLayer::Pace, decays: view[f32], passes: u64, report: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch RolloutLearners::learn(TaughtNetwork{layers: layers, models: models, taken: taken}, learner(counts, choices, cells), timing, RolloutLearners::RolloutDescent{pace: pace, decays: decays}, passes, report):
+                _: Success
+                error reason: refused(reason)

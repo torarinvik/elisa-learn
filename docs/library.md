@@ -231,6 +231,17 @@ from errors that another learner found.
 [`actor_consumer.c`](../tests/interface/actor_consumer.c) a complete program.
 In Python, [`ActorCritic`](delayed_rewards.md) keeps the same arrays.
 
+### How reward may turn out
+
+`elisa_learn_quantile_learn`, `_values` and `_choose` teach a network how all the
+reward to come may turn out for each action, from transitions seen just now or
+long ago, and choose by the average, the worst outcomes or the best. The critic is
+two networks of yours, the second of which follows the first slowly, and 627
+doubles of random numbers. [`quantiles.elisa`](../src/interface/quantiles.elisa)
+is the contract, and
+[`quantile_consumer.c`](../tests/interface/quantile_consumer.c) a complete program.
+In Python it is [`QuantileCritic`](rollouts.md#know-more-than-the-average).
+
 ## Exploration from C
 
 A bandit is one array of doubles, which holds its random numbers too:

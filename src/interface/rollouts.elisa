@@ -24,6 +24,8 @@ Status 30 says that `start` has to come first, and 32 that the record is full:
 rule carries from step to step has to be among the moments the network was
 described with.
 """
+include "../networks/lending.elisa"
+include "../reward/rollout_calls.elisa"
 include "../reward/rollout_checkpoint.elisa"
 
 # How the network integrates and learns, as `ElisaLearnNetworkRule` describes. Backward weights and time constants do not learn here.
@@ -64,19 +66,38 @@ module RolloutInterface:
         const Shape: i32 = 1
         const Storage: i32 = 6
         const Format: i32 = 7
-        const Setting: i32 = 11
-        const Unstarted: i32 = 30
-        const Full: i32 = 32
-
-        def refused(reason: RolloutError) -> i32:
-            match reason:
-                RolloutError.Shape: Shape
-                RolloutError.Setting: Setting
-                RolloutError.Unstarted: Unstarted
-                RolloutError.Full: Full
 
         def rule_of(rule: ElisaLearnRolloutRule&) -> NetworkRule:
             NetworkRule{dt: rule.dt, tau_m: rule.tau_m, tau_r: rule.tau_r, eta: rule.eta, weight_decay: rule.weight_decay, momentum: rule.momentum, nesterov: rule.nesterov != 0, adam: rule.adam != 0, second_decay: rule.second_decay, epsilon: rule.epsilon, feedback: FeedbackRule{eta: 0.0, noise: 0.0, noise_rate: 0.0, noise_decay: 0.0, noise_seed: 0}, time_rate: 0.0, threads: rule.threads if rule.threads > 0 else 1}
+
+        # The caller's network, lent once it and the rule are known to be sound, and the rule for it.
+        def lent(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnRolloutRule&) -> TaughtNetwork error[RolloutError] can[Abort.Panic, Memory.Allocate]:
+            network = DenseNetwork{counts: counts, cells: cells}
+            catch DenseNetworks::checked(network, rule_of(rule)):
+                _:
+                    pass
+                error reason:
+                    raise RolloutError.Shape if reason == NetworkError.Shape
+                    raise RolloutError.Setting
+            own = DenseNetworks::lent(network)
+            TaughtNetwork{layers: own.layers, models: own.models, taken: counts[2:4]}
+
+        def timing(rule: ElisaLearnRolloutRule&) -> RolloutTiming:
+            RolloutTiming{dt: rule.dt.f32(), tau_m: rule.tau_m.f32(), tau_r: rule.tau_r.f32(), threads: rule.threads.usize() if rule.threads > 0 else 1}
+
+        def learner(counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32]) -> RolloutLearner:
+            RolloutLearner{counts: counts, choices: choices, cells: cells}
+
+        # The dimensions that a record keeps of a network with these counts.
+        def dimensions(counts: view[u64]) -> u64[5] error[RolloutError] can[Abort.Panic]:
+            catch DenseNetworks::cells(counts):
+                _:
+                    neurons, parameters = for layer in 0..<NetworkLayout::layers(counts) |neurons: u64 = 0, parameters: u64 = 0| -> (neurons, parameters):
+                        neurons <- neurons + NetworkLayout::width(counts, layer + 1)
+                        parameters <- parameters + NetworkLayout::width(counts, layer + 1) * (NetworkLayout::width(counts, layer) + 1)
+                    [counts[0], NetworkLayout::width(counts, 0), neurons, NetworkLayout::width(counts, NetworkLayout::layers(counts)), parameters]
+                error _:
+                    raise RolloutError.Shape
 
         def keeping(reason: CheckpointError) -> i32:
             match reason:
@@ -84,41 +105,51 @@ module RolloutInterface:
                 CheckpointError.Format: Format
 
     public:
+        # How a step moves the network's weights by the rule, if it and the rule are sound.
+        def pace(network: DenseNetwork, rule: ElisaLearnRolloutRule&) -> DenseLayer::Pace? can[Abort.Panic, Memory.Allocate]:
+            catch DenseNetworks::checked(network, rule_of(rule)):
+                _: DenseNetworks::lent_pace(network, rule_of(rule))
+                error _: null
+
         def sizes(network_counts: view[u64], room: u64, choices: mutable view[u64], cells: mutable view[u64]) -> i32 can[Abort.Panic]:
             return Shape if choices.len != 1 or cells.len != 1
-            catch RolloutLearners::sizes(network_counts, room):
-                sizes:
-                    choices[0] <- sizes.choices.u64()
-                    cells[0] <- sizes.cells.u64()
-                    Success
+            catch dimensions(network_counts):
+                shape:
+                    RolloutCalls::sizes(shape[:], room, choices, cells)
                 error reason:
-                    refused(reason)
+                    RolloutCalls::refused(reason)
 
         def begin(counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], network_counts: view[u64], room: u64, aims: ElisaLearnRolloutAims&) -> i32 can[Abort.Panic]:
-            plan = RolloutLearners::RolloutPlan{aims: Rollouts::Aims{gamma: aims.discount, reach: aims.reach, entropy: aims.entropy, guess: aims.guess, limit: aims.limit, even: aims.even != 0, continuing: aims.continuing != 0}, seed: aims.seed}
-            catch RolloutLearners::begin(RolloutLearner{counts: counts, choices: choices, cells: cells}, network_counts, room, plan):
-                _: Success
-                error reason: refused(reason)
+            catch dimensions(network_counts):
+                shape:
+                    settings: f32[RolloutAim::Count] = [aims.discount, aims.reach, aims.entropy, aims.guess, aims.limit]
+                    RolloutCalls::begin(counts, choices, cells, shape[:], room, settings[:], aims.even != 0, aims.continuing != 0, aims.seed.u64())
+                error reason:
+                    RolloutCalls::refused(reason)
 
-        def move(network_counts: view[u64], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], new_counts: mutable view[u64], new_choices: mutable view[u32], new_cells: mutable view[f32]) -> i32 can[Abort.Panic]:
-            catch RolloutLearners::move(network_counts, RolloutLearner{counts: counts, choices: choices, cells: cells}, RolloutLearner{counts: new_counts, choices: new_choices, cells: new_cells}):
-                _: Success
-                error reason: refused(reason)
+        def move(network_counts: view[u64], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], new_counts: mutable view[u64], new_choices: mutable view[u32], new_cells: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch dimensions(network_counts):
+                shape:
+                    return Shape if counts.len != RolloutCount::Fixed or any place, size in shape[:].enumerate() where counts[place] != size
+                    widths: darray[u64] = [NetworkLayout::width(network_counts, layer + 1) for layer in 0..<NetworkLayout::layers(network_counts)]
+                    RolloutCalls::move(widths[:], counts, choices, cells, new_counts, new_choices, new_cells)
+                error reason:
+                    RolloutCalls::refused(reason)
 
         def start(network_counts: mutable view[u64], network_cells: mutable view[f32], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnRolloutRule&, observations: view[f32], actions: mutable view[u32]) -> i32 can[Abort.Panic, Memory.Allocate]:
-            catch RolloutLearners::start(DenseNetwork{counts: network_counts, cells: network_cells}, RolloutLearner{counts: counts, choices: choices, cells: cells}, rule_of(rule), observations, actions):
-                _: Success
-                error reason: refused(reason)
+            catch lent(network_counts, network_cells, rule):
+                network: RolloutCalls::start(network.layers, network.models, network.taken, counts, choices, cells, timing(rule), observations, actions)
+                error reason: RolloutCalls::refused(reason)
 
         def step(network_counts: mutable view[u64], network_cells: mutable view[f32], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnRolloutRule&, rewards: view[f32], elapsed: view[f32], ended: view[u32], observations: view[f32], actions: mutable view[u32]) -> i32 can[Abort.Panic, Memory.Allocate]:
-            catch RolloutLearners::step(DenseNetwork{counts: network_counts, cells: network_cells}, RolloutLearner{counts: counts, choices: choices, cells: cells}, rule_of(rule), RolloutLearners::RolloutOutcome{rewards: rewards, elapsed: elapsed, ended: ended}, observations, actions):
-                _: Success
-                error reason: refused(reason)
+            catch lent(network_counts, network_cells, rule):
+                network: RolloutCalls::step(network.layers, network.models, network.taken, counts, choices, cells, timing(rule), rewards, elapsed, ended, observations, actions)
+                error reason: RolloutCalls::refused(reason)
 
         def learn(network_counts: mutable view[u64], network_cells: mutable view[f32], counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnRolloutRule&, passes: u64, report: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
-            catch RolloutLearners::learn(DenseNetwork{counts: network_counts, cells: network_cells}, RolloutLearner{counts: counts, choices: choices, cells: cells}, rule_of(rule), passes, report):
-                _: Success
-                error reason: refused(reason)
+            catch lent(network_counts, network_cells, rule):
+                network: RolloutCalls::learn(network.layers, network.models, network.taken, counts, choices, cells, timing(rule), DenseNetworks::lent_pace(DenseNetwork{counts: network_counts, cells: network_cells}, rule_of(rule)), network_cells[0:0], passes, report)
+                error reason: RolloutCalls::refused(reason)
 
         def save(counts: mutable view[u64], choices: mutable view[u32], cells: mutable view[f32], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             catch RolloutCheckpoints::save(RolloutLearner{counts: counts, choices: choices, cells: cells}, path):
