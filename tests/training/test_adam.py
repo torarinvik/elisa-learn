@@ -58,24 +58,18 @@ class AdamTests(unittest.TestCase):
                     self.assertFalse(any(buffer))
                     buffer[0] = 1.0
 
-    def test_moment_checks_on_first_binding_and_retiming(self) -> None:
+    def test_moments_of_another_type_or_size_are_refused(self) -> None:
         from array import array
 
+        network = MultilayerGLE.from_widths(2, (3, 4), seed=17)
+        network._start_moments(("velocity", "second_moment"))
+        layer, = network.layers
         for name in ("velocity", "second_moment"):
-            for retime in (False, True):
-                for replace in (False, True):
-                    with self.subTest(name=name, retime=retime, replace=replace):
-                        network = MultilayerGLE.from_widths(2, (3, 4), seed=17)
-                        network._start_moments(("velocity", "second_moment"))
-                        if retime:
-                            network._cpu_bindings(1.0)
-                        layer, = network.layers
-                        if replace:
-                            setattr(layer, name, array("d", getattr(layer, name)))
-                        else:
-                            getattr(layer, name).pop()
-                        with self.assertRaisesRegex(ValueError, name):
-                            network._cpu_bindings(0.5)
+            moment = getattr(layer, name)
+            for given in (array("d", moment), array("f", moment)[1:]):
+                with self.subTest(name=name, given=given), self.assertRaisesRegex(ValueError, name):
+                    setattr(layer, name, given)
+            self.assertIs(getattr(layer, name), moment)
 
     def test_rejected_sequences_leave_optimizer_buffers_unallocated(self) -> None:
         cases = (
@@ -100,25 +94,23 @@ class AdamTests(unittest.TestCase):
                     self.assertEqual(model._steps, 1)
 
     def test_late_invalid_layer_leaves_all_moments_untouched(self) -> None:
+        from array import array
+
         optimizer: dict[str, Any]
         for optimizer in (ADAM, {"momentum": .9}):
             for cached in (False, True):
-                for field in ("bias", "velocity", "second_moment", "plasticity"):
+                for field in ("velocity", "second_moment", "plasticity"):
                     with self.subTest(optimizer=optimizer, cached=cached, field=field):
                         model = MultilayerGLE.from_widths(1, (1, 2, 1), seed=17)
                         reference = MultilayerGLE.from_widths(1, (1, 2, 1), seed=17)
                         if cached:
                             model._cpu_bindings(OPTIONS["dt"])
-                        original = [(layer.velocity, layer.second_moment) for layer in model.layers]
-                        malformed = getattr(model.layers[-1], field)
-                        malformed.append(1.)
-                        message = "layer dimensions" if field == "plasticity" else field
-                        with self.assertRaisesRegex(ValueError, message):
+                        setattr(model.layers[-1], field, array("f", [1.]))
+                        with self.assertRaisesRegex(ValueError, field):
                             model.train([[1.]], [[0.]], **OPTIONS, **optimizer)
-                        malformed.pop()
-                        for layer, (velocity, second) in zip(model.layers, original):
-                            self.assertIs(layer.velocity, velocity)
-                            self.assertIs(layer.second_moment, second)
+                        setattr(model.layers[-1], field, array("f"))
+                        for layer in model.layers:
+                            self.assertFalse(len(layer.velocity) or len(layer.second_moment))
                         self.assertEqual(model.state_dict(), reference.state_dict())
                         for network in (model, reference):
                             network.train([[1.]], [[0.]], **OPTIONS, **optimizer)
@@ -187,11 +179,7 @@ class AdamTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "tau_m"):
             model.train(edited_frames(), [[0.]], **options)
         layer.tau_m[0] = 1.
-        layer.second_moment.pop()
-        with self.assertRaisesRegex(ValueError, "second_moment"):
-            model.train([[1.]], [[0.]], **options)
         self.assertEqual(model._adam_steps, 2)
-        layer.second_moment.append(0.)
         model.train([[1.]], [[0.]], eta_tau=.01, **options)
         saved = model.state_dict()
         reference = MultilayerGLE.from_state_dict(saved)

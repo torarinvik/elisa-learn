@@ -43,9 +43,9 @@ extend DenseNetworks:
             copied(source.cells, copy.cells)
 
         # Make a network differ a little from what it is, SHARE of the size of each layer's weights.
-        def nudged(network: DenseNetwork, share: f64, state: KeptRandom::KeptState) -> void can[Abort.Panic, Memory.Allocate]:
-            for place in NetworkLayout::places(network.counts):
-                Nudges::nudge(part(network, place, NetworkPart::Weights), share, state)
+        def nudged(network: DenseNetwork, share: f64, draw: NudgeDraw) -> void can[Abort.Panic, Memory.Allocate]:
+            for layer, place in NetworkLayout::places(network.counts).enumerate():
+                Nudges::nudge(part(network, place, NetworkPart::Weights), share, draw, layer)
 
     private:
         def pick(source: view[f32], copy: mutable view[f32], rows: view[u32], width: usize) -> void can[Abort.Panic]:
@@ -98,15 +98,14 @@ extend ExpertMixtures:
             DenseNetworks::with_outputs(source.router, target.router, members)
             remember(source, target, kept, members)
             _ =
-                cells: mutable darray[f64] = [0.0 for _ in 0..<KeptRandom::Cells]
-                KeptRandom::begin(KeptRandom::lent(cells[:]), seed)
                 sources = networks_of(source.experts)
-                for place, copy in networks_of(target.experts).enumerate():
+                for place, copy in networks_of(target.experts).enumerate() |made: mutable usize = 0|:
                     # One that is a mixture itself has only counts, and TARGET says where in its own list that one is.
                     if not MixtureLayout::nested(copy.counts):
                         DenseNetworks::copy_whole(sources[members[place].usize()], copy)
                         if copied_before(members, place):
-                            DenseNetworks::nudged(copy, nudge, KeptRandom::lent(cells[:]))
+                            DenseNetworks::nudged(copy, nudge, NudgeDraw{seed: seed, copy: made})
+                            made <- made + 1
 
     private:
         # Let the experts answer, and say what each one missed by and gets of every row.

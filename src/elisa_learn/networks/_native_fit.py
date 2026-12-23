@@ -185,10 +185,9 @@ class NativeFit(LibraryFit):
             return
         # A fit stopped before its first step leaves a layer without moments as it was.
         missing = () if self._native.steps == self._begun else self._moments
+        for member in self._members():
+            member._start_moments(missing)
         for network, position, layer in self._layers():
-            first, second = (name in missing and not len(getattr(layer, name)) for name in ("velocity", "second_moment"))
-            if first or second:
-                layer._allocate_moments(len(layer.weights) + len(layer.bias), first, second)
             scale = self._native._part(network, position, "eta_scale")[0]
             if layer.eta_scale != scale:
                 layer.eta_scale = scale
@@ -388,8 +387,7 @@ def networks_of(native: DenseNetwork | DensePopulation) -> list[MultilayerGLE]:
                              eta_scale=parts["eta_scale"][0], learns_time_constants=len(parts["time_state"]) > 0, **given)
             if len(parts["plasticity"]):
                 layer.plasticity = array("f", parts["plasticity"])
-            layer._allocate_moments(len(layer.weights) + len(layer.bias), len(parts["velocity"]) > 0,
-                                    len(parts["second_moment"]) > 0)
+            layer.velocity, layer.second_moment = array("f", parts["velocity"]), array("f", parts["second_moment"])
             for name, values in parts.items():
                 if name != "eta_scale" and len(values):
                     as_view(getattr(layer, name))[:] = values

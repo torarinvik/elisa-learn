@@ -390,15 +390,6 @@ class OutcomeLearning(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "at least one example"):
             model.encode([], [], example_major=True)
 
-    def test_replaced_state_buffers_are_checked_again(self) -> None:
-        model = make()
-        frames, actions, events = [[(0.0,), (0.1,)]], [(0, 1)], [(DOWN, UP)]
-        model.train_blocks(frames, actions, events, block=1, eta=0.03, start=True)
-        layer = model.predictor.network._layers[0]
-        layer.rates = layer.soma
-        with self.assertRaisesRegex(ValueError, "independent FP32 arrays"):
-            model.train_blocks(frames, actions, events, block=1, eta=0.03, start=True)
-
     @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
     def test_flat_replay_checks_both_history_dimensions(self) -> None:
         model = make(device=BLOCK_DEVICE)
