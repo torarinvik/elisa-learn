@@ -458,7 +458,8 @@ belongs in Elisa, or when the C interface loses or changes what
 
 Run `make test` for the CPU suite. Build the GPU backend first, then set
 `ELISA_TEST_DEVICE` to `metal`, `cuda` or `rocm` on the test command to
-check GPU training and checkpoint moves. On CUDA, `make sanitize-cuda`
+check GPU training and checkpoint moves. On CUDA, run `make ridge-cuda`
+too, or the tests of its ridge panels are skipped. `make sanitize-cuda`
 runs the GPU tests under NVIDIA's compute-sanitizer, which fails them
 where any kernel or copy touches device memory outside what was allocated
 or reads device memory that nothing wrote. Set `ELISA_MNIST1D_DATA` to the

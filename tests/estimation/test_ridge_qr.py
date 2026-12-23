@@ -16,6 +16,11 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 
+needs_cuda = unittest.skipUnless(
+    os.environ.get("ELISA_TEST_DEVICE") == "cuda" and importlib.util.find_spec("elisa_learn.ridge_cuda"),
+    "build with make ridge-cuda, and set ELISA_TEST_DEVICE=cuda")
+
+
 def zeros(count: int) -> array[float]:
     return array("d", [0.0]) * count
 
@@ -130,7 +135,7 @@ class FactorMergeTest(unittest.TestCase):
     def test_cpu_merge(self) -> None:
         self.check_panel(cuda=False)
 
-    @unittest.skipUnless(os.environ.get("ELISA_TEST_DEVICE") == "cuda", "requires CUDA")
+    @needs_cuda
     def test_cuda_merge(self) -> None:
         self.check_panel(cuda=True)
 
@@ -146,7 +151,7 @@ class FactorMergeTest(unittest.TestCase):
             self.assertEqual(left.tolist(), [2, 1, 3])
             self.assertEqual(targets.tolist(), [1, 1])
 
-    @unittest.skipUnless(os.environ.get("ELISA_TEST_DEVICE") == "cuda", "requires CUDA")
+    @needs_cuda
     def test_unavailable_ordinal_does_not_fall_back(self) -> None:
         from elisa_learn import ridge_cuda
 
@@ -158,7 +163,7 @@ class FactorMergeTest(unittest.TestCase):
         self.assertEqual(targets.tolist(), [2])
 
 
-@unittest.skipUnless(os.environ.get("ELISA_TEST_DEVICE") == "cuda", "requires CUDA")
+@needs_cuda
 class ResidentBatchTest(unittest.TestCase):
     def test_independent_updates_and_pairwise_merges(self) -> None:
         from elisa_learn import ridge_cuda

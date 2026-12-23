@@ -322,7 +322,8 @@ For incremental FP64 ridge regression, include
 `estimation/square_root_ridge.elisa` and call `SquareRootRidge::update`.
 For larger batches, `matrices/ridge_qr.elisa` supplies `RidgeQR::update`
 using unpivoted LP64 LAPACK QR. Compile with `-fstrict-fp` and link
-Accelerate on macOS or an LP64 library exporting `dgeqrf_` elsewhere.
+Accelerate on macOS or an LP64 library exporting `dgeqrf_` elsewhere,
+such as the one in the package `liblapack-dev` of Debian and Ubuntu.
 Build the optional Python module with `make ridge-qr PYTHON=python3`
 and import `ridge_qr` from `elisa_learn`. Run `make test-ridge-qr` to
 compare against incremental updates. For profiling, `ridge_qr.measured_update`

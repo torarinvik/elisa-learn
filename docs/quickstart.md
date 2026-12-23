@@ -304,14 +304,16 @@ Python 3.14. On Windows, use an MSYS2 CLANGARM64 or CLANG64 shell for
 
 | Device | Requirements | Build |
 | --- | --- | --- |
-| CPU | Elisa Stage1 with Python module support and CPython headers | `make` |
+| CPU | Elisa Stage1 with Python module support and CPython headers (`python3-dev` on Debian and Ubuntu) | `make` |
 | Metal | Apple Silicon, macOS 13.3 or newer, Xcode tools, and an Elisa Stage1 with Metal support | `make metal` |
 | CUDA | Linux, an NVIDIA GPU, cuBLAS, cuSOLVER, a C linker, and an Elisa Stage1 with PTX support | `make cuda` |
 | ROCm | Linux, a ROCm-supported AMD GPU, HIP, hipBLAS, rocSOLVER, a C linker, and an Elisa Stage1 with HSACO support | `make rocm` |
 
 See [backends](backends.md) for details. Set `CUDA_LIBRARIES` if cuBLAS
 and cuSOLVER are outside `/usr/local/cuda/lib64`, and `ROCM_PATH` if ROCm
-is outside `/opt/rocm`. Use `make cross` with Zig to check cross-builds
+is outside `/opt/rocm`. `make ridge-cuda` builds the
+[ridge panels for CUDA](estimation.md#optional-cuda-ridge-panels), which
+`make cuda` leaves out. Use `make cross` with Zig to check cross-builds
 for Linux x86-64 and ARM64.
 
 Build a GPU from the checkout, then run the original regression example
