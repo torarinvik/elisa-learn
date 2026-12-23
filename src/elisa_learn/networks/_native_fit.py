@@ -23,7 +23,7 @@ from .._descent import (
     _wanted_moments,
 )
 from .._layers import DenseGLE, _latest_change
-from .._owned import gather, scatter
+from .._owned import at_home, gather, scatter
 from .._library_binding import Cancellation
 from .._schedules import foreseeable
 from ._dense_network import (
@@ -46,7 +46,6 @@ if TYPE_CHECKING:
     from typing_extensions import Buffer, Unpack
 
     from .._network import MultilayerGLE
-    from .._owned import OwnedNetwork
     from .._types import Checkpoint, FitPlan, FitRule, Timing, Trained
     from ._between_passes import BetweenPasses
     from ._dense_network import Fitted
@@ -140,7 +139,7 @@ class NativeFit(LibraryFit):
     def __init__(self, owner: Trained, members: Callable[[], Sequence[MultilayerGLE]], moments: int, rates: list[float],
                  rule: FitRule, *, population: bool) -> None:
         self._members, self._population = members, population
-        self._homes = [_at_home(member, moments) for member in members()]
+        self._homes = [at_home(member, moments) for member in members()]
         for home in self._homes:
             home.scaled()
         first = self._homes[0]
@@ -185,18 +184,6 @@ class NativeFit(LibraryFit):
         for one in (*self._members(), self._owner):
             one._block_learner.continues = False
         self._current = True
-
-
-def _at_home(network: MultilayerGLE, moments: int) -> OwnedNetwork:
-    """The library's memory of a network, which gets it back from another owner such as a mixture."""
-    if network._owned is None or not network._owned.holds():
-        network._validated_state()
-        network._take_in(moments=moments)
-    else:
-        network._start_moments(_MOMENTS[:moments])
-    owned = network._owned
-    assert owned is not None  # one of the two has seen to it
-    return owned
 
 
 def _interruptible(work: Callable[[Cancellation | None], Made], observation: Observation | None) -> Made:

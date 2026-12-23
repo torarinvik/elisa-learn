@@ -1,15 +1,13 @@
-"""Several objectives at once, and the ways to teach a network from them."""
+"""Several objectives at once."""
 
 from __future__ import annotations
 
 from array import array
 from ctypes import addressof
 from math import nan
-from typing import TYPE_CHECKING, Final, Literal, NoReturn
+from typing import TYPE_CHECKING, Final, NoReturn
 
-from .._credit import SignalTrainer
-from .._credit._buffers import copied, flat
-from .._descent import _descent
+from .._credit._buffers import flat
 from .._layers import _cpu_backend
 from ._objective import Block, Objective
 from ._records import ASKED, INPUTS, OwnObjectives, Record
@@ -19,8 +17,7 @@ if TYPE_CHECKING:
 
     from typing_extensions import Buffer
 
-    from .._network import MultilayerGLE
-    from .._types import Dynamics, Floats, NetworkFrames, Numbers
+    from .._types import Floats, Numbers
 
 # What stands for an input that nobody reads.
 _NONE: Final = array("f")
@@ -130,55 +127,3 @@ class _Table:
         if self._failed[0] < len(self._members):
             raise self._members[self._failed[0]]._refused(block)
         raise ValueError("objectives cannot read buffers of these sizes, or a rate that is not a number")
-
-
-METHODS: Final = ("reverse", "traces", "forward", "dynamics")
-
-
-def teach(network: MultilayerGLE, inputs: NetworkFrames, objectives: Objectives | Objective, *, eta: float, dt: float,
-          tau_m: float, tau_r: float, method: Literal["reverse", "traces", "forward", "dynamics"] = "reverse",
-          **buffers: Numbers) -> float:
-    """Teach a CPU network one block of objectives by any way it can learn, and return their loss.
-
-    "reverse" and "traces" teach as SignalTrainer does with that credit, and
-    "forward" carries each weight's effect forward instead, for one hidden layer
-    beneath an instantaneous linear one. These start the block from rest.
-    "dynamics" goes on from where the network is and lets its own error neurons
-    carry the signals, as run() does, so backward weights and time constants of
-    the layers' own work too. Objectives find their other buffers, such as
-    targets, among the keywords.
-    """
-    if method not in METHODS:
-        raise ValueError(f"method must be one of {', '.join(METHODS)}")
-    timing: Dynamics = {"dt": dt, "tau_m": tau_m, "tau_r": tau_r}
-    trainer = SignalTrainer(network, **timing, credit="traces" if method == "traces" else "reverse")
-    if method in ("reverse", "traces"):
-        loss = objectives.add(trainer.forward(inputs), trainer.signals, **buffers)
-        trainer.learn(eta)
-        return loss
-    started = [(buffer, buffer[:]) for layer in network.layers for buffer in (layer.soma, layer.rates)]
-    rates = trainer.forward(inputs, fresh=method == "forward")
-    loss = objectives.add(rates, trainer.signals, **buffers)
-    if method == "dynamics":
-        for buffer, values in started:
-            buffer[:] = values  # type: ignore[assignment]  # its own values from before
-        signals = memoryview(trainer.signals).cast("B").cast("f", rates.shape or ())
-        network.run(inputs, signals, eta=eta, **timing)
-    else:
-        _teach_forward(network, trainer, rates, eta, timing)
-    return loss
-
-
-def _teach_forward(network: MultilayerGLE, trainer: SignalTrainer, rates: memoryview[float], eta: float,
-                   timing: Dynamics) -> None:
-    """Teach by forward sensitivity, which takes targets: each rate and what its signal asks beyond it."""
-    steps, batch, _ = rates.shape  # type: ignore[misc]  # every view has a shape
-    targets = copied(rates)
-    _cpu_backend().add_signals(targets, trainer.signals)
-    network.reset_state()
-    own, (momentum, _, adam) = trainer._timing, _descent("sgd", 0.0, False, None, None, 0)
-    loss = _cpu_backend().train_forward_prediction_block(
-        *network._cpu_bindings(timing["dt"]), trainer._frames, targets, array("I", [1]) * (steps * batch), array("f"),
-        batch, steps, own["dt"], own["tau_m"], own["tau_r"], eta, momentum, adam)
-    if loss == -1.0:
-        raise ValueError("method='forward' needs one hidden layer beneath a linear layer whose tau_m and tau_r are dt")

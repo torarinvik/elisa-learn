@@ -1,0 +1,130 @@
+"""
+Teaching a network one block by any way of finding each weight's share, from
+whatever its caller wants of its rates.
+"""
+include "./taught_network.elisa"
+include "../networks/lending.elisa"
+
+# Performed once for each block, after the network has answered it.
+effect BlockJudge:
+    # Write how much better things would be for a little more of each of the last layer's RATES, and answer the loss.
+    # SIGNALS are zero before. A loss that is not a number gives the block up.
+    def judged(rates: view[f32], signals: mutable view[f32]) -> f64
+
+error TeachingError:
+    # The buffers do not fit the network.
+    Shape
+    # The network cannot learn in this way or at these settings.
+    Setting
+    # The caller gave the block up.
+    Unjudged
+
+module Teaching:
+    public:
+        enum Way:
+            # Exactly, by reversing the block. This and the next two start it from rest.
+            Reverse
+            # By traces that keep a share of themselves from step to step.
+            Traces
+            # By carrying each weight's effect forward.
+            Forward
+            # By the network's own error neurons, from where the network is.
+            Dynamics
+
+        """
+        Run a block, let the caller judge its rates, and move every weight by its
+        share of what the signals ask. `decays` are the shares that traces keep, one
+        for all neurons or one for each, and `rates` receives every layer's rates, the
+        last layer's at the end. Answers the caller's loss. Where the block is given
+        up, the network is as it was.
+        """
+        def teach(network: DenseNetwork, rule: NetworkRule, way: Way, decays: view[f32], inputs: view[f32], rates: mutable view[f32]) -> f64 error[TeachingError] can[BlockJudge, Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            catch DenseNetworks::checked(network, rule):
+                _: pass
+                error reason: raise translated(reason)
+            raise TeachingError.Setting if not decays_fit(way, decays)
+            own = taught(network)
+            timing = try timing_of(network, own, rule, way, inputs)
+            raise TeachingError.Shape if rates.len != neurons(own.layers) * timing.steps
+            before = DenseNetworks::trajectory(network)
+            raise TeachingError.Shape if not TaughtNetworks::run(own, inputs, rates, timing)
+            signals: mutable darray[f32] = [0.0 for _ in 0..<timing.steps * own.layers[own.layers.count - 1].rates.len]
+            loss = BlockJudge.judged(rates[rates.len - signals.count:rates.len], signals[:])
+            if loss != loss:
+                DenseNetworks::go_back(network, before[:])
+                network.counts[2] <- network.counts[2] - timing.steps.u64()
+                raise TeachingError.Unjudged
+            if way == Way.Dynamics:
+                DenseNetworks::go_back(network, before[:])
+            try learned(network, own, rule, way, decays, inputs, Judged{rates: rates, signals: signals[:], loss: loss}, timing)
+
+    private:
+        # A block's rates, and what the caller said of them.
+        struct Judged:
+            rates: view[f32]
+            signals: mutable view[f32]
+            loss: f64
+
+        def learned(network: DenseNetwork, own: TaughtNetwork, rule: NetworkRule, way: Way, decays: view[f32], inputs: view[f32], block: Judged, timing: DenseLayer::BlockTiming) -> f64 error[TeachingError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            match way:
+                Way.Reverse: try along(own, DenseNetworks::lent_pace(network, rule), inputs, block, decays[0:0], timing)
+                Way.Traces: try along(own, DenseNetworks::lent_pace(network, rule), inputs, block, decays, timing)
+                Way.Forward: try ahead(network, rule, inputs, block)
+                Way.Dynamics:
+                    catch DenseNetworks::told(network, rule, inputs, block.signals):
+                        _: pass
+                        error reason: raise translated(reason)
+            block.loss
+
+        def taught(network: DenseNetwork) -> TaughtNetwork can[Abort.Panic, Memory.Allocate]:
+            own = DenseNetworks::lent(network)
+            TaughtNetwork{layers: own.layers, models: own.models, taken: network.counts[2:4]}
+
+        def translated(reason: NetworkError) -> TeachingError:
+            match reason:
+                NetworkError.Shape: TeachingError.Shape
+                NetworkError.Setting: TeachingError.Setting
+
+        # How the block runs, for a network that has been checked.
+        def timing_of(network: DenseNetwork, own: TaughtNetwork, rule: NetworkRule, way: Way, inputs: view[f32]) -> DenseLayer::BlockTiming error[TeachingError] can[Abort.Panic]:
+            steps =
+                frame = network.counts[0].usize() * NetworkLayout::width(network.counts, 0).usize()
+                raise TeachingError.Shape if inputs.len == 0 or inputs.len % frame != 0
+                inputs.len / frame
+            timing = DenseLayer::BlockTiming{batch: network.counts[0].usize(), steps: steps, dt: rule.dt.f32(), tau_m: rule.tau_m.f32(), tau_r: rule.tau_r.f32(), elapsed: inputs[0:0], gates: inputs[0:0], threads: rule.threads.usize(), fresh: false}
+            # Where nothing is remembered, there is nothing to forget first.
+            DenseLayer::BlockTiming{..timing, fresh: starts_from_rest(way) and TaughtNetworks::remembers(own, timing)}
+
+        def starts_from_rest(way: Way) -> bool:
+            match way:
+                Way.Dynamics: false
+                _: true
+
+        def decays_fit(way: Way, decays: view[f32]) -> bool:
+            match way:
+                Way.Traces: decays.len > 0 and all decay in decays where (decay >= 0.0 and decay <= 1.0)
+                _: true
+
+        # How many rates all layers have at one step.
+        def neurons(layers: darray[DenseLayer::LayerBuffers]) -> usize:
+            for layer in layers |total: usize = 0| -> total:
+                total <- total + layer.rates.len
+
+        # Learn from the gradient that the signals make of the block, exactly or by traces where there are DECAYS.
+        def along(own: TaughtNetwork, pace: DenseLayer::Pace, inputs: view[f32], block: Judged, decays: view[f32], timing: DenseLayer::BlockTiming) -> void error[TeachingError] can[Abort.Panic, Memory.Allocate]:
+            gradients: mutable darray[f32] =
+                weights = for layer in own.layers |total: usize = 0| -> total:
+                    total <- total + layer.weights.len + layer.bias.len
+                [0.0 for _ in 0..<weights]
+            raise TeachingError.Shape if not TaughtNetworks::reverse(own, inputs, block.rates, block.signals, gradients[:], decays, timing)
+            raise TeachingError.Shape if not TaughtNetworks::descend(own, pace, gradients[:], timing.batch)
+
+        # Learn by forward sensitivity, which takes targets: each rate and what its signal asks beyond it.
+        def ahead(network: DenseNetwork, rule: NetworkRule, inputs: view[f32], block: Judged) -> void error[TeachingError] can[Abort.Panic, Memory.Allocate]:
+            catch DenseNetworks::rest(network):
+                _: pass
+                error reason: raise translated(reason)
+            targets: darray[f32] = [answer + block.signals[place] for place, answer in block.rates[block.rates.len - block.signals.len:block.rates.len].enumerate()]
+            catch DenseNetworks::foreseen(network, rule, inputs, targets[:]):
+                _: pass
+                error reason: raise translated(reason)

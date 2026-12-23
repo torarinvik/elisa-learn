@@ -52,6 +52,8 @@ Checkpoints and pickles from before can be read, and go on as they would have.
 | One `Decorrelation` under two names in `Objectives` drew twice | Both names get the same groups. Make two objectives with seeds of their own. |
 | `Objectives.native_batch` | Gone. Delete the check: every collection is one native call, with your own objectives in it. |
 | `objectives.losses["a"] = value` | `losses` and `sizes` report the latest `add()` in a new dict each time. Keep a dict of your own to write to. |
+| `teach()` took a network on a GPU by some methods | It takes CPU networks. On a GPU use `SignalTrainer`. |
+| An objective that raised inside `teach()` left the network after the block | The network is as it was before the call. |
 | An objective of your own that returns NaN | `add()` raises `ValueError`. Return a finite loss. |
 | A block that fits some of the objectives | Refused before any signal is added. Before, those that came first had added theirs. |
 | An objective that was pickled before | Not readable. Make it again from its settings. |

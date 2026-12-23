@@ -79,7 +79,7 @@
 4 22 src/elisa_learn/networks/_mixture_learner.py
 36 165 src/elisa_learn/networks/_native_fit.py
 1 14 src/elisa_learn/networks/_rollout_learner.py
-13 53 src/elisa_learn/objectives/_collection.py
+10 34 src/elisa_learn/objectives/_collection.py
 8 37 src/elisa_learn/plasticity/_adapters.py
 8 42 src/elisa_learn/plasticity/_capacity.py
 7 23 src/elisa_learn/plasticity/_controls.py

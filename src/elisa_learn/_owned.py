@@ -12,6 +12,7 @@ from weakref import ref
 from ._library_binding import explained
 from ._library_calls import lend, quick, whole
 from ._arguments import _ZERO
+from ._descent import _MOMENTS
 from .networks._dense_network import PARTS, DenseNetwork, DensePopulation
 from ._live import as_view, live
 
@@ -50,6 +51,18 @@ def _layout(batch: int, widths: tuple[int, ...], activations: tuple[str, ...], e
 @lru_cache(maxsize=1)
 def _calls() -> tuple[Callable[..., int], ...]:
     return tuple(quick(f"network_{name}") for name in ("own", "lend", "remember", "disown"))
+
+
+def at_home(network: MultilayerGLE, moments: int = 0) -> OwnedNetwork:
+    """The library's memory of a network, which gets it back from another owner such as a mixture."""
+    if network._owned is None or not network._owned.holds():
+        network._validated_state()
+        network._take_in(moments=moments)
+    else:
+        network._start_moments(_MOMENTS[:moments])
+    owned = network._owned
+    assert owned is not None  # one of the two has seen to it
+    return owned
 
 
 def gather(networks: Sequence[OwnedNetwork], population: DensePopulation) -> None:

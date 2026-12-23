@@ -32,13 +32,41 @@ extend DenseNetworks:
 
         # Carry a checked network's trajectory on through INPUTS without learning, and count the steps.
         def shown(network: DenseNetwork, rule: NetworkRule, inputs: view[f32]) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            silence: darray[f32] = [0.0 for _ in 0..<(try steps_of(network, 1, inputs)) * output_frame(network)]
+            try told(network, without_learning(rule), inputs, silence[:])
+
+        # Carry a checked network on through INPUTS while its last layer hears SIGNALS, which its own errors spread and
+        # its weights follow as the rule says. Counts the steps.
+        def told(network: DenseNetwork, rule: NetworkRule, inputs: view[f32], signals: view[f32]) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             steps = try steps_of(network, 1, inputs)
+            raise NetworkError.Shape if signals.len != steps * output_frame(network)
             _ =
                 layers = lent_layers(network)
-                silence: darray[f32] = [0.0 for _ in 0..<steps * output_frame(network)]
-                quiet = without_learning(rule)
-                raise NetworkError.Shape if not DenseLayer::advance_sequence(layers, models(network, quiet), inputs, silence[:], network.cells[0:0], layers.count, network.counts[0].usize(), steps, rule.dt.f32(), rule.tau_m.f32(), rule.tau_r.f32(), 0.0, 0.0, 1.0, 0.0, false, adam_of(network, quiet), alignment(network, quiet.feedback), rule.threads.usize())
+                raise NetworkError.Shape if not DenseLayer::advance_sequence(layers, models(network, rule), inputs, signals, network.cells[0:0], layers.count, network.counts[0].usize(), steps, rule.dt.f32(), rule.tau_m.f32(), rule.tau_r.f32(), rule.eta.f32(), rule.feedback.eta.f32(), weight_keep(rule), rule.momentum.f32(), rule.nesterov, adam_of(network, rule), alignment(network, rule.feedback), rule.threads.usize())
             network.counts[2] <- network.counts[2] + steps.u64()
+            network.counts[3] <- network.counts[3] + steps.u64() if rule.adam
+
+        # Where a network's trajectory is: every layer's activity, errors and traces, one layer after another.
+        def trajectory(network: DenseNetwork) -> darray[f32] can[Abort.Panic, Memory.Allocate]:
+            kept: mutable darray[f32] = []
+            for place in NetworkLayout::places(network.counts) |kept| -> kept:
+                for value in span(network, place, NetworkPart::Soma, NetworkPart::LearningScale) |kept|:
+                    kept.push(value)
+
+        # Go back to a trajectory of the same network.
+        def go_back(network: DenseNetwork, kept: view[f32]) -> void can[Abort.Panic, Memory.Allocate]:
+            for place in NetworkLayout::places(network.counts) |first: usize = 0|:
+                own = span(network, place, NetworkPart::Soma, NetworkPart::LearningScale)
+                copied(kept[first:first + own.len], own)
+                first <- first + own.len
+
+        # Teach a checked network at rest one block of TARGETS by carrying each weight's effect forward. Only one hidden
+        # layer beneath a linear one that remembers nothing can learn so.
+        def foreseen(network: DenseNetwork, rule: NetworkRule, inputs: view[f32], targets: view[f32]) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            steps = try steps_of(network, 1, inputs)
+            own = lent(network)
+            first_action: darray[u32] = [1 for _ in 0..<steps * network.counts[0].usize()]
+            raise NetworkError.Setting if DenseLayer::train_forward_prediction_block(own.layers, own.models, inputs, targets, first_action[:], inputs[0:0], network.counts[0].usize(), steps, rule.dt.f32(), rule.tau_m.f32(), rule.tau_r.f32(), rule.eta.f32(), rule.momentum.f32(), adam_of(network, rule)) == -1.0
 
         # Give COPY, whose counts differ at most in the batch, everything SOURCE has learned, at rest.
         def copy_parameters(source: DenseNetwork, copy: DenseNetwork) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate]:
