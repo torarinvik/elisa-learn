@@ -34,6 +34,15 @@ struct PlanAim:
     # Whether plans are worth what `PlanJudgement` says in place of the rewards to expect.
     valued: bool
 
+# What a search found: its best plan as `PlanSearches::told` writes it, the plan's score, and what each model expects to see
+# in its steps, a row of features for each and the rows of a model after those of the one before. A caller's own model says
+# nothing there. Everything is empty where a caller asks for nothing.
+struct PlanFound:
+    choices: mutable view[u32]
+    vectors: mutable view[f64]
+    score: mutable view[f64]
+    means: mutable view[f32]
+
 module WorldPlanning:
     private:
         # Room for a forecast of ROWS rows in VALUES.
@@ -82,7 +91,30 @@ module WorldPlanning:
         def worths_for(models: usize, plans: PlanRule, aim: PlanAim) -> darray[f64] can[Abort.Panic, Memory.Allocate]:
             [0.0 for _ in 0..<(models * plans.candidates if aim.valued else 0)]
 
+        def unasked(found: PlanFound) -> bool:
+            found.choices.len == 0 and found.vectors.len == 0 and found.score.len == 0 and found.means.len == 0
+
+        # Follow the plan of FOUND in every model that can.
+        def expected(models: darray[PlanningModel]&, search: PlanRule, width: usize, found: PlanFound) -> void error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            vectors: darray[f32] = [value.f32() for value in found.vectors]
+            rest: mutable darray[f32] = [0.0.f32() for _ in 0..<search.steps * (width + 2)]
+            for place, model in models.enumerate() |rest, size: usize = search.steps * width|:
+                match model:
+                    PlanningModel.Standing(stand):
+                        try WorldModels::imagine_from(stand, 1, WorldActions{choices: found.choices, vectors: vectors[:]}, WorldForecast{means: found.means[place * size:(place + 1) * size], variances: rest[0:size], rewards: rest[size:size + search.steps], ended: rest[size + search.steps:]})
+                    PlanningModel.Told:
+                        pass
+
     public:
+        # Write to FOUND what a search has found, by the models it was made with, unless FOUND is empty.
+        def lead(models: darray[PlanningModel]&, state: mutable view[f64], width: usize, found: PlanFound) -> void error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            return if unasked(found)
+            raise WorldError.Shape if not PlanSearches::shaped(state)
+            search = PlanSearches::rule_of(state)
+            raise WorldError.Shape if found.score.len != 1 or found.means.len != models.count * search.steps * width or not PlanSearches::told(state, found.choices, found.vectors)
+            found.score[0] <- state[PlanCell::Score]
+            try expected(models, search, width, found)
+
         # Take ROUNDS rounds of a search that `PlanSearches::begin` or an earlier call left, by models trusted by how much
         # TRUST says. They stay where they stand.
         def plan(models: darray[PlanningModel]&, trust: view[f64], state: mutable view[f64], random: mutable view[f64], rounds: usize, aim: PlanAim) -> void error[WorldError] can[PlanJudgement, Abort.Panic, Memory.Allocate]:

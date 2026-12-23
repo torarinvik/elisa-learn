@@ -85,8 +85,8 @@ def controls(size: Size) -> dict[str, Control]:
                                        ("single step", "contexts, following a stretch")),
         "world, learning a block": Control("world_learn", lambda: model.learn(shown, taken, rewards=rewards, eta=1e-4)),
         "world, following a stretch": Control("world_follow", lambda: model.follow(stretch, taken)),
-        "world, planning four rounds": Control("world_imagine", lambda: planner.plan(8, candidates=candidates, rounds=4), crossings={
-            "plans_cells": 1, "plans_begin": 1, "worlds_plan": 1, "plans_best": 1, "world_imagine": 2}),
+        "world, planning four rounds": Control("worlds_plan", lambda: planner.plan(8, candidates=candidates, rounds=4), crossings={
+            "plans_cells": 1, "plans_begin": 1, "worlds_plan": 1}),
         "world, one prediction": Control("world_predict", lambda: model.predict(1), ("single step", "world, following a stretch")),
         "world, scores of listed plans": Control("worlds_score", lambda: planner.scores_into(plans, scores),
                                                  ("conversion", "world, planning four rounds")),

@@ -112,18 +112,19 @@ class BeliefPlanner:
         features = next(width for model in self.models if (width := getattr(model, "observation_width", None)) is not None)
         judge = _Judge(self, rule, features)
         search, given = quick("worlds_plan"), (*judge.models, *lend(self.belief._trust), *lend(state), *lend(self._random))
+        choices, vectors = array("I", bytes(4 * steps * kind.discrete)), array("d", bytes(8 * steps * kind.width * (not kind.discrete)))
+        score, means = array("d", [0.0]), array("f", bytes(4 * len(self.models) * steps * features))
+        nothing, found = lend(array("d")) * 4, (*lend(choices), *lend(vectors), *lend(score), *lend(means))
 
-        def taken(_: int, turns: int) -> int:
-            judge.answered(search(*given, whole(turns), *judge.asked))
+        def taken(done: int, turns: int) -> int:
+            judge.answered(search(*given, whole(turns), *judge.asked, *(found if done + turns == rounds else nothing)))
             return turns
 
         in_pieces(rounds, taken, _FIRST_ROUNDS)
-        choices, vectors = array("I", bytes(4 * steps * kind.discrete)), array("d", bytes(8 * steps * kind.width * (not kind.discrete)))
-        score = array("d", [0.0])
-        finished(quick("plans_best")(*lend(state), *lend(choices), *lend(vectors), *lend(score)))
         actions = _listed(choices, vectors, kind.width)
-        expected = [list(map(tuple, chain.from_iterable(model.imagine([actions]).observations.tolist())))
-                    for model in self.models]
+        # The library leaves out what a model of the caller's own expects.
+        expected = [list(map(tuple, own if _own(model) else chain.from_iterable(model.imagine([actions]).observations.tolist())))
+                    for model, own in zip(self.models, memoryview(means).cast("B").cast("f", (len(self.models), steps, features)).tolist())]
         return Plan(actions, score[0], expected)
 
     def scores(self, plans: Sequence[PlanSteps]) -> list[float]:
