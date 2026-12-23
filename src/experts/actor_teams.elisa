@@ -92,10 +92,10 @@ handler static MembersIn(members: view[TeamMember], scene: TeamScene) for Learne
     def kept(learner: usize, environment: usize, share: f64) -> bool:
         TeamMembers::keep(members[learner], environment, share)
 
-    def fading(learner: usize) -> f64:
+    def fading(learner: usize) -> f64?:
         TeamMembers::fading(members[learner].actor)
 
-    def wanted(learner: usize, _environment: usize) -> bool:
+    def wanted(learner: usize, _environment: usize) -> bool?:
         any expert in scene.called where expert.usize() == learner
 
 # The calls of `Teams` for members that are actors.

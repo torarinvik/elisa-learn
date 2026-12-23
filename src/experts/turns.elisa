@@ -124,6 +124,10 @@ module Turns:
             own = place(cells, environment)
             learners(cells) if own[0] == 0.0 else own[0].usize() - 1
 
+        # Whether LEARNER acted before in this episode and does not now.
+        def sleeps(cells: mutable view[f64], environment: usize, learner: usize) -> bool can[Abort.Panic]:
+            place(cells, environment)[1 + learner] >= 0.0
+
         # Let LEARNER act now.
         def take(cells: mutable view[f64], environment: usize, learner: usize) -> TurnTaken can[Abort.Panic]:
             requires learner < cells[TurnCell::Learners].usize()

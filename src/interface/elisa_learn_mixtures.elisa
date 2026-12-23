@@ -61,6 +61,7 @@ include "../experts/mixtures/practice.elisa"
 include "./flag.elisa"
 include "./specialists.elisa"
 include "./turns.elisa"
+include "./teams.elisa"
 
 # What a mixture aims for.
 struct ElisaLearnMixtureRule layout(c):

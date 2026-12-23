@@ -46,10 +46,10 @@ handler static Scripted(notes: Notes, alarm: bool) for Learners:
         note(notes, 600 + 10 * learner + (8.0 * share).usize())
         true
 
-    def fading(_learner: usize) -> f64:
+    def fading(_learner: usize) -> f64?:
         0.9
 
-    def wanted(learner: usize, _environment: usize) -> bool:
+    def wanted(learner: usize, _environment: usize) -> bool?:
         alarm and learner == 0
 
 # Whether exactly this was asked since the last time.

@@ -29,9 +29,9 @@ effect Learners:
     # Let only SHARE of the learner's activity last.
     def kept(learner: usize, environment: usize, share: f64) -> bool
     # What a step leaves of the learner's traces.
-    def fading(learner: usize) -> f64
+    def fading(learner: usize) -> f64?
     # Whether what is seen now calls for this expert. Where it calls for any, the router chooses among those.
-    def wanted(learner: usize, environment: usize) -> bool
+    def wanted(learner: usize, environment: usize) -> bool?
 
 error TeamError:
     # The cells are not those of a team, or have no such environment.
@@ -82,12 +82,13 @@ module Teams:
             raise TeamError.Refused if not answer
 
         # Whoever is called for by what is seen now.
-        def called(team: Team, environment: usize) -> darray[u32] can[Learners, Abort.Panic, Memory.Allocate]:
+        def called(team: Team, environment: usize) -> darray[u32] error[TeamError] can[Learners, Abort.Panic, Memory.Allocate]:
             for expert in 0..<experts(team) |called: mutable darray[u32] = []| -> called:
-                called <- called.push(expert.u32()) if Learners.wanted(expert, environment) else called
+                wanted = get Learners.wanted(expert, environment) else raise TeamError.Refused
+                called <- called.push(expert.u32()) if wanted else called
 
         def routed(team: Team, environment: usize) -> usize error[TeamError] can[Learners, Abort.Panic, Memory.Allocate]:
-            menu = called(team, environment)
+            menu = try called(team, environment)
             expert = get Learners.chosen(experts(team), environment, menu[:], under_way(team)[environment] == 0.0) else raise TeamError.Refused
             raise TeamError.Refused if expert.usize() >= experts(team)
             expert.usize()
@@ -97,6 +98,12 @@ module Teams:
             before = Turns::acting(turns(team), environment)
             try granted(before == experts(team) or before == successor or Learners.rested(before, environment))
 
+        # What a step leaves of the traces of those that sleep. The others' do not matter.
+        def fadings(team: Team, environment: usize) -> darray[f64] error[TeamError] can[Learners, Abort.Panic, Memory.Allocate]:
+            for expert in 0..<experts(team) |found: mutable darray[f64] = []| -> found:
+                share = (get Learners.fading(expert) else raise TeamError.Refused) if Turns::sleeps(turns(team), environment, expert) else 0.0
+                found <- found.push(share)
+
         # Teach the router, and let the experts that sleep learn from the errors of the one that acted, and look at what is seen
         # now, where it is time.
         def followed(team: Team, environment: usize, step: TeamStep) -> void error[TeamError] can[Learners, Abort.Panic, Memory.Allocate]:
@@ -104,7 +111,7 @@ module Teams:
             _ = get Learners.rewarded(experts(team), environment, prices(team)[teacher], step) else raise TeamError.Refused
             calls: mutable darray[u32] = [0 for _ in 0..<experts(team)]
             _ = |calls|
-                fading: darray[f64] = [Learners.fading(expert) for expert in 0..<experts(team)]
+                fading = try fadings(team, environment)
                 Turns::pass_by(turns(team), environment, step.elapsed, step.ended, fading[:], calls[:])
             for expert, call in calls.enumerate():
                 try granted(call & SleepCall::Learn == 0 or Learners.taught(expert, teacher, environment, step))

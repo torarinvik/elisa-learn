@@ -1,0 +1,207 @@
+"""
+A team of learners that act in turn, as part of `elisa_learn_mixtures.elisa`: a
+router decides, step by step, which of several experts acts. The learners are the
+caller's, of any kinds, such as those of `elisa_learn_actors.h`.
+
+What is remembered is one array of doubles, which `elisa_learn_teams_cells` sizes and
+`begin` fills in. It begins with the array of `elisa_learn_turns_begin`, which has the
+meaning of `ways`, `half_life` and `slowdown`. `prices` is what the router pays for each
+expert that acts. Copying the array copies all of it. `save` writes it, and `load` fills
+as many cells as `saved` answers. The learners are saved by themselves.
+
+`ElisaLearnLearners` says how the learners do what the team asks. They count from 0, the
+experts first and then the router, whose actions are the experts. What they see, the
+rewards and the actions to choose among are the caller's to pass on by `context`. A
+callback that refuses ends the call with status 5. What was done before in it stays.
+
+`choose` lets the router choose an expert, and that one an action. `chosen` receives
+both. `reward` teaches whoever acted, then the router, and then the experts that sleep
+and whose choices it still concerns. `error` receives what taught whoever acted. Status
+30 says that nobody has acted yet. `rest` leaves an episode to others for now, `learn` lets the
+errors that a learner outside the team found teach everybody, `keep` lets only a share of
+everybody's activity last, and `watch` lets all of them look without acting.
+`elisa_learn_teams_acting` answers who acts, or how many experts there are where nobody
+does, and -1 for cells that are no team's.
+"""
+include "../experts/teams.elisa"
+
+struct ElisaLearnLearners layout(c):
+    # Handed to every callback as it is. Those without a number to answer answer 0, or anything else to refuse.
+    context: mutable void&?
+    # Choose an action in the environment that comes after the learner, and write it. The list, where it is not empty, has the
+    # experts that the router is to choose among. The flag is 1 where the learner has yet to look at what is seen now.
+    choose: fn(mutable void&?, u64, u64, u32&?, u64, u32, mutable u32&) -> i32
+    # Learn from the reward of the latest action, less a cost, after so many discounted steps, and look at what followed
+    # unless the flag says that the episode has ended. Write the error that taught the learner.
+    reward: fn(mutable void&?, u64, u64, f64, f64, u32, mutable f64&) -> i32
+    # Learn from the errors that another learner found last, whose number comes after the learner's own, or that the caller has where
+    # it is one more than the router's. Then come the environment, the steps and the flag, as for `reward`.
+    learn: fn(mutable void&?, u64, u64, u64, f64, u32) -> i32
+    # Look at what is seen now without acting on it.
+    watch: fn(mutable void&?, u64, u64) -> i32
+    # Leave the episode for now.
+    rest: fn(mutable void&?, u64, u64) -> i32
+    # Let only a share of the learner's activity last.
+    keep: fn(mutable void&?, u64, u64, f64) -> i32
+    # Answer what a step leaves of the learner's traces, or less than 0 to refuse.
+    fading: fn(mutable void&?, u64) -> f64
+    # Answer 1 where what is seen calls for this expert, 0 where it does not, or less than 0 to refuse.
+    wanted: fn(mutable void&?, u64, u64) -> i32
+    # Other than 0 where `wanted` is to be asked. Otherwise the router always chooses among all experts.
+    alarms: u32
+    reserved: u32
+
+module TeamInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Refused: i32 = 5
+        const Setting: i32 = 11
+        const Unstarted: i32 = 30
+
+        handler static Asking(learners: ElisaLearnLearners&) for Learners:
+            def chosen(learner: usize, environment: usize, menu: view[u32], fresh: bool) -> u32?:
+                action: mutable u32 = 0
+                status = learners.choose(learners.context, learner.u64(), environment.u64(), null if menu.len == 0 else &menu[0], menu.len.u64(), 1 if fresh else 0, &action)
+                action if status == 0 else null
+
+            def rewarded(learner: usize, environment: usize, cost: f64, step: TeamStep) -> f64?:
+                found: mutable f64 = 0.0
+                status = learners.reward(learners.context, learner.u64(), environment.u64(), cost, step.elapsed, 1 if step.ended else 0, &found)
+                found if status == 0 else null
+
+            def taught(learner: usize, teacher: usize, environment: usize, step: TeamStep) -> bool:
+                learners.learn(learners.context, learner.u64(), teacher.u64(), environment.u64(), step.elapsed, 1 if step.ended else 0) == 0
+
+            def watched(learner: usize, environment: usize) -> bool:
+                learners.watch(learners.context, learner.u64(), environment.u64()) == 0
+
+            def rested(learner: usize, environment: usize) -> bool:
+                learners.rest(learners.context, learner.u64(), environment.u64()) == 0
+
+            def kept(learner: usize, environment: usize, share: f64) -> bool:
+                learners.keep(learners.context, learner.u64(), environment.u64(), share) == 0
+
+            def fading(learner: usize) -> f64?:
+                share = learners.fading(learners.context, learner.u64())
+                share if share >= 0.0 else null
+
+            def wanted(learner: usize, environment: usize) -> bool?:
+                return false if learners.alarms == 0
+                answer = learners.wanted(learners.context, learner.u64(), environment.u64())
+                null if answer < 0 else answer > 0
+
+        def team(cells: mutable view[f64]) -> Team:
+            Team{cells: cells}
+
+        def index(number: u64) -> usize:
+            (number if number < 0xffffffff else 0xffffffff).usize()
+
+        def step(elapsed: f64, ended: u32) -> TeamStep:
+            TeamStep{elapsed: elapsed, ended: ended != 0}
+
+        def refused(reason: TeamError) -> i32:
+            match reason:
+                TeamError.Shape: Shape
+                TeamError.Setting: Setting
+                TeamError.Unstarted: Unstarted
+                TeamError.Refused: Refused
+
+        def keeping(reason: CheckpointError) -> i32:
+            match reason:
+                CheckpointError.Storage: 6
+                CheckpointError.Format: 7
+
+    public:
+        def cells(experts: u64, environments: u64) -> u64:
+            return 0 if experts > 0xffffff or environments > 0xffffff
+            Teams::cells(experts.usize(), environments.usize()).u64()
+
+        def begin(cells: mutable view[f64], ways: view[u32], prices: view[f64], environments: u64, half_life: f64, slowdown: u64) -> i32 can[Abort.Panic]:
+            return Shape if environments > 0xffffff
+            catch Teams::begin(team(cells), ways, prices, environments.usize(), half_life, slowdown.f64()):
+                _: Success
+                error reason: refused(reason)
+
+        def acting(cells: mutable view[f64], environment: u64) -> i64 can[Abort.Panic]:
+            catch Teams::acting(team(cells), index(environment)):
+                expert: (get expert else cells[TurnCell::Learners].usize()).i64()
+                error _: -1
+
+        def choose(cells: mutable view[f64], environment: u64, learners: ElisaLearnLearners&, chosen: mutable view[u32]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Shape if chosen.len != 2
+            nothing: darray[u32] = []
+            can Learners with Asking(learners):
+                catch Teams::choose(team(cells), index(environment), nothing[:]):
+                    choice:
+                        chosen[0] <- choice.expert.u32()
+                        chosen[1] <- choice.action
+                        return Success
+                    error reason:
+                        return refused(reason)
+
+        def reward(cells: mutable view[f64], environment: u64, elapsed: f64, ended: u32, learners: ElisaLearnLearners&, found: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Shape if found.len != 1
+            can Learners with Asking(learners):
+                catch Teams::reward(team(cells), index(environment), step(elapsed, ended)):
+                    error_value:
+                        found[0] <- error_value
+                        return Success
+                    error reason:
+                        return refused(reason)
+
+        def rest(cells: mutable view[f64], environment: u64, learners: ElisaLearnLearners&) -> i32 can[Abort.Panic]:
+            can Learners with Asking(learners):
+                catch Teams::rest(team(cells), index(environment)):
+                    _: return Success
+                    error reason: return refused(reason)
+
+        def learn(cells: mutable view[f64], environment: u64, elapsed: f64, ended: u32, learners: ElisaLearnLearners&) -> i32 can[Abort.Panic]:
+            can Learners with Asking(learners):
+                catch Teams::learn(team(cells), index(environment), step(elapsed, ended)):
+                    _: return Success
+                    error reason: return refused(reason)
+
+        def keep(cells: mutable view[f64], environment: u64, share: f64, learners: ElisaLearnLearners&) -> i32 can[Abort.Panic]:
+            can Learners with Asking(learners):
+                catch Teams::keep(team(cells), index(environment), share):
+                    _: return Success
+                    error reason: return refused(reason)
+
+        def watch(cells: mutable view[f64], environment: u64, learners: ElisaLearnLearners&) -> i32 can[Abort.Panic]:
+            can Learners with Asking(learners):
+                catch Teams::watch(team(cells), index(environment)):
+                    _: return Success
+                    error reason: return refused(reason)
+
+        def save(cells: mutable view[f64], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch TeamCheckpoints::save(team(cells), path):
+                _: Success
+                error reason: keeping(reason)
+
+        def saved(path: cstr, count: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if count.len != 1
+            catch TeamCheckpoints::cells(path):
+                cells:
+                    count[0] <- cells.u64()
+                    Success
+                error reason:
+                    keeping(reason)
+
+        def load(cells: mutable view[f64], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch TeamCheckpoints::load(team(cells), path):
+                _: Success
+                error reason: keeping(reason)
+
+export fn elisa_learn_teams_cells(experts: u64, environments: u64) -> u64 = TeamInterface::cells
+export fn elisa_learn_teams_begin(cells: mutable view[f64], ways: view[u32], prices: view[f64], environments: u64, half_life: f64, slowdown: u64) -> i32 = TeamInterface::begin
+export fn elisa_learn_teams_acting(cells: mutable view[f64], environment: u64) -> i64 = TeamInterface::acting
+export fn elisa_learn_teams_choose(cells: mutable view[f64], environment: u64, learners: ElisaLearnLearners&, chosen: mutable view[u32]) -> i32 = TeamInterface::choose
+export fn elisa_learn_teams_reward(cells: mutable view[f64], environment: u64, elapsed: f64, ended: u32, learners: ElisaLearnLearners&, error: mutable view[f64]) -> i32 = TeamInterface::reward
+export fn elisa_learn_teams_rest(cells: mutable view[f64], environment: u64, learners: ElisaLearnLearners&) -> i32 = TeamInterface::rest
+export fn elisa_learn_teams_learn(cells: mutable view[f64], environment: u64, elapsed: f64, ended: u32, learners: ElisaLearnLearners&) -> i32 = TeamInterface::learn
+export fn elisa_learn_teams_keep(cells: mutable view[f64], environment: u64, share: f64, learners: ElisaLearnLearners&) -> i32 = TeamInterface::keep
+export fn elisa_learn_teams_watch(cells: mutable view[f64], environment: u64, learners: ElisaLearnLearners&) -> i32 = TeamInterface::watch
+export fn elisa_learn_teams_save(cells: mutable view[f64], path: cstr) -> i32 = TeamInterface::save
+export fn elisa_learn_teams_saved(path: cstr, count: mutable view[u64]) -> i32 = TeamInterface::saved
+export fn elisa_learn_teams_load(cells: mutable view[f64], path: cstr) -> i32 = TeamInterface::load

@@ -1,15 +1,11 @@
 """
-Whose turn it is, and the state that random numbers come from, as the CPU
-backend's module takes them. The caller has checked the sizes.
+The state that random numbers come from, as the CPU backend's module takes it.
+The caller has checked the sizes.
 """
-include "./turns.elisa"
 include "../exploration/random_numbers.elisa"
 
 module ExpertCalls:
     public:
-        def take_turn(cells: mutable view[f64], environment: usize, learner: usize) -> TurnTaken can[Abort.Panic]:
-            Turns::take(cells, environment, learner)
-
         # Fill in the random numbers' state as `random.Random(seed)` has it.
         def seed(random: mutable view[f64], seed: u64) -> void can[Abort.Panic]:
             KeptRandom::begin(KeptRandom::lent(random), seed)
