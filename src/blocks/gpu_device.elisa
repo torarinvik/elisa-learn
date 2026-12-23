@@ -95,6 +95,10 @@ module GpuBlocks:
                     ranges <- ranges.push((index * size + place.starts[NetworkPart::Soma]).u32())
                     ranges <- ranges.push((place.starts[NetworkPart::LearningScale] - place.starts[NetworkPart::Soma]).u32())
 
+        # Whether the curvature's products read half-precision operands too.
+        def halved(rule: BlockRule) -> bool:
+            BlockHost::in_half_precision(rule.device.products)
+
         def descends(rule: BlockRule) -> bool:
             not BlockRules::divides(rule.curvature)
 
@@ -354,9 +358,9 @@ module GpuBlocks:
             BlockHost::Plan{
                 length: rule.length.u32(), phases: 0, boundary: rule.boundary, probing: 0, seed: 0,
                 continues: 0, feeds_back: 1 if BlockRules::calibrated(rule) else 0, supervised: 1,
-                record_layer: NothingRecorded, passes: BlockHost::Passes.Fastest, forgetting: rule.forgetting, whitening: rule.whitening,
-                products: BlockHost::Products.Half if rule.halves else BlockHost::Products.Single, input_halves: BlockHost::InputHalves.Fastest,
-                first_sample: 0, whole_batch: 0, rates: ScanGroups::Rates.Single
+                record_layer: NothingRecorded, passes: rule.device.passes, forgetting: rule.forgetting, whitening: rule.whitening,
+                products: rule.device.products, input_halves: rule.device.input_halves,
+                first_sample: rule.samples.first, whole_batch: rule.samples.whole, rates: rule.device.rates
             }
 
         # Whether DEVICE's TRAINER keeps the curvature of learners that follow RULE.
@@ -400,19 +404,15 @@ module GpuBlocks:
             for index in 0..<losses.len |losses| -> true:
                 losses[index] <- work.losses[index].f64()
 
-        # How many blocks of a pass over sequences come before its step FIRST. Along a trajectory the counts keep up.
-        def blocks_before(rule: BlockRule, first: usize) -> usize:
-            return 0 if rule.sequence == 0
-            first / rule.sequence * ((rule.sequence + rule.length - 1) / rule.length)
-
         def credit(work: GpuWork, block: Stretch, losses: mutable view[f64]) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
             take(work, block, credit_phases(work.rule), 0.0, losses)
 
         def descend(work: GpuWork, stretch: Stretch, eta: f64, losses: mutable view[f64]) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            set_descent(work, counts(work)[3] + blocks_before(work.rule, stretch.first).u64())
+            set_descent(work, counts(work)[3] + BlockRules::blocks_before(work.rule, stretch.first).u64())
             take(work, stretch, credit_phases(work.rule) | BlockPhases::STEP, eta, losses)
 
         def step(work: GpuWork, block: Stretch, eta: f64) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            set_descent(work, counts(work)[3] + BlockRules::blocks_before(work.rule, block.first).u64()) if descends(work.rule)
             ran(work, block, plan_of(work, BlockPhases::STEP, true), eta)
 
         def replay(work: GpuWork, block: Stretch, losses: mutable view[f64]) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
@@ -427,7 +427,7 @@ module GpuBlocks:
             all index in 0..<work.networks where copy(work, "elisa_gpu_read_blocks", share(work, work.held, index), index * kept_apart(work))
 
         def fold(work: GpuWork) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            return moved(work, NewtonAction.HalfFold if work.rule.halves else NewtonAction.Fold, work.rule.curvature.decay) if work.curves
+            return moved(work, NewtonAction.HalfFold if halved(work.rule) else NewtonAction.Fold, work.rule.curvature.decay) if work.curves
             gradient: mutable darray[f32] = [0.0 for _ in 0..<parameters(work)]
             for index in 0..<work.networks |gradient| -> true:
                 return false if not copy(work, "elisa_gpu_read_blocks", gradient[:], index * kept_apart(work))
@@ -439,12 +439,19 @@ module GpuBlocks:
             all index in 0..<work.networks where HostFactors::invert(work.shapes, matrices(work, index)[0:count], matrices(work, index)[count:2 * count], damping_of(work, index), correction, work.rule.curvature.block)
 
         def divide(work: GpuWork) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            return moved(work, NewtonAction.HalfStep if work.rule.halves else NewtonAction.Step, work.rule.curvature.bound) if work.curves
+            return moved(work, NewtonAction.HalfStep if halved(work.rule) else NewtonAction.Step, work.rule.curvature.bound) if work.curves
             count = HostFactors::count(counts(work))
             step: mutable darray[f32] = [0.0 for _ in 0..<parameters(work)]
             for index in 0..<work.networks |step| -> true:
                 HostFactors::divide(work.shapes, share(work, work.held, index), matrices(work, index)[count:2 * count], step[:], work.rule.curvature.bound)
                 return false if not copy(work, "elisa_gpu_write_blocks", step[:], index * kept_apart(work))
+
+        # Copy out, or replace, the gradient that the last block or its probe left of the network at INDEX: layer by layer, its weights row by row and then its biases.
+        def read_gradient(work: GpuWork, index: usize, gradient: mutable view[f32]) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            gradient.len == parameters(work) and copy(work, "elisa_gpu_read_blocks", gradient, index * kept_apart(work))
+
+        def write_gradient(work: GpuWork, index: usize, gradient: view[f32]) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            gradient.len == parameters(work) and copy(work, "elisa_gpu_write_blocks", gradient, index * kept_apart(work))
 
         # Whether the backend takes a whole pass over sequences in one call: a block each, at the boundary that leaves out what lies after it.
         def takes_sequences(work: GpuWork) -> bool can[Unsafe.PointerCast]:

@@ -51,6 +51,20 @@ _PROGRESS: Final = 8
 # How long a device's words for a refusal may be.
 _MESSAGE: Final = 512
 _CURVATURES: Final = {None: 0, "gauss_newton": 1, "empirical_fisher": 2}
+# What the wide matrix products of a GPU read.
+_PRODUCTS: Final = {"single": 0, "half": 1, "plain_half": 2}
+
+
+class SampleRange(Structure):
+    """`ElisaLearnSampleRange`."""
+
+    _fields_ = [(name, c_uint32) for name in ("first", "whole")]
+
+
+class PassPlan(Structure):
+    """`ElisaLearnPassPlan`."""
+
+    _fields_ = [(name, c_uint32) for name in ("passes", "products", "input_halves", "half_rates")]
 
 
 class BlockPlan(Structure):
@@ -60,7 +74,8 @@ class BlockPlan(Structure):
                 *((name, c_double) for name in ("forgetting", "whiten", "whiten_cut", "whiten_band", "damping",
                                                 "damping_floor", "curvature_decay", "step_bound")),
                 *((name, c_uint32) for name in ("calibrated", "curvature", "probe_every", "invert_every",
-                                                "curvature_block", "probe_seed", "trust", "halves"))]
+                                                "curvature_block", "probe_seed", "trust")),
+                ("samples", SampleRange), ("device", PassPlan)]
 
 
 _LEARNER: Final = (*_NETWORK, *_COUNTS, *_REALS)
@@ -133,7 +148,7 @@ class BlockLearner(Generic[Loss]):
 
     `device` is "cpu", or "metal", "cuda" or "rocm" for a GPU whose backend is
     built. A call to `train` hands everything to the GPU and brings it back,
-    so let one call take many passes. The CUDA and ROCm paths are untested.
+    so let one call take many passes. The ROCm path is untested.
     """
 
     def __init__(self, network: NetworkArrays[Loss], *, block: int, sequence: int = 0, boundary: str = "calibrated",
@@ -146,8 +161,8 @@ class BlockLearner(Generic[Loss]):
             raise ValueError(f"unknown boundary {boundary!r}; choose zero or calibrated")
         if curvature not in _CURVATURES:
             raise ValueError(f"unknown curvature {curvature!r}; choose gauss_newton or empirical_fisher")
-        if matrix_precision not in ("single", "half"):
-            raise ValueError(f"unknown matrix_precision {matrix_precision!r}; choose single or half")
+        if matrix_precision not in _PRODUCTS:
+            raise ValueError(f"unknown matrix_precision {matrix_precision!r}; choose single, half or plain_half")
         if min(block, sequence, probe_every, invert_every, curvature_block) < 0:
             raise ValueError("a learner's intervals and sizes are not negative")
         self.network = network
@@ -155,7 +170,7 @@ class BlockLearner(Generic[Loss]):
         self._plan = BlockPlan(block, sequence, forgetting, whiten, whiten_cut or 0.0, whiten_band, damping,
                                damping_floor, curvature_decay, step_bound or 0.0, boundary == "calibrated",
                                _CURVATURES[curvature], probe_every, invert_every, curvature_block,
-                               probe_seed % 2**32, trust, matrix_precision == "half")
+                               probe_seed % 2**32, trust, device=PassPlan(products=_PRODUCTS[matrix_precision]))
         self.times = BlockTimes(0.0, 0.0, 0.0, 0.0)
         count = _values()(*network._lent_counts(), network._networks, byref(self._plan))
         self._progress, self._kept = array("Q", bytes(8 * _PROGRESS)), array("d", bytes(8 * count))

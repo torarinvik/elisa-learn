@@ -1,6 +1,6 @@
 """What a block learner is told: how its blocks take their credit, and how a curvature divides their gradients."""
 include "../networks/network.elisa"
-include "../gpu/blocks/block_layout.elisa"
+include "../gpu/blocks/block_host.elisa"
 
 # Where the matrices come from that divide each layer's gradient.
 enum CurvatureSource:
@@ -29,6 +29,21 @@ struct CurvatureRule:
     # Whether each step is kept only where it lowers its block's loss, which moves the damping.
     trust: bool
 
+# Which samples of a larger batch the lessons have, where several learners share one: the first of them, and that
+# batch's size. Zeros where the lessons are the whole batch.
+struct SampleRange:
+    first: u32
+    whole: u32
+
+# How a GPU takes the blocks. This changes rounding, time and memory, and nothing on the processor.
+struct PassRule:
+    passes: BlockHost::Passes
+    # How wide matrix products read their operands, and where they keep the halves of each layer's inputs.
+    products: BlockHost::Products
+    input_halves: BlockHost::InputHalves
+    # How blocks that run as spans keep their rates.
+    rates: ScanGroups::Rates
+
 struct BlockRule:
     # Steps in a block. The last block of a trajectory may be shorter.
     length: usize
@@ -39,8 +54,8 @@ struct BlockRule:
     forgetting: f32
     whitening: BlockLayout::Whitening
     curvature: CurvatureRule
-    # Whether wide matrix products on a GPU may read half-precision operands.
-    halves: bool
+    samples: SampleRange
+    device: PassRule
 
 module BlockRules:
     private:
@@ -57,6 +72,20 @@ module BlockRules:
             rule.damping >= 0.0 and rule.floor >= 0.0 and rule.bound >= 0.0 and rule.decay >= 0.0 and rule.decay < 1.0
 
     public:
+        # A GPU's fastest passes, in single precision.
+        def fastest() -> PassRule:
+            PassRule{passes: BlockHost::Passes.Fastest, products: BlockHost::Products.Single, input_halves: BlockHost::InputHalves.Fastest, rates: ScanGroups::Rates.Single}
+
+        # Whether BATCH samples lie in the whole batch that a rule names, whose noise 32 bits can number.
+        def samples_fit(samples: SampleRange, batch: u64) -> bool:
+            return samples.first == 0 if samples.whole == 0
+            samples.first.u64() + batch <= samples.whole.u64() and samples.whole.u64() < (LargestCount + 1) / batch
+
+        # How many blocks of a pass come before its step FIRST, with which a block begins.
+        def blocks_before(rule: BlockRule, first: usize) -> usize:
+            return first / rule.length if rule.sequence == 0
+            first / rule.sequence * ((rule.sequence + rule.length - 1) / rule.length) + first % rule.sequence / rule.length
+
         # Whether a curvature divides the gradients.
         def divides(rule: CurvatureRule) -> bool:
             match rule.source:
@@ -71,6 +100,7 @@ module BlockRules:
 
         def valid(rule: BlockRule) -> bool:
             return false if rule.length == 0 or rule.length.u64() > LargestCount or rule.sequence.u64() > LargestCount
+            return false if rule.device.rates == ScanGroups::Rates.Half and not BlockHost::in_half_precision(rule.device.products)
             return false if not (rule.forgetting >= 0.0 and rule.forgetting <= 1.0)
             return false if not (rule.whitening.strength >= 0.0 and rule.whitening.band >= 0.0 and rule.whitening.cut > 0.0)
             return false if not (finite(rule.whitening.strength.f64()) and finite(rule.whitening.band.f64()) and finite(rule.whitening.cut.f64()))

@@ -1,0 +1,34 @@
+"""
+What may happen between a device's work on a block and what reads it. Several
+machines that each took part of a batch can thus add their gradients together
+before any of them steps.
+"""
+
+enum PauseKind:
+    # The block's gradients wait for their step, or for the curvature.
+    Gradient
+    # The gradients of a probe wait for the curvature's factors.
+    Probe
+    # The trust region has taken the block again after its step, and compares its losses next.
+    Replay
+
+struct BlockPause:
+    kind: PauseKind
+    # The block's place among those of its pass, and how many steps it has.
+    block: usize
+    steps: usize
+
+# Performed on a thread that has the device to itself. Whoever looks may replace the gradients and what the boundary
+# keeps, where the device has them, and the losses of the networks, with which the training goes on.
+effect BlockPauses:
+    # Whether anyone looks. Where nobody does, a block's step may go to the device together with its credit.
+    def watched() -> bool
+    # False gives the training up. The block's step is then not taken, or taken but not judged after a replay.
+    def paused(pause: BlockPause, losses: mutable view[f64]) -> bool
+
+handler static Unwatched for BlockPauses:
+    def watched() -> bool:
+        false
+
+    def paused(pause: BlockPause, losses: mutable view[f64]) -> bool:
+        true

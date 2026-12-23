@@ -1,0 +1,63 @@
+"""
+The GPUs that networks learn on, through the C interface. A backend is "metal",
+"cuda" or "rocm", and FOLDER is where `make metal`, `make cuda` or `make rocm`
+built it. A device's name is its backend's, for the default device, or the
+backend's and a number, such as "cuda:1": as the CUDA driver or HIP numbers the
+devices, or in the order in which Metal lists a Mac's.
+
+`open` writes a handle that lasts until `close`, which waits for no one: no
+training may be using the device. Open a device once and let every call use
+it, since opening compiles or reads its kernels. `count` writes how many
+devices a backend sees, and none where its library is not in the folder or does
+not load. Both answer 0, 1 for a room of another size than one number, or 21
+with the reason in MESSAGE, which may be empty.
+
+Metal and CUDA have been tested. ROCm follows CUDA's path, and no such device
+has tested it.
+"""
+include "../blocks/gpu_library.elisa"
+
+module DeviceInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Refused: i32 = 21
+
+        def chosen(name: cstr, message: mutable view[u8]) -> DeviceChoice error[GpuError]:
+            catch DeviceNames::chosen(sview(name, 0, -1)):
+                choice: choice
+                error _:
+                    GpuLibrary::say(message, "a device is metal, cuda or rocm, or one of these with a number, such as cuda:1")
+                    raise GpuError.Unavailable
+
+        def opened(name: cstr, folder: cstr, message: mutable view[u8]) -> uintptr error[GpuError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall, SharedLibrary.Load]:
+            try GpuLibrary::open(try chosen(name, message), folder, message)
+
+        def counted(backend: cstr, folder: cstr, message: mutable view[u8]) -> u32 error[GpuError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, SharedLibrary.Load]:
+            try GpuLibrary::count((try chosen(backend, message)).backend, folder, message)
+
+    public:
+        def open(name: cstr, folder: cstr, device: mutable view[u64], message: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall, SharedLibrary.Load]:
+            return Shape if device.len != 1
+            device[0] <- 0
+            catch opened(name, folder, message):
+                handle:
+                    device[0] <- handle.u64()
+                    Success
+                error _: Refused
+
+        def count(backend: cstr, folder: cstr, devices: mutable view[u64], message: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, SharedLibrary.Load]:
+            return Shape if devices.len != 1
+            devices[0] <- 0
+            catch counted(backend, folder, message):
+                found:
+                    devices[0] <- found.u64()
+                    Success
+                error _: Refused
+
+        def close(device: u64) -> void can[Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            GpuLibrary::close(device.uintptr()) if device != 0
+
+export fn elisa_learn_device_open(name: cstr, folder: cstr, device: mutable view[u64], message: mutable view[u8]) -> i32 = DeviceInterface::open
+export fn elisa_learn_device_count(backend: cstr, folder: cstr, devices: mutable view[u64], message: mutable view[u8]) -> i32 = DeviceInterface::count
+export fn elisa_learn_device_close(device: u64) -> void = DeviceInterface::close

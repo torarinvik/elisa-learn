@@ -122,15 +122,6 @@ def _device_count(native: CDLL) -> int:
     return count.value
 
 
-def device_count(kind: str) -> int:
-    """How many devices backend `kind` sees on this machine: none where it is not built or cannot load."""
-    try:
-        native, _ = _library(kind)
-        return _device_count(native) if hasattr(native, "elisa_gpu_device_count") else 1
-    except (RuntimeError, OSError):
-        return 0
-
-
 class _View(Structure):
     """Host memory a backend reads or fills, with how many values it holds, as an Elisa `view` lays them out in a
     record."""

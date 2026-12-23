@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple, TypeVar
 
 from .._descent import _QUIET_ADAM
 from .._library_binding import Cancellation, explained, flag, functions, lent
-from ..networks._block_learner import _CURVATURES, BlockPlan
+from ..networks._block_learner import _CURVATURES, BlockPlan, PassPlan
 from ..networks._dense_network import (
     _CANCELLED,
     _CELLS,
@@ -108,7 +108,7 @@ def follow(gpu: GPUTraining, lessons: Lessons, integration: Sequence[float], set
     rule = Rule(*integration[:4], newton["weight_decay"])
     plan = BlockPlan(length=settings.length, sequence=0 if rates is None else settings.length, calibrated=settings.boundary, forgetting=settings.forgetting,
                      whiten=settings.strength, whiten_cut=settings.cut, whiten_band=settings.band,
-                     halves=int(settings.products != 0), curvature=_CURVATURES[newton["curvature"]],
+                     device=PassPlan(products=settings.products), curvature=_CURVATURES[newton["curvature"]],
                      probe_every=newton["probe_every"], probe_seed=newton["seed"] % _COUNTER_RANGE,
                      trust=bool(newton["trust"]), damping_floor=first.damping_floor, curvature_decay=first.decay,
                      step_bound=first.step_bound or 0.0, invert_every=first.invert_every, curvature_block=first.block)

@@ -64,6 +64,12 @@ test-native-experts:
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_expert_mixtures tests/experts/mixtures.elisa
 	./build/test_expert_mixtures
 
+.PHONY: test-native-blocks
+test-native-blocks:
+	mkdir -p build
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_block_pauses tests/training/block_pauses.elisa
+	./build/test_block_pauses
+
 .PHONY: test-native-rows
 test-native-rows:
 	mkdir -p build

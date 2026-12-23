@@ -106,11 +106,27 @@ populations are refused.
 program.
 
 The device argument is zero for the CPU. For a GPU it is a handle that
-`elisa_learn_device_open` answers, given `"metal"` and the folder where
-`make metal` put the backend. The library then owns the device, its buffers and
-the loop, so a C or Elisa program trains there without Python. `"cuda"` and
-`"rocm"` take the same path, but no such device has tested it. Each call copies
-the learner to the GPU and back, so let one call take many passes.
+`elisa_learn_device_open` answers, given a device's name and the folder where
+`make metal`, `make cuda` or `make rocm` put the backend. The name is
+`"metal"`, `"cuda"` or `"rocm"` for the default device, or has a number, as in
+`"cuda:1"`; `elisa_learn_device_count` says how many there are.
+[`devices.elisa`](../src/interface/devices.elisa) is the contract. The library
+then owns the device, its buffers and the loop, so a C or Elisa program trains
+there without Python. `"rocm"` takes CUDA's path, but no such device has tested
+it. Each call copies the learner to the GPU and back, so let one call take many
+passes.
+
+A plan's `samples` say which part of a larger batch the lessons are, so that a
+curvature's probes draw the same noise however the batch is shared out. Its
+`device` says how a GPU takes the blocks: which passes, and what its matrix
+products read and its tapes keep in half precision, as
+[`matrix_precision` and `tape_precision`](block_learning.md#settings) do.
+
+In Elisa, whoever wants to see each block's gradient before it is used handles
+the effect of [`block_pause.elisa`](../src/blocks/block_pause.elisa) around
+`BlockTraining::train`. The handler may replace the gradient and the losses, or
+give the training up. `Unwatched` is the handler that does nothing. Run
+`make test-native-blocks` for an example.
 
 On Metal the weights are those of `MultilayerGLE.train_blocks`, bit for bit,
 except where a `damping_floor` below 0.001 leaves the curvature to the CPU: then

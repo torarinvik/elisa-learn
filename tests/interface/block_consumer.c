@@ -96,6 +96,62 @@ static void stepped(void) {
     released(&learner);
 }
 
+/* A choice without a meaning makes no learner, and samples outside their whole batch teach none. */
+static void chosen(void) {
+    const ElisaLearnBlockPlan sound = plan;
+    Learner learner = begun();
+    double loss, seconds[4];
+    for (int choice = 0; choice < 4; choice++) {
+        plan = sound;
+        if (choice == 0) plan.device.passes = 4;
+        if (choice == 1) plan.device.products = 3;
+        if (choice == 2) plan.device.input_halves = 3;
+        if (choice == 3) plan.device.half_rates = 1; /* without products that read halves */
+        REQUIRE(elisa_learn_blocks_values(learner.counts, learner.length, 1, &plan) == 0);
+    }
+    const ElisaLearnSampleRange outside[] = {{1, 0}, {1, BATCH}, {0, BATCH - 1}, {0, UINT32_MAX}};
+    for (size_t index = 0; index < sizeof outside / sizeof *outside; index++) {
+        plan = sound;
+        plan.samples = outside[index];
+        REQUIRE(elisa_learn_blocks_train(learner.counts, learner.length, learner.cells, learner.size, learner.progress, PROGRESS,
+                                         learner.values, learner.kept, &rule, &plan, rates, 1, inputs, STEPS * BATCH * INPUTS, targets,
+                                         STEPS * BATCH, &loss, 1, seconds, 4, 0, NULL, 0, NULL) == 11);
+    }
+    /* The whole batch numbered as itself draws the probes of one that is not numbered. */
+    Learner numbered = begun();
+    double again;
+    plan = sound;
+    trained(&learner, 1, 0, &loss, seconds);
+    plan.samples = (ElisaLearnSampleRange){0, BATCH};
+    trained(&numbered, 1, 0, &again, seconds);
+    REQUIRE(memcmp(learner.cells, numbered.cells, learner.size * sizeof *learner.cells) == 0);
+    plan = sound;
+    released(&learner);
+    released(&numbered);
+}
+
+/* Every device of a backend opens by its number, and nothing else has one. */
+static void opened(const char *backend, const char *folder) {
+    const char *const strangers[] = {"nothing", "", ":0", "metal:", "metal:-1", "metal:1.5", "cuda:4294967296"};
+    uint8_t message[256] = "";
+    char name[64];
+    uint64_t device = 7, devices = 0, none = 7;
+    for (size_t index = 0; index < sizeof strangers / sizeof *strangers; index++) {
+        message[0] = 0;
+        REQUIRE(elisa_learn_device_open(strangers[index], folder, &device, 1, message, sizeof message) == 21);
+        REQUIRE(device == 0 && message[0] != 0);
+    }
+    REQUIRE(elisa_learn_device_count(backend, folder, &devices, 1, message, sizeof message) == 0 && devices > 0);
+    REQUIRE(elisa_learn_device_count(backend, folder, &devices, 0, message, sizeof message) == 1);
+    REQUIRE(elisa_learn_device_count(backend, "/nowhere", &none, 1, NULL, 0) == 21 && none == 0);
+    for (uint64_t number = 0; number <= devices; number++) {
+        snprintf(name, sizeof name, "%s:%llu", backend, (unsigned long long)number);
+        REQUIRE(elisa_learn_device_open(name, folder, &device, 1, message, sizeof message) == (number < devices ? 0 : 21));
+        REQUIRE((device != 0) == (number < devices));
+        elisa_learn_device_close(device);
+    }
+}
+
 int main(int count, char **arguments) {
     static const float rows[BATCH][INPUTS] = {{0, 0}, {0, 1}, {1, 0}, {1, 1}}, answers[BATCH] = {0, 1, 1, 0};
     double losses[PASSES], seconds[4], again[PASSES];
@@ -107,6 +163,7 @@ int main(int count, char **arguments) {
     for (size_t pass = 0; pass < PASSES; pass++) rates[pass] = 1.0;
 
     stepped();
+    chosen();
 
     /* Half the passes, a checkpoint, and the rest end where all of them in one call do. */
     Learner whole = begun(), half = begun(), resumed = begun();
@@ -140,7 +197,7 @@ int main(int count, char **arguments) {
     if (count == 4) {
         uint8_t message[256] = "";
         uint64_t device = 0;
-        REQUIRE(elisa_learn_device_open("nothing", arguments[3], &device, 1, message, sizeof message) == 21 && message[0] != 0);
+        opened(arguments[2], arguments[3]);
         REQUIRE(elisa_learn_device_open(arguments[2], arguments[3], &device, 1, message, sizeof message) == 0 && device != 0);
         Learner other = begun();
         trained(&other, PASSES, device, again, seconds);
