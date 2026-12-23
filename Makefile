@@ -22,10 +22,10 @@ $(CPU_MODULE): $(CPU_SOURCES) $(COMPILER_STAMP)
 .PHONY: look-at-compiler
 $(COMPILER_STAMP): look-at-compiler
 	@mkdir -p build
-	@if scripts/compiler_identity.sh "$(ELISAC)" > "$@.new"; then \
-		if cmp -s "$@.new" "$@"; then rm -f "$@.new"; else mv -f "$@.new" "$@"; fi; \
+	@new="$@.$$$$"; if scripts/compiler_identity.sh "$(ELISAC)" > "$$new"; then \
+		if cmp -s "$$new" "$@"; then rm -f "$$new"; else mv -f "$$new" "$@"; fi; \
 	else \
-		rm -f "$@.new"; [ -f "$@" ] || touch -t 197001020000 "$@"; \
+		rm -f "$$new"; [ -f "$@" ] || touch -t 197001020000 "$@"; \
 	fi
 
 .PHONY: test-native-estimation

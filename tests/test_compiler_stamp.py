@@ -91,6 +91,15 @@ class CompilerStampTests(unittest.TestCase):
         provenance.write_text('{\n  "source_revision": "b",\n  "built_at": 2\n}\n')
         self.assertEqual(self.built(self.launcher), set(TARGETS))
 
+    def test_builds_started_together_do_not_disturb_each_other(self) -> None:
+        for version in range(5):
+            self.release(f"together {version}")
+            command = ["make", f"ELISAC={self.launcher}", "build/compiler"]
+            makes = [subprocess.Popen(command, cwd=self.root, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                     for _ in range(8)]
+            self.assertEqual([make.communicate(timeout=60)[1] for make in makes], [""] * len(makes))
+            self.assertEqual([path.name for path in self.root.glob("build/compiler*")], ["compiler"])
+
     def test_without_a_compiler_what_was_built_stays(self) -> None:
         self.built(self.launcher)
         self.assertEqual(self.built("no-such-compiler"), set())
