@@ -24,6 +24,7 @@ from .. import _library_binding
 from .._arguments import _thread_count
 from .._library_calls import in_pieces, lend, quick
 from ._dense_network import _CANCELLED, NetworkError
+from .._live import as_view
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -103,7 +104,7 @@ def _seen(values: Buffer) -> tuple[Any, Any]:
     """The same for `step`."""
     if type(values) is array and values.typecode == "f":
         return lend(values)
-    view = memoryview(values)
+    view = as_view(values)
     if view.format != "f" or not view.c_contiguous:
         raise TypeError("expected a contiguous float32 buffer")
     return lend(view.cast("B").cast("f")) if view.nbytes else _NONE

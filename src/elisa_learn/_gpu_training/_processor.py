@@ -12,6 +12,7 @@ from .._layers import _ACTIVATIONS
 from .._library_binding import library
 from ._gpu import GPUTraining, device_state
 from ._signatures import _VIEW, _declare_blocks
+from .._live import as_view
 
 if TYPE_CHECKING:
     from ctypes import Array, c_char
@@ -81,7 +82,7 @@ class ProcessorTraining(GPUTraining):
         for parts in self._parts(model):
             for part in parts:
                 if part is not None:
-                    memoryview(part)[:] = state[first:first + len(part)]
+                    as_view(part)[:] = state[first:first + len(part)]
                     first += len(part)
 
     @staticmethod

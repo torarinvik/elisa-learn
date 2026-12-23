@@ -9,6 +9,7 @@ from ctypes import POINTER, c_char_p, c_int32, c_uint32
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
+from ._live import as_view
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -66,7 +67,7 @@ def flag(cancelled: Cancellation | None) -> _CArgObject | None:
 
 def lent(values: Buffer, kind: type[_SimpleCData[Any]], letter: str) -> tuple[Borrowed, int]:
     """Lend a contiguous buffer of numbers `letter` without copying it, and copy one that ctypes cannot lend."""
-    view = memoryview(values)
+    view = as_view(values)
     if view.format != letter or not view.c_contiguous:
         raise TypeError(f"expected a contiguous float{8 * ctypes.sizeof(kind)} buffer")
     count = view.nbytes // ctypes.sizeof(kind)
@@ -83,7 +84,7 @@ def address(values: Buffer, held: list[object]) -> tuple[int, int]:
     `held` keeps the buffer where it is until the call is over. One that cannot be written to is copied, since the
     library only reads it.
     """
-    view = memoryview(values)
+    view = as_view(values)
     held.append(view)
     if type(values) is array:
         return values.buffer_info()

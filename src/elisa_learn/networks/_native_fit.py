@@ -37,6 +37,7 @@ from ._dense_network import (
     NetworkError,
 )
 from ._observed_fit import GIVEN_UP, Observation
+from .._live import as_view
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -364,7 +365,7 @@ def dense_network_of(model: MultilayerGLE, *, moments: bool = True) -> DenseNetw
         for name in PARTS:
             values = None if name == "eta_scale" or (not moments and name in _MOMENTS) else getattr(layer, name)
             if values is not None and len(values):
-                native.part(position, name)[:] = memoryview(values)
+                native.part(position, name)[:] = as_view(values)
     native._counts[2], native._counts[3] = model._steps, model._adam_steps
     return native
 
@@ -385,7 +386,7 @@ def networks_of(native: DenseNetwork | DensePopulation) -> list[MultilayerGLE]:
             layer.velocity, layer.second_moment = array("f", parts["velocity"]), array("f", parts["second_moment"])
             for name, values in parts.items():
                 if name != "eta_scale" and len(values):
-                    memoryview(getattr(layer, name))[:] = values
+                    as_view(getattr(layer, name))[:] = values
             layers.append(layer)
         network = MultilayerGLE(layers)
         network._steps, network._adam_steps = native._counts[2:4]

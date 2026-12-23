@@ -13,9 +13,10 @@ from weakref import ref
 from ._arguments import (_ZERO, _buffer, _check_time_constants, _eta_scale, _matrix, _plasticity, _step_parameters,
                          _time_constants)
 from ._initialization import InitializedLayer
+from ._live import LiveValues, as_view
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Callable, Iterable, Mapping
     from weakref import ReferenceType
 
     from typing_extensions import Self, Unpack
@@ -163,9 +164,9 @@ class DenseGLE(InitializedLayer):
         object.__setattr__(self, name, value)
         self._bindings_changed()
 
-    def _written(self, name: str, view: memoryview[float], value: object) -> bool:
+    def _written(self, name: str, view: LiveValues, value: object) -> bool:
         """Copy an assigned buffer into the memory of the layer's network. False means that the layer gives up the part."""
-        if value is None or (type(value) in (array, memoryview) and not len(value)):  # type: ignore[arg-type]  # both have one
+        if value is None or (isinstance(value, (array, memoryview, LiveValues)) and not len(value)):  # type: ignore[arg-type]  # both have one
             if name in _MOMENTS_KEPT:
                 view[:] = _ZERO * len(view)
                 return True
@@ -173,7 +174,7 @@ class DenseGLE(InitializedLayer):
                 raise ValueError(f"{name} belongs to every layer and cannot be empty")
             return False
         try:
-            given = memoryview(value)  # type: ignore[arg-type]  # a TypeError says that it is no buffer
+            given = as_view(value)  # type: ignore[arg-type]  # a TypeError says that it is no buffer
         except TypeError:
             raise ValueError(f"{name} takes a buffer of FP32 values, such as array('f', values)") from None
         if given.format != "f" or not given.c_contiguous:
@@ -185,13 +186,14 @@ class DenseGLE(InitializedLayer):
         view[:] = flat
         return True
 
-    def _install_packed_views(self, views: dict[str, memoryview[float]]) -> None:
+    def _install_packed_views(self, views: Mapping[str, LiveValues]) -> None:
+        """Show memory of a native owner's in place of buffers."""
         self.__dict__.update(views, _packed_views={**self.__dict__.get("_packed_views", {}), **views})
         self._bindings_changed()
 
     def _owns_packed_view(self, name: str, value: object) -> bool:
         views = self.__dict__.get("_packed_views")
-        return type(value) is memoryview and views is not None and views.get(name) is value
+        return isinstance(value, LiveValues) and views is not None and views.get(name) is value
 
     def _home_network(self) -> MultilayerGLE | None:
         """The network that the layer belongs to, if it is still there."""
@@ -349,7 +351,7 @@ def _sequence_buffer(values: NetworkFrames, rows: int, columns: int, name: str, 
     view = None
     if type(values) is not list and type(values) is not tuple:
         try:
-            view = memoryview(values)  # type: ignore[arg-type]  # a TypeError says that it is no buffer
+            view = as_view(values)  # type: ignore[arg-type]  # a TypeError says that it is no buffer
         except TypeError:
             pass
     if view is not None and view.ndim == 3:

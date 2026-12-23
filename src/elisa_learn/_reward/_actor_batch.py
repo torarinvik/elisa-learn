@@ -30,6 +30,7 @@ from ..networks._dense_network import PARTS, DenseNetwork
 from ..networks._native_fit import _extras, dense_network_of
 from ._critics import Critic, CriticSet, learning_rate, unit_interval
 from ._environment import turns_taken
+from .._live import as_view, live
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
@@ -92,7 +93,7 @@ def _call(name: str, *arguments: object) -> None:
 
 def _borrowed(values: Buffer) -> tuple[Borrowed, int]:
     """A flat buffer and its length for one call, copied only where it is read-only."""
-    view = memoryview(values)
+    view = as_view(values)
     if not len(view):
         return None, 0
     kind = _KINDS[view.format] * len(view)
@@ -104,7 +105,7 @@ def _lent(values: Numbers, code: str) -> array[Any] | memoryview[Any] | None:
     if type(values) is array and values.typecode == code:
         return values
     try:
-        view = memoryview(values)  # type: ignore[arg-type]  # a TypeError says that it is no buffer
+        view = as_view(values)  # type: ignore[arg-type]  # a TypeError says that it is no buffer
     except TypeError:
         return None
     return view if view.format == code and view.ndim == 1 and view.c_contiguous and len(view) else None
@@ -197,7 +198,7 @@ class BatchActorCritic:
                 shown = getattr(layer, name)
                 if shown is not None and len(shown):
                     first, length = shape._place(position, name)
-                    views[name] = whole[first:first + length]
+                    views[name] = live(whole[first:first + length])
             layer._install_packed_views(views)
         self._model = model
 

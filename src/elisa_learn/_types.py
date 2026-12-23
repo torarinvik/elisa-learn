@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from ._gpu_training._pause import BlockPause
     from ._layers import DenseGLE
     from .networks._between_passes import BetweenPasses
+    from ._live import LiveValues
 
     FilePath = Union[str, os.PathLike[str]]
     # What `random.Random` takes as its seed.
@@ -41,7 +42,7 @@ if TYPE_CHECKING:
     # Numbers in a buffer, or in sequences of any depth, where None stands for a missing one.
     Numbers: TypeAlias = Union[Buffer, Iterable[Union[float, None, "Numbers"]]]
     # Numbers in one run, which the library reads and fills in place.
-    Floats = Union[array[float], memoryview[float]]
+    Floats = Union[array[float], memoryview[float], LiveValues]
     # The same in a record that the CPU backend borrows for a call. Its generated declarations name a list there, though it
     # takes any buffer, so nothing closer than this can be handed to it.
     Lent: TypeAlias = Any

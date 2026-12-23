@@ -6,12 +6,19 @@ instead.
 
 ## Networks
 
-The memory of a CPU network belongs to the library. Its layers show live views of
-it. A `DenseGLE` that is in no network yet still has arrays of its own.
+The memory of a CPU network belongs to the library, and its layers show it live.
+What copies an array still gives a copy: `old = layer.weights[:]`, `copy.copy` and
+`deepcopy` keep the values from before a step, and need no change. The same holds for
+mixtures and `BatchActorCritic`. A `DenseGLE` that is in no network yet still has
+arrays of its own.
+
+Read and write whole buffers, as in `layer.weights[:] = values`: one number after
+another in Python is two to three times slower than it was with an array.
 
 | Before | Now |
 | --- | --- |
-| `layer.weights` and the other buffers of a network's layers were arrays | They are `memoryview`s of FP32 values. Write `array("f", layer.weights)` for a copy, also before `*` or `+`. |
+| `layer.weights` and the other buffers of a network's layers were arrays | They are `LiveValues`, which read, write, slice, compare and copy as an array does. Where a program asks for `type(values) is array`, give it `layer.weights[:]`. |
+| `memoryview(layer.weights)` had the format `"f"` | It has `"<f"`, which a check for `"f"` and an assignment to its slices refuse. Write `layer.weights.view`, whose slices are live too. |
 | `layer.weights = values` kept that very array | It copies the values into the network. To change them later, write to `layer.weights`, not to `values`. |
 | `layer.weights = values` of another size or type was refused by the next call | It is refused at once, and nothing changes. Give FP32 values of the same number; make a new `DenseGLE` for another shape. |
 | `layer.weights.append(...)`, `.pop()` and `del layer.velocity[:]` | A layer keeps its size. Write `layer.velocity = array("f")` to start a moment again from zero. |
