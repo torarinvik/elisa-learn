@@ -118,6 +118,8 @@ test-native-rows:
 	./build/test_guarded_steps
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_neuron_learning tests/plasticity/neuron_learning.elisa
 	./build/test_neuron_learning
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_adaptive_capacity tests/plasticity/adaptive_capacity.elisa
+	./build/test_adaptive_capacity
 
 .PHONY: test-native-objectives
 test-native-objectives:

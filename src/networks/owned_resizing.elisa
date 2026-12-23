@@ -1,0 +1,16 @@
+"""Networks that own their memory and get other neurons in a layer."""
+include "./owned_network.elisa"
+include "./resizing.elisa"
+
+extend DenseNetworks:
+    public:
+        # A network that goes on where this one is, but in whose LAYER are only the NEURONS listed and then ADDED new ones, as `resize` says.
+        def resized(owned: mutable OwnedNetwork&, layer: usize, neurons: view[u32], added: usize, seed: u64) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            try shaped(views(owned))
+            raise NetworkError.Shape if layer >= NetworkLayout::layers(owned.counts[:]) or neurons.len + added == 0
+            other: mutable OwnedNetwork = |owned|
+                counts: mutable darray[u64] = owned.counts.clone()
+                counts[NetworkLayout::Fixed + layer + 1] <- (neurons.len + added).u64()
+                holding(counts[:], try cells(counts[:]))
+            try resize(views(owned), views(&other), layer, neurons, seed)
+            move other

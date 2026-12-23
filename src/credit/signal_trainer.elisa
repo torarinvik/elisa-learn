@@ -149,6 +149,20 @@ module SignalTrainers:
             count = trainer.inputs.count / width(network) * NetworkLayout::width(network.counts, NetworkLayout::layers(network.counts)).usize()
             trainer.rates[trainer.rates.count - count:]
 
+        # A layer's rates over the latest block, a row for each row of its inputs, or nothing before the first.
+        def layer_rates(trainer: SignalTrainer&, network: DenseNetwork, layer: usize) -> view[f32] can[Abort.Panic]:
+            return trainer.rates[0:0] if trainer.rows == 0 or layer >= NetworkLayout::layers(network.counts)
+            frames = trainer.inputs.count / width(network)
+            first = frames * (sum + NetworkLayout::width(network.counts, below + 1).usize() for below in 0..<layer with sum: usize = 0)
+            trainer.rates[first:first + frames * NetworkLayout::width(network.counts, layer + 1).usize()]
+
+        # Begin anew with a network whose layers have changed. Decays of their own for each neuron become their average for all.
+        def refit(trainer: mutable SignalTrainer&, network: DenseNetwork) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            trainer.decays <- [(sum + decay for decay in trainer.decays with sum: f32 = 0.0) / trainer.decays.count.f32()] if trainer.decays.count > 1 and trainer.decays.count != neurons(network)
+            trainer.gradients <- [0.0 for _ in 0..<DenseLayer::parameter_count((try lent(trainer.rule, network)).layers)]
+            trainer.rows <- 0
+            trainer.added <- 0
+
         """
         Add what SIGNALS, one for each of the answers, ask of the weights to the gradients:
         summed over the steps and averaged over the rows. The network must have the weights

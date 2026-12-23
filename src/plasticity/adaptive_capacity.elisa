@@ -1,0 +1,129 @@
+"""
+A hidden layer that gets more neurons where its network cannot learn on, and loses those
+that do nothing. What it knows of the layer is its own; the network is the caller's and
+is replaced by a resized one when the layer changes, so views from before are over then.
+"""
+include "../credit/signal_trainer.elisa"
+include "../networks/owned_resizing.elisa"
+include "./capacity.elisa"
+
+error CapacityError:
+    # The layer is not a hidden one, or the network, the rates or the errors do not fit it.
+    Shape
+    # The rule cannot be followed, or the layer learns its time constants and so keeps its neurons.
+    Setting
+    # No block has run since the layer changed.
+    Unrun
+
+# Its memory goes with it, so it can be moved but not copied.
+struct LayerCapacity:
+    memory: owned region
+    # What `CapacityCell` names, and then room for what is known of each neuron.
+    cells: mutable darray[f64] @memory
+    layer: usize
+    # What the weights of the next new neurons are drawn from.
+    seed: mutable u64
+
+module LayerCapacities:
+    private:
+        const Largest: usize = 0xffffff
+
+        def width_of(network: DenseNetwork, layer: usize) -> usize can[Abort.Panic]:
+            NetworkLayout::width(network.counts, layer + 1).usize()
+
+        def refused(reason: NetworkError) -> CapacityError:
+            match reason:
+                NetworkError.Shape: CapacityError.Shape
+                NetworkError.Setting: CapacityError.Setting
+
+        def refused_trainer(reason: SignalError) -> CapacityError:
+            match reason:
+                SignalError.Shape: CapacityError.Shape
+                SignalError.Setting: CapacityError.Setting
+                SignalError.Unrun: CapacityError.Unrun
+
+        # Whether this is the hidden layer that is watched, as wide as it was.
+        def follows(capacity: LayerCapacity&, network: DenseNetwork) -> bool can[Abort.Panic]:
+            catch DenseNetworks::shaped(network):
+                _: capacity.layer + 1 < NetworkLayout::layers(network.counts) and capacity.cells[CapacityCell::Width] == width_of(network, capacity.layer).f64()
+                error _: false
+
+        def weights_above(network: DenseNetwork, layer: usize) -> view[f32] can[Abort.Panic, Memory.Allocate]:
+            DenseNetworks::lent_layers(network)[layer + 1].weights
+
+        def bias_above(network: DenseNetwork, layer: usize) -> mutable view[f32] can[Abort.Panic, Memory.Allocate]:
+            DenseNetworks::lent_layers(network)[layer + 1].bias
+
+        # The network with the neurons that stay, for which the layer above has what the others did on average.
+        def without(capacity: mutable LayerCapacity&, network: mutable OwnedNetwork&, kept: view[u32]) -> OwnedNetwork error[CapacityError] can[Abort.Panic, Memory.Allocate]:
+            catch DenseNetworks::resized(network, capacity.layer, kept, 0, 0):
+                changed:
+                    other: mutable OwnedNetwork = move changed
+                    _ = Capacity::absorb(capacity.cells[:], kept, weights_above(DenseNetworks::views(network), capacity.layer), bias_above(DenseNetworks::views(&other), capacity.layer))
+                    return move other
+                error reason:
+                    raise refused(reason)
+
+        def with_new(capacity: mutable LayerCapacity&, network: mutable OwnedNetwork&, added: usize) -> OwnedNetwork error[CapacityError] can[Abort.Panic, Memory.Allocate]:
+            capacity.seed <- capacity.seed + 1
+            every: darray[u32] = [neuron.u32() for neuron in 0..<width_of(DenseNetworks::views(network), capacity.layer)]
+            catch DenseNetworks::resized(network, capacity.layer, every[:], added, capacity.seed):
+                changed: return move changed
+                error reason: raise refused(reason)
+
+        def changed(capacity: mutable LayerCapacity&, network: mutable OwnedNetwork&, change: CapacityChange, kept: view[u32]) -> OwnedNetwork error[CapacityError] can[Abort.Panic, Memory.Allocate]:
+            return try without(capacity, network, kept[0:change.count]) if change.step == CapacityStep::Keep
+            try with_new(capacity, network, change.count)
+
+        # The cells of a watch over a layer that is WIDTH wide.
+        def begun(rule: CapacityRule, width: usize) -> darray[f64] error[CapacityError] can[Abort.Panic, Memory.Allocate]:
+            cells: mutable darray[f64] = [0.0 for _ in 0..<Capacity::cells(rule.most if rule.most > width else width)]
+            raise CapacityError.Setting if not Capacity::begin(cells[:], rule, width)
+            cells
+
+    public:
+        # Watch a hidden LAYER of the network. SEED picks the weights of new neurons.
+        def begin(network: DenseNetwork, layer: usize, rule: CapacityRule, seed: u64) -> LayerCapacity error[CapacityError] can[Abort.Panic, Memory.Allocate]:
+            catch DenseNetworks::shaped(network):
+                _: pass
+                error reason: raise refused(reason)
+            raise CapacityError.Shape if layer + 1 >= NetworkLayout::layers(network.counts)
+            raise CapacityError.Setting if rule.most > Largest or rule.grow > Largest
+            try restored((try begun(rule, width_of(network, layer)))[:], layer, seed)
+
+        # The one that knows this.
+        def restored(cells: view[f64], layer: usize, seed: u64) -> LayerCapacity error[CapacityError] can[Abort.Panic, Memory.Allocate]:
+            raise CapacityError.Setting if layer > Largest or not Capacity::valid(cells) or not (Capacity::cells(cells[CapacityCell::Most].usize()) <= cells.len)
+            region memory(4096)
+            own: mutable darray[f64] @memory = cells.clone()
+            LayerCapacity{memory: move memory, cells: move own, layer: layer, seed: seed}
+
+        # How much the layer above would miss each neuron.
+        def worth(capacity: mutable LayerCapacity&, network: DenseNetwork) -> darray[f32] error[CapacityError] can[Abort.Panic, Memory.Allocate]:
+            raise CapacityError.Shape if not follows(capacity, network)
+            worth: mutable darray[f32] = [0.0 for _ in 0..<width_of(network, capacity.layer)]
+            raise CapacityError.Shape if not Capacity::weigh(capacity.cells[:], weights_above(network, capacity.layer), worth[:])
+            worth
+
+        """
+        Take in what the layer's neurons did in a lesson, in rows of RATES, and the ERRORS it
+        made. Answer whether the layer changed: then NETWORK is another one, and what followed
+        its weights has to begin anew.
+        """
+        def observe(capacity: mutable LayerCapacity&, network: mutable OwnedNetwork&, rates: view[f32], errors: view[f32]) -> bool error[CapacityError] can[Abort.Panic, Memory.Allocate]:
+            raise CapacityError.Shape if not follows(capacity, DenseNetworks::views(network))
+            network <- |capacity, network|
+                kept: mutable darray[u32] = [0 for _ in 0..<width_of(DenseNetworks::views(network), capacity.layer)]
+                change = get Capacity::observe(capacity.cells[:], rates, errors, weights_above(DenseNetworks::views(network), capacity.layer), kept[:]) else raise CapacityError.Shape
+                return false if change.step == CapacityStep::Stay
+                try changed(capacity, network, change, kept[:])
+            Capacity::moved(capacity.cells[:], width_of(DenseNetworks::views(network), capacity.layer))
+
+        # The same after a lesson of the trainer's, which begins anew with the changed network.
+        def follow(capacity: mutable LayerCapacity&, trainer: mutable SignalTrainer&, network: mutable OwnedNetwork&, errors: view[f32]) -> bool error[CapacityError] can[Abort.Panic, Memory.Allocate]:
+            rates = SignalTrainers::layer_rates(trainer, DenseNetworks::views(network), capacity.layer)
+            raise CapacityError.Unrun if rates.len == 0
+            return false if not (try observe(capacity, network, rates, errors))
+            catch SignalTrainers::refit(trainer, DenseNetworks::views(network)):
+                _: true
+                error reason: raise refused_trainer(reason)

@@ -1,0 +1,31 @@
+"""
+A checkpoint of what is known of a layer that grows and shrinks, in the format of
+`checkpoints/words.elisa`. The network has a checkpoint of its own; save both together.
+What is resumed goes on as if it had never stopped, also while new neurons are on trial.
+"""
+include "../checkpoints/words.elisa"
+include "./adaptive_capacity.elisa"
+
+module CapacityCheckpoints:
+    private:
+        def magic() -> sview:
+            "ELLAYER1"
+
+        def taken(left: mutable WordsLeft&) -> LayerCapacity error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            layer = try WordFiles::one(left)
+            seed = try WordFiles::one(left)
+            cells = try WordFiles::counted(left)
+            catch LayerCapacities::restored(cells[:], layer.usize(), seed):
+                capacity: return move capacity
+                error _: raise CheckpointError.Format
+
+    public:
+        def save(capacity: LayerCapacity&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            words: darray[u64] = WordFiles::with_counted([capacity.layer.u64(), capacity.seed], capacity.cells[:])
+            try WordFiles::save(words[:], magic(), path)
+
+        def load(path: cstr) -> LayerCapacity error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            left: mutable WordsLeft = try WordFiles::load(magic(), path)
+            capacity = try taken(&left)
+            try WordFiles::finish(&left)
+            move capacity
