@@ -75,6 +75,10 @@ test-native-experts:
 	./build/test_fused_experts
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_expert_mixtures tests/experts/mixtures.elisa
 	./build/test_expert_mixtures
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_teams tests/experts/teams.elisa
+	./build/test_teams
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_actor_teams tests/experts/actor_teams.elisa
+	./build/test_actor_teams
 
 .PHONY: test-native-blocks
 test-native-blocks:

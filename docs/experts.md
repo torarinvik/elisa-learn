@@ -158,3 +158,6 @@ meanwhile:
 
 `wake={1: alarm}` gives expert 1 a function of what is seen. Where the
 function returns `True`, the router has to choose among those that did.
+
+Elisa programs have the same team, with a saved form: see
+[learners that take turns](native_experts.md#learners-that-take-turns).

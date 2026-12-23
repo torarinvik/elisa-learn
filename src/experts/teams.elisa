@@ -1,0 +1,216 @@
+"""
+A team of learners that act in turn: a router decides, step by step, which of
+several experts acts. The learners are the caller's, of any kinds. `turns.elisa`
+says what becomes of those that sleep.
+"""
+include "../checkpoints/doubles.elisa"
+include "./turns.elisa"
+
+struct TeamStep:
+    # How many discounted steps went by.
+    elapsed: f64
+    # Whether the episode came to its end with it.
+    ended: bool
+
+# What a team asks of its learners. LEARNER counts the experts, and after the last of them comes the router, whose actions
+# are the experts. A learner that answers nothing, or false, refuses, and the team's call ends there.
+effect Learners:
+    # Choose an action from MENU, or from all there are where it is empty. FRESH says that the learner has yet to look at
+    # what is seen now, which others may have acted on before.
+    def chosen(learner: usize, environment: usize, menu: view[u32], fresh: bool) -> u32?
+    # Learn from the reward of the latest action, less COST, and look at what followed. Answers the error that taught it.
+    def rewarded(learner: usize, environment: usize, cost: f64, step: TeamStep) -> f64?
+    # Let the errors that TEACHER found last teach what LEARNER did before. A teacher after the router is none of this team.
+    def taught(learner: usize, teacher: usize, environment: usize, step: TeamStep) -> bool
+    # Look at what is seen now without acting on it.
+    def watched(learner: usize, environment: usize) -> bool
+    # Leave the episode for now.
+    def rested(learner: usize, environment: usize) -> bool
+    # Let only SHARE of the learner's activity last.
+    def kept(learner: usize, environment: usize, share: f64) -> bool
+    # What a step leaves of the learner's traces.
+    def fading(learner: usize) -> f64
+    # Whether what is seen now calls for this expert. Where it calls for any, the router chooses among those.
+    def wanted(learner: usize, environment: usize) -> bool
+
+error TeamError:
+    # The cells are not those of a team, or have no such environment.
+    Shape
+    # A setting or a span of time is outside its range.
+    Setting
+    # No expert has acted yet whom a reward could be for.
+    Unstarted
+    # A learner refused what it was asked, or the router chose nobody there is.
+    Refused
+
+struct TeamChoice:
+    expert: usize
+    action: u32
+
+struct Team:
+    # The cells of `Turns`, then what the router pays for each expert, and for each environment whether an episode is under way.
+    cells: mutable view[f64]
+
+module Teams:
+    private:
+        def experts(team: Team) -> usize can[Abort.Panic]:
+            team.cells[TurnCell::Learners].usize()
+
+        def environments(team: Team) -> usize can[Abort.Panic]:
+            team.cells[TurnCell::Environments].usize()
+
+        def turns(team: Team) -> mutable view[f64] can[Abort.Panic]:
+            team.cells[0:Turns::cells(experts(team), environments(team))]
+
+        def prices(team: Team) -> mutable view[f64] can[Abort.Panic]:
+            first = Turns::cells(experts(team), environments(team))
+            team.cells[first:first + experts(team)]
+
+        def under_way(team: Team) -> mutable view[f64] can[Abort.Panic]:
+            team.cells[team.cells.len - environments(team):team.cells.len]
+
+        def number(value: f64, limit: usize) -> bool:
+            value >= 1.0 and value < limit.f64() and value.usize().f64() == value
+
+        def checked(team: Team, environment: usize) -> void error[TeamError] can[Abort.Panic]:
+            raise TeamError.Shape if not usable(team) or environment >= environments(team)
+
+        def step_checked(step: TeamStep) -> void error[TeamError]:
+            raise TeamError.Setting if not (step.elapsed >= 0.0) or step.elapsed - step.elapsed != 0.0
+
+        def granted(answer: bool) -> void error[TeamError]:
+            raise TeamError.Refused if not answer
+
+        # Whoever is called for by what is seen now.
+        def called(team: Team, environment: usize) -> darray[u32] can[Learners, Abort.Panic, Memory.Allocate]:
+            for expert in 0..<experts(team) |called: mutable darray[u32] = []| -> called:
+                called <- called.push(expert.u32()) if Learners.wanted(expert, environment) else called
+
+        def routed(team: Team, environment: usize) -> usize error[TeamError] can[Learners, Abort.Panic, Memory.Allocate]:
+            menu = called(team, environment)
+            expert = get Learners.chosen(experts(team), environment, menu[:], under_way(team)[environment] == 0.0) else raise TeamError.Refused
+            raise TeamError.Refused if expert.usize() >= experts(team)
+            expert.usize()
+
+        # Send whoever acts to rest, unless that is SUCCESSOR.
+        def relieved(team: Team, environment: usize, successor: usize) -> void error[TeamError] can[Learners, Abort.Panic]:
+            before = Turns::acting(turns(team), environment)
+            try granted(before == experts(team) or before == successor or Learners.rested(before, environment))
+
+        # Teach the router, and let the experts that sleep learn from the errors of the one that acted, and look at what is seen
+        # now, where it is time.
+        def followed(team: Team, environment: usize, step: TeamStep) -> void error[TeamError] can[Learners, Abort.Panic, Memory.Allocate]:
+            teacher = Turns::acting(turns(team), environment)
+            _ = get Learners.rewarded(experts(team), environment, prices(team)[teacher], step) else raise TeamError.Refused
+            calls: mutable darray[u32] = [0 for _ in 0..<experts(team)]
+            _ = |calls|
+                fading: darray[f64] = [Learners.fading(expert) for expert in 0..<experts(team)]
+                Turns::pass_by(turns(team), environment, step.elapsed, step.ended, fading[:], calls[:])
+            for expert, call in calls.enumerate():
+                try granted(call & SleepCall::Learn == 0 or Learners.taught(expert, teacher, environment, step))
+                try granted(call & SleepCall::Watch == 0 or Learners.watched(expert, environment))
+
+    public:
+        def cells(experts: usize, environments: usize) -> usize:
+            Turns::cells(experts, environments) + experts + environments
+
+        # Whether the cells are those of a team that can go on.
+        def usable(team: Team) -> bool can[Abort.Panic]:
+            return false if team.cells.len <= TurnCell::Fixed or not number(team.cells[TurnCell::Learners], team.cells.len) or not number(team.cells[TurnCell::Environments], team.cells.len)
+            return false if team.cells.len != cells(experts(team), environments(team)) or (any cell in team.cells where cell - cell != 0.0)
+            not any environment in 0..<environments(team) where not (team.cells[Turns::cells(experts(team), environment)] >= 0.0 and team.cells[Turns::cells(experts(team), environment)] <= experts(team).f64())
+
+        # WAYS says for each expert what becomes of it while it sleeps, as `SleepWay` lists, and PRICES what the router pays when it acts.
+        def begin(team: Team, ways: view[u32], prices: view[f64], environments: usize, half_life: f64, slowdown: f64) -> void error[TeamError] can[Abort.Panic]:
+            raise TeamError.Shape if ways.len == 0 or environments == 0 or prices.len != ways.len or team.cells.len != cells(ways.len, environments)
+            raise TeamError.Setting if any price in prices where price - price != 0.0
+            raise TeamError.Setting if not Turns::begin(team.cells[0:Turns::cells(ways.len, environments)], ways, environments, half_life, slowdown)
+            for place in 0..<prices.len + environments:
+                team.cells[Turns::cells(ways.len, environments) + place] <- prices[place] if place < prices.len else 0.0
+
+        # Who acts now, or none between episodes.
+        def acting(team: Team, environment: usize) -> usize? error[TeamError] can[Abort.Panic]:
+            try checked(team, environment)
+            expert = Turns::acting(turns(team), environment)
+            expert if expert < experts(team) else null
+
+        # How many steps each expert has acted for.
+        def usage(team: Team) -> view[f64] can[Abort.Panic]:
+            team.cells[TurnCell::Fixed + experts(team):TurnCell::Fixed + 2 * experts(team)]
+
+        # Let the router choose an expert, and that one an action from MENU, or from all there are where it is empty.
+        def choose(team: Team, environment: usize, menu: view[u32]) -> TeamChoice error[TeamError] can[Learners, Abort.Panic, Memory.Allocate]:
+            try checked(team, environment)
+            expert = try routed(team, environment)
+            under_way(team)[environment] <- 1.0
+            try relieved(team, environment, expert)
+            action =
+                turn = Turns::take(turns(team), environment, expert)
+                try granted(turn.keep == 1.0 or Learners.kept(expert, environment, turn.keep))
+                get Learners.chosen(expert, environment, menu, turn.waking) else raise TeamError.Refused
+            TeamChoice{expert: expert, action: action}
+
+        # Teach the expert that acted, the router, and through their traces the experts that sleep. Answers the expert's error.
+        def reward(team: Team, environment: usize, step: TeamStep) -> f64 error[TeamError] can[Learners, Abort.Panic, Memory.Allocate]:
+            try checked(team, environment)
+            try step_checked(step)
+            error_value =
+                expert = Turns::acting(turns(team), environment)
+                raise TeamError.Unstarted if expert == experts(team)
+                get Learners.rewarded(expert, environment, 0.0, step) else raise TeamError.Refused
+            try followed(team, environment, step)
+            under_way(team)[environment] <- 0.0 if step.ended
+            error_value
+
+        # Leave an episode to others for now. Whoever acts next has yet to look at what is seen then.
+        def rest(team: Team, environment: usize) -> void error[TeamError] can[Learners, Abort.Panic]:
+            try checked(team, environment)
+            try relieved(team, environment, experts(team))
+            try granted(Learners.rested(experts(team), environment))
+            Turns::leave(turns(team), environment)
+            under_way(team)[environment] <- 0.0
+
+        # Let the errors that a learner outside this team found teach what was done here before.
+        def learn(team: Team, environment: usize, step: TeamStep) -> void error[TeamError] can[Learners, Abort.Panic]:
+            try checked(team, environment)
+            try step_checked(step)
+            for learner in 0..=experts(team):
+                try granted(Learners.taught(learner, experts(team) + 1, environment, step))
+            Turns::pass_over(turns(team), environment, step.elapsed, step.ended)
+            under_way(team)[environment] <- 0.0 if step.ended
+
+        # Let only SHARE of the activity of all the learners last.
+        def keep(team: Team, environment: usize, share: f64) -> void error[TeamError] can[Learners, Abort.Panic]:
+            try checked(team, environment)
+            raise TeamError.Setting if not (share >= 0.0 and share <= 1.0)
+            for learner in 0..=experts(team):
+                try granted(Learners.kept(learner, environment, share))
+
+        # Let all the learners look at what is seen now without acting on it.
+        def watch(team: Team, environment: usize) -> void error[TeamError] can[Learners, Abort.Panic]:
+            try checked(team, environment)
+            for learner in 0..=experts(team):
+                try granted(Learners.watched(learner, environment))
+
+# Checkpoints of who acts and who sleeps, in the format of `checkpoints/doubles.elisa`. The learners have checkpoints of their own.
+module TeamCheckpoints:
+    private:
+        def magic() -> sview:
+            "ELTEAMS1"
+
+    public:
+        def save(team: Team, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            raise CheckpointError.Format if not Teams::usable(team)
+            try DoubleFiles::save(team.cells, magic(), path)
+
+        # How many cells the team saved at PATH has.
+        def cells(path: cstr) -> usize error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try DoubleFiles::count(magic(), path)
+
+        # Fill a team of as many cells as were saved. A file that does not fit changes nothing.
+        def load(team: Team, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            numbers: mutable darray[f64] = [0.0 for _ in team.cells]
+            try DoubleFiles::load(numbers[:], magic(), path)
+            raise CheckpointError.Format if not Teams::usable(Team{cells: numbers[:]})
+            for place, value in numbers.enumerate():
+                team.cells[place] <- value
