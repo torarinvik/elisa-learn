@@ -160,7 +160,12 @@ module RouteSearches:
             raise RouteError.Shape if models.forward.layers.count == 0 or models.inverse.layers.count == 0
             raise RouteError.Shape if models.forward.layers[models.forward.layers.count - 1].bias.len != models.width
             raise RouteError.Shape if models.inverse.layers[models.inverse.layers.count - 1].bias.len != (models.actions if models.parts == 0 else models.parts * (1 + 2 * models.actions))
-            raise RouteError.Setting if aim.proposals == 0 or aim.width == 0 or aim.steps > 0xffffff or aim.proposals > 0xffffff or aim.width > 0xffff
+
+        # How many candidates a search may look at: something, and no more than can be counted.
+        def budget(models: RouteModels, aim: RouteAim) -> u64 error[RouteError]:
+            each = smaller(models.actions if models.parts == 0 else models.parts, aim.proposals)
+            raise RouteError.Setting if each == 0 or aim.width == 0 or aim.steps > 0xffffff or aim.width > 0xffffff or each > 0xffff
+            aim.steps * aim.width * each.u64()
 
         def nearer(reached: Reached&, one: u64, other: u64) -> u64 can[Abort.Panic]:
             one if reached.distances[one.usize()] < reached.distances[other.usize()] else other
@@ -187,20 +192,26 @@ module RouteSearches:
             return retraced(models, &reached, 0) if reached.distances[0] <= aim.close or aim.steps == 0
             nearest = |reached|
                 search: mutable GrowingSearch =
-                    catch GrowingSearches::begun(SearchRule{queueing: false, width: aim.width, horizon: aim.steps, budget: aim.steps * aim.width * aim.proposals, room: 0}):
+                    most = try budget(models, aim)
+                    catch GrowingSearches::begun(SearchRule{queueing: false, width: aim.width, horizon: aim.steps, budget: most, room: 0}):
                         search: search
                         error reason: raise refused(reason)
                 try pursued(models, aim, &search, &reached, goal)
             retraced(models, &reached, nearest)
 
-        # Look for a route and write it down, and answer how many steps it has and how far from the goal it ends.
-        def routed(models: RouteModels, aim: RouteAim, code: view[f32], goal: view[f32], room: RouteRoom) -> (steps: usize, distance: f64) error[RouteError] can[Abort.Panic, Memory.Allocate]:
-            found = try route(models, aim, code, goal)
-            raise RouteError.Shape if found.codes.count > room.codes.len or found.choices.count > room.choices.len or found.vectors.count > room.vectors.len
+        # Write a route down where there is room for it, and answer whether there is.
+        def written(found: Route&, room: RouteRoom) -> bool can[Abort.Panic]:
+            return false if found.codes.count > room.codes.len or found.choices.count > room.choices.len or found.vectors.count > room.vectors.len
             for place, choice in found.choices.enumerate() |room|:
                 room.choices[place] <- choice
             for place, value in found.vectors.enumerate() |room|:
                 room.vectors[place] <- value
             for place, value in found.codes.enumerate() |room|:
                 room.codes[place] <- value
+            true
+
+        # Look for a route and write it down, and answer how many steps it has and how far from the goal it ends.
+        def routed(models: RouteModels, aim: RouteAim, code: view[f32], goal: view[f32], room: RouteRoom) -> (steps: usize, distance: f64) error[RouteError] can[Abort.Panic, Memory.Allocate]:
+            found = try route(models, aim, code, goal)
+            raise RouteError.Shape if not written(&found, room)
             (steps: found.codes.count / models.width, distance: found.distance)

@@ -17,6 +17,10 @@ module WorldPlanning:
         def valued(forecast: WorldForecast, nothing: view[f64]) -> Planning::Forecast:
             Planning::Forecast{observations: forecast.means, variances: forecast.variances, rewards: forecast.rewards, ended: forecast.ended, values: nothing}
 
+        # Whether a model takes the search's actions. It may know more choices than the search has.
+        def acts(shape: WorldShape, search: PlanRule) -> bool:
+            shape.actions >= search.width if search.choosing else shape.actions == search.width
+
         # Put in SCORES how good a round of plans looks to the models, which use ROOM.
         def scored(stands: darray[WorldStand]&, trust: view[f64], search: PlanRule, aim: Planning::PlanScoring, round: PlanRound, room: mutable view[f32], scores: mutable view[f64]) -> void error[WorldError] can[Abort.Panic, Memory.Allocate]:
             vectors: darray[f32] = [value.f32() for value in round.vectors]
@@ -32,7 +36,7 @@ module WorldPlanning:
         def plan(stands: darray[WorldStand]&, trust: view[f64], state: mutable view[f64], random: mutable view[f64], rounds: usize, aim: Planning::PlanScoring) -> void error[WorldError] can[Abort.Panic, Memory.Allocate]:
             raise WorldError.Shape if stands.count == 0 or trust.len != stands.count or not PlanSearches::valid(state, random)
             search = PlanSearches::rule_of(state)
-            raise WorldError.Shape if any stand in stands where stand.shape.features != aim.width or stand.shape.actions != search.width
+            raise WorldError.Shape if any stand in stands where stand.shape.features != aim.width or not acts(stand.shape, search)
             choices: mutable darray[u32] = [0.u32() for _ in 0..<(search.steps * search.candidates if search.choosing else 0)]
             vectors: mutable darray[f64] = [0.0 for _ in 0..<(0 if search.choosing else search.steps * search.candidates * search.width)]
             room: mutable darray[f32] = [0.0.f32() for _ in 0..<2 * search.steps * search.candidates * (aim.width + 1) * stands.count]

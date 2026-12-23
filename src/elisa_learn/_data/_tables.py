@@ -76,12 +76,17 @@ def read_csv(path, *, label_column=-1, label_type=str, header=False, delimiter="
     a field that does not convert, raises ValueError naming its line. The
     delimiter is one ASCII character.
     """
-    if len(delimiter) != 1 or not delimiter.isascii() or delimiter in '"\r\n\0':
+    if not isinstance(delimiter, str) or len(delimiter) != 1:
+        raise TypeError(f"the delimiter must be one character, not {delimiter!r}")
+    if not delimiter.isascii() or delimiter in '"\r\n\0':
         raise ValueError("the delimiter must be one ASCII character, and no quote or line end")
     with open(path, "rb") as file:
         text = file.read()
+    if not text.isascii():
+        # Says where a file is not UTF-8, wherever that is.
+        text.decode()
     column = None if label_column is None else index(label_column)
-    table, form = _Table(), _Format(ord(delimiter), header, column is not None, column or 0)
+    table, form = _Table(), _Format(ord(delimiter), bool(header), column is not None, column or 0)
     given = (*_library_binding.lent(text, c_ubyte, "B"), byref(form), byref(table))
     _checked(_functions()["measure"](*given), table, text, column)
     samples, lines = zeros("d", table.rows * table.features), zeros("Q", table.rows)

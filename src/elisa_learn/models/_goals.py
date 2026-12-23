@@ -13,10 +13,13 @@ from .._layers import _cpu_backend
 from ..objectives import ChoiceLikelihood, MixtureLikelihood
 from ._buffers import Actions, beside, leading, rows_of
 
-# Why no route was looked for.
-_REFUSED = ("a code and a goal are one row each",
-            "what the encoder's models say of some code is not a number",
-            "a route tries at least one action from at least one code at a time")
+# Why no route was looked for: the library's statuses from 1 on.
+_REFUSED = ((ValueError, "a code and a goal are one row each"),
+            (RuntimeError, "what the encoder's models say of some code is not a number"),
+            (RuntimeError, "a route tries at least one action from at least one code at a time"))
+_UNTRIED, _LONGER = 3, 4
+# How many steps there is room for at first, and more than any search takes, tries or follows.
+_ROOM, _MOST = 64, 0xffffff
 
 
 class Route(NamedTuple):
@@ -43,19 +46,34 @@ class GoalController:
 
     def route(self, code, goal, *, steps=1, close=0.0) -> Route:
         """The best route of at most `steps` actions, or the first to end within `close` of the goal."""
-        encoder, kind, steps = self.encoder, self.encoder.actions, max(index(steps), 0)
-        size, parts = encoder.width, 0 if kind.discrete else encoder._action_error.parts
-        room = {"choices": array("I", bytes(4 * steps if kind.discrete else 0)),
-                "vectors": zeros(0 if kind.discrete else steps * kind.width), "codes": zeros(steps * size)}
-        aim = {"steps": steps, "close": close, "proposals": max(self._proposals, 0), "width": max(self._width, 0)}
-        found = _cpu_backend().find_route(
-            *encoder.forward.network._cpu_bindings(1.0), *encoder.inverse.network._cpu_bindings(1.0), size, kind.width,
-            parts, encoder.forward._threads, aim, rows_of(code, size, "a code"), rows_of(goal, size, "a goal"), room)
+        steps = 0 if steps < 1 else min(index(steps), _MOST)
+        # Where no step is taken, nothing is tried either.
+        proposals, width = (index(self._proposals), index(self._width)) if steps else (1, 1)
+        aim = {"steps": steps, "close": close, "proposals": min(max(proposals, 0), _MOST), "width": min(max(width, 0), _MOST)}
+        size = self.encoder.width
+        given = rows_of(code, size, "a code"), rows_of(goal, size, "a goal")
+        found, room = self._found(aim, given, min(steps, _ROOM))
+        if found["status"] == _LONGER:
+            found, room = self._found(aim, given, found["steps"])
+        if found["status"] == _UNTRIED and min(proposals, width) < 0:
+            raise OverflowError("proposals and width are not negative")
         if found["status"]:
-            raise ValueError(_REFUSED[found["status"] - 1])
-        taken, codes = found["steps"], room["codes"]
-        actions = room["choices"][:taken].tolist() if kind.discrete else _tuples(room["vectors"], kind.width, taken)
-        return Route(actions, _tuples(codes, size, taken), found["distance"])
+            kind, reason = _REFUSED[found["status"] - 1]
+            raise kind(reason)
+        taken, actions = found["steps"], self.encoder.actions
+        return Route(room["choices"][:taken].tolist() if actions.discrete else _tuples(room["vectors"], actions.width, taken),
+                     _tuples(room["codes"], size, taken), found["distance"])
+
+    def _found(self, aim, given, steps):
+        """What the library finds, and where it wrote a route of at most so many steps."""
+        encoder, kind = self.encoder, self.encoder.actions
+        room = {"choices": array("I", bytes(4 * steps if kind.discrete else 0)),
+                "vectors": zeros(0 if kind.discrete else steps * kind.width), "codes": zeros(steps * encoder.width)}
+        parts = 0 if kind.discrete else encoder._action_error.parts
+        found = _cpu_backend().find_route(
+            *encoder.forward.network._cpu_bindings(1.0), *encoder.inverse.network._cpu_bindings(1.0), encoder.width,
+            kind.width, parts, encoder.forward._threads, aim, *given, room)
+        return found, room
 
 
 def _tuples(values, width, count):

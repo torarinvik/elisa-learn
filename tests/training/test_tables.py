@@ -55,9 +55,20 @@ class ReadCsvTests(unittest.TestCase):
                     read_csv(written(directory, f"{wrong},a\n"))
 
     def test_the_delimiter_is_one_plain_character(self):
-        for delimiter in ("", ";;", '"', "\n", "\u00a7"):
-            with self.assertRaisesRegex(ValueError, "one ASCII character"):
+        for delimiter, error in (("", TypeError), (";;", TypeError), (None, TypeError), ('"', ValueError), ("\n", ValueError),
+                                 ("\u00a7", ValueError)):
+            with self.assertRaisesRegex(error, "one (ASCII )?character"):
                 read_csv("unread.csv", delimiter=delimiter)
+
+    def test_says_where_a_file_is_not_utf_8(self):
+        with TemporaryDirectory() as directory:
+            path = written(directory, "")
+            for text, header in ((b"1,\xe9,a\n", False), (b"1,2,\xe9\n", False), (b"\xe9,x,y\n1,2,a\n", True)):
+                with open(path, "wb") as file:
+                    file.write(text)
+                with self.assertRaises(UnicodeDecodeError) as raised:
+                    read_csv(path, header=header)
+                self.assertEqual(raised.exception.start, text.index(b"\xe9"))
 
     def test_names_the_line_of_a_bad_row(self):
         with TemporaryDirectory() as directory:

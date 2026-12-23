@@ -141,6 +141,23 @@ class LineTests(unittest.TestCase):
                 arrived += place == goal
         self.assertGreaterEqual(arrived, 22)
 
+    def test_routes_are_refused_as_ever(self):
+        start, goal = self.codes([0, 3])
+        lost = [float("nan"), *start[1:]]
+        for settings, code, error in (({}, lost, RuntimeError), ({"proposals": 0}, start, RuntimeError),
+                                      ({"width": 0}, start, RuntimeError), ({"width": -1}, start, OverflowError),
+                                      ({"proposals": 1.5}, start, TypeError), ({}, start[1:], ValueError)):
+            with self.subTest(settings=settings), self.assertRaises(error):
+                GoalController(self.encoder, **settings).route(code, goal, steps=2)
+        # Where there is nothing to look for, nothing is tried.
+        for code, steps in ((start, 0), (start, 0.5), (goal, 3)):
+            self.assertEqual(GoalController(self.encoder, proposals=0).route(code, goal, steps=steps).actions, [])
+
+    def test_a_route_may_take_as_long_as_it_needs(self):
+        start, goal = self.codes([0, PLACES - 1])
+        controller = GoalController(self.encoder)
+        self.assertEqual(controller.route(start, goal, steps=10**9, close=0.3), controller.route(start, goal, steps=20, close=0.3))
+
     def test_ways_that_worked_become_habits(self):
         policy = GoalPolicy(network(8, 32, 3, seed=7), 4, actions=3, optimizer="adam")
         generator = Random(9)

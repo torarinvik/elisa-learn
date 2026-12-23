@@ -234,6 +234,15 @@ class ChoosingTests(unittest.TestCase):
         self.assertLess(time.process_time() - began, 5)
         self.assertEqual(len(planner.plan(3).actions), 3)
 
+    def test_a_model_may_know_more_choices_than_the_first(self):
+        first, wider = (WorldModel(2, actions=actions, state=3, hidden=(4,), batch=2, seed=1) for actions in (2, 5))
+        calls = BeliefPlanner([first, wider], seed=4, score=lambda seen: [-abs(value) for value in seen.rewards.tolist()[0]])
+        self.assertEqual(len(calls.plan(2).actions), 2)
+        plan = BeliefPlanner([first, wider], seed=4).plan(2)
+        self.assertTrue(set(plan.actions) <= {0, 1})
+        with self.assertRaises(ValueError):
+            BeliefPlanner([wider, first], seed=4).plan(2)
+
     def test_curiosity_prefers_what_the_models_disagree_on(self):
         stranger = WorldModel(1, actions=2, state=4, hidden=(24,), batch=BATCH, seed=9)
         generator = Random(5)

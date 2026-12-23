@@ -294,8 +294,9 @@ struct RouteOutcome:
 
 def find_route(forward_layers: darray[DenseLayer::LayerBuffers], forward_models: darray[DenseLayer::LayerModel], inverse_layers: darray[DenseLayer::LayerBuffers], inverse_models: darray[DenseLayer::LayerModel], width: usize, actions: usize, parts: usize, threads: usize, aim: RouteAim, code: view[f32], goal: view[f32], room: RouteRoom) -> RouteOutcome can[Abort.Panic, Memory.Allocate]:
     models = RouteModels{forward: RowNetwork{layers: forward_layers, models: forward_models}, inverse: RowNetwork{layers: inverse_layers, models: inverse_models}, width: width, actions: actions, parts: parts, threads: threads}
-    catch RouteSearches::routed(models, aim, code, goal, room):
-        found: RouteOutcome{status: 0, steps: found.steps, distance: found.distance}
+    catch RouteSearches::route(models, aim, code, goal):
+        # A longer route than there is room for says how many steps it has.
+        found: RouteOutcome{status: 0 if RouteSearches::written(&found, room) else 4, steps: found.codes.count / width, distance: found.distance}
         error reason:
             status: u32 =
                 match reason:
