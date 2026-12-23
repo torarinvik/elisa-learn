@@ -5,8 +5,9 @@ from __future__ import annotations
 from array import array
 from operator import index
 
-from .._credit._buffers import Workspace, copied, flat, zeros
+from .._credit._buffers import Workspace, copied, flat, frames_view, zeros
 from .._layers import _cpu_backend
+from ..objectives import probabilities
 
 
 def beside(kept, name, *parts):
@@ -26,6 +27,20 @@ def columns(values, width, first, count, into=None):
     taken = zeros(len(values) // width * count) if into is None else into
     _cpu_backend().take_columns(values, width, first, taken, count)
     return taken
+
+
+def leading(actions, error, answers, count):
+    """The `count` likeliest actions of each row of an inverse model's outputs, the likeliest first."""
+    backend, width = _cpu_backend(), actions.width
+    if actions.discrete:
+        rows, kept = len(answers) // width, min(count, width)
+        best = array("I", bytes(4 * rows * kept))
+        backend.goal_choices(probabilities(answers, width), width, best)
+        return memoryview(best).cast("B").cast("I", (rows, kept)).tolist()
+    rows, kept = len(answers) // error.outputs(width), min(count, error.parts)
+    best = zeros(rows * kept * width)
+    backend.goal_vectors(answers, error.parts, width, best)
+    return [[tuple(vector) for vector in vectors] for vectors in frames_view(best, (rows, kept, width)).tolist()]
 
 
 class Actions:
@@ -73,6 +88,15 @@ class Actions:
         if len(chosen) != rows:
             raise ValueError(f"actions must have one for each of {rows} rows")
         return chosen
+
+    def rows(self, actions, rows):
+        """What is done in each of so many rows, as the native code reads it."""
+        if self.discrete:
+            return {"choices": self.known(actions, rows), "vectors": array("f")}
+        vectors = rows_of(actions, self.width, "actions")
+        if len(vectors) != rows * self.width:
+            raise ValueError(f"actions must have one for each of {rows} rows")
+        return {"choices": array("I"), "vectors": vectors}
 
     def inputs(self, actions, known):
         """The network inputs that tell of some actions, live until the next ones."""

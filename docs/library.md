@@ -117,6 +117,20 @@ feedback or plasticity, and `elisa_learn_network_place` finds the cells to write
 them to. Their checkpoints are files of their own: Python's
 `MultilayerGLE.load` does not read them.
 
+`elisa_learn_network_resize` copies a network into one in which a layer has more
+neurons, or only some of them. The `elisa_learn_capacity_` functions tell from the
+error of each lesson when a hidden layer needs either, as
+[`AdaptiveCapacity`](plasticity.md#give-a-network-the-size-it-needs) does;
+[`capacity.elisa`](../src/interface/capacity.elisa) is their contract. A program
+that finds gradients itself can also let each neuron learn as freely as
+[its gradients agree](plasticity.md#learn-freely-where-it-helps), and find how slowly its traces should fade,
+with the functions of [`neurons.elisa`](../src/interface/neurons.elisa).
+`elisa_learn_adapter_fit`, which `elisa_learn_predictions.h` has, fits one
+network to several contexts by gates of their own, as
+[`ContextAdapters`](plasticity.md#learn-a-second-task) does;
+[`adapters.elisa`](../src/interface/adapters.elisa) is its contract, and
+[`adapter_consumer.c`](../tests/interface/adapter_consumer.c) a complete program.
+
 Cells for several networks, one after another, are a population: every call
 takes one in place of a network, shares its networks out among threads and
 answers one loss for each. The first network's frames come first, then the
@@ -134,6 +148,20 @@ resumed from `elisa_learn_blocks_save`'s checkpoint, ends in the same bits.
 
 [`blocks.elisa`](../src/interface/blocks.elisa) is the contract, and
 [`block_consumer.c`](../tests/interface/block_consumer.c) a complete program.
+
+A caller that does something of its own between a block's gradient and its step,
+as Elisa Distributed does to add up the gradients of several processes, takes
+the block's phases apart. The functions named `elisa_learn_processor_` run them
+on the CPU and need no GPU library: `create` makes a trainer from a network's
+cells, `run_blocks` tapes, reverses and steps, `newton` and `invert_curvature`
+divide a gradient by its curvature, and the rest read and write what the trainer
+holds. They take what a GPU backend's `elisa_gpu_` functions take, so a program
+can use either. Taken phase by phase, blocks end in the same bits as in
+`elisa_learn_blocks_train` on the CPU. Half precision, learned time constants and
+populations are refused.
+[`processor.elisa`](../src/interface/processor.elisa) is the contract, and
+[`processor_consumer.c`](../tests/interface/processor_consumer.c) a complete
+program.
 
 The device argument is zero for the CPU. For a GPU it is a handle that
 `elisa_learn_device_open` answers, given `"metal"` and the folder where
@@ -367,6 +395,20 @@ answers = mixture.rows(inputs)
 mixture.learn(0.05, signals)
 ```
 
+Instead of `answer` and `learn`, `elisa_learn_mixture_compete` lets the experts
+compete for each row, and says after a lesson whether to take one out or to add
+one. What it goes by is one array, from `elisa_learn_specialists_begin`.
+`elisa_learn_mixture_regroup` makes the change, in the arrays of a mixture
+described for that many experts. `CompetingMixture` does both from Python, with
+the same results as [`SpecialisingExperts`](experts.md#let-them-find-their-own-specialities).
+
+`elisa_learn_turns_begin` and the functions beside it follow
+[learners that take turns](experts.md#learners-that-take-turns): who acts, how
+long the others have slept, what is left of their activity when they wake, and
+which of them still learn from what comes. The learners and whoever chooses
+among them are yours.
+[`turn_consumer.c`](../tests/interface/turn_consumer.c) shows every call.
+
 ## Learning from whole rollouts
 
 `elisa_learn_rollout_start`, `_step` and `_learn`, in `elisa_learn_policies.h`,
@@ -434,14 +476,48 @@ context an agent may be in, `elisa_learn_context_observe` works out which holds,
 and `elisa_learn_context_spread` which action would tell, as
 [`SuccessorContextFilter`](context_recognition.md) does.
 
+A [`WorldModel`](world_models.md) learns how a world goes on that is seen in
+part and now and then. From C it is a network and one array of doubles.
+`elisa_learn_world_learn` takes a block of experience, `_predict`, `_correct` and
+`_belief` follow one world, and `_imagine` says where several plans would lead.
+The results are the same as in Python, bit for bit unless the model has several
+`parts`, its possible outcomes of a step:
+
+```c
+ElisaLearnWorldShape shape = {.features = 1, .state = 4, .actions = 2, .floor = 1e-3, .withhold = 0.2};
+elisa_learn_world_widths(&shape, widths, 2);             /* the inputs and outputs its network needs */
+size_t kept = elisa_learn_world_memory(counts, count, &shape);
+elisa_learn_world_begin(counts, count, cells, size, memory, kept, &shape);
+elisa_learn_world_predict(counts, count, cells, size, memory, kept, &rule, &choice, 1, NULL, 0, 1.0);
+elisa_learn_world_belief(counts, count, cells, size, memory, kept, means, 1, variances, 1);
+```
+
+`elisa_learn_plans_draw` and `elisa_learn_plans_learn` search for the best plan
+round by round, as `BeliefPlanner` does. Score the plans yourself, or let
+`elisa_learn_plans_score` weigh what one or several models expect of them.
+`elisa_learn_world_plan` does it all with one model. The `elisa_learn_goal_`
+functions propose actions toward a goal, measure how far codes are from it, and
+turn a way that worked into examples.
+
+A [`PredictiveHierarchy`](world_models.md#explain-what-is-seen) is an array of
+counts and one of floats here. `elisa_learn_hierarchy_see` finds what lies behind
+the rows it is given, `_learn` makes its predictions miss less, and `_complete`
+fills in what was not seen.
+
 [`successors.elisa`](../src/interface/successors.elisa),
 [`searches.elisa`](../src/interface/searches.elisa),
-[`corrections.elisa`](../src/interface/corrections.elisa) and
-[`contexts.elisa`](../src/interface/contexts.elisa) are the contracts,
+[`corrections.elisa`](../src/interface/corrections.elisa),
+[`contexts.elisa`](../src/interface/contexts.elisa),
+[`worlds.elisa`](../src/interface/worlds.elisa),
+[`plans.elisa`](../src/interface/plans.elisa),
+[`goals.elisa`](../src/interface/goals.elisa) and
+[`hierarchies.elisa`](../src/interface/hierarchies.elisa) are the contracts,
 and [`prediction_consumer.c`](../tests/interface/prediction_consumer.c),
 [`search_consumer.c`](../tests/interface/search_consumer.c),
-[`correction_consumer.c`](../tests/interface/correction_consumer.c) and
-[`context_consumer.c`](../tests/interface/context_consumer.c) complete
+[`correction_consumer.c`](../tests/interface/correction_consumer.c),
+[`context_consumer.c`](../tests/interface/context_consumer.c),
+[`world_consumer.c`](../tests/interface/world_consumer.c) and
+[`hierarchy_consumer.c`](../tests/interface/hierarchy_consumer.c) complete
 programs. Python calls the same code through its CPU module, where a call
 costs less than one through the shared library.
 

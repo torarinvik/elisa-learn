@@ -1,0 +1,23 @@
+"""
+Whether experts should become more or fewer, whose turn it is, and nudged
+copies, as the CPU backend's module takes their settings: one by one. The caller
+has checked the sizes.
+"""
+include "./specialists.elisa"
+include "./turns.elisa"
+include "./nudging.elisa"
+
+module ExpertCalls:
+    public:
+        def begin_specialists(state: mutable view[f64], experts: usize, good: f64, gain: f64, idle: f64, most: f64, settle: f64, least: f64) -> bool can[Abort.Panic]:
+            Specialists::begin(state, experts, SpecialistRule{good: good, gain: gain, idle: idle, most: most, settle: settle, least: least})
+
+        def take_turn(cells: mutable view[f64], environment: usize, learner: usize) -> TurnTaken can[Abort.Panic]:
+            Turns::take(cells, environment, learner)
+
+        # Fill in the random numbers' state as `random.Random(seed)` has it.
+        def seed(random: mutable view[f64], seed: u64) -> void can[Abort.Panic]:
+            KeptRandom::begin(KeptRandom::lent(random), seed)
+
+        def nudge(weights: mutable view[f32], share: f64, random: mutable view[f64]) -> void can[Abort.Panic]:
+            Nudges::nudge(weights, share, KeptRandom::lent(random))

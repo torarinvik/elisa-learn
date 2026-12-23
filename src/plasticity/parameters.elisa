@@ -43,32 +43,6 @@ extend DenseLayer:
                     first <- first + shorten_layer(layers[position], before[first:before.len], kept)
             sqrt(squares)
 
-        struct Agreement:
-            # How much the latest gradient counts in the averages.
-            rate: f32
-            # The share of their size that gradients of nothing but noise would keep.
-            floor: f32
-            # The least that a weight may move, and the share at which it may move wholly.
-            least: f32
-            full: f32
-
-        """
-        Lets the weights into each of a layer's neurons move as freely as the
-        neuron's gradients agree from step to step, which is how much of their
-        size their average keeps. `means` holds that average, and `powers` each
-        neuron's average squared length.
-        """
-        def weigh_agreement(gradient: view[f32], means: mutable view[f32], powers: mutable view[f32], plasticity: mutable view[f32], agreement: Agreement) -> bool:
-            return false if powers.len == 0 or gradient.len == 0 or gradient.len % powers.len != 0 or means.len != gradient.len or plasticity.len != gradient.len
-            for neuron in 0..<powers.len |width: usize = gradient.len / powers.len - 1|:
-                share: f32 = |powers|
-                    squares, kept = average_neuron(gradient, means, neuron, powers.len, agreement.rate)
-                    powers[neuron] <- powers[neuron] + agreement.rate * (squares - powers[neuron])
-                    agreed_share(kept, powers[neuron], agreement)
-                Matrices::fill(plasticity[neuron * width:(neuron + 1) * width], share)
-                plasticity[powers.len * width + neuron] <- share
-            true
-
     private:
         # Each of these handles one layer, whose part starts its buffers, and returns how many parameters it has.
         def read_layer(layer: LayerBuffers, values: mutable view[f32]) -> usize:
@@ -116,25 +90,3 @@ extend DenseLayer:
             for position in 0..<left.len |total: f64 = 0.0| -> total:
                 apart: f64 = (left[position] - right[position]).f64()
                 total <- total + apart * apart
-
-        # Takes a neuron's gradient into its average, and returns the squared lengths of the gradient and of the average.
-        def average_neuron(gradient: view[f32], means: mutable view[f32], neuron: usize, neurons: usize, rate: f32) -> (squares: f32, kept: f32):
-            squares, kept =
-                width: usize = gradient.len / neurons - 1
-                average_row(gradient[neuron * width:(neuron + 1) * width], means[neuron * width:(neuron + 1) * width], rate)
-            bias_squares, bias_kept =
-                bias: usize = gradient.len - neurons + neuron
-                average_row(gradient[bias:bias + 1], means[bias:bias + 1], rate)
-            (squares + bias_squares, kept + bias_kept)
-
-        def average_row(gradient: view[f32], means: mutable view[f32], rate: f32) -> (squares: f32, kept: f32):
-            requires gradient.len == means.len
-            for position in 0..<gradient.len |squares: f32 = 0.0, kept: f32 = 0.0, means| -> (squares, kept):
-                means[position] <- means[position] + rate * (gradient[position] - means[position])
-                squares <- squares + gradient[position] * gradient[position]
-                kept <- kept + means[position] * means[position]
-
-        def agreed_share(kept: f32, power: f32, agreement: Agreement) -> f32:
-            return 1.0 if not power > 0.0
-            beyond: f32 = (kept / power - agreement.floor) / (1.0 - agreement.floor)
-            agreement.least + (1.0 - agreement.least) * Amounts::between(beyond / agreement.full, 0.0, 1.0)

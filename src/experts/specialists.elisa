@@ -1,0 +1,169 @@
+"""
+When a team whose experts compete for its rows should get another expert or
+lose one, from how each lesson went. Everything it goes by is in one array of
+doubles: the cells below, then every expert's recent share of the rows, and
+then what each contributes to the recent error, with room for the most experts
+there may be.
+"""
+include "../estimation/progress.elisa"
+include "./rivalry.elisa"
+
+const module SpecialistCell:
+    # An error that is good enough, and how many experts there may be: none to change nothing.
+    Good: usize = 0
+    Most: usize = 1
+    # The share of its error that a team has to lose for a new expert to stay.
+    Gain: usize = 2
+    # An expert with less than this share of the rows is idle.
+    Idle: usize = 3
+    # How many lessons to wait at least, and how many experts have to stay.
+    Settle: usize = 4
+    Least: usize = 5
+    # How far apart misses are, and how many lessons that was learned from.
+    Spread: usize = 6
+    Lessons: usize = 7
+    # From here on what begins anew when the team changes: how many experts and lessons there were since.
+    Experts: usize = 8
+    Seen: usize = 9
+    # 1 while the latest expert is on trial, and the error before it came.
+    OnTrial: usize = 10
+    Trial: usize = 11
+    # The lowest error that stopped falling.
+    Lowest: usize = 12
+    # How many new experts in a row were of no use, and how many times `Settle` lessons to wait.
+    Vain: usize = 13
+    Patience: usize = 14
+    # The averages of the error, `Progress::SIZE` of them.
+    Track: usize = 15
+    Fixed: usize = 20
+
+# What to do about the experts after a lesson.
+const module SpecialistAdvice:
+    Nothing: u32 = 0
+    # The error has settled, and the experts are as they should be.
+    Keep: u32 = 1
+    Remove: u32 = 2
+    Split: u32 = 3
+
+struct SpecialistRule:
+    good: f64
+    gain: f64
+    idle: f64
+    most: f64
+    settle: f64
+    least: f64
+
+struct SpecialistChange:
+    advice: u32
+    expert: u32
+
+module Specialists:
+    private:
+        # How far the error must rise before another expert is worth a try again.
+        const Rise: f64 = 1.5
+
+        def room(state: view[f64]) -> usize:
+            (state.len - SpecialistCell::Fixed) / 2 if state.len > SpecialistCell::Fixed else 0
+
+        def history(state: mutable view[f64], experts: usize) -> Rivalry::History can[Abort.Panic]:
+            Rivalry::History{shares: shares(state, experts), errors: errors(state, experts), progress: state[SpecialistCell::Track:SpecialistCell::Fixed]}
+
+        # The expert that comes at RANK by its error, the worst first and equals in order.
+        def ranked(errors: view[f64], rank: usize) -> usize can[Abort.Panic]:
+            for expert, missed in errors.enumerate() |found: usize = 0| -> found:
+                before = (count + (1 if other > missed or (other == missed and place < expert) else 0) for place, other in errors.enumerate() with count: usize = 0)
+                found <- expert if before == rank
+
+        # The last expert that hardly gets any rows, or how many there are where none is idle.
+        def idle(state: mutable view[f64], experts: usize) -> usize can[Abort.Panic]:
+            for expert, share in shares(state, experts).enumerate() |found: usize = experts| -> found:
+                found <- expert if share < state[SpecialistCell::Idle]
+
+        def change(advice: u32, expert: usize) -> SpecialistChange:
+            SpecialistChange{advice: advice, expert: expert.u32()}
+
+        def without(state: mutable view[f64], expert: usize, vain: f64) -> SpecialistChange can[Abort.Panic]:
+            state[SpecialistCell::Vain] <- state[SpecialistCell::Vain] + vain
+            state[SpecialistCell::Patience] <- 2.0 * state[SpecialistCell::Patience]
+            change(SpecialistAdvice::Remove, expert)
+
+        # Try another expert beside the one that contributes most to the error, or the next after it where that was in vain.
+        def another(state: mutable view[f64], experts: usize, missed: f64, tried: bool) -> SpecialistChange can[Abort.Panic]:
+            state[SpecialistCell::OnTrial] <- 1.0
+            state[SpecialistCell::Trial] <- missed
+            state[SpecialistCell::Vain] <- 0.0 if tried
+            change(SpecialistAdvice::Split, ranked(errors(state, experts), state[SpecialistCell::Vain].usize() % experts))
+
+        # What a settled error, MISSED, calls for.
+        def reconsidered(state: mutable view[f64], experts: usize, missed: f64) -> SpecialistChange can[Abort.Panic]:
+            tried = state[SpecialistCell::OnTrial] != 0.0
+            state[SpecialistCell::OnTrial] <- 0.0
+            return without(state, experts - 1, 1.0) if tried and missed > (1.0 - state[SpecialistCell::Gain]) * state[SpecialistCell::Trial]
+            _ =
+                unused = idle(state, experts)
+                return without(state, unused, 0.0) if unused < experts and experts.f64() > state[SpecialistCell::Least]
+            return change(SpecialistAdvice::Keep, 0) if not (missed > state[SpecialistCell::Good]) or experts.f64() >= state[SpecialistCell::Most]
+            another(state, experts, missed, tried)
+
+    public:
+        def cells(experts: usize) -> usize:
+            SpecialistCell::Fixed + 2 * experts
+
+        # Every expert's recent share of the rows, and what it contributed to the error.
+        def shares(state: mutable view[f64], experts: usize) -> mutable view[f64] can[Abort.Panic]:
+            state[SpecialistCell::Fixed:SpecialistCell::Fixed + experts]
+
+        def errors(state: mutable view[f64], experts: usize) -> mutable view[f64] can[Abort.Panic]:
+            state[SpecialistCell::Fixed + room(state):SpecialistCell::Fixed + room(state) + experts]
+
+        # Whether STATE follows this many experts.
+        def follows(state: view[f64], experts: usize) -> bool can[Abort.Panic]:
+            experts != 0 and room(state) >= experts and state.len == cells(room(state)) and state[SpecialistCell::Experts] == experts.f64()
+
+        def begin(state: mutable view[f64], experts: usize, rule: SpecialistRule) -> bool can[Abort.Panic]:
+            return false if experts == 0 or room(state) < experts or state.len != cells(room(state)) or not (rule.settle >= 1.0)
+            return false if rule.good != rule.good or rule.gain != rule.gain or rule.idle != rule.idle or rule.most != rule.most
+            for place in 0..<state.len:
+                state[place] <- 0.0
+            state[SpecialistCell::Good] <- rule.good
+            state[SpecialistCell::Most] <- rule.most
+            state[SpecialistCell::Gain] <- rule.gain
+            state[SpecialistCell::Idle] <- rule.idle
+            state[SpecialistCell::Settle] <- rule.settle
+            state[SpecialistCell::Least] <- rule.least
+            state[SpecialistCell::Lowest] <- 1.0 / 0.0
+            state[SpecialistCell::Patience] <- 1.0
+            restart(state, experts)
+
+        # Follow a team of so many experts from the start, but for what is known of its errors.
+        def restart(state: mutable view[f64], experts: usize) -> bool can[Abort.Panic]:
+            return false if experts == 0 or room(state) < experts
+            state[SpecialistCell::Experts] <- experts.f64()
+            state[SpecialistCell::Seen] <- 0.0
+            for place in SpecialistCell::Track..<SpecialistCell::Fixed:
+                state[place] <- 0.0
+            for expert in 0..<experts |shares: mutable view[f64] = shares(state, experts), errors: mutable view[f64] = errors(state, experts)| -> true:
+                shares[expert] <- 1.0 / experts.f64()
+                errors[expert] <- 0.0
+
+        # Take in a lesson from ROWS rows of OUTPUTS numbers, of which every expert took what TAKINGS says, and answer
+        # what it calls for. After anything but nothing, `restart` comes next, once the team has changed. Null where
+        # the sizes do not fit.
+        def follow(state: mutable view[f64], takings: Rivalry::Takings, rows: usize, outputs: usize, loss: f64) -> SpecialistChange? can[Abort.Panic]:
+            experts = takings.rows.len
+            return null if not follows(state, experts)
+            seen = state[SpecialistCell::Seen] + 1.0
+            lessons = state[SpecialistCell::Lessons] + 1.0
+            balance = get Rivalry::follow(takings, history(state, experts), rows, outputs, seen.usize(), lessons.usize(), state[SpecialistCell::Spread], loss) else return null
+            state[SpecialistCell::Seen] <- seen
+            state[SpecialistCell::Lessons] <- lessons
+            state[SpecialistCell::Spread] <- balance.spread
+            return change(SpecialistAdvice::Nothing, 0) if state[SpecialistCell::Most] == 0.0 or seen < state[SpecialistCell::Settle]
+            missed = balance.error_mean
+            if missed > Rise * state[SpecialistCell::Lowest]:
+                state[SpecialistCell::Lowest] <- missed
+                state[SpecialistCell::Vain] <- 0.0
+                state[SpecialistCell::Patience] <- 1.0
+            return change(SpecialistAdvice::Nothing, 0) if balance.improving or balance.observations.f64() < state[SpecialistCell::Patience] * state[SpecialistCell::Settle]
+            state[SpecialistCell::Lowest] <- missed if missed < state[SpecialistCell::Lowest]
+            reconsidered(state, experts, missed)

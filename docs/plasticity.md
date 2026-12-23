@@ -199,6 +199,7 @@ print(capacity.width, changed)
 ```
 
 `resized(network, layer, neurons, added=...)` makes such a change once.
+[Programs without Python](library.md#networks-from-c) can do both.
 
 ## Let another program set it
 

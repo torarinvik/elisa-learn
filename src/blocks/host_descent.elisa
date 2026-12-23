@@ -7,7 +7,8 @@ module HostDescent:
         # How a block's step moves the parameters, before each layer's own scale.
         struct Descent:
             eta: f32
-            weight_decay: f32
+            # What the step multiplies the weights by first.
+            keep: f32
             momentum: f32
             nesterov: bool
             # Adam's settings, and how many Adam steps this one makes. Zero steps for a step without Adam.
@@ -15,10 +16,9 @@ module HostDescent:
             epsilon: f32
             adam_steps: u32
 
-        # What a step multiplies a layer's weights by, worked out as the GPU backends are told it.
-        def weight_keep(descent: Descent, scale: f32) -> f32:
-            kept = (1.0 - (descent.eta.f64() * descent.weight_decay.f64()).f32().f64()).f32()
-            kept if scale == 1.0 else 1.0 - (1.0 - kept) * scale
+        # What a step multiplies the weights by where a layer scales nothing, worked out as every device is told it.
+        def weight_keep(eta: f64, weight_decay: f64) -> f32:
+            (1.0 - (eta.f32().f64() * weight_decay.f32().f64()).f32().f64()).f32()
 
         # Each parameter's gradient, a layer's weights and then its biases: the sum over the steps of its mean over the batch.
         def gather(layers: view[HostLayers::Layer], frames: view[f32], rates: mutable view[f32], credits: mutable view[f32], gradient: mutable view[f32], extent: HostForward::Extent, threads: usize) -> void can[Abort.Panic, Unsafe.PointerCast]:
@@ -30,11 +30,19 @@ module HostDescent:
 
         def step(layers: view[HostLayers::Layer], gradient: view[f32], descent: Descent) -> void can[Abort.Panic]:
             for layer in layers:
-                rate = Rate{eta: descent.eta if layer.scale == 1.0 else descent.eta * layer.scale, corrections: corrections_of(descent)}
-                move_all(layer.weights, layer, descent, rate, weight_keep(descent, layer.scale), 0, gradient)
-                move_all(layer.bias, layer, descent, rate, 1.0, layer.weights.len, gradient)
+                step_layer(layer, gradient, descent)
+
+        # Move one layer's parameters along its part of the gradient of all of them.
+        def step_layer(layer: HostLayers::Layer, gradient: view[f32], descent: Descent) -> void can[Abort.Panic]:
+            rate = Rate{eta: descent.eta if layer.scale == 1.0 else descent.eta * layer.scale, corrections: corrections_of(descent)}
+            move_all(layer.weights, layer, descent, rate, scaled_keep(descent.keep, layer.scale), 0, gradient)
+            move_all(layer.bias, layer, descent, rate, 1.0, layer.weights.len, gradient)
 
     private:
+        # Weight decay scales with a layer's learning rate.
+        def scaled_keep(keep: f32, scale: f32) -> f32:
+            keep if scale == 1.0 else 1.0 - (1.0 - keep) * scale
+
         # What corrects Adam's two averages at this step.
         struct Corrections:
             first: f32

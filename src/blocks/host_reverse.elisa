@@ -20,10 +20,16 @@ struct BoundaryMemory:
 
 module HostReverse:
     public:
-        # What the output layer is shown: the distance to its targets, or a probe's random errors from the stream KEY.
+        # What the output layer is shown: the distance to its targets, or a probe's random errors.
         enum Shown:
             Targets(targets: view[f32])
-            Probe(key: u32)
+            Probe(draw: ProbeDraw)
+
+        # The stream a probe draws from, and where the block's samples lie in the batch it draws for: the first of them, and how many that batch has.
+        struct ProbeDraw:
+            key: u32
+            first_sample: usize
+            whole_batch: usize
 
         # What a reverse reads and writes besides the layers. `shown` has room for a block of the widest layer.
         struct Tapes:
@@ -46,7 +52,7 @@ module HostReverse:
                 rates = HostForward::taped(tapes.rates, layer, extent)
                 signals = tapes.shown[0:rates.len]
                 if below_top == 0:
-                    show(shown, rates, signals, extent.length * extent.batch * layer.first_neuron)
+                    show(shown, rates, signals, layer, extent)
                 else:
                     above = layers[layers.len - below_top]
                     Matrices::carry_rows(HostForward::taped(tapes.credits, above, extent), above.weights, above.outputs, signals, timing.threads)
@@ -99,15 +105,17 @@ module HostReverse:
                 layer.error_state[index] + (rate_time - timing.dt) * slope
             (layer.errors[index] - rate_time / membrane_time * shown) / (timing.dt / membrane_time)
 
-        # A probe draws by each rate's place on the tape, as the GPU backends do.
-        def show(shown: Shown, rates: view[f32], signals: mutable view[f32], first: usize) -> void can[Abort.Panic]:
+        # A probe draws by each rate's place on the tape of the whole batch, as the GPU backends do, so a batch split among processes probes as it would whole.
+        def show(shown: Shown, rates: view[f32], signals: mutable view[f32], layer: HostLayers::Layer, extent: HostForward::Extent) -> void can[Abort.Panic]:
             match shown:
                 Shown.Targets(targets):
                     for index in 0..<signals.len |signals|:
                         signals[index] <- targets[index] - rates[index]
-                Shown.Probe(key):
-                    for index in 0..<signals.len |signals|:
-                        signals[index] <- Noise::value(key, (first + index).u32(), Noise::scale_for(1.0))
+                Shown.Probe(draw):
+                    for step in 0..<extent.steps |signals, width = extent.batch * layer.outputs|:
+                        first = draw.whole_batch * (extent.length * layer.first_neuron + step * layer.outputs) + draw.first_sample * layer.outputs
+                        for place in 0..<width |signals|:
+                            signals[step * width + place] <- Noise::value(draw.key, (first + place).u32(), Noise::scale_for(1.0))
 
         # One layer's credits, from the block's last step to its first.
         def credit_layer(layer: HostLayers::Layer, rates: view[f32], signals: view[f32], credits: mutable view[f32], adjoint: mutable view[f32], timing: HostLayers::Timing) -> void can[Abort.Panic]:

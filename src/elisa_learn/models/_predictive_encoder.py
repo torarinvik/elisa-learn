@@ -6,7 +6,7 @@ from .._credit import RowTrainer, SignalTrainer, SlowCopy
 from .._credit._buffers import Workspace, frames_view
 from .._layers import _cpu_backend
 from ..objectives import ChoiceLikelihood, MixtureLikelihood, SquaredError, probabilities
-from ._buffers import Actions, beside, columns, rows_of
+from ._buffers import Actions, beside, leading, rows_of
 
 
 class PredictiveEncoder:
@@ -70,14 +70,21 @@ class PredictiveEncoder:
         For each row, the probability of every action, or for vectors a list of
         guesses, most probable first, as (probability, vector, variances).
         """
-        pairs = beside(self._kept, "inverse", (rows_of(codes, self.width, "codes"), self.width),
-                       (rows_of(later, self.width, "later"), self.width))
-        answers = self.inverse.rows(pairs)
+        answers = self._answers(codes, later)
         size = self.inverse._outputs
         rows = (answers[start:start + size] for start in range(0, len(answers), size))
         if self.actions.discrete:
             return [tuple(probabilities(row)) for row in rows]
         return [self._action_error.read(row) for row in rows]
+
+    def propose(self, codes, later, count):
+        """The `count` actions most likely to lead from each row of codes to its row of later codes, likeliest first."""
+        return leading(self.actions, self._action_error, self._answers(codes, later), count)
+
+    def _answers(self, codes, later):
+        """The inverse model's outputs, which live as long as its next ones."""
+        return self.inverse.rows(beside(self._kept, "inverse", (rows_of(codes, self.width, "codes"), self.width),
+                                        (rows_of(later, self.width, "later"), self.width)))
 
     def learn(self, observations, actions, *, eta) -> dict:
         """Teach every network from one block, and return each one's loss.
@@ -126,9 +133,8 @@ class PredictiveEncoder:
         shaped = frames_view(guess, (len(known), width))
         losses["forward"] = self._code_error.add(shaped, self.forward.signals, targets=targets)
         below = self.forward.backward(input_signals=self._kept.take("below", len(known) * size))
-        backend.scale_values(below, self.encoder._batch / len(known))
-        asked = columns(below, size, 0, width, self._kept.take("asked", len(now)))
-        backend.add_columns(asked, width, memoryview(signals)[:len(now)], width, 0)
+        backend.hand_back_signals(below, size, 0, width, self.encoder._batch / len(known),
+                                  memoryview(signals)[:len(now)])
 
     def _teach_inverse(self, now, later, taken, known, signals, losses):
         width, backend = self.width, _cpu_backend()
@@ -141,7 +147,6 @@ class PredictiveEncoder:
             backend.copy_known_rows(known, taken, targets)
             losses["inverse"] = self._action_error.add(shaped, self.inverse.signals, targets=targets)
         below = self.inverse.backward(input_signals=self._kept.take("below", len(known) * 2 * width))
-        backend.scale_values(below, self.encoder._batch / len(known))
-        parts, asked = memoryview(signals), self._kept.take("asked", len(now))
-        for first, part in ((0, parts[:len(now)]), (width, parts[len(signals) - len(now):])):
-            backend.add_columns(columns(below, 2 * width, first, width, asked), width, part, width, 0)
+        parts = memoryview(signals)
+        backend.hand_back_signals(below, 2 * width, 0, width, self.encoder._batch / len(known), parts[:len(now)])
+        backend.hand_back_signals(below, 2 * width, width, width, 1.0, parts[len(signals) - len(now):])

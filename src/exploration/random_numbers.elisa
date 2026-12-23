@@ -18,6 +18,12 @@ module KeptRandom:
             for index, word in state[:].enumerate() |words|:
                 words[index] <- word.f64()
 
+        # The system's sin(), as Python calls it. Beside a cosine of the same angle the compiler takes both from one call,
+        # whose sine is rounded differently in one of a thousand.
+        @inline(never)
+        def sine(angle: f64) -> f64:
+            sin(angle)
+
         def word(state: KeptState) -> u32 can[Abort.Panic]:
             if state.next[0] >= MT_N.f64():
                 renewed(state.words)
@@ -33,6 +39,13 @@ module KeptRandom:
             next: mutable view[f64]
             # The normal number left over from a pair, and 1 where there is one.
             normal: mutable view[f64]
+
+        # How many doubles hold a state, and the state in them.
+        const Cells: usize = 627
+
+        def lent(cells: mutable view[f64]) -> KeptState can[Abort.Panic]:
+            requires cells.len == Cells
+            KeptState{words: cells[0:MT_N], next: cells[MT_N:MT_N + 1], normal: cells[MT_N + 1:Cells]}
 
         # Start as `random.Random(seed)` does.
         def begin(state: KeptState, seed: u64) -> void can[Abort.Panic]:
@@ -69,6 +82,6 @@ module KeptRandom:
                 return state.normal[0]
             angle = fraction(state) * TwicePi
             reach = sqrt(-2.0 * log(1.0 - fraction(state)))
-            state.normal[0] <- sin(angle) * reach
+            state.normal[0] <- sine(angle) * reach
             state.normal[1] <- 1.0
             cos(angle) * reach

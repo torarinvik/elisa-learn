@@ -61,6 +61,8 @@ SIGNATURES: Final = {
     "learn": (*_MIXTURE, POINTER(Step), *_CELLS, *_CELLS),
     "save": (*_MIXTURE, c_char_p),
     "load": (*_MIXTURE, c_char_p),
+    "compete": (*_MIXTURE, POINTER(Step), *_REALS, *_CELLS, *_CELLS, *_REALS, POINTER(c_uint32), c_size_t),
+    "regroup": (*_MIXTURE, *_MIXTURE, c_uint64, POINTER(c_uint32), c_size_t, c_double, c_uint64),
 }
 
 
@@ -134,18 +136,21 @@ class MixtureLearner:
         _checked(self._answer(*_seen(inputs), choice(bool(explore)), *lend(answers)))
         return answers
 
-    def learn(self, eta: float, signals: Buffer, *, rewards: Buffer | None = None, weight_decay: float = 0.0,
-              momentum: float | None = None, nesterov: bool = False, second_decay: float = 0.999,
-              epsilon: float = 1e-8) -> None:
+    def learn(self, eta: float, signals: Buffer, *, rewards: Buffer | None = None, **settings: Any) -> None:
         """Learn from the signals at the latest answers and, if given, the rows' rewards.
 
-        The optional settings mean what they do in `DenseNetwork.train`. `momentum` is 0.9 by default where the
-        networks keep moments.
+        weight_decay, momentum, nesterov, second_decay and epsilon are optional, and mean what they do in
+        `DenseNetwork.train`. `momentum` is 0.9 by default where the networks keep moments.
         """
+        _checked(self._learn(byref(self._step(eta, **settings)), *_seen(signals),
+                             *(_NONE if rewards is None else _seen(rewards))))
+
+    def _step(self, eta: float, *, weight_decay: float = 0.0, momentum: float | None = None, nesterov: bool = False,
+              second_decay: float = 0.999, epsilon: float = 1e-8) -> Step:
+        """How the networks learn, for the library."""
         moments = self.router._counts[4]
         carried = (0.9 if moments else 0.0) if momentum is None else momentum
-        step = Step(eta, weight_decay, carried, second_decay, epsilon, nesterov, moments == 2, self._threads)
-        _checked(self._learn(byref(step), *_seen(signals), *(_NONE if rewards is None else _seen(rewards))))
+        return Step(eta, weight_decay, carried, second_decay, epsilon, nesterov, moments == 2, self._threads)
 
     def save(self, path: str | os.PathLike[str]) -> None:
         """Replace the file at `path` in one step with what the mixture remembers. Save its networks beside it."""

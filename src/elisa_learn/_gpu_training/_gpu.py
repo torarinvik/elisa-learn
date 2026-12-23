@@ -11,6 +11,7 @@ from time import perf_counter
 
 from .._descent import _QUIET_ADAM
 from .._devices import _device_kind, _device_number
+from ._curvature import DEVICE_DAMPING_FLOOR
 from ._native import _backend, _block_kernels, _kernel_source, _pointer, _view
 
 _UINT_MAX = 2**32 - 1
@@ -126,6 +127,10 @@ class GPUTraining:
     _FORWARDS_IN_BLOCKS = ("metal",)
     # The backends whose spans may keep their tape of rates in half precision.
     _HALF_RATES = ("cuda", "rocm")
+    # The least damping floor under which the device takes a Gauss-Newton step's products.
+    least_damping_floor = DEVICE_DAMPING_FLOOR
+    # Whether a library of its own, which the C library finds by its handle, takes the calls.
+    is_a_backend = True
     # Where passes gather their chunks, from the first pass on.
     room = None
     # How long each step of the latest pass or curvature blocks took. None has been timed at first, so the first may be
@@ -145,7 +150,7 @@ class GPUTraining:
             raise RuntimeError("CUDA requires Linux with a compatible NVIDIA GPU and CUDA toolkit")
         if kind == "rocm" and not sys.platform.startswith("linux"):
             raise RuntimeError("ROCm requires Linux with a supported AMD GPU and ROCm's HIP, hipBLAS and rocSOLVER")
-        self._library, library, compiled = _backend(device)
+        self._library, library, compiled = self._opened(device)
         native = self._library
         self._forwards_in_blocks = kind in self._FORWARDS_IN_BLOCKS
         # Whether blocks that run as spans may keep their rates as halves.
@@ -206,6 +211,10 @@ class GPUTraining:
             raise RuntimeError(f"{device}: {error.value.decode(errors='replace')}")
         self.seconds = 0.
         self.phase_seconds = None
+
+    def _opened(self, device):
+        """The library that trains on `device`, the path of its kernels, and the kernels compiled for every trainer."""
+        return _backend(device)
 
     @property
     def held_bytes(self):

@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 from array import array
-from math import exp, log, pi
 from typing import NamedTuple
 
 from .._credit import LoopTrainer
 from .._credit._buffers import MISSING, Workspace, copied, frames_view, zeros
-from .._layers import _cpu_backend
+from .._layers import _cpu_backend, _latest_change
 from .._network import MultilayerGLE
 from ..estimation._estimators import Belief, Estimator
-from ..objectives import MixtureLikelihood, NormalLikelihood, SquaredError, YesNoLikelihood, variances
-from ._buffers import Actions, columns, rows_of
+from ..objectives import MixtureLikelihood, NormalLikelihood
+from ._buffers import Actions, rows_of
+
+_STEP = array("f", [1.0])
+_NOTHING = array("f")
 
 
 class Imagined(NamedTuple):
@@ -54,22 +56,23 @@ class WorldModel(Estimator):
         features = self.observation_width
         self.floor, self.withhold, self.timed, self._seed = floor, withhold, bool(timed), seed
         self._inputs = self.state + 2 * features + self.actions.width + self.timed
-        self._error = SquaredError()
-        if futures == 1:
-            self._seen, self._spread_at, self._spread = NormalLikelihood(floor=floor), self.state, 2 * features
-        else:
-            self._seen, self._spread_at = MixtureLikelihood(futures, floor=floor), self.state + features
-            self._spread = self._seen.outputs(features)
+        self._seen = NormalLikelihood(floor=floor) if futures == 1 else MixtureLikelihood(futures, floor=floor)
+        self._spread_at = self.state if futures == 1 else self.state + features
+        self._spread = 2 * features if futures == 1 else self._seen.outputs(features)
         self._shares = zeros(0 if futures == 1 else self._seen.parts)
         self._reward_at = self._spread_at + self._spread
         self._outputs = self._reward_at + 2
+        # What the native code knows of the rows that the network reads and says.
+        self._shape = {"features": features, "state": self.state, "actions": self.actions.width,
+                       "parts": 0 if futures == 1 else self._seen.parts, "floor": floor, "timed": self.timed}
         self.network = MultilayerGLE.from_widths(batch, [self._inputs, *hidden, self._outputs], seed=seed)
-        self._timing = dict(dt=dt, tau_m=tau_m, tau_r=tau_r)
+        self._timing = {"dt": dt, "tau_m": tau_m, "tau_r": tau_r}
         # The state comes back as it was, and a missing feature as what was expected of it.
         self._feedback = {place: place for place in range(self.state + features)}
         self._trainer = LoopTrainer(self.network, self._feedback, optimizer=optimizer, **self._timing, **options)
         self._learned, self._kept = 0, Workspace()
         self._acting = self._latest = None
+        self._ahead, self._ahead_at = {}, 0
         self.reset()
 
     # Learning.
@@ -89,55 +92,39 @@ class WorldModel(Estimator):
         steps = rows // batch
         if steps < 1 or rows % batch:
             raise ValueError("observations must have a row for every environment, at two steps or more")
-        read = self._kept.take("read", rows * features)
-        read[:] = memoryview(shown)[:rows * features]
-        _cpu_backend().withhold_rows(read, features, batch, self.withhold, self._seed, self._learned)
         lengths = None if elapsed is None else [float(length) for length in elapsed]
-        rates = self._trainer.forward(self._frames(self._trainer, read, actions, rows, lengths), elapsed=lengths and [
-            length * self._timing["dt"] for length in lengths]).cast("B").cast("f")
-        targets, losses = memoryview(shown)[batch * features:], {}
-        losses["observation"] = self._teach(self._seen, rates, self._spread_at, self._spread, steps, targets)
-        if self._spread_at != self.state:
-            self._teach(self._error, rates, self.state, features, steps, targets)
-        for name, objective, place, given in (("reward", self._error, 0, rewards),
-                                              ("ended", YesNoLikelihood(), 1, ended)):
-            if given is not None:
-                losses[name] = self._teach(objective, rates, self._reward_at + place, 1, steps,
-                                           rows_of(given, 1, name))
+        withheld = {"share": self.withhold, "spared": batch, "seed": self._seed, "lesson": self._learned}
+        frames = self._frames(self._trainer, memoryview(shown)[:rows * features], self.actions.rows(actions, rows),
+                              rows, lengths, withheld)
+        rates = self._trainer.forward(frames, elapsed=lengths and [length * self._timing["dt"] for length in lengths])
+        given = {"observation": memoryview(shown)[batch * features:]}
+        for name, brought in (("reward", rewards), ("ended", ended)):
+            if brought is not None:
+                given[name] = rows_of(brought, 1, name)
+        targets = {"observations": given["observation"], "rewards": given.get("reward", _NOTHING),
+                   "ended": given.get("ended", _NOTHING)}
+        losses = array("d", bytes(24))
+        if not _cpu_backend().world_teach(self._shape, steps, rates.cast("B").cast("f"), targets,
+                                          self._trainer.signals, losses):
+            raise ValueError("the network's outputs are not those of this model")
+        losses = {name: loss for name, loss in zip(("observation", "reward", "ended"), losses) if name in given}
+        for name, loss in losses.items():
+            if loss != loss:
+                raise ValueError(f"{name} has values that do not fit the rows of the block")
         self._trainer.learn(eta)
         self._learned += 1
         return losses
 
-    def _teach(self, objective, rates, first, width, steps, targets):
-        size = len(rates) // self._outputs * width
-        guess = columns(rates, self._outputs, first, width, self._kept.take("guess", size))
-        asked = self._kept.take("asked", size)
-        _cpu_backend().fill_values(asked, 0.0)
-        objective.weight = 1.0 / steps
-        loss = objective.add(frames_view(guess, (len(guess) // width, width)), asked, targets=targets)
-        _cpu_backend().add_columns(asked, width, self._trainer.signals, self._outputs, first)
-        return loss
-
-    def _frames(self, trainer, observations, actions, rows, elapsed=None):
+    def _frames(self, trainer, observations, taken, rows, elapsed=None, withheld=None):
         """The network's inputs: its state, left for it to fill in, what is seen and that it is, and what is done.
 
-        elapsed is how long each step lasts.
+        elapsed is how long each step lasts, and withheld which observations are kept from the model.
         """
-        backend, features, known = _cpu_backend(), self.observation_width, self.actions.known(actions, rows)
-        frames, seen = trainer.room_for(rows), self._kept.take("seen", len(observations))
-        backend.fill_values(frames, MISSING)
-        backend.mark_present(observations, seen)
-        parts = [(observations, features), (seen, features), (self.actions.inputs(actions, known), self.actions.width)]
-        if self.timed:
-            lengths, each = array("f"), rows // len(elapsed or [1.0])
-            for length in elapsed or [1.0]:
-                lengths.extend(array("f", [length]) * each)
-            parts.append((lengths, 1))
-        first = self.state
-        for values, width in parts:
-            if not backend.put_columns(values, width, frames, self._inputs, first):
-                raise ValueError("observations, actions and elapsed must have as many rows as each other")
-            first += width
+        frames = trainer.room_for(rows)
+        lengths = _STEP if elapsed is None else array("f", elapsed)
+        if not _cpu_backend().world_fill(self._shape, observations, taken, lengths,
+                                         withheld or {"share": 0.0, "spared": rows, "seed": 0, "lesson": 0}, frames):
+            raise ValueError("observations, actions and elapsed must have as many rows as each other")
         return frames
 
     # Following one world.
@@ -150,22 +137,35 @@ class WorldModel(Estimator):
 
     def _following(self, rows):
         """A trainer whose network has `rows` rows and the latest weights, to run one block."""
-        trainer = LoopTrainer(self.network.with_batch(rows), self._feedback, **self._timing)
-        return trainer
+        return LoopTrainer(self.network.with_batch(rows), self._feedback, **self._timing)
 
     def _actor(self):
         if self._acting is None:
             self._acting, self._acting_at = self._following(1), self._learned
         elif self._acting_at != self._learned:
-            for own, source in zip(self._acting.network._layers, self.network._layers):
-                own.weights[:], own.bias[:] = source.weights, source.bias
+            self._refresh(self._acting)
             self._acting_at = self._learned
         return self._acting
+
+    def _planner(self, rows):
+        """A trainer to follow so many plans with, kept for the next ones until some layer is made or set differently."""
+        if self._ahead_at != _latest_change[0] or len(self._ahead) > 3:
+            self._ahead.clear()
+        if rows in self._ahead:
+            self._refresh(self._ahead[rows])
+        else:
+            self._ahead[rows] = self._following(rows)
+        self._ahead_at = _latest_change[0]
+        return self._ahead[rows]
+
+    def _refresh(self, trainer):
+        for own, source in zip(trainer.network._layers, self.network._layers):
+            own.weights[:], own.bias[:] = source.weights, source.bias
 
     def predict(self, action=None, dt: float = 1.0) -> None:
         taken = [action] if self.actions.discrete else (action or [MISSING] * self.actions.width)
         actor = self._actor()
-        frame = self._frames(actor, self._pending(1), taken, 1, [dt])
+        frame = self._frames(actor, self._pending(1), self.actions.rows(taken, 1), 1, [dt])
         rates = actor.forward(frame, fresh=False, elapsed=[dt * self._timing["dt"]]).cast("B").cast("f")
         self._latest, self._observed = copied(rates), None
 
@@ -182,42 +182,22 @@ class WorldModel(Estimator):
             raise ValueError("an observation is one row of features")
         if self._latest is None:
             return 0.0
-        seen = [value == value for value in self._observed]
-        if not any(seen):
-            return 0.0
-        guesses = self._guesses(self._latest)
-        chances = [log(max(share, 1e-30)) + sum(
-            -0.5 * ((value - mean) ** 2 / spread + log(2 * pi * spread))
-            for value, mean, spread, known in zip(self._observed, means, spreads, seen) if known)
-            for share, means, spreads in guesses]
-        best = max(chances)
-        return best + log(sum(exp(chance - best) for chance in chances))
+        return _cpu_backend().world_likelihood(self._shape, self._said(self._latest), self._observed)
 
-    def _guesses(self, row):
-        """The outcomes a row of outputs stands for, as (probability, means, variances)."""
-        part = row[self._spread_at:self._reward_at]
-        if self._shares:
-            return self._seen.read(part)
-        features = self.observation_width
-        return [(1.0, tuple(part[:features]), tuple(variances(part[features:], self.floor)))]
+    def _said(self, row):
+        """A row of the network's outputs as FP32."""
+        return row if isinstance(row, (array, memoryview)) else array("f", row)
 
-    def _expected(self, row):
-        guesses = self._guesses(row)
-        mean = tuple(sum(share * means[place] for share, means, _ in guesses)
-                     for place in range(self.observation_width))
-        return mean, tuple(sum(share * (spreads[place] + (means[place] - mean[place]) ** 2)
-                               for share, means, spreads in guesses) for place in range(self.observation_width))
+    def _expected(self, row, observed=_NOTHING):
+        """The mean and the variance of every feature by a row of outputs, or by what was since observed."""
+        means, spreads = (array("d", bytes(8 * self.observation_width)) for _ in range(2))
+        _cpu_backend().world_expect(self._shape, self._said(row), observed, means, spreads)
+        return tuple(means), tuple(spreads)
 
     def belief(self) -> Belief:
         """What will be, or was just, observed. A feature that was is certain but for `floor`."""
-        if self._latest is None:
-            unknown = (0.0,) * self.observation_width, (float("inf"),) * self.observation_width
-        else:
-            unknown = self._expected(self._latest)
-        if self._observed is None:
-            return Belief(*unknown)
-        seen = [(value, self.floor) if value == value else own for value, *own in zip(self._observed, *unknown)]
-        return Belief(*(tuple(part) for part in zip(*seen)))
+        return Belief(*self._expected(_NOTHING if self._latest is None else self._latest,
+                                      _NOTHING if self._observed is None else self._observed))
 
     def imagine(self, plans) -> Imagined:
         """What each plan, a list of actions as long as the others, is expected to lead to from here."""
@@ -225,15 +205,20 @@ class WorldModel(Estimator):
         rows, steps = len(plans), len(plans[0]) if plans else 0
         if not steps or any(len(plan) != steps for plan in plans):
             raise ValueError("plans must be equally long and have at least one step")
-        own, trainer = self._actor(), self._following(rows)
+        taken = [plan[step] for step in range(steps) for plan in plans]
+        if not self.actions.discrete:
+            taken = [value for action in taken for value in (action or [MISSING] * self.actions.width)]
+        return self._imagined(self.actions.rows(taken, steps * rows), rows, steps)
+
+    def _imagined(self, taken, rows, steps):
+        """What so many plans are expected to lead to, given every plan's first action, then the second."""
+        own, trainer = self._actor(), self._planner(rows)
         for layer, source in zip(trainer.network._layers, own.network._layers):
             layer.soma[:], layer.rates[:] = source.soma * rows, source.rates * rows
-        taken = [plan[step] for step in range(steps) for plan in plans]
-        observed = self._pending(rows) + array("f", [MISSING]) * ((steps - 1) * rows * self.observation_width)
-        frames = self._frames(trainer, observed, taken, steps * rows)
-        rates = trainer.forward(frames, fresh=False).cast("B").cast("f")
         features = self.observation_width
         size = steps * rows
+        observed = self._pending(rows) + array("f", [MISSING]) * ((steps - 1) * rows * features)
+        rates = trainer.forward(self._frames(trainer, observed, taken, size), fresh=False).cast("B").cast("f")
         means, spreads = zeros(size * features), zeros(size * features)
         rewards, ended = zeros(size), zeros(size)
         if not _cpu_backend().forecast(rates, self._spread_at, self.floor, self._shares,

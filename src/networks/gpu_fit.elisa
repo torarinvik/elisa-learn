@@ -4,7 +4,8 @@ its model state, trains there in one call, and brings the cells back, so what
 happens between the passes finds them where a fit on the processor leaves them.
 """
 include "./fitting.elisa"
-include "./gpu_state.elisa"
+include "../blocks/device_layout.elisa"
+include "../blocks/host_descent.elisa"
 include "../blocks/gpu_library.elisa"
 include "../gpu/pass_plan.elisa"
 
@@ -35,7 +36,7 @@ module GpuFits:
 
         # The same settings for every layer of every network, whose first step is the one after those the network counts.
         def layout_of(network: DenseNetwork, rule: NetworkRule) -> darray[Layout::LayerLayout] can[Abort.Panic, Memory.Allocate]:
-            [Layout::LayerLayout{..layer, descent: GpuStates::descent_of(rule, layer.descent.velocity, layer.descent.second_moment, layer.descent.eta_scale, network.counts[3])} for layer in GpuStates::layout_of(network)]
+            [Layout::LayerLayout{..layer, descent: DeviceLayouts::descent_of(rule, layer.descent.velocity, layer.descent.second_moment, layer.descent.eta_scale, network.counts[3])} for layer in DeviceLayouts::of(network)]
 
         def lessons_of(lessons: NetworkFitting::Lessons, count: usize) -> darray[Passes::Lesson] can[Abort.Panic, Memory.Allocate]:
             inputs = lessons.inputs.len / count
@@ -43,7 +44,7 @@ module GpuFits:
             [Passes::Lesson{inputs: lessons.inputs[index * inputs:(index + 1) * inputs], targets: lessons.targets[index * targets:(index + 1) * targets]} for index in 0..<count]
 
         def rule_of(network: DenseNetwork, rule: NetworkRule) -> Passes::Rule can[Abort.Panic]:
-            Passes::Rule{dt: rule.dt.f32(), tau_m: rule.tau_m.f32(), tau_r: rule.tau_r.f32(), eta: rule.eta.f32(), eta_backward: 0.0, weight_keep: DenseNetworks::lent_keep(rule), alignment: Layout::AlignmentPlan{deviation: 0.0, rate: 0.0, decay: 0.0, seed: 0, first_step: 0}, adam_steps: network.counts[3]}
+            Passes::Rule{dt: rule.dt.f32(), tau_m: rule.tau_m.f32(), tau_r: rule.tau_r.f32(), eta: rule.eta.f32(), eta_backward: 0.0, weight_keep: HostDescent::weight_keep(rule.eta, rule.weight_decay), alignment: Layout::AlignmentPlan{deviation: 0.0, rate: 0.0, decay: 0.0, seed: 0, first_step: 0}, adam_steps: network.counts[3]}
 
         # How many rows a pass gathers at a time, or none where the device takes the one lesson as it is.
         def gathered(network: DenseNetwork, course: Passes::Course, steps: usize) -> usize can[Abort.Panic]:

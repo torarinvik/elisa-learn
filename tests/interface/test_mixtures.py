@@ -9,17 +9,20 @@ from random import Random
 from typing import Any
 
 from elisa_learn import MultilayerGLE
-from elisa_learn.experts import ExpertNetwork
+from elisa_learn.experts import ExpertNetwork, SpecialisingExperts
 from elisa_learn.networks import (
+    CompetingMixture,
     DenseNetwork,
     DensePopulation,
     MixtureLearner,
     NetworkError,
+    _competing_mixture,
     _mixture_learner,
 )
 
 HEADER = Path(__file__).resolve().parents[2] / "build" / "elisa_learn_mixtures.h"
 KINDS = {
+    "double": "c_double", "const uint32_t *": "LP_c_uint", "ElisaLearnSpecialistRule *": "LP_SpecialistRule",
     "uint32_t": "c_uint", "uint32_t *": "LP_c_uint", "uint64_t": "c_ulong", "uint64_t *": "LP_c_ulong",
     "const uint64_t *": "LP_c_ulong", "size_t": "c_ulong", "float *": "LP_c_float", "const float *": "LP_c_float",
     "double *": "LP_c_double", "const double *": "LP_c_double", "const char *": "c_char_p",
@@ -28,6 +31,7 @@ KINDS = {
 ROWS, INPUTS, OUTPUTS, EXPERTS = 6, 3, 2, 4
 WIDTHS, SCORING = (INPUTS, 7, OUTPUTS), (INPUTS, EXPERTS)
 SHAPE, FORMAT, UNANSWERED, ASLEEP = 1, 7, 30, 50
+KINDS_OF_DESCENT: dict[str, dict[str, Any]] = {"sgd": {}, "momentum": {"momentum": 0.5}, "adam": {"optimizer": "adam"}}
 
 
 @unittest.skipUnless(HEADER.is_file(), "run make library")
@@ -38,9 +42,10 @@ class HeaderTest(unittest.TestCase):
             found[call] = [KINDS[re.sub(r"arg\d+(_len)?$", "", part).strip()] for part in parameters.split(", ")]
         self.assertEqual(found, {call: [part.__name__ for part in parts]
                                  for call, parts in _mixture_learner.SIGNATURES.items()})
-        letters = {"double": "c_double", "uint32_t": "c_uint"}
-        for name, kind in (("Rule", _mixture_learner.Rule), ("Step", _mixture_learner.Step)):
-            fields = re.search(rf"struct ElisaLearnMixture{name} \{{(.*?)\}}", header, re.DOTALL)
+        letters = {"double": "c_double", "uint32_t": "c_uint", "uint64_t": "c_ulong"}
+        for name, kind in (("MixtureRule", _mixture_learner.Rule), ("MixtureStep", _mixture_learner.Step),
+                           ("SpecialistRule", _competing_mixture.SpecialistRule)):
+            fields = re.search(rf"struct ElisaLearn{name} \{{(.*?)\}}", header, re.DOTALL)
             self.assertIsNotNone(fields)
             self.assertEqual([(field, letters[letter]) for letter, field in re.findall(r"(\w+) (\w+);", fields.group(1))],
                              [(field, letter.__name__) for field, letter in kind._fields_])
@@ -61,24 +66,40 @@ class MixtureTest(unittest.TestCase):
                               DensePopulation(EXPERTS, 1, WIDTHS, ("tanh", "linear"), seed=2, optimizer=optimizer),
                               seed=4, **settings)
 
+    def twin(self, mixture: MixtureLearner, experts: int, **settings: Any) -> ExpertNetwork:
+        """An ExpertNetwork, and the same weights in the mixture."""
+        team = ExpertNetwork([MultilayerGLE.from_widths(1, WIDTHS, activation="tanh", output_activation="linear", seed=place)
+                              for place in range(experts)],
+                             MultilayerGLE.from_widths(ROWS, (INPUTS, experts), output_activation="linear", seed=1), seed=4,
+                             weight_decay=0.01, **settings)
+        for own, other in self.weights(mixture, team):
+            own[:] = array("f", other)
+        return team
+
+    @staticmethod
+    def weights(mixture: MixtureLearner, team: ExpertNetwork) -> list[tuple[memoryview, Any]]:
+        networks = [(mixture.router, 0, team.router.network),
+                    *((mixture.experts, place, expert.network) for place, expert in enumerate(team.experts))]
+        return [(owner._part(place, position, name), getattr(layer, name)) for owner, place, network in networks
+                for position, layer in enumerate(network.layers) for name in ("weights", "bias")]
+
+    @staticmethod
+    def momentum(settings: dict[str, Any]) -> dict[str, float]:
+        """What the library is told of the momentum: only Adam has one of its own."""
+        return {} if "optimizer" in settings else {"momentum": settings.get("momentum", 0.0)}
+
+    def assert_alike(self, mixture: MixtureLearner, team: ExpertNetwork) -> None:
+        self.assertEqual(len(mixture.experts), len(team.experts))
+        for own, other in self.weights(mixture, team):
+            self.assertEqual(own.tolist(), list(other))
+
     def test_mixtures_learn_what_an_expert_network_does(self) -> None:
-        kinds: dict[str, dict[str, Any]] = {"sgd": {}, "momentum": {"momentum": 0.5}, "adam": {"optimizer": "adam"}}
-        for optimizer, settings in kinds.items():
+        for optimizer, settings in KINDS_OF_DESCENT.items():
             for keep in (1, 2, EXPERTS):
                 with self.subTest(optimizer=optimizer, keep=keep):
                     aims: dict[str, Any] = {"keep": keep, "price": 0.1, "entropy": 0.02}
                     mixture = self.learner(optimizer, **aims)
-                    models = [MultilayerGLE.from_widths(1, WIDTHS, activation="tanh", output_activation="linear", seed=place)
-                              for place in range(EXPERTS)]
-                    router = MultilayerGLE.from_widths(ROWS, SCORING, output_activation="linear", seed=1)
-                    owners = [*((mixture.experts, place, model) for place, model in enumerate(models)),
-                              (mixture.router, 0, router)]
-                    for owner, place, model in owners:
-                        for position, layer in enumerate(model.layers):
-                            for name in ("weights", "bias"):
-                                owner._part(place, position, name)[:] = array("f", getattr(layer, name))
-                    team = ExpertNetwork(models, router, seed=4, weight_decay=0.01, **aims, **settings)
-                    momentum = {} if optimizer == "adam" else {"momentum": settings.get("momentum", 0.0)}
+                    team = self.twin(mixture, EXPERTS, **aims, **settings)
                     for lesson in range(20):
                         if lesson == 10 and keep < EXPERTS:
                             team.sleep(1)
@@ -88,11 +109,31 @@ class MixtureTest(unittest.TestCase):
                         self.assertEqual((mixture.chosen, mixture.usage), (team.chosen, team.usage))
                         rewards = self.normal(ROWS) if drawn else None
                         team.learn(0.02, signals, rewards=rewards)
-                        mixture.learn(0.02, signals, rewards=rewards, weight_decay=0.01, **momentum)
-                    for owner, place, model in owners:
-                        for position, layer in enumerate(model.layers):
-                            for name in ("weights", "bias"):
-                                self.assertEqual(owner._part(place, position, name).tolist(), list(getattr(layer, name)))
+                        mixture.learn(0.02, signals, rewards=rewards, weight_decay=0.01,
+                                      **self.momentum(settings))
+                    self.assert_alike(mixture, team)
+
+    def test_competing_mixtures_grow_as_specialising_experts_do(self) -> None:
+        for optimizer, settings in KINDS_OF_DESCENT.items():
+            for candidates in (1, None):
+                with self.subTest(optimizer=optimizer, candidates=candidates):
+                    mixture = MixtureLearner(DenseNetwork(ROWS, (INPUTS, 2), ("linear",), seed=1, optimizer=optimizer),
+                                             DensePopulation(2, 1, WIDTHS, ("tanh", "linear"), optimizer=optimizer),
+                                             keep=candidates or 2, seed=4)
+                    team = self.twin(mixture, 2, keep=1, **settings)
+                    aims: dict[str, Any] = {"good": 1e-3, "most": 4, "gain": 0.1, "idle": 0.05, "settle": 10, "seed": 3}
+                    grown = SpecialisingExperts(team, candidates=candidates, **aims)
+                    growing = CompetingMixture(mixture, candidates=candidates, **aims)
+                    counts = set()
+                    for _ in range(200):
+                        inputs = self.normal(ROWS * INPUTS)
+                        targets = array("f", (abs(inputs[row * INPUTS]) + part for row in range(ROWS) for part in range(OUTPUTS)))
+                        self.assertEqual(growing.learn(0.05, inputs, targets, weight_decay=0.01, **self.momentum(settings)),
+                                         grown.learn(0.05, inputs, targets))
+                        counts.add(len(growing.mixture.experts))
+                        self.assertEqual(growing.mixture.usage, team.usage)
+                    self.assertGreater(len(counts), 1)
+                    self.assert_alike(growing.mixture, team)
 
     def test_a_saved_mixture_carries_on(self) -> None:
         mixture = self.learner("adam", keep=2)

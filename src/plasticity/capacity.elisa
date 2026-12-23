@@ -1,58 +1,207 @@
 """
-Layers that gain and lose neurons: which neurons do any good, and the copying
-that moves a layer's values over to one of another size.
+How many neurons a layer should have. Once its network has stopped learning,
+neurons that the layer above would hardly miss are taken out, and where the
+error is still too large new ones are tried. All that is known is one array of
+doubles: the cells below, then room for each neuron's average rate and for the
+average of its square.
 """
+include "../estimation/progress.elisa"
 
-extend DenseLayer:
-    public:
-        struct NeuronHabits:
-            # Each neuron's average rate, and the average of its square.
-            means: mutable view[f32]
-            squares: mutable view[f32]
+const module CapacityCell:
+    # Down to which error more neurons are worth it, how many there may be, and how many are tried at once.
+    Good: usize = 0
+    Least: usize = 1
+    Most: usize = 2
+    Grow: usize = 3
+    # Which share of the average worth is too little, by which share new neurons must lower the error, and how many lessons that takes.
+    Idle: usize = 4
+    Gain: usize = 5
+    Settle: usize = 6
+    # How many neurons there are, and how many lessons they have had.
+    Width: usize = 7
+    Seen: usize = 8
+    # The error and the width before the latest growth while it is on trial, and a width of 0 otherwise.
+    TrialError: usize = 9
+    TrialWidth: usize = 10
+    # Whether more neurons were no use, and what the error was then.
+    Full: usize = 11
+    FullError: usize = 12
+    Track: usize = 13
+    Fixed: usize = 18
 
-        """
-        Copies some rows and columns of a matrix `width` wide. Where the matrix
-        has no such row or column, `picked` stays as it is.
-        """
-        def pick_values(values: view[f32], width: usize, rows: view[u32], columns: view[u32], picked: mutable view[f32]) -> bool:
-            return false if width == 0 or values.len % width != 0 or picked.len != rows.len * columns.len
-            for row in 0..<rows.len:
-                continue if rows[row].usize() >= values.len / width
-                pick_row(values[rows[row].usize() * width:(rows[row].usize() + 1) * width], columns, picked[row * columns.len:(row + 1) * columns.len])
-            true
+struct CapacityRule:
+    good: f64
+    least: usize
+    most: usize
+    grow: usize
+    idle: f64
+    gain: f64
+    settle: f64
 
-        # Moves what is known of each neuron `share` of the way to what it did in the rows of `rates`.
-        def follow_neurons(habits: NeuronHabits, rates: view[f32], share: f32) -> bool:
-            return false if habits.means.len == 0 or habits.squares.len != habits.means.len or rates.len == 0 or rates.len % habits.means.len != 0
-            for neuron in 0..<habits.means.len |width: usize = habits.means.len|:
-                mean, square = row_averages(rates, neuron, width)
-                habits.means[neuron] <- habits.means[neuron] + share * (mean - habits.means[neuron])
-                habits.squares[neuron] <- habits.squares[neuron] + share * (square - habits.squares[neuron])
-            true
+# What to do with a layer: nothing, to keep only the COUNT neurons listed, or to add COUNT new ones.
+const module CapacityStep:
+    Stay: u32 = 0
+    Keep: u32 = 1
+    Grow: u32 = 2
 
-        # How much the layer above, with these weights, would miss each neuron if it stayed at its average.
-        def weigh_neurons(habits: NeuronHabits, weights: view[f32], worth: mutable view[f32]) -> bool:
-            return false if worth.len == 0 or habits.means.len != worth.len or habits.squares.len != worth.len or weights.len % worth.len != 0
-            for neuron in 0..<worth.len |width: usize = worth.len|:
-                variance: f32 = habits.squares[neuron] - habits.means[neuron] * habits.means[neuron]
-                worth[neuron] <- sqrt(variance * reach_of(weights, neuron, width)) if variance > 0.0 else 0.0
-            true
+struct CapacityChange:
+    step: u32
+    count: usize
 
+module Capacity:
     private:
-        def pick_row(values: view[f32], columns: view[u32], picked: mutable view[f32]) -> void:
-            requires picked.len == columns.len
-            for column in 0..<columns.len:
-                if columns[column].usize() < values.len:
-                    picked[column] <- values[columns[column].usize()]
+        # How fast averages follow, and how far the error must rise before growing is worth another try.
+        const Follow: f64 = 0.05
+        const Rise: f64 = 1.5
+        # How fast the two averages of the error follow, and how much noise counts for.
+        const Quick: f64 = 0.1
+        const Slow: f64 = 0.01
+        const Confidence: f64 = 2.5
 
-        # The sum of the squares of a neuron's weights in the layer above.
-        def reach_of(weights: view[f32], neuron: usize, width: usize) -> f32:
-            for row in 0..<weights.len / width |total: f32 = 0.0| -> total:
-                total <- total + weights[row * width + neuron] * weights[row * width + neuron]
+        def width_of(state: view[f64]) -> usize can[Abort.Panic]:
+            state[CapacityCell::Width].usize()
+
+        def track(state: mutable view[f64]) -> mutable view[f64] can[Abort.Panic]:
+            state[CapacityCell::Track:CapacityCell::Track + Progress::SIZE]
+
+        def means(state: mutable view[f64]) -> mutable view[f64] can[Abort.Panic]:
+            state[CapacityCell::Fixed:CapacityCell::Fixed + width_of(state)]
+
+        def squares(state: mutable view[f64]) -> mutable view[f64] can[Abort.Panic]:
+            state[CapacityCell::Fixed + width_of(state):CapacityCell::Fixed + 2 * width_of(state)]
+
+        # Move what is known of each neuron SHARE of the way to what it did in the rows of RATES.
+        def follow(state: mutable view[f64], rates: view[f32], share: f32) -> void can[Abort.Panic]:
+            means: mutable view[f64] = means(state)
+            squares: mutable view[f64] = squares(state)
+            for neuron in 0..<means.len |means, squares|:
+                average = averages(rates, neuron, means.len)
+                means[neuron] <- moved_toward(means[neuron].f32(), average.mean, share).f64()
+                squares[neuron] <- moved_toward(squares[neuron].f32(), average.square, share).f64()
+
+        def moved_toward(value: f32, aim: f32, share: f32) -> f32:
+            value + share * (aim - value)
 
         # What a neuron's rate is on average over some rows, and its square.
-        def row_averages(rates: view[f32], neuron: usize, width: usize) -> (mean: f32, square: f32):
-            for row in 0..<rates.len / width |mean: f32 = 0.0, square: f32 = 0.0, share: f32 = width.f32() / rates.len.f32()| -> (mean, square):
-                rate: f32 = rates[row * width + neuron]
+        def averages(rates: view[f32], neuron: usize, width: usize) -> (mean: f32, square: f32) can[Abort.Panic]:
+            for row in 0..<rates.len / width |mean: f32 = 0.0, square: f32 = 0.0, share: f32 = width.f32() / rates.len.f32()| -> (mean: mean, square: square):
+                rate = rates[row * width + neuron]
                 mean <- mean + share * rate
                 square <- square + share * rate * rate
+
+        # The sum of the squares of a neuron's weights in the layer above.
+        def reach_of(above: view[f32], neuron: usize, width: usize) -> f32 can[Abort.Panic]:
+            for row in 0..<above.len / width |total: f32 = 0.0| -> total:
+                total <- total + above[row * width + neuron] * above[row * width + neuron]
+
+        # List the neurons that are to stay, in order, and say how many. The first LEAST of those that count for most stay in any case.
+        def kept_above(worth: view[f32], least: usize, bar: f64, kept: mutable view[u32]) -> usize can[Abort.Panic]:
+            for neuron, own in worth.enumerate() |kept, count: usize = 0| -> count:
+                better = (count + (1 if other > own or (other == own and place < neuron) else 0) for place, other in worth.enumerate() with count: usize = 0)
+                if better < least or own.f64() > bar:
+                    kept[count] <- neuron.u32()
+                    count <- count + 1
+
+        # The same for exactly COUNT neurons, and among equals the last.
+        def kept_best(worth: view[f32], count: usize, kept: mutable view[u32]) -> usize can[Abort.Panic]:
+            for neuron, own in worth.enumerate() |kept, listed: usize = 0| -> listed:
+                better = (count + (1 if other > own or (other == own and place > neuron) else 0) for place, other in worth.enumerate() with count: usize = 0)
+                if better < count:
+                    kept[listed] <- neuron.u32()
+                    listed <- listed + 1
+
+        # What neurons have to be worth more than, a share of the average.
+        def bar(worth: view[f32], idle: f64) -> f64 can[Abort.Panic]:
+            total = for own in worth |sum: (high: f64, low: f64) = (high: 0.0, low: 0.0)| -> Linear::settled(sum):
+                sum <- Linear::accumulate(sum, own.f64())
+            idle * total / worth.len.f64()
+
+        # End the trial of the neurons that were added last, and answer whether they were no use.
+        def failed(state: mutable view[f64], missed: f64) -> bool can[Abort.Panic]:
+            useless = missed > (1.0 - state[CapacityCell::Gain]) * state[CapacityCell::TrialError]
+            state[CapacityCell::Full] <- 1.0 if useless else 0.0
+            state[CapacityCell::FullError] <- state[CapacityCell::TrialError]
+            state[CapacityCell::TrialWidth] <- 0.0
+            useless
+
+        # Try new neurons where the error is too large and there is room, or else start to watch anew.
+        def grown(state: mutable view[f64], missed: f64) -> CapacityChange can[Abort.Panic]:
+            state[CapacityCell::Full] <- 0.0 if missed > Rise * state[CapacityCell::FullError] else state[CapacityCell::Full]
+            if missed > state[CapacityCell::Good] and state[CapacityCell::Full] == 0.0 and state[CapacityCell::Width] < state[CapacityCell::Most]:
+                state[CapacityCell::TrialError] <- missed
+                state[CapacityCell::TrialWidth] <- state[CapacityCell::Width]
+                left = state[CapacityCell::Most] - state[CapacityCell::Width]
+                CapacityChange{step: CapacityStep::Grow, count: (left if left < state[CapacityCell::Grow] else state[CapacityCell::Grow]).usize()}
+            else:
+                moved(state, width_of(state))
+                CapacityChange{step: CapacityStep::Stay, count: width_of(state)}
+
+        # What to do with a layer whose network has stopped learning.
+        def reconsidered(state: mutable view[f64], above: view[f32], kept: mutable view[u32]) -> CapacityChange can[Abort.Panic, Memory.Allocate]:
+            missed = state[CapacityCell::Track]
+            worth: mutable darray[f32] = [0.0.f32() for _ in 0..<width_of(state)]
+            weigh(state, above, worth[:])
+            _ =
+                before = state[CapacityCell::TrialWidth].usize()
+                return CapacityChange{step: CapacityStep::Keep, count: kept_best(worth[:], before, kept)} if before != 0 and failed(state, missed)
+            count = kept_above(worth[:], state[CapacityCell::Least].usize(), bar(worth[:], state[CapacityCell::Idle]), kept)
+            CapacityChange{step: CapacityStep::Keep, count: count} if count < worth.count else grown(state, missed)
+
+    public:
+        # How many doubles there have to be for a layer that never has more than ROOM neurons.
+        def cells(room: usize) -> usize:
+            CapacityCell::Fixed + 2 * room
+
+        def begin(state: mutable view[f64], rule: CapacityRule, width: usize) -> bool can[Abort.Panic]:
+            return false if rule.least == 0 or rule.least > rule.most or rule.grow == 0 or not (rule.settle >= 1.0) or width == 0 or state.len < cells(width)
+            for place in 0..<state.len:
+                state[place] <- 0.0
+            state[CapacityCell::Good] <- rule.good
+            state[CapacityCell::Least] <- rule.least.f64()
+            state[CapacityCell::Most] <- rule.most.f64()
+            state[CapacityCell::Grow] <- rule.grow.f64()
+            state[CapacityCell::Idle] <- rule.idle
+            state[CapacityCell::Gain] <- rule.gain
+            state[CapacityCell::Settle] <- rule.settle
+            state[CapacityCell::Width] <- width.f64()
+            true
+
+        # Whether STATE is one that `begin` filled in.
+        def valid(state: view[f64]) -> bool can[Abort.Panic]:
+            state.len >= cells(1) and state[CapacityCell::Width] >= 1.0 and state[CapacityCell::Width] <= state.len.f64() and state.len >= cells(state[CapacityCell::Width].usize()) and state[CapacityCell::Least] >= 1.0 and state[CapacityCell::TrialWidth] >= 0.0 and state[CapacityCell::TrialWidth] <= state[CapacityCell::Width]
+
+        # How much the layer above, whose weights are ABOVE, would miss each neuron if it stayed at its average.
+        def weigh(state: mutable view[f64], above: view[f32], worth: mutable view[f32]) -> bool can[Abort.Panic]:
+            return false if worth.len != width_of(state) or above.len % worth.len != 0
+            for neuron in 0..<worth.len |worth| -> true:
+                variance = squares(state)[neuron].f32() - means(state)[neuron].f32() * means(state)[neuron].f32()
+                worth[neuron] <- sqrt(variance * reach_of(above, neuron, worth.len)) if variance > 0.0 else 0.0
+
+        # Take in the neurons' RATES in a lesson and the ERRORS it made, and say what to do. KEPT has room for every neuron, and
+        # receives those that are to stay. Unless that is nothing, the layer has to change, and then call `moved`.
+        def observe(state: mutable view[f64], rates: view[f32], errors: view[f32], above: view[f32], kept: mutable view[u32]) -> CapacityChange? can[Abort.Panic, Memory.Allocate]:
+            return null if not valid(state) or rates.len == 0 or rates.len % width_of(state) != 0 or above.len % width_of(state) != 0 or kept.len < width_of(state)
+            state[CapacityCell::Seen] <- state[CapacityCell::Seen] + 1.0
+            follow(state, rates, (1.0 / state[CapacityCell::Seen] if 1.0 / state[CapacityCell::Seen] > Follow else Follow).f32())
+            _ = Progress::follow(track(state), errors, Quick, Slow)
+            if Progress::verdict(track(state), Quick, Slow, Confidence, state[CapacityCell::Good], state[CapacityCell::Settle]) == 0:
+                CapacityChange{step: CapacityStep::Stay, count: width_of(state)}
+            else:
+                reconsidered(state, above, kept)
+
+        # Let the BIAS of the layer above have what the neurons that are not KEPT did on average.
+        def absorb(state: mutable view[f64], kept: view[u32], above: view[f32], bias: mutable view[f32]) -> bool can[Abort.Panic]:
+            return false if above.len != bias.len * width_of(state)
+            for output in 0..<bias.len |bias, width: usize = width_of(state)| -> true:
+                gone = for neuron, mean in means(state).enumerate() |sum: (high: f64, low: f64) = (high: 0.0, low: 0.0)| -> Linear::settled(sum):
+                    sum <- Linear::accumulate(sum, above[output * width + neuron].f64() * mean) if not (any other in kept where other.usize() == neuron)
+                bias[output] <- (bias[output].f64() + gone).f32()
+
+        # Start to watch the layer anew, now that it has WIDTH neurons.
+        def moved(state: mutable view[f64], width: usize) -> bool can[Abort.Panic]:
+            return false if width == 0 or state.len < cells(width)
+            state[CapacityCell::Width] <- width.f64()
+            state[CapacityCell::Seen] <- 0.0
+            for place in CapacityCell::Track..<state.len:
+                state[place] <- 0.0
+            true

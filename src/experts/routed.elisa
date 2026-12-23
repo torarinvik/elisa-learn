@@ -8,13 +8,6 @@ extend Routing:
             scores: view[f32]
             credit: mutable view[f32]
 
-        struct GroupedRows:
-            inputs: mutable view[f32]
-            answers: mutable view[f32]
-            signals: mutable view[f32]
-            below: mutable view[f32]
-            worth: mutable view[f32]
-
         # The caller lends the grouped workspace and retains the accumulated gradients.
         def train_routed(block: mutable DenseLayer::Fused&, choice: Choice, awake: view[u32], rows: RoutedRows, grouped: GroupedRows, share: f32, exploring: bool, seed: usize, step: usize) -> void error[TrainingFailure] can[Memory.Allocate, Abort.Panic]:
             try prepare_routed(block.team.depths.len, choice, awake, rows, grouped, share, exploring, seed, step) can[Memory.Allocate, Abort.Panic]
@@ -128,4 +121,4 @@ extend Routing:
                     not put_back(answers, choice.places, choice.kept, choice.shares, rows.answers)
                     not credit_expert(rows.signals, answers, choice.places, choice.shares, choice.kept, signals, worth)
                 Matrices::fill(rows.credit, 0.0)
-                choice.kept == 1 or credit_selected(choice, worth, rows.credit, choice.starts.len - 1)
+                choice.kept == 1 or credit_selected(made(choice), worth, rows.credit, choice.starts.len - 1)

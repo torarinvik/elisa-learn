@@ -16,9 +16,6 @@ error CheckpointError:
     # The bytes are not a whole, undamaged checkpoint of something usable.
     Format
 
-@link_name("rename")
-extern posix_replace(source: cstr, destination: cstr) -> i32 can[Blocking.IO]
-
 module CheckpointFiles:
     private:
         # Write a new file, whose final name NAME receives, through to stable storage.
@@ -76,7 +73,7 @@ module CheckpointFiles:
         def replace(bytes: view[u8], path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             _ =
                 name: mutable darray[u8] = PosixFile::temporary_name(path)
-                if not written(bytes, name[:]) or posix_replace((&name[0]).cast[cstr], path) != 0:
+                if not written(bytes, name[:]) or not PosixFile::replace((&name[0]).cast[cstr], path):
                     _ = unlink(&name[0])
                     raise CheckpointError.Storage
             raise CheckpointError.Storage if not PosixFile::synchronize_parent(path)

@@ -12,7 +12,7 @@ the processor keeps them instead and takes each step.
 include "./block_training.elisa"
 include "./host_descent.elisa"
 include "./gpu_library.elisa"
-include "../networks/gpu_state.elisa"
+include "./device_layout.elisa"
 include "std:elisacore_runtime_clock.elisa"
 
 # The memory of a learner at work on a GPU.
@@ -111,7 +111,7 @@ module GpuBlocks:
             for index in 0..<work.layout.len:
                 layer = work.layout[index]
                 descent = layer.descent
-                work.layout[index] <- Layout::LayerLayout{..layer, descent: GpuStates::descent_of(work.network_rule, descent.velocity, descent.second_moment, descent.eta_scale, first_step)}
+                work.layout[index] <- Layout::LayerLayout{..layer, descent: DeviceLayouts::descent_of(work.network_rule, descent.velocity, descent.second_moment, descent.eta_scale, first_step)}
 
         def frame(work: GpuWork, values: view[f32], per_step: usize, stretch: Stretch, room: mutable view[f32]) -> view[f32] can[Abort.Panic]:
             width = stretch.steps * per_step
@@ -130,7 +130,7 @@ module GpuBlocks:
             counts(work)[0].usize() * NetworkLayout::width(counts(work), NetworkLayout::layers(counts(work))).usize()
 
         def weight_keep(work: GpuWork, eta: f64) -> f32:
-            HostDescent::weight_keep(HostDescent::Descent{eta: eta.f32(), weight_decay: work.network_rule.weight_decay.f32(), momentum: 0.0, nesterov: false, second_decay: 0.0, epsilon: 0.0, adam_steps: 0}, 1.0)
+            HostDescent::weight_keep(eta, work.network_rule.weight_decay)
 
         # Run PLAN over a stretch. PASSES receives how the backend took it.
         def run(work: GpuWork, stretch: Stretch, plan: BlockHost::Plan, eta: f64, passes: mutable BlockHost::Passes&) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
@@ -331,7 +331,7 @@ module GpuBlocks:
             block = networks * rule.length * counts[0].usize() if networks > 1 else 0
             GpuRoom{
                 layers: [layer for index in 0..<networks for layer in HostLayers::of(DenseNetwork{counts: counts, cells: learner.network.cells[index * size:(index + 1) * size]})],
-                layout: GpuStates::layout_of(learner.network),
+                layout: DeviceLayouts::of(learner.network),
                 ranges: ranges_of(learner.network, networks),
                 losses: [0.0 for _ in 0..<networks],
                 inputs: [0.0 for _ in 0..<block * NetworkLayout::width(counts, 0).usize()],

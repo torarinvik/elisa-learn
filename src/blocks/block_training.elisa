@@ -92,10 +92,10 @@ module BlockTraining:
             try did(BlockDevice.folded())
             learner.progress[BlockProgress::Inverted] <- 0 if folds % rule.invert_every.u64() == 0
 
-        # Keep each network's step where it lowered its block's loss, and move its damping.
+        # Keep each network's step where it lowered its block's loss, in the single precision devices answer in, and move its damping.
         def judge(learner: BlockLearner, rule: CurvatureRule, copies: Copies, losses: view[f64], after: view[f64]) -> darray[f32] can[Abort.Panic, Memory.Allocate]:
             for index, loss in losses.enumerate() |kept: mutable darray[f32] = copies.before.clone()| -> kept:
-                lowered = after[index] < loss
+                lowered = after[index].f32() < loss.f32()
                 retune(learner, rule, index, lowered)
                 counted(learner, BlockProgress::Kept if lowered else BlockProgress::Refused)
                 if lowered:

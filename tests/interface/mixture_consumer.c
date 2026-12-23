@@ -1,4 +1,5 @@
-/* Teaches a router and four experts a function in pieces, stops and resumes, through the generated headers alone. */
+/* Teaches a router and four experts a function in pieces, stops and resumes, and lets experts compete and grow in
+   number, through the generated headers alone. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,6 +10,8 @@
 #include "elisa_learn_networks.h"
 
 enum { ROWS = 32, INPUTS = 2, OUTPUTS = 1, EXPERTS = 4, KEPT = 2, HIDDEN = 8, LESSONS = 1500, USAGE = 9, CHOSEN = 7 };
+/* What the library advises to do with an expert. */
+enum { TAKE_OUT = 2, COPY = 3 };
 enum { SHAPE = 1, FORMAT = 7, SETTING = 11, UNANSWERED = 30, ASLEEP = 50 };
 
 #define REQUIRE(condition)                                            \
@@ -38,18 +41,18 @@ static float noise(uint32_t *state) {
     return (float)(*state / 2147483648.0 - 1.0);
 }
 
-static Mixture described(void) {
-    const uint64_t scoring[] = {INPUTS, EXPERTS}, answering[] = {INPUTS, HIDDEN, OUTPUTS}, kinds[] = {1, 0}, extras[] = {0, 0};
+static Mixture described(uint64_t experts, uint64_t kept) {
+    const uint64_t scoring[] = {INPUTS, experts}, answering[] = {INPUTS, HIDDEN, OUTPUTS}, kinds[] = {1, 0}, extras[] = {0, 0};
     Mixture m = {.router_length = elisa_learn_network_counts(1), .expert_length = elisa_learn_network_counts(2)};
     m.router = calloc(m.router_length, sizeof *m.router);
     m.experts = calloc(m.expert_length, sizeof *m.experts);
     REQUIRE(elisa_learn_network_describe(m.router, m.router_length, ROWS, scoring, 2, &kinds[1], 1, extras, 1, 2) == 0);
     REQUIRE(elisa_learn_network_describe(m.experts, m.expert_length, 1, answering, 3, kinds, 2, extras, 2, 2) == 0);
     m.router_size = elisa_learn_network_cells(m.router, m.router_length);
-    m.expert_size = EXPERTS * elisa_learn_network_cells(m.experts, m.expert_length);
+    m.expert_size = experts * elisa_learn_network_cells(m.experts, m.expert_length);
     m.router_cells = calloc(m.router_size, sizeof *m.router_cells);
     m.expert_cells = calloc(m.expert_size, sizeof *m.expert_cells);
-    REQUIRE(elisa_learn_mixture_sizes(m.router, m.router_length, m.experts, m.expert_length, KEPT, m.lengths, 3) == 0);
+    REQUIRE(elisa_learn_mixture_sizes(m.router, m.router_length, m.experts, m.expert_length, kept, m.lengths, 3) == 0);
     m.state = calloc(m.lengths[0], sizeof *m.state);
     m.choices = calloc(m.lengths[1], sizeof *m.choices);
     m.cells = calloc(m.lengths[2], sizeof *m.cells);
@@ -87,10 +90,57 @@ static double taught(Mixture *m, int first, int last) {
     return loss;
 }
 
+/* Start with one expert, and do what the library advises. Answers how many there are in the end, and the mean error of
+   the last lessons. */
+static uint64_t grown(double *error) {
+    ElisaLearnMixtureStep step = {.eta = 0.01, .momentum = 0.9, .second_decay = 0.999, .epsilon = 1e-8, .adam = 1};
+    ElisaLearnSpecialistRule aim = {.good = 1e-3, .gain = 0.05, .idle = 0.005, .most = 3, .settle = 200, .least = 1};
+    double loss;
+    ElisaLearnMixtureRule rule = {.seed = 3};
+    uint64_t experts = 1, copies = 0, length = elisa_learn_specialists_cells(aim.most);
+    double *specialists = calloc(length, sizeof *specialists);
+    Mixture m = described(experts, 1);
+    REQUIRE(elisa_learn_network_begin(m.router, m.router_length, m.router_cells, m.router_size, 1) == 0);
+    REQUIRE(elisa_learn_network_begin(m.experts, m.expert_length, m.expert_cells, m.expert_size, 2) == 0);
+    REQUIRE(elisa_learn_mixture_begin(WHOLE(m), 1, &rule, NULL, 0) == 0);
+    REQUIRE(elisa_learn_specialists_begin(specialists, length - 1, aim.most, &aim) == SHAPE);
+    REQUIRE(elisa_learn_specialists_begin(specialists, length, experts, &aim) == 0);
+    for (int lesson = 0; lesson < 4 * LESSONS; lesson++) {
+        float inputs[ROWS * INPUTS], targets[ROWS];
+        uint32_t random = 100 + lesson, advice[2], members[4];
+        for (int place = 0; place < ROWS * INPUTS; place++) inputs[place] = noise(&random);
+        for (int row = 0; row < ROWS; row++)
+            targets[row] = inputs[row * INPUTS] > 0 ? 2 * inputs[row * INPUTS + 1] : 1 - inputs[row * INPUTS + 1];
+        REQUIRE(elisa_learn_mixture_compete(WHOLE(m), &step, specialists, length, inputs, ROWS * INPUTS, targets, ROWS - 1,
+                                            &loss, 1, advice, 2) == SHAPE);
+        REQUIRE(elisa_learn_mixture_compete(WHOLE(m), &step, specialists, length, inputs, ROWS * INPUTS, targets, ROWS,
+                                            &loss, 1, advice, 2) == 0);
+        if (lesson >= 3 * LESSONS) *error += loss / LESSONS;
+        if (advice[0] == TAKE_OUT || advice[0] == COPY) {
+            uint64_t kept = 0;
+            for (uint32_t expert = 0; expert < experts; expert++)
+                if (advice[0] == COPY || expert != advice[1]) members[kept++] = expert;
+            if (advice[0] == COPY) members[kept++] = advice[1];
+            Mixture other = described(kept, 1);
+            REQUIRE(elisa_learn_mixture_regroup(WHOLE(m), WHOLE(other), 1, members, kept - 1, 0.3, 0) == SHAPE);
+            REQUIRE(elisa_learn_mixture_regroup(WHOLE(m), WHOLE(other), 1, members, kept, NAN, 0) == SETTING);
+            copies += advice[0] == COPY;
+            REQUIRE(elisa_learn_mixture_regroup(WHOLE(m), WHOLE(other), 1, members, kept, 0.3, copies) == 0);
+            released(&m);
+            m = other;
+            experts = kept;
+        }
+        if (advice[0] != 0) REQUIRE(elisa_learn_specialists_restart(specialists, length, experts) == 0);
+    }
+    released(&m);
+    free(specialists);
+    return experts;
+}
+
 int main(int count, char **values) {
     REQUIRE(count == 2 && elisa_learn_abi_version() == 1 && strstr(elisa_learn_status_text(ASLEEP), "awake") != NULL);
     ElisaLearnMixtureRule rule = {.price = 0.01, .entropy = 0.01, .seed = 3};
-    Mixture m = described(), resumed = described();
+    Mixture m = described(EXPERTS, KEPT), resumed = described(EXPERTS, KEPT);
     REQUIRE(elisa_learn_network_begin(m.router, m.router_length, m.router_cells, m.router_size, 1) == 0);
     REQUIRE(elisa_learn_network_begin(m.experts, m.expert_length, m.expert_cells, m.expert_size, 2) == 0);
     REQUIRE(elisa_learn_mixture_begin(WHOLE(m), KEPT, &rule, NULL, 0) == 0);
@@ -133,5 +183,8 @@ int main(int count, char **values) {
     REQUIRE(elisa_learn_mixture_load(WHOLE(resumed), values[1]) == FORMAT);
     released(&m);
     released(&resumed);
+
+    double error = 0;
+    REQUIRE(grown(&error) > 1 && error < 0.08);
     return 0;
 }

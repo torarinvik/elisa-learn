@@ -16,6 +16,12 @@ from ._representations import (_NO_ORDER, CosineContrast, Decorrelation, Distanc
 _BUILTINS = {SquaredError: 0, Sparsity: 1, VarianceFloor: 2, Decorrelation: 3, Invariance: 4,
              NormalLikelihood: 5, MixtureLikelihood: 6, ChoiceLikelihood: 7, YesNoLikelihood: 8, QuantileError: 9,
              TripletContrast: 10, Recognition: 11, DistanceContrast: 12, CosineContrast: 13}
+# What the native code has to know of an objective besides its weight, as attributes: a scale, a power and a count.
+_SETTINGS = {VarianceFloor: ("floor", None, None), NormalLikelihood: ("floor", "even", None),
+             MixtureLikelihood: ("floor", None, "parts"), QuantileError: ("knee", None, "quantiles"),
+             ChoiceLikelihood: (None, None, "any_right"), Recognition: ("temperature", None, None),
+             **dict.fromkeys((TripletContrast, DistanceContrast, CosineContrast), ("margin", None, None))}
+_PAIRED = Invariance, TripletContrast, Recognition, DistanceContrast, CosineContrast
 _EMPTY = array("f")
 
 
@@ -31,48 +37,44 @@ class _Batch:
         self.reports = tuple((slots.get(name), name) for name in objectives)
         self.errors = tuple(member for member in self.members if type(member) is SquaredError)
         self.groups = tuple(member for member in self.members if type(member) is Decorrelation)
-        self.paired = tuple(member for member in self.members if type(member) in
-                            (Invariance, TripletContrast, Recognition, DistanceContrast, CosineContrast))
-
-        def indexed(*types):
-            return tuple((i, member) for i, member in self.bindings if type(member) in types)
-
-        self.spreads = indexed(VarianceFloor, NormalLikelihood, MixtureLikelihood)
-        self.marked = indexed(DistanceContrast, CosineContrast)
+        self.paired = tuple(member for member in self.members if type(member) in _PAIRED)
+        self.marked = tuple(member for member in self.members if type(member) in (DistanceContrast, CosineContrast))
+        self.choices = tuple(member for member in self.members if type(member) is ChoiceLikelihood)
+        self.targets = tuple(member for member in self.members if type(member) in
+                             (NormalLikelihood, MixtureLikelihood, YesNoLikelihood, QuantileError))
         self.configured = len(self.errors) > 1 or len(self.groups) > 1 or bool(self.marked)
-        self.triplets = indexed(TripletContrast)
-        self.recognitions = indexed(Recognition)
-        self.normals = indexed(NormalLikelihood)
-        self.mixtures = indexed(MixtureLikelihood)
-        self.quantiles = indexed(QuantileError)
-        self.choices = indexed(ChoiceLikelihood)
-        self.targets = indexed(NormalLikelihood, MixtureLikelihood, YesNoLikelihood, QuantileError)
         self.scales = array("f", [0.0]) * len(self.members)
         self.powers = self.scales[:]
         self.counts = array("Q", [0]) * len(self.members)
+        # The user may change a setting between two blocks, so each is read again for each.
+        self.settings = tuple(
+            (member, name, table, index) for index, member in self.bindings
+            for name, table in zip(_SETTINGS.get(type(member), ()), (self.scales, self.powers, self.counts)) if name)
         if self.configured or self.groups:
             self.precisions = [dict(values=_EMPTY) for _ in self.errors]
             self.precision_bindings = tuple(zip(self.errors, self.precisions))
-            for slot, (index, _) in enumerate(indexed(SquaredError)):
+            for slot, index in enumerate(index for index, member in self.bindings if type(member) is SquaredError):
                 self.counts[index] = slot
-            # Two names may refer to one generator. Borrow its state once and
-            # let each active occurrence draw in declaration order.
-            slots = {}
-            self.samplers = []
-            bindings = []
-            self.permutation = array("I")
-            for index, member in indexed(Decorrelation):
-                key = id(member)
-                if key not in slots:
-                    slots[key] = len(self.samplers)
-                    record = {"state": member._state, "group": member.group}
-                    self.samplers.append(record)
-                    bindings.append((member, record))
-                self.counts[index] = slots[key]
-            self.group_bindings = tuple(bindings)
+            self._share_generators()
         self.weights = array("d", [0.0]) * len(self.members)
         self.losses = self.weights[:]
         self.sizes = self.weights[:]
+
+    def _share_generators(self):
+        """Two names may refer to one generator. Borrow its state once and let each active one draw in declaration order."""
+        slots, self.samplers, bindings = {}, [], []
+        self.permutation = array("I")
+        for index, member in self.bindings:
+            if type(member) is not Decorrelation:
+                continue
+            key = id(member)
+            if key not in slots:
+                slots[key] = len(self.samplers)
+                record = {"state": member._state, "group": member.group}
+                self.samplers.append(record)
+                bindings.append((member, record))
+            self.counts[index] = slots[key]
+        self.group_bindings = tuple(bindings)
 
     def add(self, collection, rates, signals, inputs):
         for index, member in self.bindings:
@@ -95,42 +97,13 @@ class _Batch:
         for member in self.paired:
             if member.weight and block.batch % member.parts:
                 raise ValueError(f"{type(member).__name__} splits each step's batch into {member.parts} equal parts")
-        marks = _EMPTY
-        for index, member in self.marked:
-            if member.weight:
-                if marks is _EMPTY:
-                    marks = block.input("alike")
-                self.scales[index] = member.margin
-        for index, member in self.triplets:
-            if member.weight:
-                self.scales[index] = member.margin
-        for index, member in self.recognitions:
-            if member.weight:
-                self.scales[index] = member.temperature
+        marks = _wanted(block, self.marked, "alike")
         if targets is _EMPTY:
-            for _, member in self.targets:
-                if member.weight:
-                    targets = block.input("targets")
-                    break
-        for index, member in self.spreads:
+            targets = _wanted(block, self.targets, "targets")
+        answers = _wanted(block, self.choices, "answers")
+        for member, name, table, index in self.settings:
             if member.weight:
-                self.scales[index] = member.floor
-        for index, member in self.normals:
-            if member.weight:
-                self.powers[index] = member.even
-        for index, member in self.mixtures:
-            if member.weight:
-                self.counts[index] = member.parts
-        for index, member in self.quantiles:
-            if member.weight:
-                self.counts[index] = member.quantiles
-                self.scales[index] = member.knee
-        answers = _EMPTY
-        for index, member in self.choices:
-            if member.weight:
-                if answers is _EMPTY:
-                    answers = block.input("answers")
-                self.counts[index] = member.any_right
+                table[index] = getattr(member, name)
         if self.configured or sampling:
             try:
                 for member, record in self.precision_bindings:
@@ -176,6 +149,11 @@ class _Batch:
         if total != total:
             raise ValueError("objectives cannot read buffers of these sizes")
         return total
+
+
+def _wanted(block, members, name):
+    """The block's buffer of this name, if any of these objectives has a weight and so needs it."""
+    return block.input(name) if any(member.weight for member in members) else _EMPTY
 
 
 class Objectives:

@@ -1,0 +1,85 @@
+"""
+What it takes to look for a way from one code to another, and to make a habit of
+the ways that worked. Rows of codes, scores and actions lie one after another.
+"""
+include "../credit/rows.elisa"
+include "../credit/scaling.elisa"
+include "../objectives/outcomes.elisa"
+include "../estimation/linear.elisa"
+include "std:elisacore_math.elisa"
+
+module GoalRoutes:
+    private:
+        # The system's pow(), as in Python's `**`: it rounds one square in a thousand unlike a product does.
+        def squared(value: f64) -> f64:
+            pow(value, 2.0)
+
+        # Put the places of the largest of VALUES in LEADERS, the largest first and equals in order.
+        def lead(values: view[f32], leaders: mutable view[u32]) -> void can[Abort.Panic]:
+            for place in 0..<values.len |leaders|:
+                before = (count + (1 if value > values[place] or (value == values[place] and other < place) else 0) for other, value in values.enumerate() with count: usize = 0)
+                leaders[before] <- place.u32() if before < leaders.len
+
+        def copied[Number](source: view[Number], copy: mutable view[Number]) -> void can[Abort.Panic]:
+            for place, value in source.enumerate() |copy|:
+                copy[place] <- value
+
+        def pairs[Number](codes: view[f32], width: usize, actions: view[Number], each: usize, horizon: usize, read: mutable view[f32], taken: mutable view[Number]) -> bool can[Abort.Panic]:
+            return false if width == 0 or each == 0 or actions.len % each != 0
+            steps = actions.len / each
+            return false if codes.len != (steps + 1) * width or read.len != 2 * paired(steps, horizon) * width or taken.len != paired(steps, horizon) * each
+            for later in 1..<(steps if steps < horizon else horizon) + 1 |read, taken, pair: usize = 0| -> true:
+                for start in 0..<steps + 1 - later |read, taken|:
+                    copied(codes[start * width:(start + 1) * width], read[2 * pair * width:(2 * pair + 1) * width])
+                    copied(codes[(start + later) * width:(start + later + 1) * width], read[(2 * pair + 1) * width:2 * (pair + 1) * width])
+                    copied(actions[start * each:(start + 1) * each], taken[pair * each:(pair + 1) * each])
+                    pair <- pair + 1
+
+    public:
+        # How far each row of codes is from the goal.
+        def distances(codes: view[f32], goal: view[f32], found: mutable view[f64]) -> bool can[Abort.Panic]:
+            return false if goal.len == 0 or codes.len % goal.len != 0 or found.len != codes.len / goal.len
+            for row in 0..<found.len |found| -> true:
+                total = for place, aim in goal.enumerate() |sum: (high: f64, low: f64) = (high: 0.0, low: 0.0)| -> Linear::settled(sum):
+                    sum <- Linear::accumulate(sum, squared(codes[row * goal.len + place].f64() - aim.f64()))
+                found[row] <- pow(total, 0.5)
+
+        # The best choices of every row of scores, best first.
+        def choices(scores: view[f32], options: usize, leaders: mutable view[u32]) -> bool can[Abort.Panic]:
+            return false if options == 0 or scores.len == 0 or scores.len % options != 0 or leaders.len % (scores.len / options) != 0 or leaders.len / (scores.len / options) > options
+            for row in 0..<scores.len / options |leaders, kept: usize = leaders.len / (scores.len / options)| -> true:
+                lead(scores[row * options:(row + 1) * options], leaders[row * kept:(row + 1) * kept])
+
+        # The most probable vectors of every row that `Outcomes::mixture` reads, of PARTS guesses, most probable first.
+        def vectors(rates: view[f32], parts: usize, width: usize, leaders: mutable view[f32]) -> bool can[Abort.Panic, Memory.Allocate]:
+            stride = parts * (1 + 2 * width)
+            return false if stride == 0 or width == 0 or rates.len == 0 or rates.len % stride != 0 or leaders.len % (rates.len / stride * width) != 0
+            kept = leaders.len / (rates.len / stride * width)
+            return false if kept > parts
+            shares: mutable darray[f32] = [0.0.f32() for _ in 0..<parts]
+            order: mutable darray[u32] = [0.u32() for _ in 0..<kept]
+            for row in 0..<rates.len / stride |leaders| -> true:
+                _ = Outcomes::probabilities(rates[row * stride:row * stride + parts], parts, shares[:])
+                lead(shares[:], order[:])
+                for place, part in order.enumerate():
+                    copied(rates[row * stride + parts + part.usize() * width:row * stride + parts + (part.usize() + 1) * width], leaders[(row * kept + place) * width:(row * kept + place + 1) * width])
+
+        # How many pairs `pairs` makes of a way of so many actions.
+        def paired(actions: usize, horizon: usize) -> usize:
+            later = actions if actions < horizon else horizon
+            later * actions - later * (later - (1 if later != 0 else 0)) / 2
+
+        # Every code of a way beside each one that it led to at most HORIZON actions later, and what was done at the first.
+        # CODES has one more than there are actions, and each action is a choice, or EACH numbers.
+        def pair_choices(codes: view[f32], width: usize, actions: view[u32], each: usize, horizon: usize, read: mutable view[f32], taken: mutable view[u32]) -> bool can[Abort.Panic]:
+            pairs(codes, width, actions, each, horizon, read, taken)
+
+        def pair_vectors(codes: view[f32], width: usize, actions: view[f32], each: usize, horizon: usize, read: mutable view[f32], taken: mutable view[f32]) -> bool can[Abort.Panic]:
+            pairs(codes, width, actions, each, horizon, read, taken)
+
+        # Multiply what a network asks of its inputs by FACTOR, and add the columns from FIRST on that SIGNALS has rows of to it.
+        def hand_back(asked: mutable view[f32], stride: usize, first: usize, width: usize, factor: f32, signals: mutable view[f32]) -> bool can[Abort.Panic]:
+            return false if width == 0 or stride < width or first > stride - width or asked.len % stride != 0 or signals.len != asked.len / stride * width
+            Amounts::scale(asked, factor) if factor != 1.0
+            for row in 0..<asked.len / stride |signals| -> true:
+                Matrices::add_row(asked[row * stride + first:row * stride + first + width], signals[row * width:(row + 1) * width])

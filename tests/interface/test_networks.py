@@ -232,7 +232,8 @@ class FittingTest(unittest.TestCase):
 
     @unittest.skipIf(os.environ.get("CI"), "measures CPU time, which a shared machine does not do evenly")
     def test_a_long_fit_spends_under_one_percent_of_its_time_in_python(self) -> None:
-        batch, widths, passes = 8, (32, 64, 10), 100
+        # Python takes about a millisecond however long the fit is, so the fit must last more than a few tenths of a second.
+        batch, widths, passes = 8, (32, 64, 10), 400
         inputs, targets = (shaped(frames(seed, 100 * batch * width), batch, width) for seed, width in ((1, 32), (2, 10)))
         library, native = _functions()["fit"], 0
 

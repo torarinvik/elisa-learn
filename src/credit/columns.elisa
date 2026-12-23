@@ -1,0 +1,45 @@
+"""Buffers whose rows hold several things side by side."""
+
+include "../matrices/rows.elisa"
+include "./scaling.elisa"
+
+extend Amounts:
+    public:
+        # Copies rows of `source` into columns of the rows of `target`, from column `first`.
+        def put_columns(source: view[f32], source_width: usize, target: mutable view[f32], target_width: usize, first: usize) -> bool:
+            return false if not columns_fit(source, source_width, target, target_width, first)
+            for row in 0..<source.len / source_width:
+                values = source[row * source_width:(row + 1) * source_width]
+                destination: mutable view[f32] = target[row * target_width + first:row * target_width + first + source_width]
+                assert(values.len == destination.len)
+                Matrices::copy_row(values, destination)
+            true
+
+        # Adds rows of `source` to columns of the rows of `target`.
+        def add_columns(source: view[f32], source_width: usize, target: mutable view[f32], target_width: usize, first: usize) -> bool:
+            return false if not columns_fit(source, source_width, target, target_width, first)
+            for row in 0..<source.len / source_width:
+                values = source[row * source_width:(row + 1) * source_width]
+                destination: mutable view[f32] = target[row * target_width + first:row * target_width + first + source_width]
+                assert(values.len == destination.len)
+                Matrices::add_row(values, destination)
+            true
+
+        # Copies columns of the rows of `source` into the rows of `target`.
+        def take_columns(source: view[f32], source_width: usize, first: usize, target: mutable view[f32], target_width: usize) -> bool:
+            return false if not columns_fit(target, target_width, source, source_width, first)
+            for row in 0..<target.len / target_width:
+                values = source[row * source_width + first:row * source_width + first + target_width]
+                destination: mutable view[f32] = target[row * target_width:(row + 1) * target_width]
+                assert(values.len == destination.len)
+                Matrices::copy_row(values, destination)
+            true
+
+    private:
+        def columns_fit(narrow: view[f32], narrow_width: usize, wide: view[f32], wide_width: usize, first: usize) -> bool:
+            # Compare remaining space and row counts without overflowing offsets or sizes.
+            return false if:
+                narrow_width == 0 or narrow_width > wide_width
+                first > wide_width - narrow_width
+                narrow.len % narrow_width != 0 or wide.len % wide_width != 0
+            narrow.len / narrow_width == wide.len / wide_width

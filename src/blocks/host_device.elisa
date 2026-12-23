@@ -1,7 +1,11 @@
-"""Block learning on the processor: one network after another, with the matrix products on as many threads as the rule allows."""
+"""
+Block learning on the processor: one network after another, with the matrix
+products on as many threads as the rule allows. A curvature's settings come in
+single precision, as every device takes them, so that a training gives the same
+bits whether its blocks or their phases are asked for (`processor.elisa`).
+"""
 include "./block_training.elisa"
-include "./host_reverse.elisa"
-include "./host_descent.elisa"
+include "./host_phases.elisa"
 
 # The memory of a learner at work on the processor.
 struct HostRoom:
@@ -75,46 +79,29 @@ module HostBlocks:
             sums = 3 * each
             BoundaryMemory{adjoint: values[0:each], feature: values[each:2 * each], earlier_feature: values[2 * each:sums], products: values[sums:sums + neurons], squares: values[sums + neurons:sums + 2 * neurons], gains: values[sums + 2 * neurons:sums + 3 * neurons]}
 
+        # A block of one network, in its part of the room.
+        def block_of(work: HostWork, index: usize, steps: usize) -> HostBlock can[Abort.Panic]:
+            HostBlock{layers: layers_of(work, index), rates: share(work.rates, work.networks, index), credits: work.credits, shown: work.shown, smooth: work.smooth, gradient: share(work.gradients, work.networks, index), boundary: memory_of(work, index), extent: extent_of(work, steps), timing: timing_of(work)}
+
         # Tape a block of one network and answer its loss.
         def taped(work: HostWork, index: usize, block: Stretch) -> f64 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            layers = layers_of(work, index)
-            extent = extent_of(work, block.steps)
-            rates = share(work.rates, work.networks, index)
-            targets = lesson(work, work.lessons.targets, index, block)
-            HostForward::advance(layers, lesson(work, work.lessons.inputs, index, block), rates, extent, timing_of(work))
-            if BlockRules::calibrated(work.rule):
-                HostForward::hear(layers, targets, rates, work.credits, work.shown, extent, timing_of(work))
-            HostForward::settle(layers, rates, extent)
-            HostForward::loss(layers[layers.len - 1], targets, rates, extent)
-
-        # Leave one network's gradient of the block it has taped.
-        def reversed(work: HostWork, index: usize, block: Stretch, shown: HostReverse::Shown) -> void can[Abort.Panic, Unsafe.PointerCast]:
-            layers = layers_of(work, index)
-            extent = extent_of(work, block.steps)
-            rates = share(work.rates, work.networks, index)
-            HostReverse::credit(layers, shown, HostReverse::Tapes{rates: rates, credits: work.credits, shown: work.shown}, memory_of(work, index).adjoint, extent, timing_of(work))
-
-        def gathered(work: HostWork, index: usize, block: Stretch) -> void can[Abort.Panic, Unsafe.PointerCast]:
-            HostDescent::gather(layers_of(work, index), lesson(work, work.lessons.inputs, index, block), share(work.rates, work.networks, index), work.credits, share(work.gradients, work.networks, index), extent_of(work, block.steps), work.network_rule.threads.usize())
+            HostPhases::tape(block_of(work, index, block.steps), lesson(work, work.lessons.inputs, index, block), lesson(work, work.lessons.targets, index, block), BlockRules::calibrated(work.rule))
 
         # Take one network through a block, up to its gradient. LEARNS says whether the gains may.
         def credit_one(work: HostWork, index: usize, block: Stretch, learns: bool) -> f64 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             loss = taped(work, index, block)
-            layers = layers_of(work, index)
-            Matrices::fill(memory_of(work, index).adjoint, 0.0)
+            phases = block_of(work, index, block.steps)
+            HostPhases::reverse(phases, HostReverse::Shown.Targets(lesson(work, work.lessons.targets, index, block)), BlockRules::calibrated(work.rule))
             if BlockRules::calibrated(work.rule):
-                HostReverse::owed(layers, memory_of(work, index), batch(work), timing_of(work))
-            reversed(work, index, block, HostReverse::Shown.Targets(lesson(work, work.lessons.targets, index, block)))
-            if BlockRules::calibrated(work.rule):
-                HostReverse::calibrate(memory_of(work, index), layers, batch(work), work.rule.forgetting, learns)
+                HostPhases::calibrate(phases, work.rule.forgetting, learns)
             if BlockRules::whitens(work.rule):
-                HostReverse::whiten(layers, work.credits, work.smooth, work.rule.whitening, extent_of(work, block.steps), timing_of(work))
-            gathered(work, index, block)
+                HostPhases::whiten(phases, work.rule.whitening)
+            HostPhases::gather(phases, lesson(work, work.lessons.inputs, index, block))
             loss
 
         def descent_of(work: HostWork, eta: f64, adam_steps: u64) -> HostDescent::Descent:
             rule = work.network_rule
-            HostDescent::Descent{eta: eta.f32(), weight_decay: rule.weight_decay.f32(), momentum: rule.momentum.f32(), nesterov: rule.nesterov, second_decay: rule.second_decay.f32(), epsilon: rule.epsilon.f32(), adam_steps: adam_steps.u32() if rule.adam else 0}
+            HostDescent::Descent{eta: eta.f32(), keep: HostDescent::weight_keep(eta, rule.weight_decay), momentum: rule.momentum.f32(), nesterov: rule.nesterov, second_decay: rule.second_decay.f32(), epsilon: rule.epsilon.f32(), adam_steps: adam_steps.u32() if rule.adam else 0}
 
         # Block NUMBER of a stretch whose blocks have LENGTH steps, the last perhaps fewer.
         def part_of(stretch: Stretch, number: usize, length: usize) -> Stretch:
@@ -132,6 +119,10 @@ module HostBlocks:
                 before = first / work.rule.sequence * ((work.rule.sequence + work.rule.length - 1) / work.rule.length) if work.rule.sequence > 0 else 0
                 work.learner.network.counts[3] + (before + number + 1).u64()
             taken if taken < 2147483648 else 2147483648
+
+        # A setting as a device is told it.
+        def told(setting: f64) -> f64:
+            setting.f32().f64()
 
         # What the learner keeps of the boundary of network INDEX.
         def kept_of(work: HostWork, index: usize) -> mutable view[f64] can[Abort.Panic]:
@@ -210,21 +201,22 @@ module HostBlocks:
             Matrices::copy_row(work.gradients, work.held)
 
         def probe(work: HostWork, block: Stretch, seed: u32) -> void can[Abort.Panic, Unsafe.PointerCast]:
+            draw = HostReverse::ProbeDraw{key: Noise::key(seed, 0, (work.layers.len / work.networks).u32()), first_sample: 0, whole_batch: batch(work)}
             for index in 0..<work.networks:
-                Matrices::fill(memory_of(work, index).adjoint, 0.0)
-                reversed(work, index, block, HostReverse::Shown.Probe(Noise::key(seed, 0, (work.layers.len / work.networks).u32())))
-                gathered(work, index, block)
+                phases = block_of(work, index, block.steps)
+                HostPhases::reverse(phases, HostReverse::Shown.Probe(draw), false)
+                HostPhases::gather(phases, lesson(work, work.lessons.inputs, index, block))
 
         def fold(work: HostWork) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             for index in 0..<work.networks:
-                HostFactors::fold(layers_of(work, index), share(work.gradients, work.networks, index), factors_of(work.learner, index), work.rule.curvature.decay, work.rule.curvature.block)
+                HostFactors::fold(layers_of(work, index), share(work.gradients, work.networks, index), factors_of(work.learner, index), told(work.rule.curvature.decay), work.rule.curvature.block)
 
         def invert(work: HostWork, correction: f64) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            all index in 0..<work.networks where HostFactors::invert(layers_of(work, index), factors_of(work.learner, index), inverses_of(work.learner, index), BlockLearners::member(work.learner, index)[BlockLearners::Damping], correction, work.rule.curvature.block)
+            all index in 0..<work.networks where HostFactors::invert(layers_of(work, index), factors_of(work.learner, index), inverses_of(work.learner, index), told(BlockLearners::member(work.learner, index)[BlockLearners::Damping]), told(correction), work.rule.curvature.block)
 
         def divide(work: HostWork) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             for index in 0..<work.networks:
-                HostFactors::divide(layers_of(work, index), share(work.held, work.networks, index), inverses_of(work.learner, index), share(work.gradients, work.networks, index), work.rule.curvature.bound)
+                HostFactors::divide(layers_of(work, index), share(work.held, work.networks, index), inverses_of(work.learner, index), share(work.gradients, work.networks, index), told(work.rule.curvature.bound))
 
         def step(work: HostWork, eta: f64) -> void can[Abort.Panic]:
             for index in 0..<work.networks:

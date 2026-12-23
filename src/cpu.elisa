@@ -18,13 +18,15 @@ include "./reward/quantile_calls.elisa"
 include "./estimation/averages.elisa"
 include "./estimation/planning.elisa"
 include "./estimation/progress.elisa"
-include "./estimation/linear.elisa"
 include "./estimation/least_squares.elisa"
 include "./estimation/square_root_ridge.elisa"
 include "./interface/corrections.elisa"
 include "./interface/searches.elisa"
 include "./interface/contexts.elisa"
 include "./interface/successors.elisa"
+include "./prediction/world_frames.elisa"
+include "./prediction/plan_search.elisa"
+include "./prediction/goal_routes.elisa"
 include "./estimation/kalman.elisa"
 include "./estimation/calibration.elisa"
 include "./estimation/pooling.elisa"
@@ -38,9 +40,9 @@ include "./objectives/quantiles.elisa"
 include "./objectives/streaming.elisa"
 include "./objectives/collection.elisa"
 include "./objectives/sampled.elisa"
-include "./experts/routing.elisa"
+include "./experts/passes.elisa"
 include "./experts/rivalry.elisa"
-include "./experts/team.elisa"
+include "./experts/expert_calls.elisa"
 include "./experts/blocks.elisa"
 include "./experts/fused.elisa"
 include "./experts/routed.elisa"
@@ -53,7 +55,9 @@ include "./plasticity/importance.elisa"
 include "./plasticity/rehearsal.elisa"
 include "./plasticity/feature_gates.elisa"
 include "./plasticity/capacity.elisa"
-include "./hierarchy/predictive_coding.elisa"
+include "./plasticity/picking.elisa"
+include "./plasticity/neurons.elisa"
+include "./hierarchy/hierarchies.elisa"
 include "./python_buffer.elisa"
 
 # The binding may batch exact lists and tuples. Other rows can run user
@@ -387,6 +391,21 @@ export pymodule _cpu:
     fn yes_no_signals = Outcomes::yes_no
     fn choice_probabilities = Outcomes::probabilities
     fn plan_scores = Planning::scores
+    fn plan_search_cells = PlanSearches::cells
+    fn plan_search_begin = PlanSearches::begin
+    fn plan_search_draw = PlanSearches::draw_kept
+    fn plan_search_learn = PlanSearches::learn
+    fn world_fill = WorldFrames::fill
+    fn world_teach = WorldFrames::teach
+    fn world_likelihood = WorldFrames::likelihood
+    fn world_expect = WorldFrames::expect
+    fn goal_distances = GoalRoutes::distances
+    fn goal_choices = GoalRoutes::choices
+    fn goal_vectors = GoalRoutes::vectors
+    fn goal_pairs = GoalRoutes::paired
+    fn goal_pair_choices = GoalRoutes::pair_choices
+    fn goal_pair_vectors = GoalRoutes::pair_vectors
+    fn hand_back_signals = GoalRoutes::hand_back
     fn bandit_begin = BanditCalls::begin
     fn bandit_choose = BanditCalls::choose
     fn bandit_choose_any = BanditCalls::choose_any
@@ -536,6 +555,14 @@ export pymodule _cpu:
     fn schedule_routers = DenseLayer::schedule_routers
     fn remember_team = DenseLayer::remember_team
     fn step_scheduled_team = DenseLayer::step_scheduled_team
+    fn route_experts = ExpertPasses::route
+    fn answer_experts = ExpertPasses::answer
+    fn mix_answers = ExpertPasses::mix
+    fn credit_answers = ExpertPasses::credit
+    fn reverse_experts = ExpertPasses::reverse
+    fn settle_experts = ExpertPasses::settle
+    fn teach_experts = ExpertPasses::teach
+    fn reward_router = ExpertPasses::reward
     fn choose_experts = Routing::choose
     fn choose_team = Routing::choose_team
     fn explore_team = Routing::explore_team
@@ -549,15 +576,17 @@ export pymodule _cpu:
     fn pull_parameters = DenseLayer::pull_parameters
     fn follow_path = DenseLayer::follow_path
     fn limit_change = DenseLayer::limit_change
-    fn weigh_agreement = DenseLayer::weigh_agreement
+    fn weigh_neurons = Neurons::weigh
     fn weigh_parameters = DenseLayer::weigh_parameters
     fn draw_signals = DenseLayer::draw_signals
     fn keep_examples = Rehearsal::keep
     fn draw_examples = Rehearsal::draw
-    fn weigh_decays = DenseLayer::weigh_decays
+    fn choose_decays = Neurons::choose_decays
     fn see_hierarchy = PredictiveCoding::see
     fn learn_hierarchy = PredictiveCoding::learn
-    fn predict_level = PredictiveCoding::predict
+    fn draw_hierarchy = Hierarchies::draw
+    fn predict_levels = Hierarchies::predict
+    fn complete_rows = Hierarchies::complete
     fn quantile_signals = Quantiles::teach_features
     fn teach_quantiles = Quantiles::teach
     fn weigh_outcomes = QuantileCritics::weigh_outcomes
@@ -572,8 +601,24 @@ export pymodule _cpu:
     fn miss_targets = Rivalry::miss
     fn settle_rivals = Rivalry::settle
     fn compete = Rivalry::compete
-    fn follow_rivals = Rivalry::follow
+    fn begin_specialists = ExpertCalls::begin_specialists
+    fn restart_specialists = Specialists::restart
+    fn follow_specialists = Specialists::follow
+    fn begin_turns = Turns::begin
+    fn acting_learner = Turns::acting
+    fn take_turn = ExpertCalls::take_turn
+    fn pass_turn_by = Turns::pass_by
+    fn pass_turn_over = Turns::pass_over
+    fn leave_turn = Turns::leave
+    fn seed_random = ExpertCalls::seed
+    fn nudge_weights = ExpertCalls::nudge
     fn share_out = Rivalry::share_out
-    fn pick_values = DenseLayer::pick_values
-    fn follow_neurons = DenseLayer::follow_neurons
-    fn weigh_neurons = DenseLayer::weigh_neurons
+    fn pick_values = Picking::pick
+    fn share_copies = Picking::share
+    fn average_values = Picking::average
+    fn capacity_cells = Capacity::cells
+    fn capacity_begin = Capacity::begin
+    fn capacity_weigh = Capacity::weigh
+    fn capacity_observe = Capacity::observe
+    fn capacity_absorb = Capacity::absorb
+    fn capacity_moved = Capacity::moved

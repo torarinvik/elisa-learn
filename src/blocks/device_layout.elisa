@@ -1,17 +1,11 @@
-"""How a GPU trainer finds its model state among a network's cells, which it takes as they are."""
-include "./network.elisa"
+"""Where a device finds the layers of a network whose cells it takes as its model state."""
+include "../networks/network.elisa"
 include "../gpu/layout.elisa"
 
-extend DenseNetworks:
-    public:
-        # What a step leaves of each weight before it moves.
-        def lent_keep(rule: NetworkRule) -> f32:
-            weight_keep(rule)
-
-module GpuStates:
+module DeviceLayouts:
     public:
         # What a trainer is told of every layer of a network, or of a population's first.
-        def layout_of(network: DenseNetwork) -> darray[Layout::LayerLayout] can[Abort.Panic, Memory.Allocate]:
+        def of(network: DenseNetwork) -> darray[Layout::LayerLayout] can[Abort.Panic, Memory.Allocate]:
             [layer_layout(network, layer, place) for layer, place in NetworkLayout::places(network.counts).enumerate()]
 
         # How a layer descends in a call whose first step is Adam's step number FIRST_STEP, counted from zero.
