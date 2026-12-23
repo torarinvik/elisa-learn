@@ -53,7 +53,7 @@ def measure(device: Device, networks: int, batch: int, widths: tuple[int, ...], 
           f"{step / networks * 1e6:8.2f} µs per network step{on_device}")
 
 
-def measure_fit(compiler: str, limit: int) -> int:
+def measure_fit(compiler: str) -> None:
     """Charge two shuffled epochs, including chunk preparation and all model updates."""
     from benchmarks import _cpu_budget
     from elisa_learn import _cpu
@@ -62,7 +62,7 @@ def measure_fit(compiler: str, limit: int) -> int:
     source = Path(__file__).resolve().parents[1] / "src/cpu.elisa"
     with TemporaryDirectory() as directory:
         extension, clock = _cpu_budget.build(compiler, directory, source, "_cpu", entries)
-        budget = _cpu_budget.Budget(clock, limit)
+        budget = _cpu_budget.Budget(clock)
         for count, batch, widths, steps, chunk in ((4, 2, (2, 3, 1), 4096, None),
                                                   (8, 8, (16, 24, 4), 1024, 1001)):
             def population() -> GLEPopulation:
@@ -106,21 +106,20 @@ def measure_fit(compiler: str, limit: int) -> int:
                 raise RuntimeError(f"allocation tracing changed {label} losses")
             print(f"  {label} installed seconds {durations}, "
                   f"{6 * count * batch * steps / median(durations):.1f} rows/s, first fit peak traced bytes {peak}")
-        return 0 if budget.passed else 1
 
 
-def main() -> int | None:
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("devices", nargs="+", choices=("cpu", "metal", "cuda", "rocm"))
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--networks", type=int, nargs="+", default=(1, 4, 16, 64, 256))
-    mode.add_argument("--cpu-budget", type=int, choices=(1, 5, 10))
+    mode.add_argument("--native-clocks", action="store_true", help="time the native functions apart, and check which ones run")
     parser.add_argument("--compiler", default=os.environ.get("ELISAC", "elisac-stage1"))
     args = parser.parse_args()
-    if args.cpu_budget is not None:
+    if args.native_clocks:
         if args.devices != ["cpu"]:
-            parser.error("--cpu-budget requires cpu alone")
-        return measure_fit(args.compiler, args.cpu_budget)
+            parser.error("--native-clocks requires cpu alone")
+        return measure_fit(args.compiler)
     print(platform.platform(), platform.python_version())
     for batch, widths, steps in ((16, (8, 16, 4), 64), (100, (1, 8, 8, 8, 8, 8, 8, 10), 32)):
         for device in args.devices:

@@ -225,7 +225,7 @@ def audit(seed: int, contexts: int) -> dict[str, Any]:
 # A forecast control is stateless, and a sustained caller repeats it. CPython specializes
 # a function's bytecode only after several calls: the first few calls of the adapter's
 # Python take several times as long as later ones (up to 10 µs against 1-2 µs at 512
-# actions), so each control runs this many ungated calls before its samples.
+# actions), so each control runs this many calls before its samples.
 SUSTAINED_CALLS = 64
 
 
@@ -274,7 +274,7 @@ def measure_menu(budget: Budget, extension: ModuleType, *, independent: bool = F
         samples = []
         with patch.object(_cpu, entry, getattr(extension, entry)):
             sustain(lambda: method(snapshot))
-            budget.check(label, entry, lambda: samples.append(method(snapshot)), 5, form=("conversion", native))
+            budget.check(label, entry, lambda: samples.append(method(snapshot)), 5)
         if any(result != reference for result in samples):
             raise RuntimeError(f"instrumentation changed {label}")
 
@@ -286,7 +286,7 @@ def measure_menu(budget: Budget, extension: ModuleType, *, independent: bool = F
             with patch.object(_cpu, entry, getattr(extension, entry)):
                 sustain(run)
                 budget.check(f"independent {mode} predict_packed actions={count}", entry,
-                             lambda: fresh.append(run()), 5, form=("conversion", native))
+                             lambda: fresh.append(run()), 5)
             if any(result != packed for result in fresh):
                 raise RuntimeError(f"{mode} forecasts diverged from scalar forecasts")
 

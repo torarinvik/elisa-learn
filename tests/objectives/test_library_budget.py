@@ -31,7 +31,7 @@ class LibraryClocks(unittest.TestCase):
             expected = {teams.measure(3, form, "adam", 0.0, True) for form in teams.FORMS}
             self.assertEqual(len(expected), 1)
             clocks = _library_budget.build(directory)
-            budget = Budget(clocks, 10)
+            budget = Budget(clocks)
             with _library_budget.timed(clocks):
                 self.assertEqual({teams.measure(3, form, "adam", 0.0, True, budget) for form in teams.FORMS}, expected)
             clocks.learn_calls.restype = c_uint64

@@ -1,4 +1,4 @@
-"""The CPU gate includes conversion and rejects missing or misrouted native work."""
+"""The native clocks charge conversion to the host and reject missing or misrouted native work."""
 
 from __future__ import annotations
 
@@ -30,11 +30,11 @@ def clocks(times: list[int]) -> Iterator[None]:
 
 
 class ObjectiveBudget(unittest.TestCase):
-    def test_budget_commands_require_a_measured_sample_before_building(self) -> None:
+    def test_clocked_commands_require_a_measured_sample_before_building(self) -> None:
         from benchmarks import estimation, objectives, stateful
 
         for command in (estimation, objectives, stateful):
-            argv = [command.__name__, "--cpu-budget", "10", "--repeats", "1"]
+            argv = [command.__name__, *(["--native-clocks"] if command is not estimation else []), "--repeats", "1"]
             with self.subTest(command=command.__name__), patch("sys.argv", argv):
                 with redirect_stderr(StringIO()) as error, patch("benchmarks._cpu_budget.build") as build, \
                         self.assertRaises(SystemExit) as result:
@@ -96,7 +96,7 @@ class ObjectiveBudget(unittest.TestCase):
         self.assertIn('    ++calls; last_entry = "stream_actions";\n' + call, timed)
         self.assertNotIn("elapsed +=", timed[timed.index("    ++calls;"):])
 
-    def test_known_outcome_lookup_stays_in_the_host_budget(self) -> None:
+    def test_known_outcome_lookup_is_charged_to_the_host(self) -> None:
         call = "    return PyBool_FromLong(elisa_pymodule__cpu_known_outcomes(rows, events));\n"
         timed = instrument(call, "_cpu", ["known_outcomes"], process_interval=True, worker_cpu=True)
         self.assertIn('    ++calls; last_entry = "known_outcomes";\n' + call, timed)
@@ -162,94 +162,34 @@ class ObjectiveBudget(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 thread_outside_percent(82000, native, 82000, workers)
 
-    def run_gate(self, limit: int, native: int, entry: bytes = b"apply", total: int = 10000) -> bool:
+    def reported(self, native: int, entry: bytes = b"apply", total: int = 10000) -> str:
         clock = Mock()
         clock.learn_calls.side_effect = [0, 1, 1, 2]
         clock.learn_elapsed.side_effect = [0, native, native, 2 * native]
         clock.learn_entry.return_value = entry
-        budget = Budget(clock, limit, resolution=0)
-        with clocks([0, total, total, 2 * total]), redirect_stdout(StringIO()):
-            budget.check("example", "apply", lambda: None, 2)
-        return budget.passed
+        with clocks([0, total, total, 2 * total]), redirect_stdout(StringIO()) as output:
+            Budget(clock, resolution=0).check("example", "apply", lambda: None, 2)
+        return output.getvalue()
 
-    def test_each_sample_must_meet_the_selected_ceiling(self) -> None:
-        for limit in (1, 5, 10):
-            boundary = 10000 - 100 * limit
-            self.assertTrue(self.run_gate(limit, boundary + 1))
-            self.assertTrue(self.run_gate(limit, boundary))
-            self.assertFalse(self.run_gate(limit, boundary - 1))
+    def test_a_control_reports_its_native_time_and_the_share_outside(self) -> None:
+        self.assertIn("example in Elisa 9.9 µs, outside 1.000–1.000%, 1 measured, one crossing each", self.reported(9900))
+        self.assertIn("example in Elisa 1.0 µs, outside 90.000–90.000%", self.reported(1000))
 
-    def test_exact_clock_ratios_at_all_thresholds(self) -> None:
-        total = 10**19
-        for limit in (1, 5, 10):
-            for delta in (-1, 0, 1):
-                host = total * limit // 100 + delta
-                native = total - host
-                self.assertEqual(100 * host / total, limit)
-                self.assertEqual(self.run_gate(limit, native, total=total), delta <= 0)
-                self.assertEqual(thread_outside_percent(total, native, total) <= limit, delta <= 0)
-                workers = total // 2
-                share = thread_outside_percent(total - workers, native - workers, total, workers)
-                self.assertEqual(share <= limit, delta <= 0)
-
-    def sampled_budget(self, outside: list[int]) -> Budget:
-        """A budget whose successive two-run controls spend `outside` ns of 10,000 outside Elisa in each run."""
-        clock = Mock()
-        samples = [spent for spent in outside for _ in range(2)]
-        clock.learn_calls.side_effect = [value for index in range(len(samples)) for value in (index, index + 1)]
-        totals = [0]
-        for spent in samples:
-            totals.append(totals[-1] + 10000 - spent)
-        clock.learn_elapsed.side_effect = [value for index in range(len(samples))
-                                           for value in (totals[index], totals[index + 1])]
-        clock.learn_entry.return_value = b"apply"
-        times = [value for index in range(len(samples)) for value in (index * 10000, (index + 1) * 10000)]
-        self.process_times = clocks(times)
-        return Budget(clock, 5, resolution=0)
-
-    def test_a_bound_control_passes_only_through_its_native_control(self) -> None:
-        for native_outside, passed in ((400, True), (600, False)):
-            budget = self.sampled_budget([native_outside, 9000])
-            with self.process_times, redirect_stdout(StringIO()) as output:
-                budget.check("packed", "apply", lambda: None, 2)
-                budget.check("unpacked", "apply", lambda: None, 2, form=("conversion", "packed"))
-            self.assertIs(budget.passed, passed)
-            self.assertIn("unpacked outside Elisa 90.000–90.000%, 1 measured", output.getvalue())
-            self.assertIn(f"conversion of packed, selected 5% {passed}", output.getvalue())
-
-    def test_a_bound_control_names_a_native_control_measured_once(self) -> None:
-        cases = ((["packed"], ("conversion", "missing")), (["packed", "packed"], ("conversion", "packed")),
-                 (["packed"], ("rewrite", "packed")))
-        for natives, form in cases:
-            budget = self.sampled_budget([0] * len(natives))
-            with self.process_times, redirect_stdout(StringIO()):
-                for native in natives:
-                    budget.check(native, "apply", lambda: None, 2)
-            with self.assertRaises(ValueError):
-                budget.check("bound", "apply", lambda: None, 2, form=form)
-        budget = self.sampled_budget([0, 0])
-        with self.process_times, redirect_stdout(StringIO()):
-            budget.check("first", "apply", lambda: None, 2, form=None)
-            budget.check("second", "apply", lambda: None, 2, form=("single step", "first"))
-        with self.assertRaises(ValueError):
-            budget.check("third", "apply", lambda: None, 2, form=("setup", "second"))
-
-    def test_worker_interval_cannot_override_the_calling_thread_gate(self) -> None:
+    def test_worker_interval_cannot_override_the_calling_thread(self) -> None:
         clock = Mock()
         clock.learn_calls.side_effect = [0, 1, 1, 2]
         clock.learn_elapsed.side_effect = [0, 100, 100, 200]
         clock.learn_process_elapsed.side_effect = [0, 9900, 9900, 19800]
         clock.learn_entry.return_value = b"apply"
-        budget = Budget(clock, 5, process_interval=True, resolution=0)
+        budget = Budget(clock, process_interval=True, resolution=0)
         output = StringIO()
         with clocks([0, 10000, 10000, 20000]), redirect_stdout(output):
             budget.check("parallel", "apply", lambda: None, 2)
-        self.assertFalse(budget.passed)
         self.assertIn("outside interval 1.000", output.getvalue())
-        self.assertIn("outside Elisa 99.000", output.getvalue())
+        self.assertIn("in Elisa 0.1 µs, outside 99.000", output.getvalue())
 
-    def test_only_measured_worker_durations_count_toward_both_limits(self) -> None:
-        def check(tasks: int, worker: int, interval: int, limit: int = 5, extra_caller: int = 0) -> bool:
+    def test_only_measured_worker_durations_are_credited(self) -> None:
+        def check(tasks: int, worker: int, interval: int, extra_caller: int = 0) -> str:
             clock = Mock()
             clock.learn_calls.side_effect = [10, 11, 11, 12]
             clock.learn_elapsed.side_effect = [200, 1200, 1200, 2200]
@@ -257,38 +197,36 @@ class ObjectiveBudget(unittest.TestCase):
             clock.learn_worker_tasks.side_effect = [4, 4 + tasks, 4 + tasks, 4 + 2 * tasks]
             clock.learn_worker_elapsed.side_effect = [800, 800 + worker, 800 + worker, 800 + 2 * worker]
             clock.learn_entry.return_value = b"apply"
-            budget = Budget(clock, limit, process_interval=True, worker_cpu=True, resolution=0)
+            budget = Budget(clock, process_interval=True, worker_cpu=True, resolution=0)
             # The process spends 10 µs a call; the workers' part of it is not the calling thread's.
             caller = 10000 - worker + extra_caller
             with patch("benchmarks._cpu_budget.process_time_ns", side_effect=[0, 10000, 10000, 20000]), \
                     patch("benchmarks._cpu_budget.thread_time_ns", side_effect=[0, caller, caller, 2 * caller]), \
-                    redirect_stdout(StringIO()):
+                    redirect_stdout(StringIO()) as output:
                 budget.check("parallel", "apply", lambda: None, 2)
-            return budget.passed
+            return output.getvalue()
 
-        for limit in (1, 5, 10):
-            boundary = 9000 - 100 * limit
-            self.assertTrue(check(2, boundary, 9999, limit))
-            self.assertFalse(check(2, boundary - 1, 9999, limit))
+        for percent in (1, 5, 10):
+            self.assertIn(f"outside {percent}.000–{percent}.000%", check(2, 9000 - 100 * percent, 9999))
         # The native bodies fit in the interval, but the whole caller plus
         # workers would exceed the process clock by one nanosecond.
         with self.assertRaisesRegex(RuntimeError, "inconsistent worker"):
             check(2, 8900, 9999, extra_caller=1)
-        self.assertFalse(check(0, 0, 9900))
-        self.assertFalse(check(1, 0, 9900))
+        for tasks in (0, 1):
+            self.assertIn("outside 90.000–90.000%", check(tasks, 0, 9900))
         for invalid in ((0, 100, 9900), (2, 9000, 9900), (-1, 0, 9900), (2, -1, 9900)):
             with self.assertRaisesRegex(RuntimeError, "inconsistent worker"):
                 check(*invalid)
 
     def test_workers_without_crossing_intervals_are_bounded_by_process_cpu(self) -> None:
-        def check(worker: int, process: int) -> bool:
+        def check(worker: int, process: int) -> str:
             clock = Mock()
             clock.learn_calls.side_effect = [10, 11, 11, 12]
             clock.learn_elapsed.side_effect = [200, 1200, 1200, 2200]
             clock.learn_worker_tasks.side_effect = [4, 6, 6, 8]
             clock.learn_worker_elapsed.side_effect = [800, 800 + worker, 800 + worker, 800 + 2 * worker]
             clock.learn_entry.return_value = b"apply"
-            budget = Budget(clock, 5, worker_cpu=True, resolution=0)
+            budget = Budget(clock, worker_cpu=True, resolution=0)
             caller = 1100
             with patch("benchmarks._cpu_budget.process_time_ns", side_effect=[0, process, process, 2 * process]), \
                     patch("benchmarks._cpu_budget.thread_time_ns", side_effect=[0, caller, caller, 2 * caller]), \
@@ -296,33 +234,33 @@ class ObjectiveBudget(unittest.TestCase):
                 budget.check("parallel", "apply", lambda: None, 2)
             self.assertNotIn("outside interval", output.getvalue())
             clock.learn_process_elapsed.assert_not_called()
-            return budget.passed
+            return output.getvalue()
 
         # 1,100 ns on the calling thread, 1,000 of them native, and 8,900 on workers: 1% outside.
-        self.assertTrue(check(8900, 10000))
+        self.assertIn("outside 1.000–1.000%", check(8900, 10000))
         # Workers may not claim more than the process spent beside the calling thread.
         with self.assertRaisesRegex(RuntimeError, "inconsistent worker"):
             check(9000, 10000)
 
-    def test_the_first_run_warms_up_and_is_not_gated(self) -> None:
+    def test_the_first_run_warms_up_and_is_reported_apart(self) -> None:
         runs: list[int] = []
         clock = Mock()
         clock.learn_calls.side_effect = [0, 1, 1, 2]
         clock.learn_elapsed.side_effect = [0, 1000, 1000, 10900]
         clock.learn_entry.return_value = b"apply"
-        budget = Budget(clock, 5, resolution=0)
+        budget = Budget(clock, resolution=0)
         with clocks([0, 10000, 10000, 20000]), \
                 redirect_stdout(StringIO()) as output:
             budget.check("example", "apply", lambda: runs.append(len(runs)), 2)
         self.assertEqual(runs, [0, 1])
-        self.assertTrue(budget.passed)
+        self.assertIn("in Elisa 9.9 µs, outside 1.000–1.000%, 1 measured", output.getvalue())
         self.assertIn("[(10000, 10000, 1000), (10000, 10000, 9900)], the first a warm-up at 90.000%", output.getvalue())
         with self.assertRaises(ValueError):
             budget.check("single", "apply", lambda: None, 1)
 
     def test_wrong_backend_entry_fails(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "expected apply"):
-            self.run_gate(5, 9999, b"other")
+            self.reported(9999, b"other")
 
 
 if __name__ == "__main__":

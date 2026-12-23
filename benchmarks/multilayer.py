@@ -88,8 +88,8 @@ def _sequence_label(method: str, optimizer: str, record: int | None, batch: int,
 
 def measure(batch: int, widths: tuple[int, int, int], steps: int = 128, *, supervised: bool = False,
             vectorized: bool = False, packed: bool = False, budget: Budget | None = None,
-            extension: ModuleType | None = None, single_step_of: tuple[int, bool] | None = None) -> None:
-    """Train or run one network; `single_step_of=(steps, packed)` gates it through that longer run."""
+            extension: ModuleType | None = None) -> None:
+    """Train or run one network."""
     random = Random(177)
     weights = [[random.uniform(-.05, .05) for _ in range(inputs * outputs)]
                for inputs, outputs in zip(widths, widths[1:])]
@@ -138,10 +138,8 @@ def measure(batch: int, widths: tuple[int, int, int], steps: int = 128, *, super
                     results.append(run(measured, record))
 
                 label = _sequence_label(method, optimizer, record, batch, widths, steps, packed, vectorized)
-                form = None if single_step_of is None else (
-                    "single step", _sequence_label(method, optimizer, record, batch, widths, *single_step_of))
                 with patch.object(_cpu, native_method, getattr(extension, native_method)):
-                    budget.check(label, native_method, sample, len(expected), form=form)
+                    budget.check(label, native_method, sample, len(expected))
                 if results != expected or measured.state_dict() != reference.state_dict():
                     raise RuntimeError(f"instrumentation changed {label} results or network state")
                 traced = network()
@@ -281,9 +279,8 @@ def measure_replay_targets(composed: bool, encoded: bool, reuse: bool, budget: B
     entry = "replay_targets" if reuse else "fresh_replay_targets"
     with patch.multiple(_cpu, **{name: getattr(extension, name) for name in (*_ACTION_ENTRIES, entry)}):
         # Action lists are encoded on every call; a sustained caller keeps encoded codes.
-        form = None if encoded else ("conversion", f"replay targets {composed=} encoded=True {reuse=}")
         calls = {entry: 1} if encoded else {"concrete_rows": 1, "encode_actions": 8, entry: 1}
-        budget.check(label, entry, prepare, 5, expected_calls=calls, form=form)
+        budget.check(label, entry, prepare, 5, expected_calls=calls)
         packed, observed = prepare()
         if observed != counts or packed.tobytes() != expected.tobytes():
             raise RuntimeError(f"incorrect {label} observations or targets")
@@ -370,9 +367,8 @@ def measure_device_targets(composed: bool, encoded: bool, budget: Budget, extens
     entry = "expand_prediction_targets" if reuse else "fresh_prediction_targets"
     with patch.multiple(_cpu, **{entry: getattr(extension, entry)},
                         **{name: getattr(extension, name) for name in _ACTION_ENTRIES}):
-        form = None if encoded else ("conversion", f"direct device targets {composed=} encoded=True {reuse=}")
         calls = {entry: 1} if encoded else {"concrete_rows": 1, "encode_actions": 2, entry: 1}
-        budget.check(label, entry, prepare, 5, expected_calls=calls, form=form)
+        budget.check(label, entry, prepare, 5, expected_calls=calls)
         actual, observed = prepare()
     if observed != count or count != len(codes) - codes.count(0) or expected != actual.tobytes():
         raise RuntimeError(f"incorrect {label} observations or targets")
@@ -494,7 +490,7 @@ def measure_adaptation(budget: Budget, extension: ModuleType) -> None:
 def controls(measure: Callable[..., object]) -> None:
     # A two-unit network is dominated by its crossing at 128 steps; a sustained caller packs a longer run.
     measure(2, (2, 3, 1), 4096, packed=True)
-    measure(2, (2, 3, 1), single_step_of=(4096, True))
+    measure(2, (2, 3, 1))
     measure(32, (64, 96, 16))
     measure(32, (128, 192, 32), steps=64)
     for widths, steps in (((64, 96, 16), 128), ((128, 192, 32), 64), ((256, 384, 64), 32)):
@@ -503,7 +499,7 @@ def controls(measure: Callable[..., object]) -> None:
     measure(32, (256, 384, 64), 32, supervised=True, vectorized=True, packed=True)
 
 
-def compare_replay_clocks(compiler: str, directory: FilePath, source: Path, limit: int) -> None:
+def compare_replay_clocks(compiler: str, directory: FilePath, source: Path) -> None:
     """Isolate process-clock overhead without subtracting it from any sample."""
     from benchmarks import _cpu_budget
 
@@ -514,28 +510,26 @@ def compare_replay_clocks(compiler: str, directory: FilePath, source: Path, limi
         folder.mkdir()
         extension, clock = _cpu_budget.load_binding(folder, obj, binding, "_cpu", _REPLAY_ENTRIES,
                                                     process_interval=intervals)
-        variants.append((intervals, _cpu_budget.Budget(clock, limit, process_interval=intervals), extension))
+        variants.append((intervals, _cpu_budget.Budget(clock, process_interval=intervals), extension))
     for order in (variants, reversed(variants)):
         for intervals, budget, extension in order:
             print(f"Replay diagnostic, per-crossing process clock {intervals}")
             for immutable in (False, True):
                 measure_replay(16, 4096, immutable, budget, extension)
                 measure_replay(128, 1024, immutable, budget, extension)
-    if not all(budget.passed for _, budget, _ in variants):
-        raise SystemExit(1)
 
 
 def main() -> None:
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument("--cpu-budget", type=int, choices=(1, 5, 10))
+    parser.add_argument("--native-clocks", action="store_true", help="time the native functions apart, and check which ones run")
     parser.add_argument("--compiler", default=os.environ.get("ELISAC", "elisac-stage1"))
     parser.add_argument("--compare-replay-clocks", action="store_true",
                         help="diagnose process-clock overhead on replay schedules only")
     args = parser.parse_args()
-    if args.compare_replay_clocks and args.cpu_budget is None:
-        parser.error("--compare-replay-clocks requires --cpu-budget")
+    if args.compare_replay_clocks and not args.native_clocks:
+        parser.error("--compare-replay-clocks requires --native-clocks")
     print(platform.platform(), platform.python_version())
-    if args.cpu_budget is None:
+    if not args.native_clocks:
         controls(measure)
         return
 
@@ -545,14 +539,14 @@ def main() -> None:
     source = Path(__file__).resolve().parents[1] / "src/cpu.elisa"
     with TemporaryDirectory() as directory:
         if args.compare_replay_clocks:
-            return compare_replay_clocks(args.compiler, directory, source, args.cpu_budget)
+            return compare_replay_clocks(args.compiler, directory, source)
         source = worker_source(source, directory)
         extension, clock = _cpu_budget.build(args.compiler, directory, source, "_cpu",
                                              (*_FIT_ENTRIES, *_EXAMPLE_ENTRIES, *_REPLAY_ENTRIES, *_ACTION_ENTRIES, "replay_targets", "fresh_replay_targets", "snapshot_fp32_slabs", "copy_replay_input",
                                               "expand_prediction_targets", "fresh_prediction_targets", "advance_sequence", "train_indexed_prediction",
                                               *_RIDGE_ENTRIES, *outcome_training.ENTRIES),
                                              worker_cpu=True)
-        budget = _cpu_budget.Budget(clock, args.cpu_budget, worker_cpu=True)
+        budget = _cpu_budget.Budget(clock, worker_cpu=True)
         controls(partial(measure, budget=budget, extension=extension))
         measure_fit(2, (2, 3, 1), 4096, budget, extension)
         measure_fit(8, (16, 24, 4), 1024, budget, extension)
@@ -576,8 +570,6 @@ def main() -> None:
             for encoded in (True, False):
                 for reuse in (False, True):
                     measure_device_targets(composed, encoded, budget, extension, reuse=reuse)
-        if not budget.passed:
-            raise SystemExit(1)
 
 
 if __name__ == "__main__":

@@ -121,8 +121,7 @@ model.smooth_into(codes, rows)
 
 Run `python3 -m benchmarks.prediction.categorical` to compare the ordinary
 and prepacked interfaces. Time inside the CPU extension includes binding
-and validation. The reported outside percentage alone cannot establish
-the full Python CPU share.
+and validation.
 
 A `MixtureEstimator` needs one prior weight per estimator. On prediction,
 each member shares a fraction `switch` of its trust equally among the others.

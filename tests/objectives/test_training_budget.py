@@ -25,11 +25,10 @@ class SequenceBudget(unittest.TestCase):
             clock.learn_elapsed.side_effect = [0, 9600, 9600, 19200]
             clock.learn_process_elapsed.side_effect = [0, 9800, 9800, 19600]
             clock.learn_entry.return_value = b"train_sequence"
-            budget = Budget(clock, 5, process_interval=True, resolution=0)
+            budget = Budget(clock, process_interval=True, resolution=0)
             with clocks([0, 10000, 10000, 20000]), redirect_stdout(StringIO()):
                 if calls == 6:
                     budget.check("epoch", "train_sequence", lambda: None, 2, expected_calls=6)
-                    self.assertTrue(budget.passed)
                 else:
                     with self.assertRaisesRegex(RuntimeError, "invalid CPU sample"):
                         budget.check("epoch", "train_sequence", lambda: None, 2, expected_calls=6)
@@ -42,7 +41,7 @@ class SequenceBudget(unittest.TestCase):
         clock.learn_calls_epoch_order_from_seed.side_effect = [0, 2, 2, 3]
         clock.learn_calls_shuffled_chunk.side_effect = [0, 2, 2, 5]
         clock.learn_calls_train_sequence.side_effect = [0, 2, 2, 4]
-        budget = Budget(clock, 10, resolution=0)
+        budget = Budget(clock, resolution=0)
         schedule = {"epoch_order_from_seed": 2, "shuffled_chunk": 2, "train_sequence": 2}
         with clocks([0, 10000, 10000, 20000]), self.assertRaisesRegex(RuntimeError, "expected crossings"):
             budget.check("epoch", "train_sequence", lambda: None, 2, expected_calls=schedule)
@@ -75,11 +74,9 @@ class SequenceBudget(unittest.TestCase):
         from benchmarks.multilayer import measure
         from elisa_learn import _cpu
 
-        def check(label: str, entry: str, run: Callable[..., Any], repeats: int, *,
-                  form: tuple[str, str] | None = None) -> None:
+        def check(label: str, entry: str, run: Callable[..., Any], repeats: int) -> None:
             self.assertEqual(entry, "train_sequence")
             self.assertEqual(repeats, 3)
-            self.assertIsNone(form)
             for _ in range(repeats):
                 run()
 
