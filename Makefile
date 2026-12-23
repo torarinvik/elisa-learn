@@ -51,6 +51,8 @@ test-native-matrices:
 	mkdir -p build
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_matrices tests/matrices/system_library.elisa
 	./build/test_matrices
+	"$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit exe -o build/test_hyperbolic_tangent tests/matrices/hyperbolic_tangent.elisa
+	./build/test_hyperbolic_tangent
 
 .PHONY: test-native-experts
 test-native-experts:

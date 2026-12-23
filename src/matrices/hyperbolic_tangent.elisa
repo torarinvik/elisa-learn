@@ -1,0 +1,85 @@
+"""
+The hyperbolic tangent of a whole row of f64 numbers.
+
+A C library takes one number at a time and rounds differently from system to
+system. Here every number goes through the same few multiplications and
+additions and one division, without a branch, so the compiler can take
+several numbers at once. Compile with `-fstrict-fp`: a number then gives the
+same bits wherever it stands in a row and however long the row is.
+
+The magnitude is split at the nearest multiple of half the logarithm of two,
+
+    |x| = k log(2) / 2 + u,   |u| <= log(2) / 4,   s = 2^-k,   t = tanh u,
+
+and the addition theorem joins the two parts:
+
+    tanh |x| = ((1 - s) + (1 + s) t) / ((1 + s) + (1 - s) t).
+
+The numerator is never the larger of the two, also after rounding, so no
+result passes one.
+"""
+
+@intrinsic("elisa.f64_to_bits")
+extern tangent_bits(value: f64) -> u64
+
+@intrinsic("elisa.f64_from_bits")
+extern tangent_from_bits(bits: u64) -> f64
+
+@intrinsic("llvm.fma.f64")
+extern tangent_fused(factor: f64, other: f64, addend: f64) -> f64
+
+module HyperbolicTangent:
+    private:
+        # From here on every result rounds to one.
+        const Saturated: f64 = 20.0
+        const HalvesPerUnit: f64 = 2.8853900817779268
+        # Half the logarithm of two. The first part has 32 significant bits, so its
+        # product with k is exact, and the second part holds the rest.
+        const HalfLogarithm: f64 = 0.3465735901845619
+        const HalfLogarithmRest: f64 = 9.541074646352939e-11
+        # Added to a small number, this leaves the nearest integer in the lowest bits.
+        const Rounding: f64 = 6755399441055744.0
+        const One: u64 = 0x3FF0000000000000
+        const Sign: u64 = 0x8000000000000000
+
+        # factor * other + addend. ARM64 rounds it once, at the price of one operation.
+        # Elsewhere that could mean a library call, so the product is rounded first.
+        static if ELISA_TARGET_ARCH_ARM64:
+            def fused(factor: f64, other: f64, addend: f64) -> f64:
+                tangent_fused(factor, other, addend)
+        static else:
+            def fused(factor: f64, other: f64, addend: f64) -> f64:
+                factor * other + addend
+
+        # tanh u for |u| up to log(2) / 4, from a polynomial in u^2 that brings it
+        # within 2^-60 of its size.
+        def near_zero(angle: f64) -> f64:
+            square = angle * angle
+            series =
+                middle =
+                    last = fused(fused(-0.001387624519973839, square, 0.0035888729643585924), square, -0.008863154637876118)
+                    fused(fused(last, square, 0.021869487429262296), square, -0.0539682539601456)
+                fused(fused(middle, square, 0.13333333333330516), square, -0.3333333333333333)
+            fused(angle * square, series, angle)
+
+        def of_magnitude(magnitude: f64) -> f64:
+            tangent, shrunk =
+                shifted = fused(magnitude, HalvesPerUnit, Rounding)
+                angle =
+                    halves = shifted - Rounding
+                    fused(halves, -HalfLogarithmRest, fused(halves, -HalfLogarithm, magnitude))
+                (near_zero(angle), tangent_from_bits(One - (tangent_bits(shifted) << 52)))
+            fused(tangent, 1.0 + shrunk, 1.0 - shrunk) / fused(tangent, 1.0 - shrunk, 1.0 + shrunk)
+
+    public:
+        # Within four units in the last place of the true value. Zeros keep their
+        # sign, infinities give one with theirs, and NaN gives NaN.
+        def of(value: f64) -> f64:
+            bits = tangent_bits(value)
+            magnitude = tangent_from_bits(bits & ~Sign)
+            tangent_from_bits(tangent_bits(of_magnitude(Saturated if magnitude > Saturated else magnitude)) | (bits & Sign))
+
+        # Replace every number of a row by its hyperbolic tangent.
+        def apply(row: mutable view[f64]) -> void:
+            for index in 0..<row.len:
+                row[index] <- of(row[index])

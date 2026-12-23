@@ -1,0 +1,59 @@
+include "std:elisacore_math.elisa"
+include "std:elisacore_rng.elisa"
+include "std:collections.elisa"
+include "../../src/matrices/hyperbolic_tangent.elisa"
+
+module TangentCheck:
+    private:
+        # How far a result may lie from the C library's, in units in the last place.
+        const Allowed: i64 = 4
+        const Draws: usize = 2000000
+        const Width: usize = 96
+
+        def distance(left: f64, right: f64) -> i64:
+            apart = tangent_bits(left).i64() - tangent_bits(right).i64()
+            apart if apart >= 0 else -apart
+
+        def close(number: f64) -> bool:
+            number != number or distance(HyperbolicTangent::of(number), tanh(number)) <= Allowed
+
+        def same(left: f64, right: f64) -> bool:
+            tangent_bits(left) == tangent_bits(right)
+
+        def gives(number: f64, expected: f64) -> bool:
+            same(HyperbolicTangent::of(number), expected) and same(HyperbolicTangent::of(-number), -expected)
+
+        # Taking the numbers from FIRST up to LAST together gives each what it gets alone, and leaves the others.
+        def alike(numbers: f64[Width], first: usize, last: usize) -> bool can[Abort.Panic]:
+            row: mutable f64[Width] = numbers.clone()
+            HyperbolicTangent::apply(row[first:last])
+            all index in 0..<Width where same(row[index], HyperbolicTangent::of(numbers[index]) if index >= first and index < last else numbers[index])
+
+    public:
+        def special() -> bool:
+            exact = gives(0.0, 0.0) and gives(5e-324, 5e-324) and gives(2.2250738585072014e-308, 2.2250738585072014e-308)
+            infinity = 1.0 / 0.0
+            nothing = HyperbolicTangent::of(infinity - infinity)
+            exact and gives(1.7976931348623157e308, 1.0) and gives(infinity, 1.0) and nothing != nothing
+
+        # Numbers up to LIMIT in size, evenly spread.
+        def even(limit: f64) -> bool:
+            generator: mutable Xoshiro256 = xoshiro256_new(7)
+            all _ in 0..<Draws where close(xoshiro256_uniform(generator, -limit, limit))
+
+        # Numbers of every size, denormal ones among them.
+        def every_size() -> bool:
+            generator: mutable Xoshiro256 = xoshiro256_new(11)
+            all _ in 0..<Draws where close(tangent_from_bits(xoshiro256_next(generator)))
+
+        # A number's result depends neither on its place nor on how long the row is.
+        def places() -> bool can[Abort.Panic]:
+            numbers = for index in 0..<Width |numbers: f64[Width] = []| -> numbers:
+                numbers[index] <- index.f64() / 12.0 - 4.0
+            all first in 0..<8 where (all last in first..=Width where (alike(numbers, first, last) can Abort.Panic))
+
+def main() -> i32 can[Abort.Panic]:
+    return 1 if not TangentCheck::special()
+    return 2 if not (TangentCheck::even(0.6) and TangentCheck::even(3.0) and TangentCheck::even(25.0))
+    return 3 if not TangentCheck::every_size()
+    0 if TangentCheck::places() else 4
