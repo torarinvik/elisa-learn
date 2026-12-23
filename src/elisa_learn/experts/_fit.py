@@ -10,7 +10,7 @@ from .._arguments import _finite_fp32
 from .._credit import RowTrainer
 from .._credit._buffers import flat
 from .._descent import _wanted_moments
-from .._layers import _cpu_backend
+from .._layers import DenseGLE, _cpu_backend
 from ..networks import DenseNetwork, MixtureLearner
 from ..networks._mixture_learner import Step
 from ..networks._native_fit import _extras
@@ -35,7 +35,7 @@ _ANSWERED, _AWAKE, _STEPS = 0, 2, 3
 def _lent(network: MultilayerGLE, batch: int, wanted: tuple[str, ...]) -> DenseNetwork:
     """A copy of what the network learned, in the library's layout, that answers `batch` rows."""
     layers = network._layers
-    if any(_extras(layer) for layer in layers):
+    if any(type(layer) is not DenseGLE or _extras(layer) for layer in layers):
         raise ValueError("fit() takes networks whose layers have only weights and biases")
     kept = max(position + 1 if name in wanted or any(len(getattr(layer, name)) for layer in layers) else 0
                for position, name in enumerate(_MOMENTS))
@@ -67,6 +67,8 @@ class Loan:
         self.step = Step(_finite_fp32(eta, "eta"), owner.router._weight_decay, momentum, adam["second_decay"], adam["epsilon"],
                          nesterov, adam["stepping"], owner.router._threads)
         self._networks = [owner.router.network, *(expert.network for expert in owner.experts)]
+        if len(set(map(id, self._networks))) != len(self._networks):
+            raise ValueError("fit() takes experts and a router that are networks of their own")
         self._natives = [_lent(network, batch, self._wanted) for network in self._networks]
         router, *experts = self._natives
         # Without Adam, a router's velocity counts the mean gradient once for each row of the batch.

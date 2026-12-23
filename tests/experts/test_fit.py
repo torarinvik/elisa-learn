@@ -122,6 +122,10 @@ class FitTest(unittest.TestCase):
         nested = ExpertNetwork([self.team()], MultilayerGLE.from_widths(ROWS, (INPUTS, 1), seed=1))
         with self.assertRaisesRegex(ValueError, "not mixtures"):
             nested.fit(inputs, targets, SquaredError(), eta=0.1)
+        shared = MultilayerGLE.from_widths(ROWS, (INPUTS, OUTPUTS), seed=1)
+        twice = ExpertNetwork([shared, shared], MultilayerGLE.from_widths(ROWS, (INPUTS, 2), seed=1))
+        with self.assertRaisesRegex(ValueError, "of their own"):
+            twice.fit(inputs, targets, SquaredError(), eta=0.1)
         team.rows(inputs)
         team.backward(targets)
         with self.assertRaisesRegex(RuntimeError, "step"):
