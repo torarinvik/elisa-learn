@@ -27,6 +27,9 @@ another in Python is two to three times slower than it was with an array.
 | An array taken from a layer before it joined a network showed what the layer learned | It keeps the first values. Read `layer.weights` again after making the network. |
 | A buffer taken before the first step with momentum or Adam showed what was learned after it | It stays readable and keeps the values from before that step. Read `layer.weights` again. |
 | `velocity` and `second_moment` were kept for each layer apart | All layers of a network have them once one has. They are zero where nothing was learned. |
+| `fit` lent a `train` of your own the very frames that it was given | It lends a copy that can only be read. Copy it to change it: `array("f", frames.cast("B").cast("f"))`. |
+| `fit` with a `train` of your own wrote its `checkpoint` after `schedule.observe` | It writes it before, as every other fit does. |
+| A class of its own under `PopulationFitting` could replace `_fit_pass` and `_shuffled_training` | The library makes the chunks. Do what those did in `train`. |
 
 Checkpoints and pickles from before can be read, and go on as they would have.
 

@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from ctypes import _Pointer, c_double
 
     from .._types import Checkpoint
+    from ._learner_fit import LearnerFit
     from ._native_fit import LibraryFit
     from ._observed_fit import FitArrays
 
@@ -76,15 +77,19 @@ class BetweenPasses:
         """What the library is to do and to ask between the passes of `fit`."""
         if self.idle:
             return None
-        self._fit = fit
-        self._observation = Observation(self._watch, self._stages,
+        self._fit: LibraryFit | LearnerFit = fit
+        self._observation = Observation(self.watched, self._stages,
                                         self.score if isinstance(self.score, HeldOutScore) else None,
                                         self.checkpoint, self.resume, fit.text)
         return self._observation
 
+    def follow(self, fit: LearnerFit, arrays: FitArrays) -> None:
+        """Do the same between the passes of networks that train by a method of their own."""
+        self._fit, self._observation, self._begun = fit, Observation(arrays=arrays), True
+
     def best_states(self, history: FitHistory) -> list[Checkpoint] | None:
         """A checkpoint of each network as it was after the best pass, where the fit kept them."""
-        return self._fit.best_states(history.best_epoch, self._arrays)
+        return self._fit.best_states(history.best_epoch, self._arrays)  # type: ignore[union-attr]  # the other keeps them itself
 
     @property
     def _arrays(self) -> FitArrays:
@@ -93,9 +98,10 @@ class BetweenPasses:
         assert arrays is not None
         return arrays
 
-    def _watch(self, number: int, stage: int, values: _Pointer[c_double]) -> int:
+    def watched(self, number: int, stage: int, values: _Pointer[c_double]) -> int:
+        """Answer what the library asks at a stage."""
         if stage == BEGINS:
-            values[0] = self._fit.checked_rate(self._rate(number))
+            values[0] = self._fit.checked_rate(self._rate(number))  # type: ignore[union-attr]  # the other asks for no rate here
         elif stage == SCORES:
             for place, score in enumerate(self._theirs(self.scores, self.score)):
                 values[place] = score
@@ -130,7 +136,7 @@ class BetweenPasses:
 
     def _entry(self, name: str, number: int) -> Any:  # noqa: ANN401 - a float for a network and a tuple for a population
         """A pass's losses or scores as the history holds them, or None where there are none."""
-        entries = self._fit._native._entries(self._arrays.of_pass(name, number), self._arrays.everyone)
+        entries = self._fit.entries(self._arrays.of_pass(name, number), self._arrays.everyone)
         return entries[0] if len(entries) else None
 
     def _finished(self, number: int) -> int:

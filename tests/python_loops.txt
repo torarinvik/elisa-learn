@@ -38,7 +38,7 @@
 2 12 src/elisa_learn/_planning/_paths.py
 6 27 src/elisa_learn/_planning/_rollout.py
 54 198 src/elisa_learn/_population.py
-9 88 src/elisa_learn/_population_fit.py
+2 8 src/elisa_learn/_population_fit.py
 5 29 src/elisa_learn/_prediction/_context_recognition.py
 4 61 src/elisa_learn/_prediction/_indexed_training.py
 11 74 src/elisa_learn/_prediction/_outcome_successor.py
@@ -47,13 +47,13 @@
 5 29 src/elisa_learn/_quickstart/delayed_reward.py
 4 12 src/elisa_learn/_quickstart/playground.py
 12 70 src/elisa_learn/_reward/_actor_batch.py
-14 110 src/elisa_learn/_reward/_actor_critic.py
+14 75 src/elisa_learn/_reward/_actor_critic.py
 7 38 src/elisa_learn/_reward/_critics.py
 1 18 src/elisa_learn/_reward/_environment.py
 4 45 src/elisa_learn/_reward/_policy.py
 1 15 src/elisa_learn/_reward/_quantile_critic.py
 12 39 src/elisa_learn/_scored_values.py
-13 144 src/elisa_learn/_workflow.py
+10 43 src/elisa_learn/_workflow.py
 1 6 src/elisa_learn/estimation/_changes.py
 24 90 src/elisa_learn/estimation/_estimators.py
 1 15 src/elisa_learn/estimation/_least_squares.py
@@ -77,6 +77,7 @@
 1 8 src/elisa_learn/networks/_competing_mixture.py
 9 26 src/elisa_learn/networks/_dense_network.py
 6 15 src/elisa_learn/networks/_dense_team.py
+2 33 src/elisa_learn/networks/_learner_fit.py
 4 22 src/elisa_learn/networks/_mixture_learner.py
 36 165 src/elisa_learn/networks/_native_fit.py
 5 30 src/elisa_learn/networks/_resident.py

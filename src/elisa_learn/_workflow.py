@@ -6,21 +6,19 @@ from array import array
 from functools import partial
 from io import BytesIO
 import json
-from math import isfinite
 from operator import index
 import os
 from pathlib import Path
-from time import perf_counter
 from typing import TYPE_CHECKING, Any, SupportsIndex, Union, cast
 
 from ._arguments import _check_time_constants, _eta_scale, _plasticity, _step_parameters, _thread_count
 from ._held_out_score import HeldOutScore
-from ._history import FitHistory, _fit_history, _min_delta, _progress, _sets_best, _waited
-from ._layers import _cpu_backend, _model_options, _shuffle_words
+from ._history import FitHistory, _fit_history, _min_delta, _progress
+from ._layers import _cpu_backend, _model_options
 from ._owned import at_home
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Sequence
+    from collections.abc import Callable, Iterable
 
     from typing_extensions import Self, Unpack
 
@@ -83,53 +81,6 @@ def _repeat(repeat: SupportsIndex) -> int:
     if repeat < 1:
         raise ValueError("repeat must be at least 1")
     return repeat
-
-
-def _shuffle_order(blocks: int, seed: int) -> array[int]:
-    """One native permutation shared by all inputs and targets in this pass."""
-    order = array("Q", [0]) * blocks
-    backend, magnitude = _cpu_backend(), abs(seed)
-    if magnitude.bit_length() <= 64:
-        seeded = backend.epoch_order_from_seed(magnitude, order)
-    else:
-        seeded = backend.epoch_order_from_words(_shuffle_words(magnitude), order)
-    if not seeded:
-        raise RuntimeError("invalid shuffle state layout")
-    return order
-
-
-def _shuffled_chunk(inputs: Floats, targets: Floats, order: array[int], first: int, last: int, batch: int,
-                    widths: tuple[int, int], hold: int, repeat: int) -> tuple[memoryview[float], memoryview[float]]:
-    input_width, output_width = widths
-    count = last - first
-    frames = _frame_storage(count * batch * input_width)
-    wanted = _frame_storage(count * batch * output_width)
-    with frames.getbuffer().cast("f") as frame_view, wanted.getbuffer().cast("f") as target_view:
-        if not _cpu_backend().shuffled_chunk(inputs, targets, order, hold, repeat, first, last,
-                                             batch * input_width, batch * output_width, frame_view, target_view):
-            raise ValueError("shuffle order must match the packed blocks")
-    return (memoryview(frames.getvalue()).cast("f", (count, batch, input_width)),
-            memoryview(wanted.getvalue()).cast("f", (count, batch, output_width)))
-
-
-def _shuffled_population(inputs: Sequence[Floats], targets: Sequence[Floats], order: array[int], first: int, last: int,
-                         batch: int, widths: tuple[int, int], hold: int,
-                         repeat: int) -> tuple[memoryview[float], memoryview[float]]:
-    """Gather each network directly into its slice of the two packed training buffers."""
-    input_width, output_width = widths
-    count, networks = last - first, len(inputs)
-    source_size, target_size = count * batch * input_width, count * batch * output_width
-    frames = _frame_storage(networks * source_size)
-    wanted = _frame_storage(networks * target_size)
-    gather = _cpu_backend().shuffled_chunk
-    with frames.getbuffer().cast("f") as frame_view, wanted.getbuffer().cast("f") as target_view:
-        for i, (source, target) in enumerate(zip(inputs, targets)):
-            if not gather(source, target, order, hold, repeat, first, last, batch * input_width, batch * output_width,
-                          frame_view[i * source_size:(i + 1) * source_size],
-                          target_view[i * target_size:(i + 1) * target_size]):
-                raise ValueError("shuffle order must match the packed blocks")
-    return (memoryview(frames.getvalue()).cast("f", (networks, count, batch, input_width)),
-            memoryview(wanted.getvalue()).cast("f", (networks, count, batch, output_width)))
 
 
 def _fitting_threads(settings: PopulationStep, count: Callable[[SupportsIndex | None], int]) -> int | None:
@@ -461,11 +412,13 @@ class NetworkWorkflow:
         if isinstance(score, HeldOutScore):
             score.prepare(None, batch, input_width, output_width)
         between = self._between(epochs, schedule, callback, score, checkpoint, resume, verbose)
+        plan: FitPlan = {
+            "patience": index(patience or 0), "restore_best": bool(restore_best), "min_delta": min_delta,
+            "chunk_steps": min(length, steps * repeat), "repeat": repeat, "shuffle": bool(shuffle), "hold": hold,
+            "seed": index(seed), "reset_each_epoch": bool(reset_each_epoch)}
         history = self._native_fit(
             packed_inputs, packed_targets, steps * repeat, epochs, schedule, (dt, tau_m, tau_r, eta), validation, settings,
-            between=between, patience=index(patience or 0), restore_best=bool(restore_best), min_delta=min_delta,
-            chunk_steps=min(length, steps * repeat), repeat=repeat, shuffle=bool(shuffle), hold=hold, seed=index(seed),
-            reset_each_epoch=bool(reset_each_epoch))
+            between=between, **plan)
         best_state = None
         if history is None:
             if resume is not None:
@@ -475,44 +428,20 @@ class NetworkWorkflow:
             best_state = (between.best_states(history) or [None])[0]
         else:
             return history
+        if not epochs:
+            return history
+        threads = settings.get("threads")
         if isinstance(score, HeldOutScore):
-            score = partial(score.of_network, repeat=repeat, threads=settings.get("threads"), **timing)
-        waited, limit = _waited(history), None if patience is None else index(patience)
-        observe = getattr(schedule, "observe", None)
-        for epoch in range(len(history), 0 if between.ended else epochs):
-            if limit is not None and waited >= limit:
-                break
-            started = perf_counter()
-            rate = eta if schedule is None else schedule(epoch)
-            if reset_each_epoch:
-                self.reset_state()
-            order = _shuffle_order(steps // hold, index(seed) + epoch) if shuffle else None
-            history.append(self._train_pass(packed_inputs, packed_targets, steps * repeat, length, repeat,
-                                            {**settings, "eta": rate, **timing}, order=order, hold=hold))
-            if not isfinite(history[-1]):
-                raise FloatingPointError(f"the loss became {history[-1]} at epoch {epoch}; lower eta")
-            if validation is not None:
-                history.validation.append(self.evaluate(*validation, from_rest=True, threads=settings.get("threads"),
-                                                        repeat=repeat, **timing))
-            if score is not None:
-                history.scores.append(float(score(self)))
-            if validation is not None or score is not None:
-                if _sets_best(history, float, min_delta):
-                    history.best_epoch, waited = epoch, 0
-                    best_state = self.state_dict() if restore_best else None
-                else:
-                    waited += 1
-            history.seconds.append(perf_counter() - started)
-            if observe is not None:
-                observe(history.validation[-1] if validation is not None else history[-1])
-            if checkpoint is not None and (history.best_epoch == epoch or (validation is None and score is None)):
-                self.save(checkpoint)
-            if verbose:
-                print(_progress(epoch, epochs, history))
-            if callback is not None and callback(epoch, history[-1]) is False:
-                break
-        if best_state is not None:
-            self.load_state_dict(best_state)
+            between.score = partial(score.of_network, repeat=repeat, threads=threads, **timing)
+        from .networks._learner_fit import LearnerFit
+        LearnerFit(
+            (None, batch, input_width, output_width), 1, eta,
+            train=lambda frames, wanted, rate: (self.train(frames, wanted, **{**settings, "eta": rate, **timing}),),
+            examine=None if validation is None else lambda: (
+                self.evaluate(*validation, from_rest=True, threads=threads, repeat=repeat, **timing),),
+            rest=self.reset_state if reset_each_epoch else None, kept=self.state_dict, restore=self.load_state_dict,
+            save=self.save, between=between, best=best_state,
+        ).run(packed_inputs, packed_targets, history, len(history) if between.ended else epochs, **plan)
         return history
 
     def _between(self, *between: Unpack[Between]) -> BetweenPasses:
@@ -555,19 +484,3 @@ class NetworkWorkflow:
         those."""
         from . import MultilayerGLE
         return type(self) is MultilayerGLE and _FITTED_BY.isdisjoint(vars(self))
-
-    def _train_pass(self, inputs: Floats, targets: Floats, steps: int, length: int, repeat: int,
-                    settings: TrainingSettings, *, order: array[int] | None = None, hold: int = 1) -> float:
-        """Train on a flat sequence in chunks of `length` steps and return the mean loss over its steps."""
-        batch, input_width, output_width = _edges(self)
-        total = 0.0
-        for start in range(0, steps, length):
-            stop = min(start + length, steps)
-            if order is None:
-                frames = _chunk(inputs, start, stop, batch, input_width, repeat)
-                wanted = _chunk(targets, start, stop, batch, output_width, repeat)
-            else:
-                frames, wanted = _shuffled_chunk(inputs, targets, order, start, stop, batch,
-                                                 (input_width, output_width), hold, repeat)
-            total += self.train(frames, wanted, **settings) * (stop - start)
-        return total / steps

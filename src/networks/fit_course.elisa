@@ -1,0 +1,142 @@
+"""
+What decides the course of a fit, whoever learns in it: the order and the chunks of
+each pass, its mean loss, which pass is the best, and when patience has run out.
+`fitting.elisa` includes it, and has the plan and the record of a fit.
+"""
+include "../objectives/grouping.elisa"
+
+module FitCourse:
+    public:
+        # How many numbers a frame has, over all rows of its batch.
+        struct FrameWidths:
+            inputs: usize
+            targets: usize
+
+        # A mean in the making. The compiler may divide by a number that stays the same through a loop as if it
+        # multiplied by its reciprocal, whose last digit differs from Python's. This divisor is counted along.
+        struct WeightedSum:
+            total: f64
+            weight: f64
+
+        def finite(value: f64) -> bool:
+            value - value == 0.0
+
+        # The number of frames each network has, once it is known that inputs and targets agree on it.
+        def frames_of(widths: FrameWidths, count: usize, lessons: NetworkFitting::Lessons) -> usize error[FitError] can[Abort.Panic]:
+            frames = lessons.inputs.len / (count * widths.inputs)
+            raise FitError.Shape if frames == 0 or lessons.inputs.len != count * frames * widths.inputs or lessons.targets.len != count * frames * widths.targets
+            frames
+
+        def plan_valid(plan: NetworkFitting::FitPlan, record: NetworkFitting::FitRecord, scores: usize, count: usize, frames: usize, validated: bool) -> bool:
+            return false if plan.copies == 0 or plan.hold == 0 or frames % plan.hold != 0 or plan.copies > 0xffffffff
+            return false if record.passes.len != 2 or record.losses.len != count * plan.rates.len or record.seconds.len != plan.rates.len
+            return false if scores != 0 and scores != count * plan.rates.len
+            return false if not validated and scores == 0 and (plan.patience > 0 or plan.restored)
+            record.validation.len == (count * plan.rates.len if validated else 0)
+
+        def order_of(plan: NetworkFitting::FitPlan, pass_number: u64, frames: usize) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
+            return [] if not plan.shuffled
+            order: mutable darray[u64] = [0 for _ in 0..<(frames / plan.hold)]
+            _ =
+                seed = seed_of(plan, pass_number)
+                last = (index if word != 0 else last for index, word in seed.enumerate() with last: usize = 0)
+                Grouping::epoch_order_from_words(seed[0:last + 1], order[:])
+            order
+
+        # Every network's places in a record of LOSSES for one pass of COUNT.
+        def pass_of(losses: mutable view[f64], count: usize, pass_number: usize) -> mutable view[f64] can[Abort.Panic]:
+            width = losses.len / count
+            losses[pass_number * width:(pass_number + 1) * width]
+
+        # Whether as many passes as the plan bears have gone by since the best one.
+        def exhausted(plan: NetworkFitting::FitPlan, record: NetworkFitting::FitRecord) -> bool can[Abort.Panic]:
+            plan.patience > 0 and record.passes[0] - record.passes[1] >= plan.patience
+
+        # Write the steps FIRST up to LAST of the frames, each as often as it lasts.
+        def repeated(widths: FrameWidths, copies: usize, lessons: NetworkFitting::Lessons, first: usize, last: usize, inputs: mutable view[f32], targets: mutable view[f32]) -> bool can[Abort.Panic]:
+            Grouping::repeat_frames(lessons.inputs, first, last, copies, widths.inputs, inputs) and Grouping::repeat_frames(lessons.targets, first, last, copies, widths.targets, targets)
+
+        # The steps FIRST up to LAST of a pass of COUNT networks, one network after another, as `gathered` writes each one's.
+        def gathered_for_all(widths: FrameWidths, count: usize, plan: NetworkFitting::FitPlan, lessons: NetworkFitting::Lessons, order: view[u64], first: usize, last: usize, inputs: mutable view[f32], targets: mutable view[f32]) -> bool can[Abort.Panic]:
+            for index in 0..<count |inputs, targets, input_count: usize = inputs.len / count, target_count: usize = targets.len / count|:
+                return false if not gathered(widths, plan, share_of(lessons, count, index), order, first, last, inputs[index * input_count:(index + 1) * input_count], targets[index * target_count:(index + 1) * target_count])
+            true
+
+        # Add the networks' losses over so many STEPS.
+        def weigh(losses: view[f64], steps: usize, sums: mutable view[WeightedSum]) -> void can[Abort.Panic]:
+            for index, loss in losses.enumerate() |sums|:
+                sums[index] <-
+                    weight = steps.f64()
+                    # Named, so that it is rounded before it is added, as in Python.
+                    share = loss * weight
+                    WeightedSum{total: sums[index].total + share, weight: sums[index].weight + weight}
+
+        def means_of(sums: view[WeightedSum], means: mutable view[f64]) -> void can[Abort.Panic]:
+            for index, sum in sums.enumerate() |means|:
+                means[index] <- sum.total / sum.weight
+
+        # Whether the pass is the best so far, which the record then notes.
+        def judged(plan: NetworkFitting::FitPlan, record: NetworkFitting::FitRecord, scores: mutable view[f64], pass_number: usize) -> bool can[Abort.Panic]:
+            better = improves(plan, record, scores, pass_number)
+            if better:
+                record.passes[1] <- pass_number.u64() + 1
+            better
+
+    private:
+        # The mean of the networks' losses, summed as Python's `sum` does: what rounding drops is kept and added last.
+        def mean(losses: view[f64]) -> f64:
+            sum = for loss in losses |sum: mutable (total: f64, dropped: f64, count: f64) = (0.0, 0.0, 0.0)| -> sum:
+                sum <-
+                    next = sum.total + loss
+                    larger = sum.total if fabs(sum.total) >= fabs(loss) else loss
+                    smaller = loss if fabs(sum.total) >= fabs(loss) else sum.total
+                    (next, sum.dropped + ((larger - next) + smaller), sum.count + 1.0)
+            (sum.total + sum.dropped if finite(sum.dropped) else sum.total) / sum.count
+
+        # The part of a population's lessons that the network at INDEX of COUNT has.
+        def share_of(lessons: NetworkFitting::Lessons, count: usize, index: usize) -> NetworkFitting::Lessons can[Abort.Panic]:
+            inputs = lessons.inputs.len / count
+            targets = lessons.targets.len / count
+            NetworkFitting::Lessons{inputs: lessons.inputs[index * inputs:(index + 1) * inputs], targets: lessons.targets[index * targets:(index + 1) * targets]}
+
+        def halves(value: u64) -> darray[u32] can[Memory.Allocate]:
+            [(value & 0xffffffff).u32(), (value >> 32).u32()]
+
+        # The size of the plan's seed as 32-bit words, from the lowest on.
+        def seed_words(plan: NetworkFitting::FitPlan) -> darray[u32] can[Abort.Panic, Memory.Allocate]:
+            lowest = halves(plan.seed)
+            above = get plan.seed_above else return lowest
+            [lowest[place] if place < 2 else above[place - 2] for place in 0..<2 + above.len]
+
+        # The number that WORDS spell with CHANGE added to it, or taken from it where it gets LESS. It never gets less than zero.
+        def moved(words: view[u32], change: u64, less: bool) -> darray[u32] can[Abort.Panic, Memory.Allocate]:
+            for word in words |found: darray[u32] = [], rest: u64 = change| -> found.push(rest.u32()) if rest != 0 else found:
+                sum =
+                    part = rest & 0xffffffff
+                    word.u64() + (0x100000000 - part if less else part)
+                found <- found.push((sum & 0xffffffff).u32())
+                # What the next word carries, or lends to this one.
+                rest <- (rest >> 32) + (1 - (sum >> 32) if less else sum >> 32)
+
+        # The size of the seed that pass PASS_NUMBER draws its order from, as words like those of `seed_words`.
+        def seed_of(plan: NetworkFitting::FitPlan, pass_number: u64) -> darray[u32] can[Abort.Panic, Memory.Allocate]:
+            words = seed_words(plan)
+            passes_zero = plan.below and plan.seed < pass_number and not (any word in words[2:words.count] where word != 0)
+            halves(pass_number - plan.seed) if passes_zero else moved(words[:], pass_number, plan.below)
+
+        # Write the steps FIRST up to LAST of a pass, in the plan's order and each frame as often as it lasts.
+        def gathered(widths: FrameWidths, plan: NetworkFitting::FitPlan, lessons: NetworkFitting::Lessons, order: view[u64], first: usize, last: usize, inputs: mutable view[f32], targets: mutable view[f32]) -> bool can[Abort.Panic]:
+            return Grouping::shuffled_chunk(lessons.inputs, lessons.targets, order, plan.hold, plan.copies, first, last, widths.inputs, widths.targets, inputs, targets) if plan.shuffled
+            repeated(widths, plan.copies, lessons, first, last, inputs, targets)
+
+        # How good a pass was, higher being better.
+        def merit(plan: NetworkFitting::FitPlan, record: NetworkFitting::FitRecord, scores: mutable view[f64], pass_number: usize) -> f64 can[Abort.Panic]:
+            return mean(pass_of(scores, plan.rates.len, pass_number)) if scores.len > 0
+            -mean(pass_of(record.validation, plan.rates.len, pass_number))
+
+        # Whether the pass is the first with a merit above negative infinity, or beats the best by more than the margin.
+        def improves(plan: NetworkFitting::FitPlan, record: NetworkFitting::FitRecord, scores: mutable view[f64], pass_number: usize) -> bool can[Abort.Panic]:
+            return false if scores.len == 0 and record.validation.len == 0
+            reached = merit(plan, record, scores, pass_number)
+            return finite(reached) or reached > 0.0 if record.passes[1] == 0
+            reached > merit(plan, record, scores, record.passes[1].usize() - 1) + plan.margin

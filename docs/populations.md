@@ -81,7 +81,8 @@ rather than a whole chunk.
 `PopulationFitting` is the epoch loop behind `GLEPopulation.fit`. A class
 of your own that trains many networks of one shape, such as one that
 spreads them over several processes, gets the same `fit`, with patience,
-the best epoch, checkpoints and schedules, by subclassing it. Its
+the best epoch, checkpoints and schedules, by subclassing it. The library
+decides about the passes and asks the class to learn and to judge. Its
 docstring lists the methods the loop calls. elisa-distributed's
 `DistributedPopulation` is one such class.
 
