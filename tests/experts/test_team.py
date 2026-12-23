@@ -255,17 +255,21 @@ class LearningTests(unittest.TestCase):
 
     def test_one_call_refuses_as_the_callbacks_do(self) -> None:
         for team in self.pair():
-            with self.assertRaisesRegex(ValueError, "distinct"):
-                team.select_action(frame(1, 0, 0), available_actions=[2])
             with self.assertRaisesRegex(RuntimeError, "select an action"):
                 team.report_reward(1.0, frame(1, 0, 0))
-            team.select_action()
+            team.select_action(frame(1, 0, 0))
             with self.assertRaisesRegex(RuntimeError, "report the previous"):
                 team.select_action()
             with self.assertRaisesRegex(ValueError, "next_inputs"):
                 team.report_reward(1.0)
             with self.assertRaisesRegex(ValueError, "finite"):
                 team.report_reward(float("nan"), frame(1, 0, 0))
+
+    def test_a_wrong_menu_leaves_the_turn_open(self) -> None:
+        team = self.pair()[0]
+        with self.assertRaisesRegex(ValueError, "distinct"):
+            team.select_action(frame(1, 0, 0), available_actions=[2])
+        self.assertEqual(team.select_action(available_actions=[1]).action, 1)
 
     def test_learners_that_share_a_network_are_asked(self) -> None:
         experts = [learner(3, 2, seed=1), learner(3, 2, seed=2)]

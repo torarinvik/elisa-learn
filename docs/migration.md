@@ -53,7 +53,8 @@ Checkpoints and pickles from before can be read, and go on as they would have.
 | `ExpertTeam.usage` was a live list that could be set | It is a new list each time. Ask for it again after a step. |
 | Several experts that `wake` calls for came to the router in the order of the dict | They come in the order of the experts. |
 | An `ExpertTeam` that was pickled before | Not readable. Make it again around its experts and router. |
-| A turn of an `ExpertTeam` of two small `ActorCritic`s took about 100 µs | It takes about 140 µs, as the library asks each learner through a callback into Python. In Elisa, `ActorTeams` has no callbacks. |
+| An `ExpertTeam` asked each learner from Python | Where the experts and the router are all `ActorCritic`s on the CPU, with networks of their own and the same critics, the library takes the turn in one call: about 85 µs for two small experts. It asks other learners, such as teams within teams, through callbacks into Python, which takes about 115 µs for the same team. Give a team learners of the first kind where the time counts. |
+| After `ExpertTeam.select_action()` refused `available_actions` that name an unknown action or one twice, the router waited for a reward | A team that takes its turns in one call refuses them before anyone has chosen: call `select_action()` again with the right ones. |
 
 ## Objectives
 

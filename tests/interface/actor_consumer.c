@@ -274,8 +274,6 @@ static void practised(void) {
     released(&other);
 }
 
-static uint32_t light_of(int turn) { return (uint32_t)turn % ACTIONS; }
-
 /* Three experts and a router that the library owns take turns in the second room. A light says which action pays. */
 static void team(void) {
     enum { EXPERTS = 3, MEMBERS = EXPERTS + 1, STEPS = 1500 };

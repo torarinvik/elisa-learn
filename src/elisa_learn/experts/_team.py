@@ -8,7 +8,6 @@ from ctypes import CFUNCTYPE, POINTER, Structure, byref, c_double, c_int32, c_ui
 from operator import index
 from typing import TYPE_CHECKING, Any, Final, Literal, SupportsIndex, Union
 
-from .._arguments import _thread_count
 from .._layers import _sequence_buffer
 from .._library_calls import lend, quick, sizing, whole
 from .._reward._actor_critic import ActionDecision, ActorCritic, refusal
@@ -191,7 +190,7 @@ class ExpertTeam:
         called = array("I", (position for position, wants in self._wake.items() if seen is not None and wants(seen)))
         first = self.experts[0]
         assert isinstance(first, ActorCritic)  # as every member is that the library has
-        status = quick("actor_teams_choose")(*lend(self._cells), whole(place), *lend(members), c_uint32(_thread_count(None)),
+        status = quick("actor_teams_choose")(*lend(self._cells), whole(place), *lend(members), c_uint32(self.router._threads),
                                              *lend(self._shown(seen)), *lend(called),
                                              *lend(first._available(available_actions)), *lend(found))
         if status:
@@ -205,7 +204,7 @@ class ExpertTeam:
         # Every critic of the task's own reward pays for the expert that acted.
         streams, delta = self.router._critics.streams, array("d", (0.0,))
         charged = array("I", (critic for critic in range(1, len(streams)) if streams[critic] == CriticSet.OWN))
-        status = quick("actor_teams_reward")(*lend(self._cells), whole(place), *lend(members), c_uint32(_thread_count(None)),
+        status = quick("actor_teams_reward")(*lend(self._cells), whole(place), *lend(members), c_uint32(self.router._threads),
                                              *lend(self._shown(None if ending == 1 else seen)), *lend(rewards), *lend(charged),
                                              c_double(elapsed), c_uint32(ending), *lend(delta))
         if status:

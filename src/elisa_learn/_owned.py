@@ -14,6 +14,7 @@ from ._library_calls import lend, quick, whole
 from ._arguments import _ZERO
 from ._descent import _MOMENTS
 from .networks._dense_network import PARTS, DenseNetwork, DensePopulation
+from ._layers import _latest_change
 from ._live import as_view, live
 
 if TYPE_CHECKING:
@@ -107,7 +108,7 @@ class _Room:
 class OwnedNetwork:
     """The library's network that holds these layers, whose buffers are live views of it from then on."""
 
-    __slots__ = ("counts", "_cells", "_layers", "_owner", "_room", "_shape", "_shown")
+    __slots__ = ("counts", "_cells", "_held", "_layers", "_owner", "_room", "_shape", "_shown")
 
     counts: memoryview[int]
 
@@ -189,10 +190,17 @@ class OwnedNetwork:
     def holds(self) -> bool:
         """Whether every buffer of the layers lies here, and they are what the library was told.
 
-        Another owner may have taken them in, or a layer have gained a part or another activation.
+        Another owner may have taken them in, or a layer have gained a part or another activation. Only layers that were
+        assigned something since they were last found here are looked at.
         """
-        return all(layer._lies_in_memory() and layer.activation == told for layer, told in zip(self._layers, self._shape[2])) and all(
-            getattr(layer, name) is view for layer, views in zip(self._layers, self._shown) for name, view in views.items())
+        change = _latest_change[0]
+        if self._held != change:
+            if not all(layer._revision <= self._held or (layer._lies_in_memory() and layer.activation == told and all(
+                    getattr(layer, name) is view for name, view in views.items()))
+                       for layer, told, views in zip(self._layers, self._shape[2], self._shown)):
+                return False
+            self._held = change
+        return True
 
     def remember(self, moments: int) -> None:
         """Keep at least so many moments. Views taken before stay readable, and see nothing that is learned later."""
@@ -222,6 +230,7 @@ class OwnedNetwork:
                 layout.counts[:8 * STEPS] + layout.counts[8 * MOMENTS:]) or len(self._cells) != layout.cells:
             raise RuntimeError("the library's network has another shape than its layers")
         self._shown = [{name: live(self._cells[place]) for name, place in parts} for parts in layout.parts]
+        self._held = 0
         for layer, views in zip(self._layers, self._shown):
             layer._install_packed_views(views)
             layer.__dict__["_home"] = self._owner
