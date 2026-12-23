@@ -30,6 +30,9 @@ the observations, the rewards and the ends.
 one action, and `correct` takes in what was then observed: `likelihood` receives
 the logarithm of how likely the model held it, or 0 before the first `predict`.
 `belief` answers what the model expects to observe, or what was just observed.
+`follow` does all three for each of several steps, whose observations and actions
+are known already: `means` and `variances` receive a row for what the model
+expected at each step before it was observed, and `likelihoods` a number.
 `imagine` follows `plans` plans of equal length from there, the first action of
 every plan before the second, and leaves the model where it stands: `means` and
 `variances` receive a row of features for each plan at each step, `rewards` and
@@ -82,6 +85,7 @@ module WorldInterface:
         const Storage: i32 = 6
         const Format: i32 = 7
         const Setting: i32 = 11
+        const GivenUp: i32 = 5
         const Largest: u64 = 0xffffff
 
         def refused(reason: WorldError) -> i32:
@@ -89,6 +93,7 @@ module WorldInterface:
                 WorldError.Shape: Shape
                 WorldError.Setting: Setting
                 WorldError.Nonfinite: Nonfinite
+                WorldError.GivenUp: GivenUp
 
         def keeping(reason: CheckpointError) -> i32:
             match reason:
@@ -153,6 +158,11 @@ module WorldInterface:
                 _: Success
                 error reason: refused(reason)
 
+        def follow(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], rule: ElisaLearnWorldRule&, choices: view[u32], vectors: view[f32], lengths: view[f64], observations: view[f32], means: mutable view[f64], variances: mutable view[f64], likelihoods: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch WorldModels::follow(model_of(counts, cells, memory), ruled(rule), WorldLesson{observations: observations, actions: WorldActions{choices: choices, vectors: vectors}, lengths: lengths, rewards: observations[0:0], ended: observations[0:0]}, means, variances, likelihoods):
+                _: Success
+                error reason: refused(reason)
+
         def imagine(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], rule: ElisaLearnWorldRule&, plans: u64, choices: view[u32], vectors: view[f32], means: mutable view[f32], variances: mutable view[f32], rewards: mutable view[f32], ended: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate]:
             catch WorldModels::imagine(model_of(counts, cells, memory), ruled(rule), plans.usize(), WorldActions{choices: choices, vectors: vectors}, WorldForecast{means: means, variances: variances, rewards: rewards, ended: ended}):
                 _: Success
@@ -166,9 +176,11 @@ module WorldInterface:
             catch WorldModels::standing_in_turn(model_of(counts, cells, memory), trust.len, ruled(rule)):
                 stands:
                     return Shape if stands.count == 0
-                    catch WorldPlanning::plan(&stands, trust, state, random, rounds.usize(), Planning::PlanScoring{gamma: gamma, caution: caution, curiosity: curiosity, width: stands[0].shape.features}):
-                        _: Success
-                        error reason: refused(reason)
+                    models: darray[PlanningModel] = [PlanningModel.Standing(stand: stand) for stand in stands]
+                    can PlanJudgement with Unjudged():
+                        catch WorldPlanning::plan(&models, trust, state, random, rounds.usize(), PlanAim{scoring: Planning::PlanScoring{gamma: gamma, caution: caution, curiosity: curiosity, width: stands[0].shape.features}, valued: false}):
+                            _: Success
+                            error reason: refused(reason)
                 error reason:
                     refused(reason)
 
@@ -190,6 +202,7 @@ export fn elisa_learn_world_reset(counts: mutable view[u64], cells: mutable view
 export fn elisa_learn_world_predict(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], rule: ElisaLearnWorldRule&, choices: view[u32], vectors: view[f32], length: f64) -> i32 = WorldInterface::predict
 export fn elisa_learn_world_correct(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], observation: view[f32], likelihood: mutable view[f64]) -> i32 = WorldInterface::correct
 export fn elisa_learn_world_belief(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], means: mutable view[f64], variances: mutable view[f64]) -> i32 = WorldInterface::belief
+export fn elisa_learn_world_follow(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], rule: ElisaLearnWorldRule&, choices: view[u32], vectors: view[f32], lengths: view[f64], observations: view[f32], means: mutable view[f64], variances: mutable view[f64], likelihoods: mutable view[f64]) -> i32 = WorldInterface::follow
 export fn elisa_learn_world_imagine(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], rule: ElisaLearnWorldRule&, plans: u64, choices: view[u32], vectors: view[f32], means: mutable view[f32], variances: mutable view[f32], rewards: mutable view[f32], ended: mutable view[f32]) -> i32 = WorldInterface::imagine
 export fn elisa_learn_world_plan(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], rule: ElisaLearnWorldRule&, state: mutable view[f64], random: mutable view[f64], rounds: u64, gamma: f64, caution: f64) -> i32 = WorldInterface::plan
 export fn elisa_learn_world_plan_with(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], trust: view[f64], rule: ElisaLearnWorldRule&, state: mutable view[f64], random: mutable view[f64], rounds: u64, gamma: f64, caution: f64, curiosity: f64) -> i32 = WorldInterface::plan_with

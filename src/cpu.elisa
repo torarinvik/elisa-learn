@@ -18,15 +18,12 @@ include "./reward/quantile_calls.elisa"
 include "./reward/environment_calls.elisa"
 include "./credit/block_practice.elisa"
 include "./estimation/averages.elisa"
-include "./estimation/planning.elisa"
 include "./estimation/progress.elisa"
 include "./estimation/least_squares.elisa"
 include "./estimation/square_root_ridge.elisa"
 include "./interface/corrections.elisa"
 include "./interface/contexts.elisa"
 include "./interface/successors.elisa"
-include "./prediction/world_frames.elisa"
-include "./prediction/plan_search.elisa"
 include "./prediction/goal_routes.elisa"
 include "./prediction/goal_search.elisa"
 include "./interface/tracking.elisa"
@@ -55,7 +52,6 @@ include "./plasticity/neurons.elisa"
 include "./hierarchy/hierarchies.elisa"
 include "./python_buffer.elisa"
 include "./python_signals.elisa"
-include "./python_worlds.elisa"
 
 # The binding may batch exact lists and tuples. Other rows can run user
 # code and must be consumed individually before their producer advances.
@@ -338,16 +334,6 @@ export pymodule _cpu:
     fn choice_signals = Outcomes::choice
     fn yes_no_signals = Outcomes::yes_no
     fn choice_probabilities = Outcomes::probabilities
-    fn plan_scores = Planning::scores
-    fn plan_search_cells = PlanSearches::cells
-    fn plan_search_begin = PlanSearches::begin
-    fn plan_search_draw = PlanSearches::draw_kept
-    fn plan_search_learn = PlanSearches::learn
-    fn search_worlds
-    fn world_fill = WorldFrames::fill
-    fn world_teach = WorldFrames::teach
-    fn world_likelihood = WorldFrames::likelihood
-    fn world_expect = WorldFrames::expect
     fn goal_distances = GoalRoutes::distances
     fn find_route
     fn goal_choices = GoalRoutes::choices
@@ -363,8 +349,6 @@ export pymodule _cpu:
     fn bandit_learn_plain = BanditCalls::learn_plain
     fn bandit_play = BanditCalls::play
     fn bandit_best = BanditCalls::best
-    fn forecast = Outcomes::forecast
-    fn yes_chances = Outcomes::chances
     fn spread_variances = Outcomes::variances
     fn variance_signals = Representations::variance_floor
     fn decorrelation_signals = Representations::decorrelation

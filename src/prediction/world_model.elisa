@@ -77,6 +77,8 @@ error WorldError:
     Setting
     # A loss is not a number, and nothing was learned.
     Nonfinite
+    # The caller did not say what it was asked.
+    GivenUp
 
 module WorldModels:
     private:
@@ -176,9 +178,9 @@ module WorldModels:
             seen = values / WorldFrames::reads(shape)
             WorldTape{steps: seen / rows, rates: [0.0.f32() for _ in 0..<seen * neurons], partners: partners(shape), filled: [0.u32() for _ in 0..<values]}
 
-        def stand_of(model: WorldModel, shape: WorldShape, rule: NetworkRule) -> WorldStand can[Abort.Panic, Memory.Allocate]:
+        def stand_of(model: WorldModel, shape: WorldShape, pace: WorldPace) -> WorldStand can[Abort.Panic, Memory.Allocate]:
             lent = DenseNetworks::lent(model.network)
-            WorldStand{shape: shape, layers: lent.layers, models: lent.models, pace: pace_of(rule), activity: activity(model), observed: pending(model, shape)}
+            WorldStand{shape: shape, layers: lent.layers, models: lent.models, pace: pace, activity: activity(model), observed: pending(model, shape)}
 
         # Run the network through FRAMES from where it stands in the world that it follows, in ROWS copies, and give what
         # HEARD receives each row it says. With `moving` it then stands where the first copy ended.
@@ -273,12 +275,17 @@ module WorldModels:
         # Put in HEARD what the model says next in the world that it follows, after an action that takes LENGTH.
         def spoken(model: WorldModel, shape: WorldShape, rule: NetworkRule, action: WorldActions, length: f64, heard: mutable view[f32]) -> void error[WorldError] can[Abort.Panic, Memory.Allocate]:
             raise WorldError.Setting if not DenseNetworks::runs_at(model.network, rule.dt, rule.tau_m, rule.tau_r) or not lasts(length)
-            stand = stand_of(model, shape, rule)
+            stand = stand_of(model, shape, pace_of(rule))
             frames: mutable darray[f32] =
                 told: f32[1] = [length.f32()]
                 try framed(shape, stand.observed[:], action, told[:])
             elapsed: f32[1] = [(length * rule.dt).f32()]
             raise WorldError.Shape if not followed(stand, frames[:], 1, elapsed[:], true, heard)
+
+        # What is done at one of several steps, by actions of WIDTH.
+        def action_at(actions: WorldActions, step: usize, width: usize) -> WorldActions can[Abort.Panic]:
+            return WorldActions{choices: actions.choices[step:step + 1], vectors: actions.vectors} if actions.vectors.len == 0
+            WorldActions{choices: actions.choices, vectors: actions.vectors[step * width:(step + 1) * width]}
 
         # Fill in what the network reads, with nothing withheld.
         def framed(shape: WorldShape, observations: view[f32], actions: WorldActions, lengths: view[f32]) -> darray[f32] error[WorldError] can[Abort.Panic, Memory.Allocate]:
@@ -354,6 +361,21 @@ module WorldModels:
             row = singles(said(model, shape))
             WorldFrames::likelihood(shape, row[:], observation)
 
+        # Go on through a recorded stretch of the world: move on by each step's action, put what the model then expects in a
+        # row of MEANS and VARIANCES, and take in what was observed. LIKELIHOODS receives what `correct` answers for each step.
+        def follow(model: WorldModel, rule: NetworkRule, stretch: WorldLesson, means: mutable view[f64], variances: mutable view[f64], likelihoods: mutable view[f64]) -> void error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            shape = try checked(model)
+            steps = likelihoods.len
+            raise WorldError.Shape if stretch.observations.len != steps * shape.features or means.len != stretch.observations.len or variances.len != means.len
+            raise WorldError.Shape if stretch.lengths.len != 0 and stretch.lengths.len != steps
+            raise WorldError.Shape if stretch.actions.choices.len != (steps if stretch.actions.vectors.len == 0 else 0) or (stretch.actions.vectors.len != 0 and stretch.actions.vectors.len != steps * shape.actions)
+            for step in 0..<steps |first: usize = 0, past: usize = shape.features|:
+                try predict(model, rule, action_at(stretch.actions, step, shape.actions), stretch.lengths[step] if stretch.lengths.len != 0 else 1.0)
+                try belief(model, means[first:past], variances[first:past])
+                likelihoods[step] <- try correct(model, stretch.observations[first:past])
+                first <- past
+                past <- past + shape.features
+
         # What will be, or was just, observed. A feature that was is certain but for the floor.
         def belief(model: WorldModel, means: mutable view[f64], variances: mutable view[f64]) -> void error[WorldError] can[Abort.Panic, Memory.Allocate]:
             shape = try checked(model)
@@ -365,19 +387,19 @@ module WorldModels:
         # Follow PLANS plans of as many steps each from where the model stands, which stays there. ACTIONS holds the first of
         # every plan, then the second.
         def imagine(model: WorldModel, rule: NetworkRule, plans: usize, actions: WorldActions, forecast: WorldForecast) -> void error[WorldError] can[Abort.Panic, Memory.Allocate]:
-            try imagine_from(try standing(model, rule), plans, actions, forecast)
+            try imagine_from(try standing(model, pace_of(rule)), plans, actions, forecast)
 
         # The model where it stands, for `imagine_from`.
-        def standing(model: WorldModel, rule: NetworkRule) -> WorldStand error[WorldError] can[Abort.Panic, Memory.Allocate]:
+        def standing(model: WorldModel, pace: WorldPace) -> WorldStand error[WorldError] can[Abort.Panic, Memory.Allocate]:
             shape = try checked(model)
-            raise WorldError.Setting if not DenseNetworks::runs_at(model.network, rule.dt, rule.tau_m, rule.tau_r)
-            stand_of(model, shape, rule)
+            raise WorldError.Setting if not DenseNetworks::runs_at(model.network, pace.dt, pace.tau_m, pace.tau_r)
+            stand_of(model, shape, pace)
 
         # Where COUNT models stand whose arrays follow each other in those of ALL.
         def standing_in_turn(all: WorldModel, count: usize, rule: NetworkRule) -> darray[WorldStand] error[WorldError] can[Abort.Panic, Memory.Allocate]:
             for _ in 0..<count |rest: WorldModel = all, found: mutable darray[WorldStand] = []| -> (found if rest.memory.len == 0 and rest.network.counts.len == 0 and rest.network.cells.len == 0 else raise WorldError.Shape):
                 own = try first_of(rest)
-                found <- found.push(try standing(own, rule))
+                found <- found.push(try standing(own, pace_of(rule)))
                 rest <- WorldModel{network: DenseNetwork{counts: rest.network.counts[own.network.counts.len:], cells: rest.network.cells[own.network.cells.len:]}, memory: rest.memory[own.memory.len:]}
 
         # The same as `imagine`, for a model that stands somewhere already.
