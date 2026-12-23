@@ -9,6 +9,7 @@ kernels once for every trainer; CUDA and ROCm load them into each.
 include "../checkpoints/files.elisa"
 include "../gpu/blocks/block_host.elisa"
 include "../gpu/blocks/sequence_plan.elisa"
+include "./device_choice.elisa"
 include "std:elisacore_dynamic_library.elisa"
 
 # Memory a handle stands for, by its address.
@@ -22,6 +23,8 @@ error GpuError:
 struct GpuDevice:
     # What `dlopen` answered.
     library: SharedLibraryHandle
+    # Which of the backend's devices the trainers work on.
+    number: DeviceNumber
     # The backend's compiled kernels to share, or zero where each trainer takes the sources.
     compiled: uintptr
     training_kernels: uintptr
@@ -35,15 +38,25 @@ module GpuLibrary:
             training: sview
             blocks: sview
 
-        # Open the backend KIND, metal, cuda or rocm, from the folder its library was built in. MESSAGE receives why not.
-        def open(kind: cstr, folder: cstr, message: mutable view[u8]) -> uintptr error[GpuError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall, SharedLibrary.Load]:
-            files = try files_of(kind, message)
+        # Open a device of a backend, from the folder the backend's library was built in. MESSAGE receives why not.
+        def open(chosen: DeviceChoice, folder: cstr, message: mutable view[u8]) -> uintptr error[GpuError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.IndirectCall, SharedLibrary.Load]:
+            files = files_of(chosen.backend)
             made: GpuDevice =
                 library = try library_at(folder, files.library, message)
+                try present(&library, chosen, message)
                 training = try kernels_at(folder, files.training, message)
                 blocks = try kernels_at(folder, files.blocks, message)
-                GpuDevice{library: library, compiled: try compile(&library, training, blocks, message), training_kernels: training, block_kernels: blocks}
+                GpuDevice{library: library, number: chosen.number, compiled: try compile(&library, chosen.number, training, blocks, message), training_kernels: training, block_kernels: blocks}
             kept(take_room(1, size_of(GpuDevice)), made)
+
+        # How many devices a backend sees. MESSAGE receives why it cannot tell.
+        def count(backend: Backend, folder: cstr, message: mutable view[u8]) -> u32 error[GpuError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, SharedLibrary.Load]:
+            library = try library_at(folder, files_of(backend).library, message)
+            try counted(&library, message)
+
+        # A backend that its caller has opened with `dlopen`, for work on trainers that are there already.
+        def lent(library: uintptr) -> GpuDevice can[Unsafe.PointerCast]:
+            GpuDevice{library: SharedLibraryHandle{handle: library.cast[mutable heap void&]}, number: DeviceNumber.Default, compiled: 0, training_kernels: 0, block_kernels: 0} can Unsafe.PointerCast
 
         # Let go of a device that no trainer uses.
         def close(handle: uintptr) -> void can[Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
@@ -52,16 +65,20 @@ module GpuLibrary:
 
         # A trainer of the model state VALUES holds, ready for blocks.
         def trainer(device: GpuDevice&, values: view[f32], message: mutable view[u8]) -> uintptr error[GpuError] can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            if device.compiled != 0:
-                made = entry(device, "elisa_gpu_create_compiled").call_as[fn(uintptr, uintptr, usize, uintptr, usize) -> uintptr](device.compiled, Views::address(values), values.len, text_address(message), message.len)
-                raise GpuError.Unavailable if made == 0
-                return made
-            made = entry(device, "elisa_gpu_create").call_as[fn(uintptr, uintptr, usize, uintptr, usize) -> uintptr](device.training_kernels, Views::address(values), values.len, text_address(message), message.len)
-            raise GpuError.Unavailable if made == 0
-            if entry(device, "elisa_gpu_load_blocks").call_as[fn(uintptr, uintptr, uintptr, usize) -> i32](made, device.block_kernels, text_address(message), message.len) == 0:
+            made = try plain_trainer(device, values, message)
+            if device.compiled == 0 and not loaded_blocks(device, made, message):
                 released(device, made)
                 raise GpuError.Unavailable
             made
+
+        # A trainer that has to load the kernels of blocks before it takes any, unless every trainer shares them.
+        def plain_trainer(device: GpuDevice&, values: view[f32], message: mutable view[u8]) -> uintptr error[GpuError] can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            made = created(device, values, message) if device.compiled == 0 else entry(device, "elisa_gpu_create_compiled").call_as[fn(uintptr, uintptr, usize, uintptr, usize) -> uintptr](device.compiled, Views::address(values), values.len, text_address(message), message.len)
+            raise GpuError.Unavailable if made == 0
+            made
+
+        def loaded_blocks(device: GpuDevice&, trainer: uintptr, message: mutable view[u8]) -> bool can[Unsafe.PointerCast, Unsafe.IndirectCall]:
+            entry(device, "elisa_gpu_load_blocks").call_as[fn(uintptr, uintptr, uintptr, usize) -> i32](trainer, device.block_kernels, text_address(message), message.len) != 0
 
         def released(device: GpuDevice&, trainer: uintptr) -> void can[Unsafe.PointerCast, Unsafe.IndirectCall]:
             entry(device, "elisa_gpu_destroy").call_as[fn(uintptr) -> void](trainer)
@@ -83,6 +100,14 @@ module GpuLibrary:
                 message[index] <- text[index] if index < text.len and index + 1 < message.len else 0
 
     private:
+        # A trainer that compiles its kernels itself.
+        def created(device: GpuDevice&, values: view[f32], message: mutable view[u8]) -> uintptr can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            match device.number:
+                DeviceNumber.Default:
+                    entry(device, "elisa_gpu_create").call_as[fn(uintptr, uintptr, usize, uintptr, usize) -> uintptr](device.training_kernels, Views::address(values), values.len, text_address(message), message.len)
+                DeviceNumber.Numbered(number):
+                    entry(device, "elisa_gpu_create_on").call_as[fn(u32, uintptr, uintptr, usize, uintptr, usize) -> uintptr](number, device.training_kernels, Views::address(values), values.len, text_address(message), message.len)
+
         # Write a device to the ROOM a handle stands for.
         def kept(room: uintptr, made: GpuDevice) -> uintptr can[Unsafe.PointerCast]:
             can Unsafe.PointerCast:
@@ -102,12 +127,28 @@ module GpuLibrary:
         def give_room(address: uintptr) -> void can[Memory.Release, Unsafe.PointerCast]:
             free(address.cast[heap void&]) can Unsafe.PointerCast
 
-        def files_of(kind: cstr, message: mutable view[u8]) -> Files error[GpuError]:
-            return Files{library: "/_metal.dylib", training: "/_metal_sources/training_kernels.metal", blocks: "/_metal_sources/block_kernels.metal"} if strcmp(kind, "metal") == 0
-            return Files{library: "/_cuda.so", training: "/_cuda_kernels.ptx", blocks: "/_cuda_block_kernels.ptx"} if strcmp(kind, "cuda") == 0
-            return Files{library: "/_rocm.so", training: "/_rocm_kernels.hsaco", blocks: "/_rocm_block_kernels.hsaco"} if strcmp(kind, "rocm") == 0
-            say(message, "the backends are metal, cuda and rocm")
-            raise GpuError.Unavailable
+        def files_of(backend: Backend) -> Files:
+            match backend:
+                Backend.Metal: Files{library: "/_metal.dylib", training: "/_metal_sources/training_kernels.metal", blocks: "/_metal_sources/block_kernels.metal"}
+                Backend.Cuda: Files{library: "/_cuda.so", training: "/_cuda_kernels.ptx", blocks: "/_cuda_block_kernels.ptx"}
+                Backend.Rocm: Files{library: "/_rocm.so", training: "/_rocm_kernels.hsaco", blocks: "/_rocm_block_kernels.hsaco"}
+
+        def counted(library: SharedLibraryHandle&, message: mutable view[u8]) -> u32 error[GpuError] can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            found: mutable u32[1] = [0]
+            raise GpuError.Unavailable if symbol(library, "elisa_gpu_device_count").call_as[fn(uintptr, uintptr, usize) -> i32](Views::address(found[:]), text_address(message), message.len) == 0
+            found[0]
+
+        # Refuse a number that no device of the backend has.
+        def present(library: SharedLibraryHandle&, chosen: DeviceChoice, message: mutable view[u8]) -> void error[GpuError] can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            match chosen.number:
+                DeviceNumber.Default: pass
+                DeviceNumber.Numbered(number):
+                    if number >= try counted(library, message):
+                        say(message, "this machine has no device of that number; its backend numbers them from zero")
+                        raise GpuError.Unavailable
+
+        def symbol(library: SharedLibraryHandle&, name: cstr) -> void& can[Unsafe.PointerCast]:
+            shared_library_symbol_raw(library.handle, name).cast[void&]
 
         # The path of a file in FOLDER, ended by a zero.
         def path_of(folder: cstr, name: sview) -> darray[u8] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
@@ -135,9 +176,15 @@ module GpuLibrary:
                     say(message, "the backend's kernels are not beside its library")
                     raise GpuError.Unavailable
 
-        def compile(library: SharedLibraryHandle&, training: uintptr, blocks: uintptr, message: mutable view[u8]) -> uintptr error[GpuError] can[Unsafe.PointerCast, Unsafe.IndirectCall]:
+        # The kernels that every trainer on a device shares, or zero where the backend leaves them to each trainer.
+        def compile(library: SharedLibraryHandle&, number: DeviceNumber, training: uintptr, blocks: uintptr, message: mutable view[u8]) -> uintptr error[GpuError] can[Unsafe.PointerCast, Unsafe.IndirectCall]:
             return 0 if shared_library_symbol_raw(library.handle, "elisa_gpu_compile") == 0
-            compiled = shared_library_symbol_raw(library.handle, "elisa_gpu_compile").cast[void&].call_as[fn(uintptr, uintptr, usize) -> uintptr](training, text_address(message), message.len)
+            compiled =
+                match number:
+                    DeviceNumber.Default: symbol(library, "elisa_gpu_compile").call_as[fn(uintptr, uintptr, usize) -> uintptr](training, text_address(message), message.len)
+                    DeviceNumber.Numbered(number): symbol(library, "elisa_gpu_compile_on").call_as[fn(u32, uintptr, uintptr, usize) -> uintptr](number, training, text_address(message), message.len)
             raise GpuError.Unavailable if compiled == 0
-            raise GpuError.Unavailable if shared_library_symbol_raw(library.handle, "elisa_gpu_compile_blocks").cast[void&].call_as[fn(uintptr, uintptr, uintptr, usize) -> i32](compiled, blocks, text_address(message), message.len) == 0
+            if symbol(library, "elisa_gpu_compile_blocks").call_as[fn(uintptr, uintptr, uintptr, usize) -> i32](compiled, blocks, text_address(message), message.len) == 0:
+                symbol(library, "elisa_gpu_release_compiled").call_as[fn(uintptr) -> void](compiled)
+                raise GpuError.Unavailable
             compiled

@@ -47,7 +47,7 @@ extend CreditInterface:
 
         # How many steps the lessons have, or none where they are not whole or something else does not fit.
         def device_steps(counts: view[u64], block: ElisaLearnCreditBlock&, lessons: BlockLessons, losses: view[f64], completed: view[u64]) -> usize can[Abort.Panic]:
-            return 0 if completed.len != 1 or losses.len == 0 or block.steps == 0 or not DeviceNetworks::fits(counts)
+            return 0 if completed.len != 1 or losses.len == 0 or block.steps == 0 or not LentNetworks::fits(counts)
             steps =
                 frame = counts[0].usize() * NetworkLayout::width(counts, 0).usize()
                 lessons.inputs.len / frame if lessons.inputs.len % frame == 0 else 0
@@ -78,9 +78,9 @@ extend CreditInterface:
                 GpuBlocks::release(device.uintptr(), trainer)
             progress: mutable u64[8] = []
             seconds: mutable f64[2] = []
-            learner = DeviceNetworks::learner(counts, cells, progress[:], losses[0:0])
-            room: mutable GpuRoom = GpuBlocks::room(learner, DeviceNetworks::rule(block.steps.usize(), block.dt), 1)
-            work = GpuBlocks::over(&room, learner, timed_rule(rule, block), DeviceNetworks::rule(block.steps.usize(), block.dt), lessons, 1, device.uintptr(), trainer, seconds[:], message)
+            learner = LentNetworks::learner(counts, cells, progress[:], losses[0:0])
+            room: mutable GpuRoom = GpuBlocks::room(learner, BlockRules::plain(block.steps.usize(), block.dt), 1)
+            work = GpuBlocks::over(&room, learner, timed_rule(rule, block), BlockRules::plain(block.steps.usize(), block.dt), lessons, 1, device.uintptr(), trainer, seconds[:], message)
             finished(work, practised_on(work, aim, steps, practice, losses, completed, cancelled))
 
         def practise_live(live: view[u64], counts: mutable view[u64], ranges: view[u32], rule: ElisaLearnCreditRule&, block: ElisaLearnCreditBlock&, practice: ElisaLearnPractice&, precision: view[f32], inputs: view[f32], targets: view[f32], losses: mutable view[f64], completed: mutable view[u64], message: mutable view[u8], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
@@ -92,7 +92,7 @@ extend CreditInterface:
             unseen: mutable f32[1] = []
             progress: mutable u64[8] = []
             seconds: mutable f64[2] = []
-            learner = DeviceNetworks::learner(counts, unseen[0:0], progress[:], losses[0:0])
+            learner = LentNetworks::learner(counts, unseen[0:0], progress[:], losses[0:0])
             library: mutable GpuDevice = LiveTrainers::device(live)
             room: mutable GpuRoom = LiveTrainers::room(live, counts, ranges)
-            practised_on(GpuBlocks::over(&room, learner, timed_rule(rule, block), DeviceNetworks::rule(block.steps.usize(), block.dt), lessons, 1, (&library).cast[uintptr], LiveTrainers::trainer(live), seconds[:], message), aim, steps, practice, losses, completed, cancelled)
+            practised_on(GpuBlocks::over(&room, learner, timed_rule(rule, block), BlockRules::plain(block.steps.usize(), block.dt), lessons, 1, (&library).cast[uintptr], LiveTrainers::trainer(live), seconds[:], message), aim, steps, practice, losses, completed, cancelled)

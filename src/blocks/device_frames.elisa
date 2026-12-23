@@ -1,0 +1,78 @@
+"""
+Numbers copied to a GPU once, which any network's copy on that device reads as
+often as it likes: the frames and targets of examples, for sequences that the
+device gathers itself. Each such copy has memory of its own there and may outlive
+the network's.
+"""
+include "./gpu_library.elisa"
+
+# The memory as the backend describes it: `Session::KeptMemory` of CUDA and ROCm, `Kept::KeptMemory` of Metal.
+struct KeptMemory:
+    device: mutable i32
+    context: mutable uintptr
+    address: mutable uintptr
+
+struct DeviceFrames:
+    # What `GpuLibrary::open` answered.
+    device: uintptr
+    memory: mutable KeptMemory
+    count: usize
+
+module FramesOnDevice:
+    private:
+        def device_of(frames: DeviceFrames&) -> GpuDevice& can[Unsafe.PointerCast]:
+            frames.device.cast[GpuDevice&]
+
+        # Whether the backend can keep numbers on this very device. Metal keeps them on the default one.
+        def reaches(device: GpuDevice&) -> bool:
+            match device.number:
+                DeviceNumber.Numbered(number): number == 0 or GpuLibrary::offers(device, "elisa_gpu_keep_on")
+                DeviceNumber.Default: true
+
+        def copied(device: GpuDevice&, values: view[f32], memory: mutable KeptMemory&, message: mutable view[u8]) -> i32 can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            place = memory.cast[uintptr]
+            match device.number:
+                DeviceNumber.Numbered(number):
+                    if GpuLibrary::offers(device, "elisa_gpu_keep_on"):
+                        return GpuLibrary::entry(device, "elisa_gpu_keep_on").call_as[fn(u32, uintptr, usize, uintptr, uintptr, usize) -> i32](number, Views::address(values), values.len, place, GpuLibrary::text_address(message), message.len)
+                DeviceNumber.Default:
+                    pass
+            GpuLibrary::entry(device, "elisa_gpu_keep").call_as[fn(uintptr, usize, uintptr, uintptr, usize) -> i32](Views::address(values), values.len, place, GpuLibrary::text_address(message), message.len)
+
+        def filled(device: GpuDevice&, values: view[f32], message: mutable view[u8]) -> KeptMemory error[GpuError] can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            if values.len == 0 or values.len.u64() > 0xffffffff or not GpuLibrary::offers(device, "elisa_gpu_keep") or not reaches(device):
+                GpuLibrary::say(message, "this device cannot keep these numbers")
+                raise GpuError.Unavailable
+            memory: mutable KeptMemory = KeptMemory{device: 0, context: 0, address: 0}
+            raise GpuError.Unavailable if copied(device, values, &memory, message) == 0
+            memory
+
+        def held_at(frames: u64) -> mutable DeviceFrames& can[Unsafe.PointerCast]:
+            frames.uintptr().cast[mutable DeviceFrames&]
+
+    public:
+        # Keep frames in memory of their own, and answer the number that stands for them until `let_go`.
+        def held(made: DeviceFrames) -> u64 can[Unsafe.PointerCast]:
+            room = take_room(1, size_of(DeviceFrames)).u64()
+            _ =
+                place = held_at(room)
+                place[0] <- made
+            room
+
+        # The frames that `held` answered the number of.
+        def lying_at(frames: u64) -> DeviceFrames& can[Unsafe.PointerCast]:
+            held_at(frames)
+
+        def let_go(frames: u64) -> void can[Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            released(held_at(frames))
+            free(frames.uintptr().cast[heap void&])
+
+        # Copy VALUES to a device that `GpuLibrary::open` opened, until `released`. MESSAGE receives why not.
+        def kept(device: uintptr, values: view[f32], message: mutable view[u8]) -> DeviceFrames error[GpuError] can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            DeviceFrames{device: device, memory: try filled((device.cast[GpuDevice&] can Unsafe.PointerCast), values, message), count: values.len}
+
+        # Free the memory. No training may be reading it.
+        def released(frames: mutable DeviceFrames&) -> void can[Unsafe.PointerCast, Unsafe.IndirectCall]:
+            if frames.memory.context != 0:
+                GpuLibrary::entry(device_of(frames), "elisa_gpu_release_kept").call_as[fn(uintptr) -> void]((&frames.memory).cast[uintptr])
+                frames.memory <- KeptMemory{device: 0, context: 0, address: 0}

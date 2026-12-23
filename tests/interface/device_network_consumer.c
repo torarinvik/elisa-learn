@@ -1,0 +1,369 @@
+/* Runs and trains the library's networks through their copy on a GPU, whose backend's name and folder are the arguments.
+ * The processor and the block learner that visits a device for each call say what is right. */
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "elisa_learn.h"
+#include "elisa_learn_networks.h"
+
+enum { BATCH = 4, INPUTS = 2, HIDDEN = 16, OUTPUTS = 1, LAYERS = 2, STEPS = 40, NETWORKS = 2, PROGRESS = 8 };
+enum { LENGTH = 5 + 3 * LAYERS + 1, FRAMES = STEPS * BATCH, PARAMETERS = (INPUTS + 1) * HIDDEN + (HIDDEN + 1) * OUTPUTS };
+enum { SHAPE = 1, CANCELLED = 5, SETTING = 11, DEVICE = 21, FOLLOWED = 53 };
+
+#define REQUIRE(condition)                                            \
+    do {                                                              \
+        if (!(condition)) {                                           \
+            fprintf(stderr, "line %d: %s\n%s\n", __LINE__, #condition, (const char *)message); \
+            exit(1);                                                  \
+        }                                                             \
+    } while (0)
+
+typedef struct {
+    uint64_t *counts;
+    float *cells;
+    size_t size;
+} Lent;
+
+static float inputs[NETWORKS * FRAMES * INPUTS], targets[NETWORKS * FRAMES];
+static uint8_t message[256];
+static uint64_t device;
+static ElisaLearnNetworkRule rule = {.dt = 0.1, .tau_m = 0.4, .tau_r = 0.4, .eta = 0.05};
+static ElisaLearnBlockWatcher nobody = {0};
+static ElisaLearnBlockDetails nothing = {0};
+
+/* Networks of the library's own, COUNT of them. */
+static uint64_t owned(size_t count) {
+    const uint64_t widths[LAYERS + 1] = {INPUTS, HIDDEN, OUTPUTS}, activations[LAYERS] = {1, 0}, extras[LAYERS] = {0, 0};
+    uint64_t counts[LENGTH], network = 0;
+    REQUIRE(elisa_learn_network_describe(counts, LENGTH, BATCH, widths, LAYERS + 1, activations, LAYERS, extras, LAYERS, 0) == 0);
+    const size_t size = count * (size_t)elisa_learn_network_cells(counts, LENGTH);
+    float *cells = calloc(size, sizeof *cells);
+    REQUIRE(cells != NULL && elisa_learn_network_begin(counts, LENGTH, cells, size, 1) == 0);
+    REQUIRE(elisa_learn_network_own(counts, LENGTH, cells, size, &network, 1) == 0);
+    free(cells);
+    return network;
+}
+
+static uint64_t copied(uint64_t network) {
+    uint64_t copy = 0;
+    const int32_t status = elisa_learn_device_network_open(network, device, &copy, 1, message, sizeof message);
+    if (status != 0) fprintf(stderr, "%s\n", (const char *)message);
+    REQUIRE(status == 0 && copy != 0);
+    return copy;
+}
+
+static Lent lent(uint64_t network) {
+    uint64_t found[4];
+    REQUIRE(elisa_learn_network_lend(network, found, 4) == 0 && found[1] == LENGTH);
+    return (Lent){(uint64_t *)(uintptr_t)found[0], (float *)(uintptr_t)found[2], (size_t)found[3]};
+}
+
+static void close_both(uint64_t copy, uint64_t network) {
+    elisa_learn_device_network_close(copy);
+    REQUIRE(elisa_learn_network_disown(network) == 0);
+}
+
+static double furthest(const float *first, const float *second, size_t count) {
+    double most = 0;
+    for (size_t index = 0; index < count; index++) most = fmax(most, fabs((double)first[index] - second[index]));
+    return most;
+}
+
+static int32_t ran(uint64_t copy, ElisaLearnNetworkRule *asked, ElisaLearnDeviceChunk chunk, size_t count, float *losses,
+                   float *rates, size_t recorded) {
+    return elisa_learn_device_network_run(copy, asked, &chunk, inputs, count * FRAMES * INPUTS, targets, count * FRAMES, losses,
+                                          count, rates, recorded, message, sizeof message);
+}
+
+/* Chunks a step at a time end as on the processor, and `lend` brings back what the copy learned. */
+static void learns_as_the_processor(size_t count, int adam) {
+    const uint64_t network = owned(count), other = owned(count), copy = copied(network);
+    const Lent before = lent(network);
+    uint64_t former = 0, unused = 0;
+    float losses[NETWORKS];
+    double expected[NETWORKS];
+    ElisaLearnNetworkRule asked = rule;
+    if (adam) {
+        asked.eta = 0.002, asked.momentum = 0.9, asked.second_decay = 0.999, asked.epsilon = 1e-8, asked.adam = 1;
+        REQUIRE(ran(copy, &asked, (ElisaLearnDeviceChunk){.supervised = 1}, count, losses, NULL, 0) == SETTING);
+        REQUIRE(elisa_learn_device_network_remember(copy, 2, &former, 1, message, sizeof message) == 0 && former != 0);
+        REQUIRE(elisa_learn_network_remember(other, 2, &unused, 1) == 0 && elisa_learn_network_disown(unused) == 0);
+        /* The former cells can still be read. */
+        REQUIRE(before.cells[0] == lent(former).cells[0]);
+    }
+    for (int chunk = 0; chunk < 3; chunk++) {
+        const Lent host = lent(other);
+        REQUIRE(ran(copy, &asked, (ElisaLearnDeviceChunk){.supervised = 1}, count, losses, NULL, 0) == 0);
+        REQUIRE(elisa_learn_network_train(host.counts, LENGTH, host.cells, host.size, &asked, inputs, count * FRAMES * INPUTS,
+                                          targets, count * FRAMES, expected, count) == 0);
+        for (size_t index = 0; index < count; index++) REQUIRE(fabs(losses[index] - expected[index]) < 1e-5);
+    }
+    const Lent learned = lent(network), host = lent(other);
+    REQUIRE(learned.size == host.size && furthest(learned.cells, host.cells, host.size) < 1e-4);
+    REQUIRE(memcmp(learned.counts, host.counts, LENGTH * sizeof *host.counts) == 0 && learned.counts[2] == 3 * STEPS);
+    REQUIRE(elisa_learn_network_disown(network) == FOLLOWED);
+    if (former != 0) REQUIRE(elisa_learn_network_disown(former) == 0);
+    close_both(copy, network);
+    REQUIRE(elisa_learn_network_disown(other) == 0);
+}
+
+/* A chunk that learns nothing answers alike in blocks, step by step and timed, and leaves the weights alone. */
+static void answers(void) {
+    const uint64_t network = owned(1), copy = copied(network);
+    ElisaLearnDeviceChunk ways[] = {{.recorded = LAYERS}, {.recorded = LAYERS, .timed = 1}, {.recorded = LAYERS, .block = 8}};
+    static float first[FRAMES], other[FRAMES];
+    ElisaLearnDeviceReport report;
+    ElisaLearnNetworkRule still = rule;
+    float loss, weight = lent(network).cells[0];
+    still.eta = 0;
+    for (size_t way = 0; way < 3; way++) {
+        REQUIRE(elisa_learn_device_network_rest(copy, message, sizeof message) == 0);
+        REQUIRE(ran(copy, &still, ways[way], 1, &loss, way == 0 ? first : other, FRAMES) == 0);
+        REQUIRE(elisa_learn_device_network_report(copy, &report) == 0 && report.failed == 0 && report.bytes > 0 && report.seconds > 0);
+        REQUIRE((report.forward_seconds > 0) == (way == 1));
+        if (way > 0) REQUIRE(furthest(first, other, FRAMES) < 1e-5);
+    }
+    REQUIRE(lent(network).cells[0] == weight);
+    REQUIRE(ran(copy, &rule, ways[2], 1, &loss, other, FRAMES) == SETTING);
+    REQUIRE(ran(copy, &still, ways[0], 1, &loss, other, FRAMES - 1) == SHAPE);
+    close_both(copy, network);
+}
+
+static uint64_t kept(const float *values, size_t count) {
+    uint64_t frames = 0;
+    REQUIRE(elisa_learn_device_frames_keep(device, values, count, &frames, 1, message, sizeof message) == 0 && frames != 0);
+    return frames;
+}
+
+/* A chunk of frames that the device has teaches what the same frames do from here. */
+static void reads_kept_frames(size_t count) {
+    const uint64_t network = owned(count), other = owned(count), copy = copied(network), plain = copied(other);
+    const uint64_t given = kept(inputs, count * FRAMES * INPUTS), wanted = kept(targets, count * FRAMES);
+    ElisaLearnDeviceChunk chunk = {.supervised = 1}, blocks = {.supervised = 1, .block = 8};
+    float losses[NETWORKS], expected[NETWORKS];
+    for (int turn = 0; turn < 2; turn++) {
+        REQUIRE(elisa_learn_device_network_run_kept(copy, &rule, &chunk, given, wanted, losses, count, NULL, 0, message, sizeof message) == 0);
+        REQUIRE(ran(plain, &rule, chunk, count, expected, NULL, 0) == 0);
+        for (size_t index = 0; index < count; index++) REQUIRE(fabs((double)losses[index] - expected[index]) < 1e-5);
+    }
+    REQUIRE(furthest(lent(network).cells, lent(other).cells, lent(other).size) < 1e-4);
+    REQUIRE(elisa_learn_device_network_run_kept(copy, &rule, &chunk, wanted, given, losses, count, NULL, 0, message, sizeof message) == SHAPE);
+    REQUIRE(elisa_learn_device_network_run_kept(copy, &rule, &blocks, given, wanted, losses, count, NULL, 0, message, sizeof message) == SETTING);
+    elisa_learn_device_frames_release(given);
+    elisa_learn_device_frames_release(wanted);
+    close_both(copy, network);
+    close_both(plain, other);
+}
+
+typedef struct {
+    uint64_t copy;
+    int calls, last;
+    float scale;
+} Seen;
+
+/* Scales every gradient, and gives the training up at call `last`. */
+static int32_t looked(void *context, uint32_t kind, uint64_t block, uint64_t steps, double *losses, uint64_t count) {
+    Seen *seen = context;
+    float gradient[PARAMETERS];
+    REQUIRE(steps == 10 && count == 1 && losses[0] >= 0 && block < STEPS / 10);
+    if (kind == 0) {
+        REQUIRE(elisa_learn_device_network_gradient(seen->copy, 0, gradient, PARAMETERS, message, sizeof message) == 0);
+        for (size_t index = 0; index < PARAMETERS; index++) gradient[index] *= seen->scale;
+        REQUIRE(elisa_learn_device_network_replace_gradient(seen->copy, 0, gradient, PARAMETERS, message, sizeof message) == 0);
+    }
+    return ++seen->calls == seen->last;
+}
+
+static ElisaLearnBlockPlan planned(uint32_t curvature, double floor) {
+    return (ElisaLearnBlockPlan){.length = 10, .forgetting = 0.99, .damping = 0.1, .damping_floor = floor, .curvature_decay = 0.95,
+                                 .step_bound = 0.02, .calibrated = 1, .curvature = curvature, .probe_every = 2, .invert_every = 1,
+                                 .trust = curvature != 0};
+}
+
+static int32_t taught(uint64_t copy, ElisaLearnBlockPlan *plan, double rate, double *loss, ElisaLearnBlockWatcher *watcher) {
+    return elisa_learn_device_network_train(copy, &rule, plan, &nothing, &rate, 1, inputs, FRAMES * INPUTS, targets, FRAMES, loss, 1, watcher,
+                                            message, sizeof message, NULL);
+}
+
+/* Blocks learn as `elisa_learn_blocks_train` learns on the same device, and go on from call to call. */
+static void learns_in_blocks(uint32_t curvature, double floor) {
+    const uint64_t network = owned(1), other = owned(1), copy = copied(network);
+    ElisaLearnBlockPlan plan = planned(curvature, floor);
+    const Lent host = lent(other);
+    const size_t kept = (size_t)elisa_learn_blocks_values(host.counts, LENGTH, 1, &plan);
+    const double rates[3] = {0.05, 0.05, 0.05};
+    uint64_t progress[PROGRESS];
+    double *values = calloc(kept, sizeof *values), loss, expected[3], seconds[4], damping;
+    ElisaLearnDeviceReport report;
+    REQUIRE(values != NULL);
+    REQUIRE(elisa_learn_blocks_begin(host.counts, LENGTH, host.cells, host.size, progress, PROGRESS, values, kept, &plan) == 0);
+    REQUIRE(elisa_learn_blocks_train(host.counts, LENGTH, host.cells, host.size, progress, PROGRESS, values, kept, &rule, &plan, rates,
+                                     3, inputs, FRAMES * INPUTS, targets, FRAMES, expected, 3, seconds, 4, device, message,
+                                     sizeof message, NULL) == 0);
+    for (int pass = 0; pass < 3; pass++) {
+        REQUIRE(taught(copy, &plan, rates[pass], &loss, &nobody) == 0);
+        REQUIRE(fabs(loss - expected[pass]) < 1e-5);
+    }
+    REQUIRE(furthest(lent(network).cells, host.cells, host.size) < 1e-4);
+    REQUIRE(elisa_learn_device_network_report(copy, &report) == 0 && report.continues == 1);
+    REQUIRE(report.blocks == progress[0] && report.folds == progress[1] && report.kept == progress[2] && report.refused == progress[3]);
+    REQUIRE((report.curvature != 0) == (curvature != 0) && (floor >= 0.001 || report.curvature != 1));
+    REQUIRE(elisa_learn_device_network_dampings(copy, &damping, 1) == 0);
+    REQUIRE(curvature == 0 || damping == values[0]);
+    free(values);
+    close_both(copy, network);
+    REQUIRE(elisa_learn_network_disown(other) == 0);
+}
+
+/* A gradient made twice as long moves the weights as twice the rate does, and a training given up says so. */
+static void is_watched(void) {
+    const uint64_t network = owned(1), other = owned(1), copy = copied(network), plain = copied(other);
+    ElisaLearnBlockPlan plan = planned(0, 0);
+    Seen seen = {.copy = copy, .scale = 2};
+    ElisaLearnBlockWatcher watcher = {.context = &seen, .paused = looked, .watches = 1};
+    double loss, expected;
+    REQUIRE(taught(copy, &plan, 0.02, &loss, &watcher) == 0 && seen.calls == STEPS / 10);
+    REQUIRE(taught(plain, &plan, 0.04, &expected, &nobody) == 0 && fabs(loss - expected) < 1e-5);
+    REQUIRE(furthest(lent(network).cells, lent(other).cells, lent(other).size) < 1e-4);
+    seen.last = seen.calls + 2;
+    REQUIRE(taught(copy, &plan, 0.02, &loss, &watcher) == CANCELLED);
+    REQUIRE(taught(copy, &plan, 0.02, &loss, &nobody) == 0);
+    close_both(copy, network);
+    close_both(plain, other);
+}
+
+/* Sequences with a rate each end as one call for each of them. */
+static void takes_each_sequence(uint32_t curvature) {
+    const uint64_t network = owned(1), other = owned(1), copy = copied(network), single = copied(other);
+    const double rates[4] = {0.05, 0.01, 0.0, 0.03};
+    double losses[4], loss;
+    ElisaLearnBlockPlan plan = planned(curvature, 0.01);
+    plan.sequence = 10, plan.calibrated = 0, plan.trust = 0;
+    REQUIRE(elisa_learn_device_network_train_each(copy, &rule, &plan, &nothing, rates, 4, inputs, FRAMES * INPUTS, targets, FRAMES, losses, 4,
+                                                  &nobody, message, sizeof message, NULL) == 0);
+    for (size_t sequence = 0; sequence < 4; sequence++) {
+        REQUIRE(elisa_learn_device_network_train_each(single, &rule, &plan, &nothing, rates + sequence, 1, inputs + sequence * 10 * BATCH * INPUTS,
+                                                      10 * BATCH * INPUTS, targets + sequence * 10 * BATCH, 10 * BATCH, &loss, 1, &nobody,
+                                                      message, sizeof message, NULL) == 0);
+        REQUIRE(fabs(loss - losses[sequence]) < 1e-5);
+    }
+    REQUIRE(furthest(lent(network).cells, lent(other).cells, lent(other).size) < 1e-4);
+    REQUIRE(lent(network).counts[2] == STEPS);
+    close_both(copy, network);
+    close_both(single, other);
+}
+
+/* Sequences picked from examples teach the same whether the device gathers them or this program does. */
+static void picks_examples(uint32_t curvature) {
+    enum { EXAMPLES = 8, LONG = 10, SEQUENCES = 3 };
+    const uint64_t network = owned(1), other = owned(1), copy = copied(network), plain = copied(other);
+    const uint64_t given = kept(inputs, EXAMPLES * LONG * INPUTS), wanted = kept(targets, EXAMPLES * LONG);
+    const double rates[SEQUENCES] = {0.05, 0.02, 0.03};
+    const uint32_t batches[SEQUENCES * BATCH] = {0, 7, 3, 3, 1, 2, 4, 5, 6, 0, 1, 7}, beyond[SEQUENCES * BATCH] = {EXAMPLES};
+    ElisaLearnBlockPlan plan = planned(curvature, 0.01);
+    double losses[SEQUENCES], expected[SEQUENCES];
+    plan.sequence = LONG, plan.calibrated = 0, plan.trust = 0;
+    REQUIRE(elisa_learn_device_network_train_examples(copy, &rule, &plan, &nothing, rates, SEQUENCES, inputs, EXAMPLES * LONG * INPUTS, targets,
+                                                      EXAMPLES * LONG, given, wanted, batches, SEQUENCES * BATCH, losses, SEQUENCES, &nobody,
+                                                      message, sizeof message, NULL) == 0);
+    REQUIRE(elisa_learn_device_network_train_examples(plain, &rule, &plan, &nothing, rates, SEQUENCES, inputs, EXAMPLES * LONG * INPUTS, targets,
+                                                      EXAMPLES * LONG, 0, 0, batches, SEQUENCES * BATCH, expected, SEQUENCES, &nobody,
+                                                      message, sizeof message, NULL) == 0);
+    for (size_t sequence = 0; sequence < SEQUENCES; sequence++) REQUIRE(fabs(losses[sequence] - expected[sequence]) < 1e-5);
+    REQUIRE(furthest(lent(network).cells, lent(other).cells, lent(other).size) < 1e-4);
+    REQUIRE(elisa_learn_device_network_train_examples(copy, &rule, &plan, &nothing, rates, SEQUENCES, inputs, EXAMPLES * LONG * INPUTS, targets,
+                                                      EXAMPLES * LONG, given, wanted, beyond, SEQUENCES * BATCH, losses, SEQUENCES, &nobody,
+                                                      message, sizeof message, NULL) == SHAPE);
+    elisa_learn_device_frames_release(given);
+    elisa_learn_device_frames_release(wanted);
+    close_both(copy, network);
+    close_both(plain, other);
+}
+
+/* Fits the network, or its likeness behind COPY where that is not 0, and answers the status. */
+static int32_t fitted(uint64_t copy, Lent network, double *losses, double *validation, uint64_t *best) {
+    const double rates[3] = {0.05, 0.02, 0.01};
+    ElisaLearnFitPlan plan = {.copies = 2, .hold = 1, .rested = 1, .restored = 1};
+    ElisaLearnFitObserver observer = {.hold = 1};
+    ElisaLearnFitPlace place = {0};
+    uint64_t best_counts[LENGTH], passes[2];
+    double seconds[3];
+    float *best_cells = calloc(network.size, sizeof *best_cells);
+    REQUIRE(best_cells != NULL);
+    const int32_t status = copy == 0
+        ? elisa_learn_network_fit_observed(network.counts, LENGTH, network.cells, network.size, &rule, &plan, &observer, rates, 3, inputs,
+                                           FRAMES * INPUTS, targets, FRAMES, inputs, FRAMES * INPUTS, targets, FRAMES, NULL, 0, NULL, 0, NULL, 0,
+                                           losses, 3, validation, 3, NULL, 0, seconds, 3, passes, 2, best_counts, LENGTH, best_cells,
+                                           network.size, NULL)
+        : elisa_learn_device_network_fit(copy, &rule, &plan, &observer, rates, 3, inputs, FRAMES * INPUTS, targets, FRAMES, inputs,
+                                         FRAMES * INPUTS, targets, FRAMES, NULL, 0, NULL, 0, NULL, 0, losses, 3, validation, 3, NULL, 0, seconds,
+                                         3, passes, 2, best_counts, LENGTH, best_cells, network.size, &place, message, sizeof message, NULL);
+    free(best_cells);
+    *best = passes[1];
+    return status;
+}
+
+/* A fit ends as on the processor, with the best pass's network on both sides. */
+static void fits(void) {
+    const uint64_t network = owned(1), other = owned(1), copy = copied(network);
+    double losses[3], validation[3], expected[3], held_out[3];
+    uint64_t best, wanted;
+    REQUIRE(fitted(copy, lent(network), losses, validation, &best) == 0);
+    REQUIRE(fitted(0, lent(other), expected, held_out, &wanted) == 0 && best == wanted);
+    for (size_t pass = 0; pass < 3; pass++) REQUIRE(fabs(losses[pass] - expected[pass]) < 1e-5 && fabs(validation[pass] - held_out[pass]) < 1e-5);
+    REQUIRE(elisa_learn_device_network_bring_back(copy, message, sizeof message) == 0);
+    REQUIRE(furthest(lent(network).cells, lent(other).cells, lent(other).size) < 1e-4);
+    REQUIRE(lent(network).counts[2] == lent(other).counts[2]);
+    close_both(copy, network);
+    REQUIRE(elisa_learn_network_disown(other) == 0);
+}
+
+/* Cells that the program changes reach the copy with `send`, and a network has one copy at a time. */
+static void is_written_to(void) {
+    const uint64_t network = owned(1), copy = copied(network);
+    uint64_t second = 7;
+    float loss;
+    ElisaLearnNetworkRule still = rule;
+    still.eta = 0;
+    REQUIRE(elisa_learn_device_network_open(network, device, &second, 1, message, sizeof message) == SETTING && second == 0);
+    lent(network).cells[0] = 42;
+    REQUIRE(elisa_learn_device_network_send(copy, message, sizeof message) == 0);
+    REQUIRE(ran(copy, &still, (ElisaLearnDeviceChunk){.supervised = 1}, 1, &loss, NULL, 0) == 0);
+    REQUIRE(lent(network).cells[0] == 42);
+    close_both(copy, network);
+}
+
+int main(int count, char **values) {
+    if (count < 3) return 0;
+    for (size_t step = 0; step < NETWORKS * STEPS; step++)
+        for (size_t row = 0; row < BATCH; row++) {
+            const size_t place = step * BATCH + row;
+            inputs[place * INPUTS] = (float)sin(0.3 * (double)step + (double)row);
+            inputs[place * INPUTS + 1] = (float)cos(0.2 * (double)step - (double)row);
+            targets[place] = 0.5f * inputs[place * INPUTS] - 0.25f * inputs[place * INPUTS + 1];
+        }
+    if (elisa_learn_device_open(values[1], values[2], &device, 1, message, sizeof message) != 0) {
+        fprintf(stderr, "%s\n", (const char *)message);
+        return 1;
+    }
+    learns_as_the_processor(1, 0);
+    learns_as_the_processor(NETWORKS, 0);
+    learns_as_the_processor(1, 1);
+    answers();
+    reads_kept_frames(1);
+    reads_kept_frames(NETWORKS);
+    learns_in_blocks(0, 0);
+    learns_in_blocks(1, 0.01);
+    learns_in_blocks(1, 0.0001);
+    is_watched();
+    takes_each_sequence(0);
+    takes_each_sequence(1);
+    picks_examples(0);
+    picks_examples(1);
+    fits();
+    is_written_to();
+    elisa_learn_device_close(device);
+    return 0;
+}

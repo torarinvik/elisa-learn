@@ -1,0 +1,332 @@
+"""
+Networks at work on a GPU, as part of `elisa_learn_networks.elisa`. `open` copies
+a network that the library owns, or a population of them, to a device that
+`elisa_learn_device_open` opened, and answers a number for the copy. The copy
+runs and learns there until `close`. The network outlives it and lets nobody
+read its cells before they have what the copy learned: `elisa_learn_network_lend`
+sees to that, and `bring_back` does it at once. After writing to the cells,
+call `send`. An array that was lent before does not see what the copy learns
+later, so ask again. One thread at a time uses a network and its copy.
+
+`run` takes a chunk of steps for every network, one network after another, as
+`elisa_learn_network_train` does on the processor, and `train` learns in blocks as
+`elisa_learn_blocks_train_detailed` does. What the calibrated boundary and a curvature
+keep stays with the copy from call to call. The first plan with a curvature
+settles its damping, floor, decay, bound, diagonal blocks and `invert_every`, which
+later plans do not change. `train_each` takes sequences of `plan.sequence` steps
+that each start from rest and learn at a rate of their own, which takes the
+place of the rule's. `losses` receives what every network lost on the first
+sequence, then on the second.
+
+`elisa_learn_device_network_fit` is `elisa_learn_network_fit_observed` on the copy.
+Its place says only what no plan has room for and names no device or trainer.
+Between two passes the network's cells are up to date, for an observer to read
+and to change.
+
+Momentum needs one moment for each weight and Adam two. `remember` makes the
+network keep them. FORMER receives a number for the network as it was, or 0 where
+nothing changed. Its cells stay for whoever still reads them, until
+`elisa_learn_network_disown`. Blocks and curvature start anew.
+
+`elisa_learn_device_frames_keep` copies numbers to a device once and answers a
+number for them, which lasts until `elisa_learn_device_frames_release`. `run_kept`
+takes a chunk whose inputs and signals such numbers stand for, on the device that
+the copy is on, a step at a time.
+
+`train_examples` takes sequences as `train_each` does, picked from examples: one
+sample's inputs and targets at every step, one example after another. BATCHES
+has the number of each sample's example, one sequence after another. KEPT_INPUTS
+and KEPT_TARGETS stand for the same examples on the copy's device, which then
+gathers the sequences itself, or are 0. It takes one network, not a population.
+
+`gradient` copies out what the last block left of the network at INDEX, layer by
+layer, its weights row by row and then its biases, and `replace_gradient` puts
+something else in its place. `boundary` and `replace_boundary` do the same with
+what the calibrated boundary keeps: every neuron's sum of products, then the
+sums of squares, then the gains. Both are of use in an `ElisaLearnBlockWatcher`.
+`block_memory` answers where these lie on the device until the next blocks run:
+their address, how many floats there are for all networks, and the stream or
+command queue that orders the work on them.
+
+Every call answers 0, 1 for arrays that do not fit, 5 for a training given up,
+11 for a setting out of range, 12 where a loss is infinite or not a number, 20
+where a damped curvature has no inverse, 21 where the device refused or failed,
+or 52 where there is no memory. MESSAGE, which may be empty, receives a device's own
+words. After the device has failed the copy answers 21 to everything but `report`
+and `close`, and the cells are as they were last brought back.
+"""
+include "./blocks.elisa"
+include "./owned_networks.elisa"
+include "../blocks/device_examples.elisa"
+
+# How `run` takes a chunk. Zeros for the fastest way, with nothing written down and the signals driving the last layer.
+struct ElisaLearnDeviceChunk layout(c):
+    # Nonzero where the signals are what the last layer should answer.
+    supervised: u32
+    # One more than the layer whose rates RATES receives, for every step of one network after another, or 0 for none.
+    recorded: u32
+    # Nonzero to take every step on its own and time the phases of the work.
+    timed: u32
+    # The steps of the blocks to take the chunk in, which must teach nothing, or 0 to leave that to the device.
+    block: u32
+    device: ElisaLearnPassPlan
+
+# Who looks at every block before anything reads what it left. Zeros for nobody.
+struct ElisaLearnBlockWatcher layout(c):
+    # Handed to `paused` as it is.
+    context: mutable void&?
+    # Called with the context, what the block has just left, the block's place in the pass, how many steps it has, and
+    # every network's loss with their count, to read or replace. It is 0 for a gradient that waits for its step, 1 for a probe's that waits for
+    # the curvature, and 2 for the losses of a block taken again after its step. Answers 0 to go on, or anything else to give the training up.
+    paused: fn(mutable void&?, u32, u64, u64, mutable f64&?, u64) -> i32
+    # Nonzero to call it.
+    watches: u32
+
+# What a copy tells of itself and its latest work.
+struct ElisaLearnDeviceReport layout(c):
+    # How long the latest call kept the device, and the phases of a chunk that was timed: the forward pass, what the
+    # layers hear from above, and learning.
+    seconds: f64
+    forward_seconds: f64
+    feedback_seconds: f64
+    learning_seconds: f64
+    # What the copy holds on the device.
+    bytes: u64
+    # Blocks that a curvature divided, folds into its factors, and steps that the trust region kept and took back.
+    blocks: u64
+    folds: u64
+    kept: u64
+    refused: u64
+    # The passes the device chose for its latest blocks, numbered as in `ElisaLearnPassPlan`.
+    passes: u32
+    # Nonzero after a failure of the device.
+    failed: u32
+    # Who has the curvature's factors: 0 for nobody yet, 1 for the device, or 2 for the processor.
+    curvature: u32
+    # Nonzero where the next block follows the last in time.
+    continues: u32
+
+handler static Watching(watcher: ElisaLearnBlockWatcher&) for BlockPauses:
+    def watched() -> bool:
+        watcher.watches != 0
+
+    def paused(pause: BlockPause, losses: mutable view[f64]) -> bool:
+        kind = match pause.kind:
+            PauseKind.Gradient: 0
+            PauseKind.Probe: 1
+            PauseKind.Replay: 2
+        watcher.watches == 0 or watcher.paused(watcher.context, kind, pause.block.u64(), pause.steps.u64(), &losses[0], losses.len.u64()) == 0
+
+module DeviceNetworkInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Memory: i32 = 52
+
+        def recording_of(chunk: ElisaLearnDeviceChunk&, rates: mutable view[f32]) -> Recording:
+            return Recording.Nothing if chunk.recorded == 0
+            Recording.Layer(chunk.recorded.usize() - 1, rates)
+
+        def examples_at(inputs: u64, targets: u64) -> ExamplePlace can[Unsafe.PointerCast]:
+            return ExamplePlace.Nowhere if inputs == 0
+            ExamplePlace.There(FramesOnDevice::lying_at(inputs)[0], FramesOnDevice::lying_at(targets)[0])
+
+        def pace_of(chunk: ElisaLearnDeviceChunk&) -> Pace:
+            return Pace.Timed if chunk.timed != 0
+            return Pace.Fastest if chunk.block == 0
+            # A choice without a meaning becomes a length that no device takes.
+            Pace.Blocks(chunk.block.usize() if BlockInterface::device_known(&chunk.device) else 0, BlockInterface::device_of(&chunk.device))
+
+        def reported(held: DeviceNetwork&) -> ElisaLearnDeviceReport can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            latest = held.report
+            progress = DeviceNetworks::progress(held)
+            ElisaLearnDeviceReport{
+                seconds: latest.seconds,
+                forward_seconds: latest.phases[0],
+                feedback_seconds: latest.phases[1],
+                learning_seconds: latest.phases[2],
+                bytes: DeviceNetworks::held_bytes(held),
+                blocks: progress[BlockProgress::Blocks],
+                folds: progress[BlockProgress::Folds],
+                kept: progress[BlockProgress::Kept],
+                refused: progress[BlockProgress::Refused],
+                passes: latest.passes,
+                failed: 1 if latest.failed else 0,
+                curvature: DeviceNetworks::curvature_place(held),
+                continues: progress[BlockProgress::Continues].u32()
+            }
+
+        # Take a chunk whose steps lie in FRAMES.
+        def ran(copy: u64, rule: ElisaLearnNetworkRule&, chunk: ElisaLearnDeviceChunk&, frames: ChunkFrames, losses: mutable view[f32], rates: mutable view[f32], message: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if copy == 0
+            steps = DeviceChunk{frames: frames, supervised: chunk.supervised != 0, recording: recording_of(chunk, rates), pace: pace_of(chunk)}
+            catch DeviceNetworks::ran(DeviceNetworks::lying_at(copy), NetworkSettings::rule_of(rule), &steps, losses, message):
+                _: Success
+                error reason: BlockInterface::refused(reason)
+
+        # Learn in blocks while WATCHER looks on, each sequence at a rate of its own where EACH says so.
+        def learned(copy: u64, rule: NetworkRule, blocks: BlockRule, lessons: BlockLessons, each: bool, losses: mutable view[f64], watcher: ElisaLearnBlockWatcher&, message: mutable view[u8], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            held = DeviceNetworks::lying_at(copy)
+            can Cancellation with Flagged(cancelled):
+                can BlockPauses with Watching(watcher):
+                    catch DeviceNetworks::trained_each(held, rule, blocks, lessons, losses, message) if each else DeviceNetworks::trained(held, rule, blocks, lessons, losses, message):
+                        _: Success
+                        error reason: BlockInterface::refused(reason)
+
+    public:
+        def open(network: u64, device: u64, copy: mutable view[u64], message: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if copy.len != 1
+            copy[0] <- 0
+            catch DeviceNetworks::lent(network, device.uintptr(), message):
+                number:
+                    copy[0] <- number
+                    Success if number != 0 else Memory
+                error reason:
+                    BlockInterface::refused(reason)
+
+        def close(copy: u64) -> void can[Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            DeviceNetworks::released(copy) if copy != 0
+
+        def bring_back(copy: u64, message: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if copy == 0
+            catch DeviceNetworks::current(DeviceNetworks::lying_at(copy), message):
+                _: Success
+                error reason: BlockInterface::refused(reason)
+
+        def send(copy: u64, message: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if copy == 0
+            catch DeviceNetworks::sent(DeviceNetworks::lying_at(copy), message):
+                _: Success
+                error reason: BlockInterface::refused(reason)
+
+        def remember(copy: u64, moments: u64, former: mutable view[u64], message: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if copy == 0 or former.len != 1 or moments > 2
+            former[0] <- 0
+            catch DeviceNetworks::remembered(DeviceNetworks::lying_at(copy), moments, message):
+                number:
+                    former[0] <- number
+                    Success
+                error reason:
+                    BlockInterface::refused(reason)
+
+        def rest(copy: u64, message: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if copy == 0
+            catch DeviceNetworks::rested(DeviceNetworks::lying_at(copy), message):
+                _: Success
+                error reason: BlockInterface::refused(reason)
+
+        def scale(copy: u64, layer: u64, scale: f64, message: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if copy == 0
+            catch DeviceNetworks::scaled(DeviceNetworks::lying_at(copy), layer.usize(), scale.f32(), message):
+                _: Success
+                error reason: BlockInterface::refused(reason)
+
+        def keep(device: u64, values: view[f32], frames: mutable view[u64], message: mutable view[u8]) -> i32 can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if device == 0 or frames.len != 1
+            frames[0] <- 0
+            catch FramesOnDevice::kept(device.uintptr(), values, message):
+                kept:
+                    frames[0] <- FramesOnDevice::held(kept)
+                    Success
+                error _:
+                    BlockInterface::refused(BlockError.Device)
+
+        def release(frames: u64) -> void can[Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            FramesOnDevice::let_go(frames) if frames != 0
+
+        def run_kept(copy: u64, rule: ElisaLearnNetworkRule&, chunk: ElisaLearnDeviceChunk&, inputs: u64, signals: u64, losses: mutable view[f32], rates: mutable view[f32], message: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if inputs == 0 or signals == 0
+            ran(copy, rule, chunk, ChunkFrames.There(FramesOnDevice::lying_at(inputs)[0], FramesOnDevice::lying_at(signals)[0]), losses, rates, message)
+
+        def run(copy: u64, rule: ElisaLearnNetworkRule&, chunk: ElisaLearnDeviceChunk&, inputs: view[f32], signals: view[f32], losses: mutable view[f32], rates: mutable view[f32], message: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            ran(copy, rule, chunk, ChunkFrames.Here(inputs, signals), losses, rates, message)
+
+        def train(copy: u64, rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, details: ElisaLearnBlockDetails&, rates: view[f64], inputs: view[f32], targets: view[f32], losses: mutable view[f64], watcher: ElisaLearnBlockWatcher&, message: mutable view[u8], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if copy == 0
+            learned(copy, NetworkSettings::rule_of(rule), BlockInterface::detailed(plan, details, rule.dt), BlockLessons{rates: rates, inputs: inputs, targets: targets}, false, losses, watcher, message, cancelled)
+
+        def train_each(copy: u64, rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, details: ElisaLearnBlockDetails&, rates: view[f64], inputs: view[f32], targets: view[f32], losses: mutable view[f64], watcher: ElisaLearnBlockWatcher&, message: mutable view[u8], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if copy == 0
+            learned(copy, NetworkSettings::rule_of(rule), BlockInterface::detailed(plan, details, rule.dt), BlockLessons{rates: rates, inputs: inputs, targets: targets}, true, losses, watcher, message, cancelled)
+
+        def train_examples(copy: u64, rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, details: ElisaLearnBlockDetails&, rates: view[f64], inputs: view[f32], targets: view[f32], kept_inputs: u64, kept_targets: u64, batches: view[u32], losses: mutable view[f64], watcher: ElisaLearnBlockWatcher&, message: mutable view[u8], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if copy == 0 or (kept_inputs == 0) != (kept_targets == 0)
+            lessons = ExampleLessons{rates: rates, inputs: inputs, targets: targets, place: examples_at(kept_inputs, kept_targets), batches: batches}
+            can Cancellation with Flagged(cancelled):
+                can BlockPauses with Watching(watcher):
+                    catch DeviceNetworks::trained_examples(DeviceNetworks::lying_at(copy), NetworkSettings::rule_of(rule), BlockInterface::detailed(plan, details, rule.dt), &lessons, losses, message):
+                        _: Success
+                        error reason: BlockInterface::refused(reason)
+
+        def gradient(copy: u64, index: u64, values: mutable view[f32], message: mutable view[u8]) -> i32 can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if copy == 0
+            catch DeviceNetworks::gradient(DeviceNetworks::lying_at(copy), index.usize(), values, message):
+                _: Success
+                error reason: BlockInterface::refused(reason)
+
+        def replace_gradient(copy: u64, index: u64, values: view[f32], message: mutable view[u8]) -> i32 can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if copy == 0
+            catch DeviceNetworks::replaced_gradient(DeviceNetworks::lying_at(copy), index.usize(), values, message):
+                _: Success
+                error reason: BlockInterface::refused(reason)
+
+        def boundary(copy: u64, index: u64, values: mutable view[f32], message: mutable view[u8]) -> i32 can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if copy == 0
+            catch DeviceNetworks::boundary(DeviceNetworks::lying_at(copy), index.usize(), values, message):
+                _: Success
+                error reason: BlockInterface::refused(reason)
+
+        def replace_boundary(copy: u64, index: u64, values: view[f32], message: mutable view[u8]) -> i32 can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if copy == 0
+            catch DeviceNetworks::replaced_boundary(DeviceNetworks::lying_at(copy), index.usize(), values, message):
+                _: Success
+                error reason: BlockInterface::refused(reason)
+
+        def block_memory(copy: u64, place: mutable view[u64], message: mutable view[u8]) -> i32 can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if copy == 0
+            catch DeviceNetworks::block_memory(DeviceNetworks::lying_at(copy), place, message):
+                _: Success
+                error reason: BlockInterface::refused(reason)
+
+        def factors(copy: u64, index: u64, values: mutable view[f64], message: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if copy == 0
+            catch DeviceNetworks::factors(DeviceNetworks::lying_at(copy), index.usize(), values, message):
+                _: Success
+                error reason: BlockInterface::refused(reason)
+
+        # Every network's damping.
+        def dampings(copy: u64, values: mutable view[f64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if copy == 0
+            for index in 0..<values.len |values| -> Success:
+                values[index] <-
+                    catch DeviceNetworks::damping(DeviceNetworks::lying_at(copy), index):
+                        damping: damping
+                        error reason: return BlockInterface::refused(reason)
+
+        def report(copy: u64, found: mutable ElisaLearnDeviceReport&) -> i32 can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if copy == 0
+            found[0] <- reported(DeviceNetworks::lying_at(copy))
+            Success
+
+export fn elisa_learn_device_network_open(network: u64, device: u64, copy: mutable view[u64], message: mutable view[u8]) -> i32 = DeviceNetworkInterface::open
+export fn elisa_learn_device_network_close(copy: u64) -> void = DeviceNetworkInterface::close
+export fn elisa_learn_device_network_bring_back(copy: u64, message: mutable view[u8]) -> i32 = DeviceNetworkInterface::bring_back
+export fn elisa_learn_device_network_send(copy: u64, message: mutable view[u8]) -> i32 = DeviceNetworkInterface::send
+export fn elisa_learn_device_network_remember(copy: u64, moments: u64, former: mutable view[u64], message: mutable view[u8]) -> i32 = DeviceNetworkInterface::remember
+export fn elisa_learn_device_network_rest(copy: u64, message: mutable view[u8]) -> i32 = DeviceNetworkInterface::rest
+export fn elisa_learn_device_network_scale(copy: u64, layer: u64, scale: f64, message: mutable view[u8]) -> i32 = DeviceNetworkInterface::scale
+export fn elisa_learn_device_frames_keep(device: u64, values: view[f32], frames: mutable view[u64], message: mutable view[u8]) -> i32 = DeviceNetworkInterface::keep
+export fn elisa_learn_device_frames_release(frames: u64) -> void = DeviceNetworkInterface::release
+export fn elisa_learn_device_network_run_kept(copy: u64, rule: ElisaLearnNetworkRule&, chunk: ElisaLearnDeviceChunk&, inputs: u64, signals: u64, losses: mutable view[f32], rates: mutable view[f32], message: mutable view[u8]) -> i32 = DeviceNetworkInterface::run_kept
+export fn elisa_learn_device_network_run(copy: u64, rule: ElisaLearnNetworkRule&, chunk: ElisaLearnDeviceChunk&, inputs: view[f32], signals: view[f32], losses: mutable view[f32], rates: mutable view[f32], message: mutable view[u8]) -> i32 = DeviceNetworkInterface::run
+export fn elisa_learn_device_network_train(copy: u64, rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, details: ElisaLearnBlockDetails&, rates: view[f64], inputs: view[f32], targets: view[f32], losses: mutable view[f64], watcher: ElisaLearnBlockWatcher&, message: mutable view[u8], cancelled: u32&?) -> i32 = DeviceNetworkInterface::train
+export fn elisa_learn_device_network_train_each(copy: u64, rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, details: ElisaLearnBlockDetails&, rates: view[f64], inputs: view[f32], targets: view[f32], losses: mutable view[f64], watcher: ElisaLearnBlockWatcher&, message: mutable view[u8], cancelled: u32&?) -> i32 = DeviceNetworkInterface::train_each
+export fn elisa_learn_device_network_train_examples(copy: u64, rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, details: ElisaLearnBlockDetails&, rates: view[f64], inputs: view[f32], targets: view[f32], kept_inputs: u64, kept_targets: u64, batches: view[u32], losses: mutable view[f64], watcher: ElisaLearnBlockWatcher&, message: mutable view[u8], cancelled: u32&?) -> i32 = DeviceNetworkInterface::train_examples
+export fn elisa_learn_device_network_gradient(copy: u64, index: u64, values: mutable view[f32], message: mutable view[u8]) -> i32 = DeviceNetworkInterface::gradient
+export fn elisa_learn_device_network_replace_gradient(copy: u64, index: u64, values: view[f32], message: mutable view[u8]) -> i32 = DeviceNetworkInterface::replace_gradient
+export fn elisa_learn_device_network_boundary(copy: u64, index: u64, values: mutable view[f32], message: mutable view[u8]) -> i32 = DeviceNetworkInterface::boundary
+export fn elisa_learn_device_network_replace_boundary(copy: u64, index: u64, values: view[f32], message: mutable view[u8]) -> i32 = DeviceNetworkInterface::replace_boundary
+export fn elisa_learn_device_network_block_memory(copy: u64, place: mutable view[u64], message: mutable view[u8]) -> i32 = DeviceNetworkInterface::block_memory
+export fn elisa_learn_device_network_factors(copy: u64, index: u64, values: mutable view[f64], message: mutable view[u8]) -> i32 = DeviceNetworkInterface::factors
+export fn elisa_learn_device_network_dampings(copy: u64, values: mutable view[f64]) -> i32 = DeviceNetworkInterface::dampings
+export fn elisa_learn_device_network_report(copy: u64, found: mutable ElisaLearnDeviceReport&) -> i32 = DeviceNetworkInterface::report
