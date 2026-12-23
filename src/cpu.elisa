@@ -42,16 +42,9 @@ include "./objectives/quantiles.elisa"
 include "./objectives/streaming.elisa"
 include "./objectives/collection.elisa"
 include "./objectives/sampled.elisa"
-include "./experts/passes.elisa"
+include "./experts/routing.elisa"
 include "./experts/rivalry.elisa"
 include "./experts/expert_calls.elisa"
-include "./experts/blocks.elisa"
-include "./experts/fused.elisa"
-include "./experts/routed.elisa"
-include "./experts/training.elisa"
-include "./experts/route_schedule.elisa"
-include "./experts/flat_training.elisa"
-include "./experts/route_workspace.elisa"
 include "./plasticity/parameters.elisa"
 include "./plasticity/importance.elisa"
 include "./plasticity/rehearsal.elisa"
@@ -241,51 +234,6 @@ def publish_targets(length: usize, result: py::Object) -> usize error[ReplayTarg
     return 0 if PyList_Append(result, storage) != 0
     count
 
-@python_lend
-def route_parameters(storage: mutable RouteParameters&) -> mutable view[f32]:
-    storage.parameters
-
-@python_lend
-def route_velocity(storage: mutable RouteParameters&) -> mutable view[f32]:
-    storage.velocity
-
-@python_lend
-def route_second_moment(storage: mutable RouteParameters&) -> mutable view[f32]:
-    storage.second_moment
-
-@python_lend
-def route_weights(storage: RouteParameters&) -> view[u32]:
-    storage.weights
-
-@python_lend
-def route_biases(storage: RouteParameters&) -> view[u32]:
-    storage.biases
-
-@python_lend
-def route_scales(storage: RouteParameters&) -> view[f32]:
-    storage.scales
-
-# Keep only the descriptors in our region. The exporting class pins each
-# individual layer buffer until the prepared binding is released.
-struct RetainedLayer[@python]:
-    weights: mutable view[f32] @python
-    bias: mutable view[f32] @python
-    eta_scale: f32
-    velocity: mutable view[f32] @python
-    second_moment: mutable view[f32] @python
-
-struct RetainedRoutes[@python]:
-    memory: owned region
-    layers: mutable darray[RetainedLayer[python]] @memory
-
-def retain_routes[@r](layers: view[RetainedLayer[r]] @r) -> RetainedRoutes[r] can[Memory.Allocate, Abort.Panic]:
-    region memory(4096)
-    kept: mutable darray[RetainedLayer[r]] @memory = [layer for layer in layers]
-    RetainedRoutes{memory: move memory, layers: kept}
-
-def release_routes[@r](bound: RetainedRoutes[r]) -> void can[Memory.Release]:
-    destroy bound
-
 # How a search for a route went: its status, how many steps the route has and how far from the goal it ends.
 struct RouteOutcome:
     status: u32
@@ -305,30 +253,7 @@ def find_route(forward_layers: darray[DenseLayer::LayerBuffers], forward_models:
                     RouteError.Setting: 3
             RouteOutcome{status: status, steps: 0, distance: 0.0}
 
-def train_retained_routes[@r](bound: RetainedRoutes[r]&, activations: darray[Activation::Kind], router_layers: darray[DenseLayer::LayerBuffers], router_models: darray[DenseLayer::LayerModel], schedule: Routing::PackedRouteSchedule, choice: Routing::Choice, grouped: Routing::GroupedRows, experts: Routing::ExpertWork, router: Routing::RouterWork, update: Routing::TeamUpdate, seed: usize, step: usize) -> bool can[Memory.Allocate, Abort.Panic]:
-    layers = [Routing::MomentLayer{weights: layer.weights, bias: layer.bias, eta_scale: layer.eta_scale, velocity: layer.velocity, second_moment: layer.second_moment} for layer in bound.layers]
-    Routing::train_moment_packed_routes(layers, activations, router_layers, router_models, schedule, choice, grouped, experts, router, update, seed, step)
-
-# A fixed update has no rate column. Select the static pace once per window.
-def train_flat_routes_with_workspace(layers: Routing::FlatMomentLayers, activations: view[Activation::Kind], router_layers: darray[DenseLayer::LayerBuffers], router_activations: view[Activation::Kind], schedule: Routing::PackedRouteSchedule, choice: Routing::Choice, state: Routing::FlatExpertState, work: Routing::FlatRouteWorkspace, update: Routing::ScheduledRouteUpdate, seed: usize, step: usize) -> bool can[Memory.Allocate, Abort.Panic]:
-    if update.rates.len == 0:
-        Routing::train_flat_routes_from_views(layers, activations, router_layers, router_activations, schedule, choice, state, work, update.base, seed, step)
-    else:
-        Routing::train_flat_routes_scheduled(layers, activations, router_layers, router_activations, schedule, choice, state, work, update, seed, step)
-
 export pymodule _cpu:
-    class RetainedRoutes = RetainedRoutes
-    fn retain_routes
-    fn release_routes
-    fn train_retained_routes
-    class RouteParameters = RouteParameters
-    fn pack_route_parameters
-    fn route_parameters
-    fn route_velocity
-    fn route_second_moment
-    fn route_weights
-    fn route_biases
-    fn route_scales
     fn snapshot_fp32_slabs
     fn copy_replay_input
     fn fresh_prediction_targets
@@ -558,37 +483,7 @@ export pymodule _cpu:
     fn progress_made = Progress::made
     fn progress_made_together = Progress::made_together
     fn intrinsic_rewards = Progress::rewards
-    fn train_sgd_routes = Routing::train_sgd_routes
-    fn train_moment_routes = Routing::train_moment_routes
-    fn train_activation_routes = Routing::train_independent_routes
-    fn train_routes = Routing::train_routes
-    fn train_packed_routes = Routing::train_packed_routes
-    fn train_activation_packed_routes = Routing::train_activation_packed_routes
-    fn train_sgd_packed_routes = Routing::train_sgd_packed_routes
-    fn train_moment_packed_routes = Routing::train_moment_packed_routes
-    fn train_flat_moment_packed_routes = Routing::train_flat_moment_packed_routes
-    fn train_flat_routes_with_workspace
-    fn train_packed_routes_scheduled = Routing::train_packed_routes_scheduled
-    fn run_team = DenseLayer::run_team
-    fn reverse_sparse_team = DenseLayer::reverse_sparse_team
-    fn step_sparse_team = DenseLayer::step_sparse_team
-    fn reverse_team = DenseLayer::reverse_team
-    fn step_team = DenseLayer::step_team
-    fn schedule_team = DenseLayer::schedule_team
-    fn schedule_routers = DenseLayer::schedule_routers
-    fn remember_team = DenseLayer::remember_team
-    fn step_scheduled_team = DenseLayer::step_scheduled_team
-    fn route_experts = ExpertPasses::route
-    fn answer_experts = ExpertPasses::answer
-    fn mix_answers = ExpertPasses::mix
-    fn credit_answers = ExpertPasses::credit
-    fn reverse_experts = ExpertPasses::reverse
-    fn settle_experts = ExpertPasses::settle
-    fn teach_experts = ExpertPasses::teach
-    fn reward_router = ExpertPasses::reward
     fn choose_experts = Routing::choose
-    fn choose_team = Routing::choose_team
-    fn explore_team = Routing::explore_team
     fn gather_rows = Routing::gather
     fn put_back_rows = Routing::put_back
     fn credit_expert = Routing::credit_expert
@@ -627,10 +522,6 @@ export pymodule _cpu:
     fn learn_gates = DenseLayer::learn_gates
     fn miss_targets = Rivalry::miss
     fn settle_rivals = Rivalry::settle
-    fn compete = Rivalry::compete
-    fn begin_specialists = ExpertCalls::begin_specialists
-    fn restart_specialists = Specialists::restart
-    fn follow_specialists = Specialists::follow
     fn begin_turns = Turns::begin
     fn acting_learner = Turns::acting
     fn take_turn = ExpertCalls::take_turn
@@ -638,7 +529,6 @@ export pymodule _cpu:
     fn pass_turn_over = Turns::pass_over
     fn leave_turn = Turns::leave
     fn seed_random = ExpertCalls::seed
-    fn nudge_weights = ExpertCalls::nudge
     fn share_out = Rivalry::share_out
     fn pick_values = Picking::pick
     fn share_copies = Picking::share

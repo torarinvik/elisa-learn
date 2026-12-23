@@ -3,46 +3,42 @@
 from __future__ import annotations
 
 from array import array
-from operator import add
-from typing import TYPE_CHECKING, TypedDict, TypeVar, overload
+from ctypes import byref, c_double, c_size_t, c_uint64
+from operator import index
+from random import Random
+from typing import TYPE_CHECKING, Any, Final, SupportsIndex, overload
 
-from .._arguments import _finite_fp32, _weight_keep
+from .._arguments import _finite_fp32
 from .._credit import RowTrainer
-from .._credit._buffers import Workspace, flat, zeros
-from .._descent import _ADAM_STEP_LIMIT, _descent, _wanted_moments
-from .._layers import DenseGLE, _cpu_backend
-from .._network import MultilayerGLE
-from .._random_state import random_state
+from .._credit._buffers import flat, zeros
+from .._descent import _wanted_moments
+from .._layers import _cpu_backend, _latest_change
+from .._library_calls import choice, lend, quick
+from ..networks._mixture_learner import MixtureCalls, Rule, Step
+from ..networks import DenseNetwork
 from ..plasticity import resized
-from ._bindings import BoundExperts
-from ._fit import fit
-from ._route_schedule import _ExpertBindingRevision, _NestedRoute, _PendingUpdates
-from ._routes import prepare_flat_routes, retain_route_parameters, train_routes
-
-_NONE, _NO_OFFSETS = array("f"), array("Q")
+from ._arrays import BindingRevision, MixtureArrays, described, finished, listed, moments_of, move_in
+from ._routes import PackedRouteResult, PackedTrainingRoutes, joined, pack
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
     from typing_extensions import Unpack
 
-    from .._types import Floats, LayerRecord, Lent, LentRecord, Numbers, RowOptions, Seed
-    from ._route_schedule import PackedRouteResult, PackedTrainingRoutes
-    from ._routes import _RetainedRoutes, FlatRoutes, TrainingRoute
+    from .._network import MultilayerGLE
+    from .._types import Floats, Numbers, RowOptions, Seed
+    from ..objectives._objective import Objective
+    from ._routes import TrainingRoute
 
-    Cell = TypeVar("Cell", int, float)
-
-
-class Choice(TypedDict):
-    """Which experts answer each row, best first, and with what share, and where each expert's rows are among theirs."""
-    chosen: Lent
-    shares: Lent
-    kept: int
-    places: Lent
-    starts: Lent
+# Where a mixture's state counts its answers, and begins with what it says of every expert: the rows it answered, its cost,
+# whether it is awake, and its steps. And how many choices for each expert come before those for the rows.
+_KEPT, _ANSWERS, _FIXED, _STEPS, _CHOSEN = 2, 4, 9, 3, 7
+# How many counts stand for an expert that is a mixture itself.
+_NESTED = 6
+_NONE: Final = lend(array("f"))
 
 
-class ExpertNetwork(BoundExperts):
+class ExpertNetwork(MixtureCalls):
     """A router and the experts it sends each row of inputs to. Experts that are not chosen do not run.
 
     router scores every expert, and for each row the `keep` best answer.
@@ -56,157 +52,350 @@ class ExpertNetwork(BoundExperts):
     `costs`, which are how many weights each one multiplies, as a share of
     the costliest's, unless given. entropy above zero keeps the router from
     making its mind up too soon.
+
+    The mixture keeps what its networks learn side by side in arrays of its
+    own, and their layers' buffers become live views there.
     """
+    experts: tuple[RowTrainer | ExpertNetwork, ...]
     router: RowTrainer
     signals: array[float]
+    _answers: memoryview[Any]
 
     def __init__(self, experts: Iterable[MultilayerGLE | ExpertNetwork], router: MultilayerGLE, *, keep: int = 1,
                  price: float = 0.0, costs: Sequence[float] | None = None, entropy: float = 0.0, seed: int = 0,
                  **options: Unpack[RowOptions]) -> None:
-        self.experts: list[RowTrainer | ExpertNetwork] = [
-            expert if isinstance(expert, ExpertNetwork) else RowTrainer(expert, **options)
-            for expert in experts]
+        self.experts = tuple(expert if isinstance(expert, ExpertNetwork) else RowTrainer(expert, **options)
+                             for expert in experts)
         self.router = RowTrainer(router, **options)
         count = len(self.experts)
         self._inputs, self._outputs = self.router._inputs, self.experts[0]._outputs if count else 0
-        shapes = {(expert._inputs, expert._outputs) for expert in self.experts}
-        if shapes != {(self._inputs, self._outputs)} or self.router._outputs != count:
+        if ({(expert._inputs, expert._outputs) for expert in self.experts} != {(self._inputs, self._outputs)}
+                or self.router._outputs != count):
             raise ValueError("the experts must read what the router reads and answer alike, and it must score each one")
         if not 1 <= keep <= count:
             raise ValueError("keep must be at least one and no more than the experts")
         if costs is not None and len(costs) != count:
             raise ValueError("costs must have a number for each expert")
-        self._price, self._given_costs = price, None if costs is None else list(costs)
-        self._entropy, self._seed, self._step = entropy, seed, 0
-        self._awake = array("I", [1]) * count
-        self._choice: Choice = {
-            "chosen": array("I"), "shares": array("f"), "kept": keep, "places": array("I"), "starts": array("I")}
-        # How many lessons from rewards there were, and what rows earn on average.
-        self._memory, self.signals = array("d", [0.0, 0.0]), array("f")
-        self._route_usage: array[int] | None = array("Q", [0]) * count
-        self._usage_bound = 0
-        self._set_up()
+        if self.router._credit != "reverse":
+            raise ValueError("a mixture answers each row on its own, so it takes credit='reverse'")
+        momentum, nesterov, adam = self.router._rule
+        self._threads = self.router._threads
+        self._workers = choice(self._threads)
+        self._step = Step(0.0, self.router._weight_decay, momentum, adam["second_decay"], adam["epsilon"], nesterov,
+                          adam["stepping"], self._threads)
+        self._wanted = len(_wanted_moments(momentum, adam))
+        # What an expert costs follows from the experts there are, unless it was given.
+        self._price = price if costs is None else None
+        self.signals, self._answers = array("f"), memoryview(array("f"))
+        self._move_in(keep)
+        finished(quick("mixture_begin")(*self._mixture, c_uint64(keep), byref(Rule(price, entropy, seed & 0xffffffff)),
+                                        *lend(array("d", () if costs is None else costs))))
+        self._set_prices()
+
+    # The arrays, and the networks in them.
+
+    def _networks(self, experts: Sequence[RowTrainer | ExpertNetwork]) -> list[MultilayerGLE]:
+        """The router and those of these experts that are networks."""
+        return [self.router.network, *(expert.network for expert in experts if isinstance(expert, RowTrainer))]
+
+    def _describe(self, experts: Sequence[RowTrainer | ExpertNetwork]) -> tuple[DenseNetwork, list[DenseNetwork | None],
+                                                                              array[int], array[float]]:
+        """The router and these experts in the library's layout, with the counts and the cells that the experts share.
+
+        One that is a mixture itself has counts alone.
+        """
+        moments = moments_of(self._networks(experts), self._wanted)
+        router = described(self.router.network, self.router.network._layers[0].batch, moments, len(experts))
+        natives: list[DenseNetwork | None] = []
+        sets, size = [], 0
+        for expert in experts:
+            native = None if isinstance(expert, ExpertNetwork) else described(expert.network, 1, moments)
+            natives.append(native)
+            sets.append(self._nested(1, moments) if native is None else native._counts[:])
+            size += 0 if native is None else len(native._cells)
+        whole, first = array("f", bytes(4 * size)), 0
+        for native in natives:
+            if native is not None:
+                past = first + len(native._cells)
+                native._keep_in(native._counts, memoryview(whole)[first:past])
+                first = past
+        # One set of counts stands for networks of one shape.
+        alike = None not in natives and sets.count(sets[0]) == len(sets)
+        return router, natives, sets[0] if alike else joined(sets, "Q"), whole
+
+    def _nested(self, behind: int, moments: int) -> array[int]:
+        """The counts of an expert that is a mixture itself, and comes so far behind this one in the list of them."""
+        counts = array("Q", bytes(8 * _NESTED))
+        finished(quick("mixtures_nest")(*lend(counts), *map(c_uint64, (behind, self._inputs, self._outputs, moments))))
+        return counts
+
+    def _keep_arrays(self, arrays: MixtureArrays) -> None:
+        self._arrays, self._mixture = arrays, arrays.lent
+        self._list()
+
+    def _list(self) -> None:
+        """List this mixture before those among its experts, as the library takes them."""
+        self._inner: list[ExpertNetwork] = []
+        self._inner_lent, self._everyone = [], [self]
+        place, counts = 0, self._arrays.expert_counts
+        for expert, native in zip(self.experts, self._natives[1]):
+            if isinstance(expert, ExpertNetwork):
+                counts[place:place + _NESTED] = self._nested(len(self._everyone), self._natives[0]._counts[4])
+                self._inner.append(expert)
+                self._inner_lent.append(expert._lent)
+                self._everyone += expert._everyone
+            place += _NESTED if native is None else len(native._counts)
+        self._lent = listed([mixture._arrays for mixture in self._everyone])
+        # Each one learns by the rule it was made with.
+        self._rules = (Step * len(self._everyone))(*(mixture._step for mixture in self._everyone))
+
+    def _move_in(self, keep: int, state: array[float] | None = None) -> None:
+        """Take the networks' parameters into arrays of the mixture's own."""
+        networks = self._networks(self.experts)
+        layers = [layer for network in networks for layer in network._layers]
+        if len(set(map(id, layers))) != len(layers) or len(set(map(id, self.experts))) != len(self.experts):
+            raise ValueError("a mixture takes experts and a router that are networks of their own")
+        router, natives, counts, cells = self._describe(self.experts)
+        rows = max(self._arrays.room[0] if state is not None else 1, router.batch)
+        self._natives = router, natives
+        self._keep_arrays(MixtureArrays(router, (counts, cells), keep, rows, state))
+        self._watch()
+        for network, native, clock in self._seats:
+            move_in(network, native, clock)
+        self._seen = _latest_change[0]
+
+    def _watch(self) -> None:
+        """Note which network is where, and let each one say when it changes."""
+        router, natives = self._natives
+        steps = memoryview(self._arrays.state)[_FIXED + _STEPS * len(self.experts):]
+        self._changes = BindingRevision()
+        self._seats = [(self.router.network, router, memoryview(router._counts)[3:4])]
+        self.router.network._watch_expert_bindings(self._changes)
+        for place, (expert, native) in enumerate(zip(self.experts, natives)):
+            if isinstance(expert, RowTrainer) and native is not None:
+                self._seats.append((expert.network, native, steps[place:place + 1]))
+                expert.network._watch_expert_bindings(self._changes)
+
+    def _take_changes(self) -> None:
+        """Take in the networks whose layers have got other buffers or settings."""
+        for network, native, clock in self._seats:
+            if any(layer._revision > self._seen for layer in network._layers):
+                now = described(network, native.batch, moments_of([network], native._counts[4]))._counts
+                if now[:2] != array("Q", native._counts[:2]) or now[4:] != array("Q", native._counts[4:]):
+                    self._check_settled()
+                    self._move_in(self._keep, self._arrays.state)
+                    self._set_prices()
+                    return
+                move_in(network, native, clock)
+        self._seen = _latest_change[0]
+
+    def _ready(self, rows: int = 1, keep: int = 1) -> tuple[Any, ...]:
+        """The list of mixtures for the library, which knows of every change by now and has room for so many rows."""
+        if self._changes.mark > self._seen:
+            self._take_changes()
+        room = self._arrays.room
+        if rows > room[0] or keep > room[1]:
+            old = self._arrays
+            wider = MixtureArrays(old.router, (old.expert_counts, old.expert_cells), max(keep, room[1]), max(rows, room[0]), old.state)
+            finished(quick("mixtures_widen")(*listed([old]), *listed([wider])))
+            self._keep_arrays(wider)
+        if self._inner and [expert._ready(rows) for expert in self._inner] != self._inner_lent:
+            self._list()
+        return self._lent
+
+    def _arrange(self, rows: int, keep: int) -> None:
+        """Answer so many rows at a time by `keep` experts each, in the calls that go through many examples."""
+        finished(quick("mixtures_arrange")(*self._ready(rows, keep), c_uint64(rows), c_uint64(keep)))
+
+    def _set_prices(self) -> None:
+        if self._price is not None:
+            finished(quick("mixtures_price")(*self._ready(), c_double(self._price)))
+
+    def _part(self, number: int) -> memoryview[float]:
+        """What the state says of every expert."""
+        count = len(self.experts)
+        return memoryview(self._arrays.state)[_FIXED + number * count:_FIXED + (number + 1) * count]  # type: ignore[return-value]  # its numbers are FP64
+
+    # What the mixture says of itself.
 
     @property
-    def _earned(self) -> int:
-        return int(self._memory[0])
+    def _keep(self) -> int:
+        return int(self._arrays.state[_KEPT])
 
     @property
     def usage(self) -> list[int]:
-        """Live per-expert row counts, materialized on first inspection."""
-        if self._route_usage is not None:
-            self.usage = self._route_usage.tolist()
-        return self._usage
+        """How many rows each expert has answered."""
+        return [int(rows) for rows in self._part(0)]
 
     @usage.setter
-    def usage(self, counts: list[int]) -> None:
-        self._usage = counts
-        self._route_usage = None
-
-    def _usage_counts(self) -> array[int] | list[int]:
-        """Internal edits should not expose the public list."""
-        return self._route_usage if self._route_usage is not None else self._usage
-
-    def _set_up(self) -> None:
-        """Fit what is kept for every expert to the experts there are."""
-        count, costs = len(self.experts), self._given_costs
-        if costs is None:
-            costs = [expert.work for expert in self.experts]
-            largest = max(costs) or 1.0
-            costs = [work / largest for work in costs]
-        self._costs = array("f", (self._price * cost for cost in costs))
-        self._starts = array("I", [0]) * (count + 1)
-        self._choice["places"], self._choice["starts"] = array("I"), self._starts
-        self._active = memoryview(array("I", [0]) * count)
-        self._nested = memoryview(array("I", [0]) * count)
-        self._empty_depths = array("I", [0]) * count
-        self._router_gradients: array[float] | None = None
-        self._route_pending = array("I", [0]) * count
-        self._taken = array("I", [0]) * count
-        self._ran, self._kept = (), Workspace()
-        self._inner_ran: Sequence[int] = ()
-        self._over: float = 1
-        self._pending: _PendingUpdates | None = None
-        self._router_taught = self._rewarded = self._taught = False
-        self._networks = {place: expert.network for place, expert in enumerate(self.experts)
-                          if isinstance(expert, RowTrainer)}
-        self._forward_valid = False
-        self._children = {place: _NestedRoute(expert) for place, expert in enumerate(self.experts)
-                          if isinstance(expert, ExpertNetwork)}
-        self._retained_routes: _RetainedRoutes | None = None
-        self._bound_at = self._gradients = self._route_binding = None
-        self._flat_route_parameters: FlatRoutes | None = None
-        # The router's gradient size and its flat activation kinds for its current layer
-        # records, and the last flat work record.
-        self._router_gradient_size: tuple[list[LayerRecord], int] | None = None
-        self._router_activations: tuple[list[LayerRecord], memoryview[int] | None] | None = None
-        self._flat_work: tuple[memoryview[float], array[float], tuple[object, ...], LentRecord] | None = None
-        self._moment_names, self._moment_buffers = (), []
-        self._unclearable_moments = None
-        self._expert_binding_revision = None
-        if all(type(network) is MultilayerGLE and all(type(layer) is DenseGLE for layer in network._layers)
-               for network in self._networks.values()):
-            self._expert_binding_revision = _ExpertBindingRevision()
-            for network in self._networks.values():
-                network._watch_expert_bindings(self._expert_binding_revision)
+    def usage(self, counts: Iterable[int]) -> None:
+        self._part(0)[:] = array("d", counts)
 
     @property
     def work(self) -> float:
         """How many weights an answer takes: the router's, and the experts' on average."""
-        return self.router.work + self._choice["kept"] * sum(expert.work for expert in self.experts) / len(self.experts)
+        taken = array("d", (0.0,))
+        finished(quick("mixtures_work")(*self._ready(), *lend(taken)))
+        return taken[0]
 
     @property
     def chosen(self) -> list[list[int]]:
         """The experts that answered each of the latest rows, best first, as a list for each row."""
-        chosen, kept = self._choice["chosen"], self._choice["kept"]
-        return [chosen[start:start + kept].tolist() for start in range(0, len(chosen), kept)]
+        state, first = self._arrays.state, _CHOSEN * len(self.experts) + 1
+        kept, rows = self._keep, int(state[0]) if state[_ANSWERS] else 0
+        return [self._arrays.choices[place:place + kept].tolist() for place in range(first, first + rows * kept, kept)]
+
+    # Which experts there are.
 
     def sleep(self, expert: int) -> None:
         """Keep the router from choosing an expert until it is woken."""
-        if sum(self._awake) - self._awake[expert] < self._choice["kept"]:
-            raise ValueError("as many experts as answer a row must stay awake")
-        self._awake[expert] = 0
+        self._wake(expert, 0)
 
     def wake(self, expert: int) -> None:
-        self._awake[expert] = 1
+        self._wake(expert, 1)
 
-    def _check_layout_change(self, *, training: bool = False) -> None:
-        if not training and self._retained_routes is not None:
-            raise ValueError("release retained route parameters before changing layout")
-        if self._router_taught or self._taught or (self._pending is not None and self._pending.counts is not None):
-            raise RuntimeError("call step() before changing a team with pending gradients")
+    def _wake(self, expert: int, awake: int) -> None:
+        finished(quick("mixture_wake")(*self._mixture, c_uint64(range(len(self.experts))[expert]), choice(awake)))
+
+    def _check_settled(self) -> None:
+        # The library notes there which gradients wait.
+        if any(self._arrays.choices[-2:]):
+            raise RuntimeError("gradients still wait for a step: take it first")
 
     def split(self, expert: int, *, nudge: float = 0.1, seed: Seed | None = None) -> int:
         """Add a copy of an expert, scored as it is and with weights `nudge` away from its own, and return its place."""
-        self._check_layout_change()
-        if not isinstance(source := self.experts[expert], RowTrainer):
+        count = len(self.experts)
+        if not isinstance(self.experts[expert], RowTrainer):
             raise ValueError("an ExpertNetwork among the experts cannot be split")
-        random, network = random_state(seed), source.network.copy()
-        for layer in network.layers:
-            _cpu_backend().nudge_weights(layer.weights, nudge, random)
-        self._score([*range(len(self.experts)), expert])
-        self.experts.append(source.on(network))
-        if self._given_costs is not None:
-            self._given_costs.append(self._given_costs[expert])
-        self._awake.append(1)
-        self._usage_counts().append(0)
-        self._set_up()
-        return len(self.experts) - 1
+        self._regroup([*range(count), range(count)[expert]], nudge, seed)
+        return count
 
     def remove(self, expert: int) -> None:
         """Do without an expert. Those after it move one place forward."""
-        self._check_layout_change()
-        if sum(self._awake) - self._awake[expert] < self._choice["kept"]:
+        members = list(range(len(self.experts)))
+        del members[expert]
+        if not members:
             raise ValueError("as many experts as answer a row must be left awake")
-        self._score([place for place in range(len(self.experts)) if place != expert])
-        for kept in (self.experts, self._awake, self._usage_counts(), self._given_costs):
-            if kept is not None:
-                kept.pop(expert)
-        self._set_up()
+        self._regroup(members)
 
-    def _score(self, experts: Sequence[int]) -> None:
-        """Let the router score these experts, as it did each of them before."""
-        self.router = self.router.on(resized(self.router.network, -1, experts))
+    def _regroup(self, members: Sequence[int], nudge: float = 0.0, seed: Seed | None = 0) -> None:
+        """Go on with the experts of these numbers, where one that is there again is a new copy."""
+        self._ready()
+        draw = seed if type(seed) is int and 0 <= seed < 2**64 else Random(seed).getrandbits(64)
+        old, keep, experts = self._arrays, self._keep, [self.experts[member] for member in members]
+        router, natives, counts, cells = self._describe(experts)
+        arrays = MixtureArrays(router, (counts, cells), keep, max(old.room[0], router.batch))
+        finished(quick("mixture_regroup")(*old.lent, *arrays.lent, c_uint64(keep), *lend(array("I", members)), c_double(nudge),
+                                          c_uint64(draw)))
+        self.experts = tuple(expert.on(expert.network.copy()) if isinstance(expert, RowTrainer) and expert in experts[:place] else expert
+                             for place, expert in enumerate(experts))
+        self.router = self.router.on(resized(self.router.network, -1, members))
+        self._natives = router, natives
+        self._keep_arrays(arrays)
+        self._watch()
+        for network, native, clock in self._seats:
+            move_in(network, native, clock, filled=True)
+        self._seen = _latest_change[0]
+        self._set_prices()
+
+    # Answering and learning.
+
+    def rows(self, inputs: Numbers, *, explore: bool = False) -> memoryview[float]:
+        """Answer rows of inputs, flat, and return the answers, flat and live. signals is then as long.
+
+        With explore=True the router draws the experts, as reward() needs.
+        """
+        seen = flat(inputs, "inputs")
+        rows, left = divmod(len(seen), self._inputs)
+        if left or not rows:
+            raise ValueError("inputs must be whole rows")
+        lent, size = self._ready(rows), rows * self._outputs
+        if len(self._answers) != size:
+            self._answers = memoryview(zeros(size))
+            self._answers_lent = lend(self._answers)
+        finished(quick("mixtures_answer")(*lent, self._workers, *lend(seen), choice(bool(explore)), *self._answers_lent))
+        if len(self.signals) == size:
+            _cpu_backend().fill_values(self.signals, 0.0)
+        else:
+            self.signals = zeros(size)
+        return self._answers
+
+    def backward(self, signals: Numbers | None = None, *, input_signals: bool = False,
+                 over: float | None = None) -> array[float] | None:
+        """Add the gradient for the signals at the answers without moving a weight yet, as RowTrainer.backward()."""
+        given = self.signals if signals is None else flat(signals, "signals")
+        if over == 0:
+            raise ValueError("over must be another number than zero")
+        below = zeros(len(self._answers) // self._outputs * self._inputs if input_signals else 0)
+        finished(quick("mixtures_credit")(*self._ready(), self._workers, c_double(over or 0.0), *lend(given), *lend(below)))
+        return below if input_signals else None
+
+    def reward(self, rewards: Numbers) -> float:
+        """Teach the router from a reward for each of the latest rows, which it explored, and return their mean.
+
+        Call it after backward().
+        """
+        earned = array("d", (0.0,))
+        finished(quick("mixtures_reward")(*self._ready(), self._workers, *lend(flat(rewards, "rewards")), *lend(earned)))
+        return earned[0]
+
+    def step(self, eta: float) -> None:
+        """Apply accumulated gradients once to each participating expert and the trained router."""
+        finished(quick("mixtures_step")(*self._ready(), *self._paced(eta)))
+
+    def learn(self, eta: float, signals: Numbers | None = None, *, rewards: Numbers | None = None) -> None:
+        """Learn from the signals at the latest answers and, if given, the rows' rewards."""
+        given = self.signals if signals is None else flat(signals, "signals")
+        finished(quick("mixtures_learn")(*self._ready(), *self._paced(eta), *lend(given),
+                                         *(_NONE if rewards is None else lend(flat(rewards, "rewards")))))
+
+    def _paced(self, eta: float) -> tuple[Any, Any]:
+        """How the networks of each mixture learn, for the library."""
+        pace = _finite_fp32(eta, "eta")
+        for rule in self._rules:
+            rule.eta = pace
+        return byref(self._rules), c_size_t(len(self._rules))
+
+    # Learning from many examples in one call.
+
+    def _apart(self, *values: Floats) -> None:
+        """Refuse numbers that change while a call learns from them, as they are the weights themselves."""
+        learning = id(self._arrays.expert_cells), id(self._arrays.router._cells)
+        if any(id(memoryview(part).obj) in learning for part in values):
+            raise ValueError("examples must not lie in the weights that learn from them")
+
+    def _examples(self, inputs: Numbers, targets: Numbers, batch: SupportsIndex) -> tuple[Floats, Floats, int, int]:
+        """The examples' inputs and targets, flat, how many examples there are, and how many of them a batch takes."""
+        seen, wanted, batch = flat(inputs, "inputs"), flat(targets, "targets"), index(batch)
+        self._apart(seen, wanted)
+        examples, left = divmod(len(seen), self._inputs)
+        if batch < 1 or examples < 1 or left:
+            raise ValueError("batch must be at least 1, and inputs whole rows")
+        if self._inner:
+            raise ValueError("fit() takes experts that are networks, and not mixtures")
+        return seen, wanted, examples, min(batch, examples)
+
+    def fit(self, inputs: Numbers, targets: Numbers, objective: Objective, *, eta: float, epochs: int = 1,
+            batch: SupportsIndex = 32, explore: bool = False, shuffled: bool = True, seed: int = 0,
+            patience: int | None = None, min_delta: float = 0.0) -> array[float]:
+        """Learn from many examples in one call, and return each epoch's mean loss.
+
+        It is what rows() and learn() do with `batch` of the rows in `inputs` at
+        a time. The last batch of an epoch is filled up from the epoch's first
+        examples. objective is one of elisa_learn.objectives that compares outputs
+        with what they should have been, which `targets` gives for every row. With
+        explore=True the router draws the experts, and learns whom to choose from
+        minus each row's loss. Every epoch takes the examples in a new order unless
+        shuffled is false. Stop after `patience` epochs without improving the best
+        loss by more than `min_delta`. Ctrl-C ends it between two batches. The
+        experts must be networks themselves, and not mixtures.
+        """
+        seen, wanted, _, rows = self._examples(inputs, targets, batch)
+        self._step.eta = _finite_fp32(eta, "eta")
+        self._check_settled()
+        self._arrange(rows, self._keep)
+        return self._practise(seen, wanted, objective, self._step, epochs=epochs, explore=explore,
+                              shuffled=shuffled, seed=seed, patience=patience, min_delta=min_delta)
 
     @overload
     def train_routes(self, routes: PackedTrainingRoutes, *, eta: float | None = None) -> PackedRouteResult: ...
@@ -222,255 +411,15 @@ class ExpertNetwork(BoundExperts):
         must request an update. Supply eta or a packed schedule with rates.
         Finish pending interactive training first.
         """
-        return train_routes(self, routes, eta)
-
-    prepare_flat_routes = prepare_flat_routes
-    retain_route_parameters = retain_route_parameters
-    fit = fit
-
-    def _fit_choice(self, places: int) -> None:
-        if len(self._choice["chosen"]) != places or len(self._choice["places"]) != places:
-            self._choice["chosen"], self._choice["shares"] = array("I", [0]) * places, zeros(places)
-            self._choice["places"] = array("I", [0]) * places
-            self._places: memoryview[int] = memoryview(self._choice["places"])
-
-    def rows(self, inputs: Numbers, *, explore: bool = False) -> memoryview[float]:
-        """Answer rows of inputs, flat, and return the answers, flat and live. signals is then as long.
-
-        With explore=True the router draws the experts, as reward() needs.
-        """
-        self._forward_valid = False
-        backend, seen = _cpu_backend(), flat(inputs, "inputs")
-        if self._taught or self._rewarded:
-            self._remember_updates()
-        scores = self.router.rows(seen)
-        rows, take = len(seen) // self._inputs, self._kept.take
-        places = rows * self._choice["kept"]
-        self._fit_choice(places)
-        self._bound()
-        # Past what 64 bits hold, the counts are Python's own numbers.
-        usage = self._route_usage if self._usage_bound + places < (1 << 64) else None
-        counts = array("Q", bytes(8 * len(self.experts))) if usage is None else usage
-        self._own_inputs = take("inputs", places * self._inputs)
-        selection = backend.route_experts(scores, self._awake, self._choice,
-                                          take("routing", len(scores)) if explore else _NONE, self._seed, self._step,
-                                          self._widths, self._active, self._nested, seen, self._own_inputs, counts)
-        if not selection["active"]:
-            raise ValueError("as many experts as answer a row must be awake")
-        self._step, self._scores = self._step + 1, scores
-        self._ran = self._active[:selection["active"]]
-        self._inner_ran = self._nested[:selection["nested"]]
-        self._usage_bound += places
-        if usage is None:
-            self.usage[:] = map(add, self.usage, counts)
-        self._selected = None
-        self._own_answers = take("answers", places * self._outputs)
-        self._own_signals = take("signals", places * self._outputs)
-        self._rates = take("rates", selection["rates"])
-        answers = take("joined", rows * self._outputs)
-        self._run_experts(answers, explore)
-        if len(self.signals) == len(answers):
-            backend.fill_values(self.signals, 0.0)
-        else:
-            self.signals = zeros(len(answers))
-        self._forward_valid = True
-        return answers
-
-    def _run_experts(self, answers: memoryview[float], explore: bool) -> None:
-        """Let every expert answer what it was sent, its rows after those of the expert before it, and mix that."""
-        backend, nested = _cpu_backend(), self._inner_ran
-        if self._rates and not backend.answer_experts(*self._selected_bindings(), self._choice, self._own_inputs,
-                                                      self._rates, self._own_answers, _NONE if nested else answers):
-            raise ValueError("inputs must match the experts' dimensions")
-        for position in nested:
-            route = self._children[position]
-            child: ExpertNetwork = self.experts[position]  # type: ignore[assignment]  # as nested experts are
-            if child is not route.owner:
-                pending = self._pending
-                if (pending is not None and pending.counts is not None
-                        and pending.starts[position] != pending.starts[position + 1]):
-                    raise RuntimeError("call step() before replacing a child with pending updates")
-                route.owner = child
-            self._part(self._own_answers, position)[:] = child.rows(
-                self._part(self._own_inputs, position), explore=explore)
-            route.generation = child._step
-        if nested and not backend.mix_answers(self._choice, self._own_answers, answers):
-            raise ValueError("expert answers do not match the selected rows")
-
-    def _check_forward(self) -> None:
-        """Check the entire active route before any branch accumulates gradients."""
-        if not self._forward_valid:
-            raise RuntimeError("run a successful forward pass before training")
-        for position in self._inner_ran:
-            route = self._children[position]
-            child = route.owner
-            if child is not self.experts[position] or child._step != route.generation:
-                raise RuntimeError("nested expert changed since forward pass")
-            child._check_forward()
-
-    def _part(self, values: memoryview[Cell], expert: int) -> memoryview[Cell]:
-        """One expert's part of something that every place has its share of."""
-        width = len(values) // self._starts[-1]
-        return values[self._starts[expert] * width:self._starts[expert + 1] * width]
-
-    def backward(self, signals: Numbers | None = None, *, input_signals: bool = False,
-                 over: float | None = None) -> array[float] | None:
-        """Add the gradient for the signals at the answers without moving a weight yet, as RowTrainer.backward()."""
-        self._check_forward()
-        return self._backward(signals, input_signals=input_signals, over=over)
-
-    def _backward(self, signals: Numbers | None, *, input_signals: bool, over: float | None) -> array[float] | None:
-        given = self.signals if signals is None else flat(signals, "signals")
-        if len(given) != len(self.signals):
-            raise ValueError("signals must match the rows' answers")
-        rows, several = len(given) // self._outputs, self._choice["kept"] > 1
-        self._over = rows if over is None else over
-        below = zeros(rows * self._inputs if input_signals else 0)
-        self._teach_experts(given, below, self.router.signals if several else _NONE)
-        if several:
-            asked = self._teach_router(input_signals)
-            if asked is not None and not _cpu_backend().add_scaled(below, asked, 1.0):
-                raise ValueError("router and expert input signals must have the same length")
-        return below if input_signals else None
-
-    def _teach_experts(self, signals: Floats | None = None, below: Floats = _NONE, asked: Floats = _NONE) -> None:
-        """Take in what the answers are asked for, or without signals what each expert's own already are.
-
-        below receives what that asks of the rows' inputs, and asked what it asks of the router's scores.
-        """
-        backend, choice, nested = _cpu_backend(), self._choice, self._inner_ran
-        places = len(choice["places"])
-        grouped: LentRecord = {"inputs": self._own_inputs, "answers": self._own_answers, "signals": self._own_signals,
-                   "below": self._kept.take("below", len(below) * choice["kept"]),
-                   "worth": self._kept.take("worth", places)}
-        dense = self._selected_bindings() if self._rates else None
-        share, offsets = 1.0 / self._over, _NO_OFFSETS if self._selected is None else self._offsets
-        if dense is not None and signals is not None and not nested:
-            taught = backend.teach_experts(*dense, choice, signals, self._rates, grouped, share, self._gradients,
-                                           offsets, below, asked)
-        else:
-            if signals is not None and not backend.credit_answers(choice, signals, grouped):
-                raise ValueError("expert credit does not match the selected rows")
-            for position in nested:
-                own = self._children[position].owner._backward(
-                    self._part(self._own_signals, position), input_signals=bool(below), over=self._over)
-                if below:
-                    self._part(grouped["below"], position)[:] = own  # type: ignore[assignment]  # asked for with `below`
-            taught = dense is None or backend.reverse_experts(*dense, self._rates, grouped, share, self._gradients, offsets)
-        if not taught:
-            raise ValueError("the experts must keep the shape they had when they answered")
-        self._taught = True
-        if nested and signals is not None and not backend.settle_experts(choice, grouped, below, asked, len(self.experts)):
-            raise ValueError("expert input signals do not match the selected rows")
-
-    def _teach_router(self, input_signals: bool = False) -> Floats | None:
-        """Take in what the router's scores are asked for by now."""
-        asked = self.router.backward(input_signals=input_signals, over=self._over)
-        _cpu_backend().fill_values(self.router.signals, 0.0)
-        self._router_taught = True
-        return asked
-
-    def reward(self, rewards: Numbers) -> float:
-        """Teach the router from a reward for each of the latest rows, which it explored, and return their mean.
-
-        Call it after backward().
-        """
-        self._check_forward()
-        return self._reward(flat(rewards, "rewards"))
-
-    def _reward(self, rewards: Floats) -> float:
-        earned = _cpu_backend().reward_router(self._scores, self._awake, self._costs, self._entropy, self._choice,
-                                              rewards, self.router.signals, self._memory)
-        if earned != earned:
-            raise ValueError("rewards must be numbers, one for each row")
-        self._teach_router()
-        for position in self._inner_ran:
-            places = self._part(self._places, position)
-            own = self._kept.take("rewards", len(places))
-            if not _cpu_backend().gather_rows(rewards, places, self._choice["kept"], own):
-                raise ValueError("nested rewards do not match the selected rows")
-            child = self._children[position].owner
-            child._reward(own)
-        self._rewarded = bool(self._inner_ran)
-        return earned
-
-    def _remember_updates(self) -> None:
-        if self._pending is None:
-            self._pending = _PendingUpdates(len(self.experts))
-        self._pending.remember(self._team, self._taught)
-        self._taught = self._rewarded = False
-
-    def step(self, eta: float) -> None:
-        """Apply accumulated gradients once to each participating expert and the trained router."""
-        rate = _finite_fp32(eta, "eta")
-        pending = self._pending if self._pending is not None and self._pending.counts is not None else None
-        if not (self._router_taught or self._taught or pending is not None):
-            return
-        self._forward_valid = False
-        if self._router_taught:
-            self.router.step(eta)
-            self._router_taught = False
-        if pending is not None:
-            if self._taught or self._rewarded:
-                self._remember_updates()
-            active = pending.active[:pending.counts["active"]]
-            nested = pending.nested[:pending.counts["nested"]]
-        elif self._taught:
-            active, nested = self._ran, self._inner_ran
-        elif self._rewarded:
-            active = nested = self._inner_ran
-        else:
-            return
-        if len(active) != len(nested):
-            self._step_experts(rate, active, pending)
-        for position in nested:
-            self._children[position].owner.step(eta)
-        if pending is not None:
-            pending.counts = None
-        self._taught = self._rewarded = False
-
-    def _step_experts(self, eta: float, active: Sequence[int], pending: _PendingUpdates | None) -> None:
-        momentum, nesterov, adam = _descent(*self.router._descent, 0)
-        moments = _wanted_moments(momentum, adam)
-        if moments:
-            for position in active:
-                network = self._networks.get(position)
-                if network is not None:
-                    network._start_moments(moments)
-                    if adam["stepping"]:
-                        self._taken[position] = min(network._adam_steps, _ADAM_STEP_LIMIT)
-        if pending is not None:
-            records, _, full = self._bound()
-            team = pending.layout
-            team["threads"] = full["threads"]
-            # At high coverage, reuse the existing layer list. The schedule
-            # still skips idle experts, including their optimizer state.
-            if len(active) * 5 >= len(self.experts) * 4:
-                team["depths"] = full["depths"]
-            else:
-                records = pending.records
-                team["depths"] = pending.depths
-                self._pack_layers(active, records, team)
-        else:
-            records, _, team = self._selected_bindings()
-        keep = _weight_keep(eta, self.router._weight_decay)
-        gradients = self._gradients
-        assert gradients is not None  # as the experts that ran are bound
-        rule = gradients, self._taken, eta, keep, momentum, nesterov, adam
-        if records is self._records:
-            moved = _cpu_backend().step_team(records, team, *rule)
-        else:
-            moved = _cpu_backend().step_sparse_team(records, team, *rule, self._offsets)
-        if not moved:
-            raise ValueError("the experts must keep the shape they had when they answered")
-        if adam["stepping"]:
-            for position in active:
-                if position in self._networks:
-                    self._networks[position]._adam_steps += 1
-
-    def learn(self, eta: float, signals: Numbers | None = None, *, rewards: Numbers | None = None) -> None:
-        """Learn from the signals at the latest answers and, if given, the rows' rewards."""
-        self.backward(signals)
-        if rewards is not None:
-            self.reward(rewards)
-        self.step(eta)
+        if self._inner:
+            raise ValueError("train_routes() takes experts that are networks, and not mixtures")
+        schedule = routes if isinstance(routes, PackedTrainingRoutes) else pack(routes, self._inputs, self._outputs)
+        if (eta is None) != (schedule._rates is not None):
+            raise ValueError("supply eta, or a packed schedule with rates")
+        self._apart(schedule._inputs, schedule._signals)
+        rule, _ = self._paced(0.0 if eta is None else eta)
+        rows, result = schedule._batch_size, schedule._result(self._inputs, self._outputs)
+        self._check_settled()
+        finished(quick("mixtures_follow")(*self._ready(rows), rule, c_uint64(rows), *schedule._lent(), *lend(result.answers),
+                                          *(_NONE if result.input_signals is None else lend(result.input_signals))))
+        return result if schedule is routes else schedule._apart(result)

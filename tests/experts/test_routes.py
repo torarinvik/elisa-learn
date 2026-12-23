@@ -1,526 +1,111 @@
-"""Compare one native sequence with individually scheduled training routes."""
+"""Batches with known signals, which one call trains a network of experts on. `test_reference` checks what they teach."""
 
 from __future__ import annotations
 
-import unittest
-from unittest.mock import patch
 from array import array
 from typing import TYPE_CHECKING, Any
+import unittest
 
-from elisa_learn import _cpu
-from elisa_learn._credit._buffers import zeros
-from elisa_learn.experts import ExpertNetwork, TrainingRoute
+from elisa_learn.experts import ExpertNetwork, PackedTrainingRoutes, RouteFlags, TrainingRoute
 
-from .test_network import INPUTS, OUTPUTS, ROWS, network, noise, parameters, team
+from .test_network import INPUTS, OUTPUTS, ROWS, learned, network, noise, team
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable
 
 
-def indices(count: int) -> array[int]:
-    return array("I", [0]) * count
+def packed(count: int = 1, **settings: Any) -> PackedTrainingRoutes:
+    return PackedTrainingRoutes(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS, 2), [0] * count, batch_size=ROWS, **settings)
 
 
-def single_awake_route(optimizer: str = "sgd") -> tuple[ExpertNetwork, TrainingRoute]:
-    model = team(keep=1, optimizer=optimizer)
-    model.sleep(1)
-    model.sleep(2)
-    return model, TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
+class RouteTests(unittest.TestCase):
+    def refuse(self, experts: ExpertNetwork, call: Callable[[], object], says: str, kind: type[Exception] = ValueError) -> None:
+        """The call is refused, and leaves the experts as they were."""
+        before, usage = learned(experts), experts.usage
+        with self.assertRaisesRegex(kind, says):
+            call()
+        self.assertEqual((learned(experts), experts.usage), (before, usage))
 
-
-class NativeRouteTests(unittest.TestCase):
-    def exercise(self, count: int, keep: int, accumulate: bool, *, independent: bool = False, **options: Any) -> None:
-        native = team(keep, count, **options)
-        reference = team(keep, count, **options)
-        router = native.router
-        router._make_room((1, ROWS))
-        eta, weight_keep, momentum, nesterov, adam = router._pace(0.001)
-        for expert in native.experts:
-            expert._pace(0.001)
-        update = {"eta": eta, "weight_keep": weight_keep, "momentum": momentum,
-                  "nesterov": nesterov, "adam": adam}
-        layers, models, layout = native._bound()
-        router_layers, router_models = router.network._cpu_bindings(1.0)
-        places = ROWS * keep
-        choice = {**native._choice, "chosen": indices(places), "shares": zeros(places), "places": indices(places)}
-        grouped = {"inputs": zeros(places * INPUTS), "answers": zeros(places * OUTPUTS),
-                   "signals": zeros(places * OUTPUTS), "below": zeros(places * INPUTS), "worth": zeros(places)}
-        experts = {"depths": layout["depths"], "awake": native._awake, "rates": zeros(places * max(native._widths)),
-                   "gradients": native._gradients, "steps": indices(count), "usage": array("Q", [0]) * count, "pending": indices(count),
-                   "active": indices(count), "nested": indices(count)}
-        size = sum(len(layer["weights"]) + len(layer["bias"]) for layer in router_layers)
-        work = {"timing": router._block, "normalization": router._batch, "rates": router._rates,
-                "gradients": zeros(size), "credit": zeros(count * ROWS), "below": zeros(ROWS * INPUTS)}
-        routes: list[Any] = []
-        for index in range(6):
-            explore = accumulate and bool(index % 2)
-            routes.append({"inputs": noise(ROWS * INPUTS, index), "signals": noise(ROWS * OUTPUTS, index + 8),
-                           "answers": zeros(ROWS * OUTPUTS), "below": zeros(0 if explore else ROWS * INPUTS),
-                           "explore": explore, "update": explore or not accumulate})
-        arguments: tuple[Any, ...] = layers, models, router_layers, router_models
-        buffers: tuple[Any, ...] = choice, grouped, experts, work, update, native._seed, 0
-        activations = [model["activation"] for model in models]
-        if adam["stepping"] or momentum:
-            self.assertFalse(_cpu.train_sgd_routes(
-                layers, activations, router_layers, router_models, routes, *buffers))
-        for wrong in (activations[:-1], activations + [0]):
-            self.assertFalse(_cpu.train_activation_routes(
-                layers, wrong, router_layers, router_models, routes, *buffers))
-        self.assertFalse(_cpu.train_routes(*arguments, [{**routes[0], "update": False}], *buffers))
-        initial = [array("f", values) for values in parameters(native)]
-        # A member can be selected at most once per row, even with multiple choices.
-        headroom = ROWS * len(routes)
-        maximum = (1 << 64) - 1
-        experts["usage"][-1] = maximum - headroom + 1
-        self.assertFalse(_cpu.train_routes(*arguments, routes, *buffers))
-        self.assertEqual(parameters(native), initial)
-        self.assertEqual(experts["usage"][-1], maximum - headroom + 1)
-        self.assertFalse(any(routes[0]["answers"]))
-        experts["usage"][-1] = 0
-        if adam["stepping"]:
-            experts["steps"][0] = 2**32 - 1
-            self.assertFalse(_cpu.train_routes(*arguments, routes, *buffers))
-            self.assertEqual(parameters(native), initial)
-            self.assertFalse(any(experts["usage"]))
-            self.assertEqual(experts["steps"][0], 2**32 - 1)
-            experts["steps"][0] = 0
-        for role, records in (("expert", layers), ("router", router_layers)):
-            if role == "router" and keep == 1:
-                continue
-            invalid = [("velocity", 1), ("second_moment", 1), ("plasticity", 1)]
-            required = ("velocity", "second_moment") if adam["stepping"] else ("velocity",) if momentum else ()
-            for field, size in invalid + [(name, 0) for name in required]:
-                with self.subTest(role=role, malformed=field, size=size):
-                    damaged = [*records[:-1], {**records[-1], field: zeros(size)}]
-                    own = damaged if role == "expert" else layers
-                    routing = damaged if role == "router" else router_layers
-                    if independent:
-                        accepted = _cpu.train_activation_routes(
-                            own, activations, routing, router_models, routes, *buffers)
-                    else:
-                        accepted = _cpu.train_routes(own, models, routing, router_models, routes, *buffers)
-                    self.assertFalse(accepted)
-                    self.assertEqual(parameters(native), initial)
-                    self.assertFalse(any(experts["usage"]))
-                    self.assertFalse(any(experts["gradients"]))
-                    self.assertFalse(any(work["gradients"]))
-                    self.assertFalse(any(routes[0]["answers"]))
-        for field in ("inputs", "answers", "signals", "below"):
-            with self.subTest(short_buffer=field):
-                malformed = [*routes[:-1], {**routes[-1], field: zeros(1)}]
-                self.assertFalse(_cpu.train_routes(*arguments, malformed, *buffers))
-                self.assertEqual(parameters(native), initial)
-                self.assertFalse(any(experts["usage"]))
-                self.assertFalse(any(experts["steps"]))
-                self.assertFalse(any(routes[0]["answers"]))
-        late_gradient = [{**route, "below": zeros(0)} for route in routes]
-        late_gradient[-1]["below"] = zeros(ROWS * INPUTS)
-        for workspace in ([grouped, work] if keep > 1 else [grouped]):
-            with self.subTest(short_workspace="grouped" if workspace is grouped else "router"):
-                saved = workspace["below"]
-                workspace["below"] = zeros(len(saved) - 1)
-                try:
-                    self.assertFalse(_cpu.train_routes(*arguments, late_gradient, *buffers))
-                    self.assertEqual(parameters(native), initial)
-                    self.assertFalse(any(experts["usage"]))
-                finally:
-                    workspace["below"] = saved
-        experts["usage"][:] = array("Q", [maximum - headroom]) * count
-        if independent:
-            fields = ("weights", "bias", "eta_scale", "velocity", "second_moment", "plasticity")
-            parameters_only: list[Any] = [{key: layer[key] for key in fields} for layer in layers]
-            self.assertTrue(_cpu.train_activation_routes(
-                parameters_only, activations, router_layers, router_models, routes, *buffers))
-        else:
-            self.assertTrue(_cpu.train_routes(*arguments, routes, *buffers))
-        for route in routes:
-            answers = reference.rows(route["inputs"], explore=route["explore"])
-            self.assertEqual(route["answers"], array("f", answers))
-            below = reference.backward(route["signals"], input_signals=bool(route["below"]))
-            if below is not None:
-                self.assertEqual(route["below"], array("f", below))
-            if route["update"]:
-                reference.step(0.001)
-        for name in ("chosen", "shares", "places", "starts"):
-            self.assertEqual(choice[name], reference._choice[name])
-        self.assertEqual(parameters(native), parameters(reference))
-        self.assertEqual(list(experts["usage"]), [maximum - headroom + n for n in reference.usage])
-        self.assertEqual(list(experts["steps"]), [expert.network._adam_steps for expert in reference.experts])
-        self.assertFalse(any(experts["gradients"]))
-        self.assertFalse(any(work["gradients"]))
-
-    def test_adam_checkpoint_counts_survive_bias_saturation_and_idle_routes(self) -> None:
-        model = team(optimizer="adam")
-        model.sleep(2)
-        initial = [2**31 - 1, 2**32 + 17, 2**32 + 51]
-        for expert, count in zip(model.experts, initial, strict=True):
-            expert.network._adam_steps = count
-        route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
-        accumulate = TrainingRoute(route.inputs, route.signals, update=False)
-        model.train_routes([accumulate, route, route], eta=0.001)
-        for updates in (2, 3):
-            counts = [expert.network.state_dict()["adam_steps"] for expert in model.experts]
-            self.assertEqual(counts, [initial[0] + updates, initial[1] + updates, initial[2]])
-            if updates == 2:
-                model.rows(route.inputs)
-                model.backward(route.signals)
-                model.step(0.001)
-
-    def test_rejected_adam_sequence_reloads_checkpoint_clocks_on_retry(self) -> None:
-        model, route = single_awake_route("adam")
-        network = model.experts[0].network
-        network._adam_steps = 2**31
-
-        def reject(*args: object) -> bool:
-            args[7]["steps"][0] += 9
-            args[7]["usage"][0] += 1
-            return False
-
-        with patch.object(_cpu, "train_moment_routes", side_effect=reject):
-            with self.assertRaisesRegex(ValueError, "native route training rejected"):
-                model.train_routes([route], eta=0.001)
-        self.assertEqual(network._adam_steps, 2**31)
-        self.assertEqual(model._route_usage.tolist(), [0, 0, 0])
-        model.train_routes([route], eta=0.001)
-        self.assertEqual(network._adam_steps, 2**31 + 1)
-        network._adam_steps = 7
-        model.train_routes([route], eta=0.001)
-        self.assertEqual(network._adam_steps, 8)
-
-    def test_repeated_route_snapshots_converted_inputs_and_counts_updates(self) -> None:
-        model, reference = team(optimizer="adam"), team(optimizer="adam")
-        inputs, signals = list(noise(ROWS * INPUTS)), list(noise(ROWS * OUTPUTS))
-        route = TrainingRoute(inputs, signals, input_signals=True)
-        first = TrainingRoute(inputs[:], signals[:], input_signals=True)
-
-        def batches() -> Iterator[TrainingRoute]:
-            yield route
-            inputs[0] += 1
-            signals[0] -= 1
-            yield TrainingRoute(inputs, signals, update=False)
-            yield route
-
-        actual = model.train_routes(batches(), eta=0.001)
-        expected = reference.train_routes([first, TrainingRoute(inputs, signals, update=False), route], eta=0.001)
-        self.assertEqual(actual, expected)
-        self.assertEqual(model.router.network._adam_steps, 2)
-
-    def test_late_input_signal_requests_own_independent_results(self) -> None:
-        model = team()
-        inputs, signals = noise(ROWS * INPUTS), noise(ROWS * OUTPUTS)
-        plain = TrainingRoute(inputs, signals)
-        asked = TrainingRoute(inputs, signals, input_signals=True)
-        results = model.train_routes(iter((plain, plain, asked, asked)), eta=0.001)
-        self.assertEqual([len(answer) for answer, _ in results], [ROWS * OUTPUTS] * 4)
-        self.assertEqual([None if below is None else len(below) for _, below in results],
-                         [None, None, ROWS * INPUTS, ROWS * INPUTS])
-        buffers = [part for result in results for part in result if part is not None]
-        self.assertEqual(len({id(part) for part in buffers}), len(buffers))
-
-    def test_public_sequence_across_interactive_updates(self) -> None:
-        native, reference = (team(count=16, optimizer="adam") for _ in range(2))
-        for model in (native, reference):
-            model.sleep(3)
-        for rows in (8, 11):
-            routes = [TrainingRoute(noise(rows * INPUTS, i), noise(rows * OUTPUTS, i + 4),
-                                    explore=bool(i % 2), update=bool(i % 2), input_signals=not i % 2)
-                      for i in range(4)]
-            results = native.train_routes(routes, eta=0.001)
-            with self.assertRaises(RuntimeError):
-                native.backward()
-            for route, (answers, below) in zip(routes, results, strict=True):
-                expected = reference.rows(route.inputs, explore=route.explore)
-                self.assertEqual(answers, array("f", expected))
-                asked = reference.backward(route.signals, input_signals=route.input_signals)
-                self.assertEqual(below, None if asked is None else array("f", asked))
-                if route.update:
-                    reference.step(0.001)
-            self.assertEqual(native.chosen, reference.chosen)
-            self.assertEqual(native.usage, reference.usage)
-            self.assertEqual(parameters(native), parameters(reference))
-            for model in (native, reference):
-                model.rows(routes[0].inputs, explore=True)
-                model.backward(routes[0].signals)
-                model.step(0.001)
-            self.assertEqual(parameters(native), parameters(reference))
-
-    def test_activation_only_routes_defer_full_models_until_interactive_use(self) -> None:
-        model = team()
-        route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
-        network = model.experts[0].network
-        layer = network.layers[0]
-        layer.activation = "tanh"
-        with patch.object(network, "_models", wraps=network._models) as build:
-            model.train_routes([route], eta=0.001)
-            layer.activation = "relu"
-            model.train_routes([route], eta=0.001)
-            build.assert_not_called()
-            records = model._records
-            model.rows(route.inputs)
-            build.assert_called_once_with(1.0)
-            self.assertIs(model._records, records)
-            self.assertEqual(model._models[0]["activation"], layer._model(1.0)["activation"])
-            self.assertIs(network._cpu_bindings(1.0)[0][0], records[0])
-            build.assert_called_once_with(1.0)
-
-    def test_invalid_late_time_constant_does_not_publish_partial_models(self) -> None:
-        model = team()
-        route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
-        model.train_routes([route], eta=0.001)
-        before = [buffer[:] for buffer in parameters(model)]
-        layer = model.experts[-1].network.layers[-1]
-        layer.tau_m = array("f", [0.5]) * layer.outputs
-        with self.assertRaisesRegex(ValueError, "tau_m"):
-            model.train_routes([route], eta=0.001)
-        self.assertIsNone(model._models)
-        self.assertEqual(parameters(model), before)
-        layer.tau_m[:] = array("f", [2.0]) * layer.outputs
-        _, models, _ = model._bound()
-        self.assertIs(models[-1]["tau_m"], layer.tau_m)
-        layer.tau_m = None
-        model.train_routes([route], eta=0.001)
-        self.assertTrue(model._route_binding[0])
-
-    def test_route_binding_tracks_activation_and_feedback_changes(self) -> None:
-        model = team()
-        layer = model.experts[0].network.layers[0]
-        route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
-        model.train_routes([route], eta=0.001)
-        self.assertTrue(model._route_binding[0])
-        layer.activation = "logistic" if layer.activation != "logistic" else "tanh"
-        model.rows(route.inputs)
-        model.train_routes([route], eta=0.001)
-        self.assertEqual(model._route_binding[1][0], layer._model(1.0)["activation"])
-        layer.backward_weights = array("f", layer.weights)
-        layer.error_slope = zeros(len(layer.rates))
-        layer.aligned_weights = zeros(len(layer.weights))
-        model.train_routes([route], eta=0.001)
-        self.assertFalse(model._route_binding[0])
-        self.assertIs(model._route_binding[1][0]["backward"], layer.backward_weights)
-
-    def test_unrelated_changes_reuse_records_but_do_not_hide_expert_edits(self) -> None:
-        model = team(optimizer="adam")
-        other = team()
-        route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
-        model.train_routes([route], eta=0.001)
-        records, binding, moments = model._records, model._route_binding, model._moment_buffers
-        other.experts[0].network.layers[0].eta_scale = 0.25
-        model.router.network.layers[0].eta_scale = 0.5
-        model.train_routes([route], eta=0.001)
-        self.assertIs(model._records, records)
-        self.assertIs(model._route_binding, binding)
-        self.assertIs(model._moment_buffers, moments)
-        layer = model.experts[-1].network.layers[-1]
-        layer.weights = array("f", layer.weights)
-        other.experts[0].network.layers[0].eta_scale = 0.75
-        model.train_routes([route], eta=0.001)
-        self.assertIsNot(model._records, records)
-        self.assertIs(model._records[-1]["weights"], layer.weights)
-        self.assertIs(model._moment_buffers, moments)
-        layer.velocity = array("f", layer.velocity)
-        model.train_routes([route], eta=0.001)
-        self.assertIsNot(model._moment_buffers, moments)
-        self.assertTrue(any(buffer is layer.velocity for buffer in model._moment_buffers))
-
-    def test_failed_refresh_keeps_records_until_all_experts_validate(self) -> None:
-        model = team()
-        records, _, layout = model._bound()
-        first = model.experts[0].network.layers[0]
-        last = model.experts[-1].network.layers[-1]
-        first.weights = array("f", first.weights)
-        saved = last.bias
-        last.bias = zeros(0)
-        with self.assertRaisesRegex(ValueError, "bias expects"):
-            model._bound()
-        self.assertIs(model._records, records)
-        self.assertIs(model._parts[0][0][0], records[0])
-        last.bias = saved
-        refreshed, _, same_layout = model._bound()
-        self.assertIs(same_layout, layout)
-        self.assertIs(refreshed[0]["weights"], first.weights)
-        self.assertIs(refreshed[-1]["bias"], saved)
-
-    def test_new_hidden_width_rebuilds_gradient_offsets(self) -> None:
-        model = team()
-        _, _, layout = model._bound()
-        offsets = list(model._offsets)
-        # Exercise the internal layout change with the same input and output widths.
-        model.experts[1].network._layers = network(INPUTS, 6, OUTPUTS).layers
-        _, _, changed = model._bound()
-        self.assertIsNot(changed, layout)
-        extra = 2 * (INPUTS + 1 + OUTPUTS)
-        self.assertEqual(list(model._offsets), offsets[:2] + [size + extra for size in offsets[2:]])
-        self.assertEqual(len(model._gradients), offsets[-1] + extra)
-
-    def test_compact_bindings_observe_in_place_plasticity_changes(self) -> None:
-        for entry, options in (("train_sgd_routes", {}), ("train_moment_routes", {"optimizer": "adam"}),
-                               ("train_moment_routes", {"momentum": 0.5})):
-            with self.subTest(options=options):
-                self.check_plasticity(entry, options)
-
-    def check_plasticity(self, entry: str, options: dict[str, Any]) -> None:
-        model = team(keep=1, **options)
-        model.sleep(1)
-        model.sleep(2)
-        route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
-        layer = model.experts[0].network.layers[0]
-        with patch.object(_cpu, entry, wraps=getattr(_cpu, entry)) as plain:
-            model.train_routes([route], eta=0.001)
-            self.assertEqual(plain.call_count, 1)
-            before = layer.weights[:]
-            layer.plasticity.extend(zeros(len(layer.weights) + len(layer.bias)))
-            model.train_routes([route], eta=0.001)
-            self.assertEqual(plain.call_count, 1)
-            self.assertEqual(layer.weights, before)
-            del layer.plasticity[:]
-            model.train_routes([route], eta=0.001)
-            self.assertEqual(plain.call_count, 2)
-            self.assertNotEqual(layer.weights, before)
-
-    def test_partial_refresh_preserves_mixed_depth_offsets_and_live_buffers(self) -> None:
-        def mixed() -> ExpertNetwork:
-            return ExpertNetwork([network(INPUTS, 5, 4, OUTPUTS), network(INPUTS, OUTPUTS),
-                                  network(INPUTS, 4, OUTPUTS)], network(INPUTS, 3), keep=2)
-
-        model, reference = mixed(), mixed()
-        route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS), input_signals=True)
-        for current in (model, reference):
-            current.train_routes([route], eta=0.001)
-            current.experts[0].network.layers[1].activation = "tanh"
-            last = current.experts[2].network.layers[0]
-            last.activation = "relu"
-            last.plasticity = zeros(0)
-        reference._route_binding = None
-        self.assertEqual(model.train_routes([route], eta=0.001), reference.train_routes([route], eta=0.001))
-        self.assertEqual(model._route_binding[1], reference._route_binding[1])
-        self.assertEqual(parameters(model), parameters(reference))
-        for current in (model, reference):
-            last = current.experts[2].network.layers[0]
-            last.plasticity.extend(zeros(len(last.weights) + len(last.bias)))
-        with patch.object(_cpu, "train_sgd_routes", wraps=_cpu.train_sgd_routes) as plain:
-            model.train_routes([route], eta=0.001)
-            plain.assert_not_called()
-        reference.train_routes([route], eta=0.001)
-        self.assertEqual(parameters(model), parameters(reference))
-
-    def test_sgd_binding_checks_the_last_experts_optional_buffers(self) -> None:
-        model = team()
-        route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
-        last = model.experts[-1].network.layers[-1]
-        with patch.object(_cpu, "train_sgd_routes", wraps=_cpu.train_sgd_routes) as plain:
-            model.train_routes([route], eta=0.001)
-            self.assertEqual(plain.call_count, 1)
-            for buffer in (last.velocity, last.second_moment, last.plasticity):
-                buffer.extend(zeros(len(last.weights) + len(last.bias)))
-                model.train_routes([route], eta=0.001)
-                self.assertEqual(plain.call_count, 1)
-                del buffer[:]
-            model.train_routes([route], eta=0.001)
-            self.assertEqual(plain.call_count, 2)
-
-    def test_reused_route_storage_resets_pending_experts(self) -> None:
-        model = team(keep=1, optimizer="adam")
-        route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
-        model.sleep(1)
-        model.sleep(2)
-        first, = model.train_routes([route], eta=0.001)
-        saved = first[0][:]
-        places, pending = model._places, model._route_pending
-        model.wake(1)
-        model.sleep(0)
-        model.train_routes([route], eta=0.001)
-        self.assertIs(model._places, places)
-        self.assertIs(model._route_pending, pending)
-        self.assertEqual(first[0], saved)
-        self.assertEqual(model._route_usage.tolist(), [ROWS, ROWS, 0])
-        self.assertEqual(model.usage, [ROWS, ROWS, 0])
-        self.assertEqual([expert.network._adam_steps for expert in model.experts], [1, 1, 0])
-        model.rows(noise(INPUTS))
-        self.assertEqual(model.chosen, [[1]])
-        self.assertEqual(len(model._places), 1)
-
-    def test_late_expert_shape_rejected_before_first_update(self) -> None:
-        model = team(keep=1)
-        routes = [TrainingRoute(noise(INPUTS, seed), noise(OUTPUTS)) for seed in (0, 1)]
-        reference = team(keep=1)
-        reference.train_routes(routes[:1], eta=0.001)
-        early = reference.chosen[0][0]
-        reference.train_routes(routes[1:], eta=0.001)
-        late = reference.chosen[0][0]
-        self.assertNotEqual(early, late)
-        model._bound()
-        # Keep the total parameter count unchanged while breaking both matrices.
-        first, last = model.experts[late].network.layers
-        last.weights.append(first.weights.pop())
-        initial = [values[:] for values in parameters(model)]
-        with self.assertRaises(ValueError):
-            model.train_routes(routes, eta=0.001)
-        self.assertEqual(parameters(model), initial)
-        self.assertFalse(any(model.usage))
-
-    def test_resized_adam_buffer_rejects_before_router_step(self) -> None:
-        model = team(optimizer="adam")
-        route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
-        model.train_routes([route], eta=0.001)
-        for expert in model.experts:
-            expert.network.layers[-1].second_moment.pop()
-        initial = [values[:] for values in parameters(model)]
-        with self.assertRaises(ValueError):
-            model.train_routes([route], eta=0.001)
-        self.assertEqual(parameters(model), initial)
-        self.assertFalse(any(model._gradients))
-
-    def test_repeated_adam_routes_refresh_replaced_and_cleared_moments(self) -> None:
-        model = team(optimizer="adam")
-        route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
-        model.train_routes([route], eta=0.001)
-        layer = model.experts[0].network.layers[0]
-        buffers = model._moment_buffers
-        model.train_routes([route], eta=0.001)
-        self.assertIs(model._moment_buffers, buffers)
-        del layer.velocity[:]
-        model.train_routes([route], eta=0.001)
-        self.assertEqual(len(layer.velocity), len(layer.weights) + len(layer.bias))
-        layer.second_moment = array("f")
-        model._bound()
-        model.train_routes([route], eta=0.001)
-        self.assertEqual(len(layer.second_moment), len(layer.velocity))
-        self.assertIs(model._records[0]["second_moment"], layer.second_moment)
-
-    def test_public_validation_preserves_pending_gradients(self) -> None:
-        model = team()
-        route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
-        with self.assertRaises(ValueError):
-            model.train_routes([], eta=0.001)
-        with self.assertRaises(ValueError):
-            model.train_routes([route, TrainingRoute(route.inputs, [])], eta=0.001)
-        model.rows(route.inputs)
-        model.backward(route.signals)
-        with self.assertRaises(RuntimeError):
-            model.train_routes([route], eta=0.001)
-        model.step(0.001)
-
-    def test_independent_layers_need_no_recurrent_buffers(self) -> None:
+    def test_routes_are_what_their_batches_would_be_one_by_one(self) -> None:
         options: dict[str, Any]
-        for options in ({}, {"optimizer": "adam"}, {"momentum": 0.8}):
-            with self.subTest(**options):
-                self.exercise(8, 2, True, independent=True, **options)
+        for options in ({}, {"momentum": 0.8}, {"optimizer": "adam", "threads": 2}):
+            with self.subTest(options=options):
+                experts, reference = team(count=16, **options), team(count=16, **options)
+                for model in (experts, reference):
+                    model.sleep(3)
+                for rows in (8, 11):
+                    routes = [TrainingRoute(noise(rows * INPUTS, i), noise(rows * OUTPUTS, i + 4), explore=bool(i % 2),
+                                            update=bool(i % 2), input_signals=not i % 2) for i in range(4)]
+                    results = experts.train_routes(routes, eta=0.001)
+                    for route, (answers, below) in zip(routes, results):
+                        self.assertEqual(list(answers), list(reference.rows(route.inputs, explore=route.explore)))
+                        self.assertEqual(below, reference.backward(route.signals, input_signals=route.input_signals))
+                        if route.update:
+                            reference.step(0.001)
+                    self.assertEqual((learned(experts), experts.usage), (learned(reference), reference.usage))
+                    with self.assertRaises(RuntimeError):
+                        experts.backward()
 
-    def test_multiple_updates(self) -> None:
-        self.exercise(3, 2, False)
-
-    def test_sparse_accumulation(self) -> None:
-        self.exercise(32, 2, True, optimizer="adam")
-
-    def test_single_choice_skips_router_backward_storage(self) -> None:
-        model = team(keep=1)
+    def test_each_result_has_buffers_of_its_own(self) -> None:
         route = TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS), input_signals=True)
-        with patch.object(_cpu, "train_sgd_routes", wraps=_cpu.train_sgd_routes) as train:
-            (_, below), = model.train_routes([route], eta=0.001)
-        self.assertEqual(len(below), ROWS * INPUTS)
-        router = train.call_args.args[8]
-        self.assertEqual(len(router["gradients"]), 0)
-        self.assertEqual(len(router["below"]), 0)
+        (first, below), (second, _) = team().train_routes([route, TrainingRoute(route.inputs, route.signals)], eta=0.0)
+        self.assertEqual(first, second)
+        first[0] += 1.0
+        self.assertNotEqual(first, second)
+        self.assertEqual((len(below or ()), len(second)), (ROWS * INPUTS, ROWS * OUTPUTS))
 
-    def test_single_choice_leaves_router_unchanged(self) -> None:
-        self.exercise(8, 1, True, momentum=0.8)
+    def test_flat_results_come_in_the_order_of_the_routes(self) -> None:
+        experts, reference = team(), team()
+        flags = [RouteFlags.INPUT_SIGNALS, 0, RouteFlags.UPDATE | RouteFlags.INPUT_SIGNALS]
+        found = experts.train_routes(packed(3, flags=flags), eta=0.1)
+        route = noise(ROWS * INPUTS), noise(ROWS * OUTPUTS, 2)
+        each = reference.train_routes([TrainingRoute(*route, input_signals=bool(flag & RouteFlags.INPUT_SIGNALS),
+                                                     update=bool(flag & RouteFlags.UPDATE)) for flag in flags], eta=0.1)
+        self.assertEqual(found.answers, array("f", (value for answers, _ in each for value in answers)))
+        self.assertEqual(found.input_signals, array("f", (value for _, below in each for value in below or ())))
+        self.assertIsNone(experts.train_routes(packed(), eta=0.1).input_signals)
+
+    def test_a_schedule_that_does_not_add_up_is_refused(self) -> None:
+        inputs, signals = noise(ROWS * INPUTS), noise(ROWS * OUTPUTS)
+        wrong: list[tuple[dict[str, Any], str]] = [
+            ({"batches": []}, "one flag per route"), ({"flags": [RouteFlags.EXPLORE]}, "end with an update"),
+            ({"flags": [9]}, "unknown"), ({"batch_size": 0}, "positive"), ({"batches": [0, 0], "rates": [0.01]}, "one finite learning rate"),
+            ({"batches": [0, 0], "rates": [0.01, float("nan")]}, "one finite learning rate")]
+        for settings, says in wrong:
+            with self.subTest(settings=settings), self.assertRaisesRegex(ValueError, says):
+                PackedTrainingRoutes(inputs, signals, **{"batches": [0], "batch_size": ROWS, **settings})
+        for name in ("explore", "update", "input_signals"):
+            with self.subTest(name=name), self.assertRaisesRegex(TypeError, name):
+                TrainingRoute(inputs, signals, **{name: 1})  # type: ignore[arg-type]  # which is what is refused
+
+    def test_refusals_leave_everything_as_it_was(self) -> None:
+        experts, route = team(optimizer="adam", weight_decay=0.6), TrainingRoute(noise(ROWS * INPUTS), noise(ROWS * OUTPUTS))
+        experts.train_routes([route], eta=0.01)
+        weights = experts.experts[0].network.layers[0].weights  # type: ignore[union-attr]  # as the experts here are networks
+        rows = len(weights) // INPUTS
+        for routes, eta, says in ((packed(), None, "supply eta"), (packed(rates=[0.01]), 0.01, "supply eta"),
+                                  (packed(2, rates=[0.01, 2.0]), None, "settings"), ([], 0.01, "at least one route"),
+                                  ([route, TrainingRoute(route.inputs, [])], 0.01, "same positive number"),
+                                  ([TrainingRoute(route.inputs, route.signals, update=False)], 0.01, "end with an update"),
+                                  (packed(), float("nan"), "eta"),
+                                  (PackedTrainingRoutes(route.inputs, route.signals, [1], batch_size=ROWS), 0.01, "outside"),
+                                  (PackedTrainingRoutes(route.inputs, route.signals[:-1], [0], batch_size=ROWS), 0.01, "same number"),
+                                  ([TrainingRoute(weights, noise(rows * OUTPUTS))], 0.01, "must not lie in the weights")):
+            with self.subTest(says=says):
+                self.refuse(experts, lambda routes=routes, eta=eta: experts.train_routes(routes, eta=eta), says)
+        nested = ExpertNetwork([experts], network(INPUTS, 1))
+        self.refuse(nested, lambda: nested.train_routes([route], eta=0.01), "not mixtures")
+
+    def test_gradients_that_wait_come_first(self) -> None:
+        experts, inputs, signals = team(), noise(ROWS * INPUTS), noise(ROWS * OUTPUTS)
+        experts.rows(inputs)
+        experts.backward(signals)
+        self.refuse(experts, lambda: experts.train_routes(packed(), eta=0.01), "step", RuntimeError)
+        # The answer still stands, though the routes had more rows than it.
+        experts.backward(signals)
+        experts.step(0.01)
+        experts.train_routes(packed(), eta=0.01)
+
+
+if __name__ == "__main__":
+    unittest.main()

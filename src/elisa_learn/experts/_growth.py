@@ -3,20 +3,24 @@
 from __future__ import annotations
 
 from array import array
-from typing import TYPE_CHECKING, SupportsIndex
+from contextlib import contextmanager
+from ctypes import byref, c_uint64
+from typing import TYPE_CHECKING, Any, SupportsIndex
 
-from .._credit import RowTrainer
-from .._credit._buffers import flat, zeros
-from .._layers import _cpu_backend
-from ..networks._competing_mixture import Contest
-from ._fit import Loan, rows_of
+from .._arguments import _finite_fp32
+from .._credit._buffers import flat
+from .._library_calls import lend, quick
+from ..networks._competing_mixture import Contest, SpecialistRule
+from ._arrays import finished
 
 if TYPE_CHECKING:
-    from .._types import LentRecord, Numbers
+    from collections.abc import Iterable, Iterator
+
+    from .._types import Numbers
     from ._network import ExpertNetwork
 
-# Where the library keeps how far apart misses are, and how many numbers come before each expert's.
-_SPREAD, _FIXED = 6, 20
+# How many numbers the library keeps before those of each expert.
+_FIXED = 20
 _REMOVE, _SPLIT = 2, 3
 
 
@@ -40,7 +44,7 @@ class SpecialisingExperts:
 
     def __init__(self, experts: ExpertNetwork, *, candidates: int | None = None, good: float = 0.0, most: int = 8,
                  gain: float = 0.05, idle: float = 0.005, settle: int = 400, nudge: float = 0.3, seed: int = 0) -> None:
-        if not all(isinstance(expert, RowTrainer) for expert in experts.experts):
+        if experts._inner:
             raise ValueError("an ExpertNetwork cannot compete as one of the experts")
         if candidates is not None and candidates < 1 or settle < 1:
             raise ValueError("candidates and settle must be at least one")
@@ -48,55 +52,44 @@ class SpecialisingExperts:
         self._candidates, self._nudge, self._seed = candidates, nudge, seed
         # Everything that says when to change the experts, which the library follows.
         count = len(experts.experts)
-        self._state = array("d", bytes(8 * (_FIXED + 2 * count)))
-        if not _cpu_backend().begin_specialists(self._state, count, good, gain, idle, most, settle, experts._choice["kept"]):
-            raise ValueError("good, gain and idle must be numbers")
-        self._start_over()
+        self._state = array("d", bytes(8 * (_FIXED + 2 * max(count, most))))
+        finished(quick("specialists_begin")(*lend(self._state), c_uint64(count),
+                                            byref(SpecialistRule(good, gain, idle, max(most, 0), settle, experts._keep))))
 
-    def _start_over(self) -> None:
-        count = len(self.experts.experts)
-        state = self._state[:_FIXED] + array("d", bytes(16 * count))
-        _cpu_backend().restart_specialists(state, count)
-        self._state = state
-        self._takings: LentRecord = {"rows": zeros(count), "misses": zeros(count)}
-        # The lists of shares and errors, once a caller has asked for them.
-        self._exposed: dict[str, list[float]] = {}
-
-    def _held(self, name: str) -> memoryview[float]:
+    def _followed(self, name: str) -> memoryview[Any]:
         """Each expert's share or error, among what the library follows."""
-        values: memoryview[float] = memoryview(self._state)[_FIXED:]  # type: ignore[assignment]  # its numbers are FP64
-        half = len(values) // 2
-        return values[:half] if name == "shares" else values[half:]
-
-    def _values(self, name: str) -> list[float]:
-        if name not in self._exposed:
-            self._exposed[name] = list(self._held(name))
-        return self._exposed[name]
+        values = memoryview(self._state)[_FIXED:]
+        first = 0 if name == "shares" else len(values) // 2
+        return values[first:first + len(self.experts.experts)]
 
     @property
     def shares(self) -> list[float]:
         """The recent share of the rows won by each expert."""
-        return self._values("shares")
+        return self._followed("shares").tolist()
 
     @shares.setter
-    def shares(self, values: list[float]) -> None:
-        self._exposed["shares"] = values
+    def shares(self, values: Iterable[float]) -> None:
+        self._followed("shares")[:] = array("d", values)
 
     @property
     def errors(self) -> list[float]:
         """Each expert's contribution to the recent error."""
-        return self._values("errors")
+        return self._followed("errors").tolist()
 
     @errors.setter
-    def errors(self, values: list[float]) -> None:
-        self._exposed["errors"] = values
+    def errors(self, values: Iterable[float]) -> None:
+        self._followed("errors")[:] = array("d", values)
 
-    def _read_exposed(self) -> None:
-        """Take in what a caller may have written to the lists of shares and errors."""
-        for name, values in self._exposed.items():
-            if len(values) != len(self.experts.experts):
-                raise ValueError("expected one share and error per expert")
-            self._held(name)[:] = array("d", values)
+    @contextmanager
+    def _competing(self, rows: int) -> Iterator[None]:
+        """Let as many experts answer so many rows as compete for each, and afterwards as many as before."""
+        experts, count = self.experts, len(self.experts.experts)
+        keep = experts._keep
+        experts._arrange(rows, min(self._candidates or count, count))
+        try:
+            yield
+        finally:
+            experts._arrange(rows, keep)
 
     def fit(self, inputs: Numbers, targets: Numbers, *, eta: float, epochs: int = 1, batch: SupportsIndex = 32,
             shuffled: bool = True, seed: int = 0) -> array[float]:
@@ -108,61 +101,36 @@ class SpecialisingExperts:
         order unless shuffled is false. Ctrl-C ends it between two batches.
         """
         experts = self.experts
-        seen, examples, rows = rows_of(experts, inputs, batch)
-        contest = Contest(seen, flat(targets, "targets"), examples, epochs, shuffled=shuffled, seed=seed)
-        while True:
-            count = len(experts.experts)
-            self._read_exposed()
-            with Loan(experts, rows, eta, competing=min(self._candidates or count, count)) as loan:
-                try:
-                    advice, expert = contest.go_on(loan.mixture, loan.step, self._state)
-                finally:
-                    self._show_exposed()
+        seen, wanted, examples, rows = experts._examples(inputs, targets, batch)
+        contest = Contest(seen, wanted, examples, epochs, shuffled=shuffled, seed=seed)
+        experts._step.eta = _finite_fp32(eta, "eta")
+        experts._check_settled()
+        advice = _SPLIT
+        while advice:
+            with self._competing(rows):
+                advice, expert = contest.go_on(experts, experts._step, self._state)
             self._heed(advice, expert)
-            if not advice:
-                return contest.losses
+        return contest.losses
 
     def learn(self, eta: float, inputs: Numbers, targets: Numbers) -> float:
         """Learn from rows of inputs and of targets, flat, and return the mean of half the squared errors.
 
         That is the error of answers drawn as the router scores the experts.
         """
-        experts, backend = self.experts, _cpu_backend()
-        wanted = flat(targets, "targets")
-        choice, count = experts._choice, len(experts.experts)
-        self._read_exposed()
-        kept = choice["kept"]
-        choice["kept"] = candidates = min(self._candidates or count, count)
-        try:
-            experts.rows(inputs, explore=candidates < count)
-            rows = len(experts.signals) // experts._outputs
-            misses = experts._kept.take("misses", rows * candidates)
-            error = backend.compete(choice, experts._own_answers, wanted, experts._own_signals,
-                                    experts.router.signals, misses, self._takings, self._state[_SPREAD])
-            if error < 0.0:
-                raise ValueError("targets must be one row for each row of inputs")
-        finally:
-            choice["kept"] = kept
-            experts._forward_valid = False
-        experts._over = rows
-        experts._teach_experts()
-        experts._teach_router()
-        experts.step(eta)
-        self._follow(rows, error)
-        return error
-
-    def _follow(self, rows: int, error: float) -> None:
-        """Take in how a lesson went, and change the experts where that calls for it."""
-        experts = self.experts
-        change = _cpu_backend().follow_specialists(self._state, self._takings, rows, experts._outputs, error)
-        if change is None:
-            raise ValueError("expected one share and error per expert")
-        self._show_exposed()
-        self._heed(change["advice"], change["expert"])
-
-    def _show_exposed(self) -> None:
-        for name, values in self._exposed.items():
-            values[:] = self._held(name).tolist()
+        experts, seen, asked = self.experts, flat(inputs, "inputs"), flat(targets, "targets")
+        rows, left = divmod(len(seen), experts._inputs)
+        if left or not rows:
+            raise ValueError("inputs must be whole rows")
+        if len(asked) != rows * experts._outputs:
+            raise ValueError("targets must be one row for each row of inputs")
+        experts._step.eta = _finite_fp32(eta, "eta")
+        experts._check_settled()
+        loss, advice = array("d", (0.0,)), array("I", (0, 0))
+        with self._competing(rows):
+            finished(quick("mixture_compete")(*experts._mixture, byref(experts._step), *lend(self._state), *lend(seen), *lend(asked),
+                                              *lend(loss), *lend(advice)))
+        self._heed(*advice)
+        return loss[0]
 
     def _heed(self, advice: int, expert: int) -> None:
         """Change the experts as the library advises."""
@@ -172,4 +140,4 @@ class SpecialisingExperts:
             self._seed += 1
             self.experts.split(expert, nudge=self._nudge, seed=self._seed)
         if advice:
-            self._start_over()
+            finished(quick("specialists_restart")(*lend(self._state), c_uint64(len(self.experts.experts))))

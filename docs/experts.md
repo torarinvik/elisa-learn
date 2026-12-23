@@ -55,54 +55,37 @@ many examples or epochs at once.
 `price` makes each reward smaller by what the chosen expert costs to run,
 so the router learns to send easy questions to a small expert. An expert
 may itself be an `ExpertNetwork`, with a router and experts of its own.
-Ordinary experts share a native pass for each of forward evaluation, backpropagation
-and the optimizer step. For a sparse batch, the Python binding sends only
-the selected layers and their configurations. Each expert keeps its original
-gradient slots. Elisa checks the offsets and layer sizes before writing to
-the buffer. When several batches contribute to a single update, the optimizer
-uses a separate schedule with one entry per contributing expert. Elisa
-builds this schedule in index order and skips idle experts even if they
-answered a later inference request. At 80% coverage or above, the binding
-reuses the full layer list to avoid repacking almost every layer.
+A batch runs only the experts that it was sent to, and a step moves only those
+that have learned something since the last one.
 
-Nested networks keep their own forward state and run separately. The native router lists active
-experts in index order and sizes the shared forward tape for the current
-batch. When only nested networks answer, the outer network skips dense
-layer packing and both dense passes. The optimizer checks the full update
-schedule so dense gradients from earlier batches still apply. Python uses the nested subset to call each selected child and updates
-the public `usage` list only for experts that answered.
+The networks of a team keep their weights and moments in arrays that the team
+shares. `layer.weights` and the others are live views of fixed size: writing to
+them changes the network, and `array("f", layer.weights)` is a copy. For another
+length, assign another array. A network belongs to one place in one team.
 
-A selected nested network keeps the state of its latest forward pass. Finish
-the parent's `backward` and `reward` calls before running that child independently.
-If a selected descendant runs again, even unsuccessfully, run the parent again
-before training. Stepping a selected child also invalidates the parent's
-forward pass. An idle child can run independently.
+An expert that is a team itself keeps the state of its latest forward pass. Finish
+the parent's `backward` and `reward` calls before running that child on its own.
+If it answers something else in between, or takes a step, run the parent again
+before training. A child that was not chosen can run at any time.
 
 To accumulate gradients, call `rows` and `backward` for each batch before a
 single `step(eta)`. Pass the total number of rows as `over` to each
 `backward` for a mean over the combined batches. Each expert that received
-gradients steps once, including nested experts. An intervening inference
-pass does not replace the pending updates. Keep the team layout fixed
-until the step finishes. Pending updates belong to the child that received
-credit. Replacing a list entry cannot transfer its update to another child.
-Finish the update before routing new rows to a replacement.
+gradients steps once, those in a child included. Answers in between do not
+replace what waits for the step. `fit`, `train_routes`, `split` and `remove`
+refuse until it is taken.
 
-A step that applies gradients consumes the forward
-pass. Run `rows` again before the next `backward` or `reward`. Calling
-`step` without new gradients leaves optimizer counters and weights unchanged.
-Reward-only training steps the routers that received credit, even after a
-later inference pass selects different children. Before a new route replaces
-the current one, Elisa merges rewarded routers into the same schedule as
-pending gradients. A child with both kinds of credit steps once. A dense
-expert selected only during reward training keeps its optimizer state.
+A step consumes the forward pass. Run `rows` again before the next `backward`
+or `reward`. Calling `step` without new gradients leaves optimizer counters and
+weights unchanged.
 
 `sleep(expert)` keeps an expert from being chosen until `wake(expert)`.
 `split(expert)` adds a slightly different copy of one, and
-`remove(expert)` takes one out. Both operations reject pending gradients
-before changing the team. Apply them with `step(eta)` first.
+`remove(expert)` takes one out.
 
-Elisa programs can do all of this without Python, with blocks of their own as
-well: see [experts in native code](native_experts.md).
+Elisa programs do all of this without Python, with blocks of their own as
+well: see [experts in native code](native_experts.md). C programs use
+[the library](library.md#experts-from-c).
 
 ## Let them find their own specialities
 
@@ -112,13 +95,11 @@ Where the error stops falling and is not `good` yet, it splits the expert
 that misses most in two, and takes the copy out again if that did not
 help.
 
-Elisa computes the misses, assigns credit and scales each expert's signals
-in one call. After a successful update it follows the shares, errors and
-progress in one array of doubles, and decides whether to split an expert or
-take one out. Python then makes the change to the networks. Reading
-`team.shares` or `team.errors` exposes a live list, which then synchronizes
-with that array each lesson. A change in team size starts a fresh history.
-Programs without Python do the same with
+Elisa computes the misses, assigns credit, follows the shares, errors and
+progress, decides whether to split an expert or take one out, and makes the
+change. `team.shares` has the recent share of the rows that each expert won, and
+`team.errors` its part of the recent error. A change in team size starts a fresh
+history. Programs without Python do the same with
 [`elisa_learn_mixture_compete`](library.md#experts-from-c).
 
 ```python
@@ -175,33 +156,3 @@ meanwhile:
 
 `wake={1: alarm}` gives expert 1 a function of what is seen. Where the
 function returns `True`, the router has to choose among those that did.
-
-
-Native callers with flat dense parameters can use
-`Routing::train_flat_moment_packed_routes` with a `FlatMomentLayers` record.
-Keep one parameter column in layer order, with each layer’s weights followed
-by its biases. The first and second moments use the same offsets in separate
-columns. Momentum supplies an empty second-moment column. Supply one weight
-count, bias count and learning-rate scale per layer. The native entry derives
-the layer views, checks the complete layout, and updates the original buffers
-in place. The packed route schedule retains its existing interface. The router
-keeps its layer records and gives its models as one activation kind per layer,
-from which Elisa builds plain models and refuses a column of the wrong length
-or an unknown kind.
-
-`Routing::train_flat_routes_with_workspace` accepts the same flat parameters
-and schedule, plus a reusable FP32 workspace and separately owned gradients
-and optimizer state. Let `batch` be the number of rows in a route, `kept` the choices per row,
-and `places = batch * kept`. The workspace needs this many FP32 values.
-
-```text
-kept * (input_size + 2 * answer_size + below)
-+ places * (1 + widest)
-+ batch * (router_neurons + expert_count)
-+ (below if kept > 1 else 0)
-```
-
-`input_size` and `answer_size` are the FP32 counts in one route, `below`
-is `input_size` when any route requests input signals and zero otherwise,
-and `widest` is the largest sum of layer output widths among the experts.
-The entry checks capacity before training changes parameters or counters.

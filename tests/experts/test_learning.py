@@ -24,7 +24,7 @@ class GradientTests(unittest.TestCase):
 
         experts = build()
         total(experts)
-        before = [buffer[:] for buffer in parameters(experts)]
+        before = [list(buffer) for buffer in parameters(experts)]
         experts.signals[:] = signals
         below = experts.backward(input_signals=True)
         experts.step(1.0)
@@ -104,7 +104,7 @@ class RewardTests(unittest.TestCase):
             experts = ExpertNetwork([network(INPUTS, 64, OUTPUTS, seed=1), network(INPUTS, OUTPUTS, seed=2)],
                                     network(INPUTS, 2), price=price, optimizer="adam", seed=4)
             self.train(experts, 400, lambda row: (row[0], row[1]))
-            start = experts.usage[:]
+            start = experts.usage
             self.train(experts, 20, lambda row: (row[0], row[1]))
             used.append((experts.usage[0] - start[0]) / sum(now - then for now, then in zip(experts.usage, start)))
         self.assertLess(used[1], 0.1)
@@ -117,7 +117,7 @@ class RewardTests(unittest.TestCase):
             for _ in range(300):
                 experts.rows(noise(ROWS * INPUTS), explore=True)
                 experts.learn(0.02, rewards=[float(row[0] == 1) for row in experts.chosen])
-            experts.usage[:] = [0] * 3
+            experts.usage = [0] * 3
             for _ in range(50):
                 experts.rows(noise(ROWS * INPUTS), explore=True)
             chances.append(experts.usage[1] / sum(experts.usage))
@@ -132,13 +132,13 @@ class RewardTests(unittest.TestCase):
         experts = ExpertNetwork([network(INPUTS, OUTPUTS, seed=7), inner], network(INPUTS, 2), optimizer="adam")
         for _ in range(400):
             experts.rows(noise(ROWS * INPUTS), explore=True)
-            asked = iter(inner.chosen) if 1 in experts._ran else iter(())
+            asked = iter(inner.chosen)
             inside = [next(asked)[0] if row == [1] else None for row in experts.chosen]
             experts.learn(0.02, rewards=[float(place == 1) for place in inside])
         experts.rows(noise(ROWS * INPUTS))
         self.assertEqual(experts.chosen, [[1]] * ROWS)
         self.assertEqual(inner.chosen, [[1]] * ROWS)
-        with self.assertRaisesRegex(ValueError, "rewards"):
+        with self.assertRaisesRegex(ValueError, "shape"):
             experts.reward([1.0])
 
 

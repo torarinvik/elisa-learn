@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Final
 from .._library_binding import Cancellation, flag
 from .._library_calls import lend, quick
 from ._dense_network import DenseNetwork
-from ._mixture_learner import ContestRule, MixtureLearner, _checked, _finished
+from ._mixture_learner import ContestRule, MixtureCalls, MixtureLearner, _checked, _finished
 from ._native_fit import _interruptible
 from ._rollout_learner import _seen
 
@@ -45,7 +45,7 @@ class Contest:
         self.losses, self._advice = array("d", bytes(8 * epochs)), array("I", (0, 0))
         self._progress = *lend(array("I", bytes(4 * examples))), *lend(array("Q", (0, 0)))
 
-    def go_on(self, mixture: MixtureLearner, step: Step, specialists: array[float]) -> tuple[int, int]:
+    def go_on(self, mixture: MixtureCalls, step: Step, specialists: array[float]) -> tuple[int, int]:
         """Compete until the experts should change, and return how, and whom. (0, 0) says that all epochs are over."""
 
         def taken(cancelled: Cancellation | None) -> int:

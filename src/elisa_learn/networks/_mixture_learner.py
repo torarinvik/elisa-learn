@@ -18,7 +18,7 @@ from ctypes import (
 )
 from functools import lru_cache, partial
 from operator import index
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from .. import _library_binding
 from .._arguments import _thread_count
@@ -112,7 +112,31 @@ def _finished(status: int) -> None:
     _checked(status)
 
 
-class MixtureLearner:
+class MixtureCalls:
+    """The calls that a mixture of `networks` and an `ExpertNetwork` have in common."""
+
+    # The seven arrays of the mixture, as the library takes them.
+    _mixture: tuple[Any, ...]
+
+    def _practise(self, inputs: Buffer, targets: Buffer, objective: Objective, step: Step, *, epochs: int, explore: bool,
+                  shuffled: bool, seed: int, patience: int | None, min_delta: float) -> array[float]:
+        """Learn from many examples in one call, by a step that is ready for the library."""
+        goal, epochs = objective._goal(), index(epochs)
+        if epochs < 1:
+            raise ValueError("epochs must be at least 1")
+        practice = Practice(seed, _patience(patience) or 0, _min_delta(min_delta), goal["aim"], goal["weight"], goal["floor"],
+                            goal["even"], goal["parts"], goal["any_right"], shuffled, explore)
+        losses, completed = array("d", bytes(8 * epochs)), array("Q", (0,))
+        given = *_seen(goal["precision"]), *_seen(inputs), *_seen(targets), *lend(losses), *lend(completed)
+
+        def taken(cancelled: Cancellation | None) -> int:
+            return quick("mixture_practise")(*self._mixture, byref(step), byref(practice), *given, flag(cancelled))
+
+        _finished(_interruptible(taken, None))
+        return losses[:completed[0]]
+
+
+class MixtureLearner(MixtureCalls):
     """A router and the experts it sends each row of inputs to. Experts that are not chosen do not run.
 
     `router` is a `DenseNetwork` that scores every expert, and `experts` a
@@ -206,23 +230,6 @@ class MixtureLearner:
         """
         return self._practise(inputs, targets, objective, self._step(eta, **settings), epochs=epochs, explore=explore,
                               shuffled=shuffled, seed=seed, patience=patience, min_delta=min_delta)
-
-    def _practise(self, inputs: Buffer, targets: Buffer, objective: Objective, step: Step, *, epochs: int, explore: bool,
-                  shuffled: bool, seed: int, patience: int | None, min_delta: float) -> array[float]:
-        """`fit` by a step that is ready for the library."""
-        goal, epochs = objective._goal(), index(epochs)
-        if epochs < 1:
-            raise ValueError("epochs must be at least 1")
-        practice = Practice(seed, _patience(patience) or 0, _min_delta(min_delta), goal["aim"], goal["weight"], goal["floor"],
-                            goal["even"], goal["parts"], goal["any_right"], shuffled, explore)
-        losses, completed = array("d", bytes(8 * epochs)), array("Q", (0,))
-        given = *_seen(goal["precision"]), *_seen(inputs), *_seen(targets), *lend(losses), *lend(completed)
-
-        def taken(cancelled: Cancellation | None) -> int:
-            return quick("mixture_practise")(*self._mixture, byref(step), byref(practice), *given, flag(cancelled))
-
-        _finished(_interruptible(taken, None))
-        return losses[:completed[0]]
 
     def _step(self, eta: float, *, weight_decay: float = 0.0, momentum: float | None = None, nesterov: bool = False,
               second_decay: float = 0.999, epsilon: float = 1e-8) -> Step:

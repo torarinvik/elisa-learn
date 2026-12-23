@@ -220,130 +220,30 @@ Wall times and median throughput use the installed extension. Separate calls on 
 network measure peak Python-traced bytes per call, excluding allocations
 already live at the start of that call.
 
-## Sparse expert CPU budgets
+## Teams of experts
 
-Run `python3 -m benchmarks.teams --cpu-budget 10` with and without
-`--accumulate`. The build requirements and strict option are the same
-as for objectives. Each size first runs the ordinary latency control.
-A second run checks its digest and measures process CPU across the
-entire training step, including routing and optimizer updates. The
-current implementation makes 19 timed calls per step or 35 with two
-routes. A changed count fails the check and requires reviewing the
-instrumented entries. The benchmark reports all 24 steps after four warmups.
-Use the ordinary timings for throughput because clock reads can be
-significant for these short calls.
+`python3 -m benchmarks.teams` trains teams of 3, 32, 128 and 512 experts, of
+which each row uses two, on batches of 32 rows. It trains each team in four
+ways that must end in the same answers, weights and moments, and prints the
+time of an optimizer step and the rows per second of each:
 
-The benchmark gates both flat and retained packed storage directly.
-For comparisons it first measures `--packed-routes --flat-parameters`
-with the same sizes, optimizer and accumulation. The flat control must
-pass each measured window for the comparison to pass. Training step by step is a single step of it, unpacked sequences are
-conversions, and `--edit-expert` or `--replace-moment` are setup.
-`--profile-binding` is gated on its own mode.
+- `whole`: 1,792 steps in one call of `ExpertNetwork.train_routes`, as a
+  program trains that wants no more of Python than that;
+- `packed`: 28 steps in a call, from a catalogue of batches;
+- `listed`: the same from a list of `TrainingRoute`, which Python packs;
+- `single`: a call for each part of a step.
 
-Add `--sequences` to measure `ExpertNetwork.train_routes` over three
-consecutive calls on the same network. Each call performs 28 updates and
-must enter `train_sgd_routes` exactly once by default. Both
-`--optimizer momentum` (SGD with momentum 0.8) and `--optimizer adam`
-must enter `train_moment_routes` exactly once. The comparison checks
-velocities for momentum and both moments and step counts for Adam.
-The router and every participating expert must have complete optimizer
-buffers. Idle experts can have empty or zero-filled moments.
-All three samples count, including initial layer binding. Each timed call includes route construction,
-packing, usage accounting and Python result creation. Outside the timer,
-compare every returned answer and requested input gradient, final routing,
-usage and all router and expert parameters with the split implementation.
-Run both with and without `--accumulate`. Compare sequence results separately
-from the per-step benchmark, which excludes four warmup steps.
+`--accumulate` trains on two routes per step, one of which explores, and
+`--optimizer adam` or `--momentum 0.8` changes how the weights follow.
 
-Add `--packed-routes` to train the same sequence from a contiguous
-batch catalogue and indexed route flags. Each sample includes schedule
-preparation, contiguous result allocation and one packed native crossing.
-Result slices are compared against the same split reference outside the timer.
-
-Add `--edit-expert` to `--sequences` to change the first hidden activation
-of the previous batch’s first selected expert before calls two and three.
-Timing includes the edit and binding refresh. The split reference makes
-the same edits independently. Omit the flag for the fixed-network control.
-
-Add `--matrix-views` to a sequence to time construction and repeated borrowing
-of contiguous FP32 input and signal matrices. The split reference uses flat arrays.
-
-Add `--replace-moment` to a momentum or Adam sequence to measure
-optimizer buffer replacement. Before calls two and three, the timed
-workload copies a moment of the previous batch’s first selected expert
-into a new array and rebinds it. Momentum replaces velocity both times.
-Adam replaces velocity first and the second moment next. The split
-reference keeps the original storage. Both paths must produce identical
-results and optimizer state. For example, run
-`python3 -m benchmarks.teams --sequences --optimizer adam --replace-moment --cpu-budget 10`.
-Repeat with `--accumulate` to check two routes per update.
-
-Add `--profile-binding` to a sequence CPU-budget run to split each
-sample's outside-Elisa time into three costs. Preparation covers the
-generated wrapper up to the kernel call, including conversion and overlap
-checks. A second breakdown partitions preparation into initial argument
-handling, expert layers, activations, router layers and models, routes,
-and the overlap checks through final call setup. With flat storage it
-also reports the choice, expert state, workspace and update records.
-These intervals partition preparation. The profiler rejects
-missing, repeated or reordered conversion markers in the generated code.
-Cleanup covers buffer release and result conversion. The remaining
-process time includes Python orchestration, clock overhead and any work
-on other threads. This residual does not isolate interpreter time. The
-two binding intervals use calling-thread CPU time and count in full
-against the selected budget. Use the ordinary gate for comparisons
-without the extra clocks.
-
-Compare freshly bound layers, retained per-layer buffers and flat storage using
-`python3 -m benchmarks.flat_routes --cpu-budget 10`. The control checks the
-same schedule, Adam steps, routing and optimizer updates across all three layouts.
-It reports model setup separately and includes output allocation and recurring
-binding work in each timed call. The flat entry reuses caller-owned storage
-from one call to the next. The separate layout binds fresh Python layer lists
-on every call, so its share measures that conversion: when the flat layout is
-measured too, the ceiling binds the flat entry and the separate layout is
-reported beside it as its conversion. Use `--optimizer momentum` or `--accumulate`
-for the corresponding controls. Select `--layout flat` to gate only
-the flat entry or `--layout retained` to measure the separate buffers held
-by Elisa. Binding the retained buffers is part of setup. The calls include
-schedule binding and the native check for aliases with the retained buffers.
-
-Add `--scheduled-rates` to compare a native rate column with one Python
-call per optimizer update. This control includes schedule construction
-and checks answers, input signals, routing and optimizer state after 28
-updates with different rates. The flat binding must receive the full
-28-rate column in one training call. Constructing the schedule makes
-one additional native call to validate the immutable FP32 snapshot.
-The reference must make 28 training calls with empty rate columns and
-no rate validation calls. The benchmark checks these counts and
-reports both CPU shares. Only the scheduled path sets the budget verdict.
-
-Use `python3 -m benchmarks.teams --sequences --packed-routes --retained-parameters --optimizer adam --cpu-budget 10`
-to measure the public API with separate arrays pinned for the duration of
-training. Momentum is also supported. Each measured window includes
-construction of packed schedules, public dispatch, result buffers, updates
-and clock publication. The command gates the retained entry directly.
-It reports the one-time binding cost separately. Use `--accumulate` to
-test two routes per optimizer update.
-
-Run `python3 -m benchmarks.teams --sequences --packed-routes --flat-parameters --optimizer adam --cpu-budget 10`
-to measure the public `ExpertNetwork.train_routes` path with prepared
-flat storage, the sustained form of expert training. Plain SGD and
-momentum use the same entry. It reports one-time placement separately.
-Garbage that building the teams leaves is collected with setup, so the
-cycle collector's first pass does not land in a window by chance.
-Eight unsampled windows of 16 calls warm the team up and are reported:
-a fresh team's calls run slower, in Elisa and in Python, until training
-settles. Each of the next three samples covers a window of 16
-back-to-back calls and must pass on its own. The uninstrumented control
-prints all eleven wall times and computes rows per second from the median
-of the last three windows. Each sample includes recurring schedule
-construction and orchestration. Every answer, requested input signal and
-the final state of all 176 calls are verified against split training after
-the last window. For each measured window the benchmark verifies both
-the total crossing count and the count for the selected native entry.
-With `--profile-binding` the windows
-shrink to one call, since the binding clocks describe a single crossing.
+Add `--cpu-budget 1`, `5` or `10` to check how much of the CPU time Python
+takes. The command then trains the teams again through a library with clocks,
+which must not change what they learn, and checks how often each function of
+the library is entered. The limit binds `whole`. The other forms are reported
+beside it: they cross into Elisa more often for the same work. This needs a C
+compiler and the library and headers that `make library` builds, and no Elisa
+compiler. `benchmarks/_library_budget.py` makes such clocks for any part of the
+library: it wraps every function that the headers declare.
 
 ## Available benchmarks
 
@@ -351,7 +251,7 @@ shrink to one call, since the binding clocks describe a single crossing.
 | --- | --- |
 | `python3 -m benchmarks.prediction.kalman` | Compare Kalman smoothing into reusable arrays with constructing belief objects. Measures the backward pass including Python preparation and output. |
 | `python3 -m benchmarks.prediction.categorical` | Compare elapsed prediction with repeated single-step CPU kernels for two and sixteen states. Use `--steps` and `--repeats` to vary the workload. Peak Python allocations exclude native storage. CPU outside the extension excludes binding work and cannot certify the Python budget alone. |
-| `python3 -m benchmarks.teams` | CPU and wall time per 32-row training step, throughput and a digest of answers, input gradients and routing decisions as the number of experts grows. Add `--accumulate` for two 32-row routes per update, including one exploratory route and a digest of final expert parameters. |
+| `python3 -m benchmarks.teams` | The time of an optimizer step and the rows per second of teams of experts as their number grows, in one call, in short ones and step by step. |
 | `python3 -m benchmarks.stateful` | Build the native benchmark with Stage1 (`--compiler` or `ELISAC`). Compare direct and dynamic dispatch for three stateful terms per batch. Checks all outputs before timing. Set `--rows`, `--batches` and `--repeats` to vary the workload. One extension call runs all batches with prepacked input and one batch of scratch. |
 | `python3 -m benchmarks.objectives` | Compare CPU signal batches and individual objectives with identical inputs. Use `--rows` and `--repeats` to change the workload. The separate timing pass includes validation, packing, reports and timer overhead outside the extension. Time inside the extension includes Python binding work, so this measure alone cannot certify the Python CPU budget. |
 | `python3 -m benchmarks.devices cpu metal` | Training on each device, here the CPU and Metal; name `cuda` or `rocm` for those backends. `--sweep` compares batch sizes, and `--phases` times each phase of a GPU's training step. |
