@@ -1,0 +1,59 @@
+"""
+What networks answer, and how far they miss, without learning from it: from rest or
+from where they are, and with frames that last. The networks stay as they are.
+"""
+include "./network.elisa"
+include "../objectives/grouping.elisa"
+
+struct NetworkTrial:
+    # Whether the networks start from rest, or go on from where they are.
+    rested: bool = true
+    # How many steps every frame lasts.
+    copies: usize = 1
+
+extend DenseNetworks:
+    private:
+        # The networks without moments, where they are.
+        def onward_cells(population: view[DenseNetwork], counts: mutable view[u64], size: usize) -> darray[f32] can[Abort.Panic, Memory.Allocate]:
+            sources = NetworkLayout::places(population[0].counts)
+            places = NetworkLayout::places(counts)
+            for index, one in population.enumerate() |cells: mutable darray[f32] = [0.0 for _ in 0..<(size * population.len)]| -> cells:
+                copy = member(DenseNetwork{counts: counts, cells: cells[:]}, size, index)
+                for layer, place in places.enumerate():
+                    copied(span(one, sources[layer], NetworkPart::Weights, NetworkPart::Velocity), span(copy, place, NetworkPart::Weights, NetworkPart::Velocity))
+
+        # Every frame COPIES times in a row, where FRAME numbers make one.
+        def lasting(values: view[f32], copies: usize, frame: usize) -> darray[f32] error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            repeated: mutable darray[f32] = [0.0 for _ in 0..<(values.len * copies)]
+            raise NetworkError.Shape if values.len % frame != 0 or not Grouping::repeat_frames(values, 0, values.len / frame * copies, copies, frame, repeated[:])
+            repeated
+
+        def input_frame(network: DenseNetwork) -> usize can[Abort.Panic]:
+            network.counts[0].usize() * NetworkLayout::width(network.counts, 0).usize()
+
+        def trial_checked(network: DenseNetwork, rule: NetworkRule, trial: NetworkTrial) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            try checked(network, without_learning(rule))
+            raise NetworkError.Setting if trial.copies == 0
+
+    public:
+        # The last layer's rates at every step, one network after another.
+        def answer(network: DenseNetwork, rule: NetworkRule, trial: NetworkTrial, inputs: view[f32], rates: mutable view[f32]) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            try trial_checked(network, rule, trial)
+            if trial.copies != 1:
+                return try answer(network, rule, NetworkTrial{..trial, copies: 1}, (try lasting(inputs, trial.copies, input_frame(network)))[:], rates)
+            return try predict(network, rule, inputs, rates) if trial.rested
+            counts: mutable darray[u64] = rested_counts(network)
+            size = try cells(counts[:])
+            copied: mutable darray[f32] = onward_cells((try members(network))[:], counts[:], size)
+            try answered(DenseNetwork{counts: counts[:], cells: copied[:]}, size, rule, inputs, rates)
+
+        # Each network's mean squared error.
+        def judge(network: DenseNetwork, rule: NetworkRule, trial: NetworkTrial, inputs: view[f32], targets: view[f32], losses: mutable view[f64]) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            try trial_checked(network, rule, trial)
+            if trial.copies != 1:
+                wanted = try lasting(targets, trial.copies, output_frame(network))
+                return try judge(network, rule, NetworkTrial{..trial, copies: 1}, (try lasting(inputs, trial.copies, input_frame(network)))[:], wanted[:], losses)
+            return try evaluate(network, rule, inputs, targets, losses) if trial.rested
+            counts: mutable darray[u64] = rested_counts(network)
+            copied: mutable darray[f32] = onward_cells((try members(network))[:], counts[:], try cells(counts[:]))
+            try train(DenseNetwork{counts: counts[:], cells: copied[:]}, without_learning(rule), inputs, targets, losses)

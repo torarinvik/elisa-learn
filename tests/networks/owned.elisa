@@ -1,6 +1,7 @@
 """Networks that own their memory: what they learned stays when they come to keep more moments."""
 include "../../src/dense.elisa"
 include "../../src/networks/owned_network.elisa"
+include "../../src/networks/network_table.elisa"
 
 const INPUTS: f32[6] = [0.5, -1.0, 0.25, 1.0, -0.5, 0.75]
 const TARGETS: f32[3] = [1.0, -1.0, 0.5]
@@ -48,9 +49,23 @@ def goes_on(owned: mutable OwnedNetwork&) -> bool error[NetworkError] can[Abort.
     try DenseNetworks::remember(owned, 1)
     last < 0.1 * first and owned.counts[3] == 201 and owned.counts[4] == 2 and owned.cells.count == size
 
+# Four times two weights and four biases, then four weights and a bias.
+def described(network: DenseNetwork) -> bool error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+    wanted: darray[u8] =
+        lines: sview[4] = [
+            "layer  inputs  outputs  activation  parameters\n",
+            "    0       2        4  tanh                12\n",
+            "    1       4        1  linear               5\n",
+            "                        total               17"
+        ]
+        [byte for line in lines[:] for byte in line]
+    text = try NetworkText::table(network.counts)
+    text.count == wanted.count and not any place, byte in text.enumerate() where byte != wanted[place]
+
 def checked() -> i32 error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
     owned: mutable OwnedNetwork = try DenseNetworks::made(3, 2, layers()[:], Descent.Plain, 7)
     _ = try taught(DenseNetworks::views(&owned), Descent.Plain, 5)
+    return 4 if not try described(DenseNetworks::views(&owned))
     return 1 if not try remembered(&owned)
     return 2 if not try goes_on(&owned)
     catch DenseNetworks::remember(&owned, 3):

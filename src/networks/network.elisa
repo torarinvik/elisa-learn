@@ -247,6 +247,14 @@ module DenseNetworks:
             silence: darray[f32] = [0.0 for _ in 0..<rates.len]
             raise NetworkError.Shape if not DenseLayer::advance_sequence(layers, models(network, rule), inputs, silence[:], rates, layers.count - 1, network.counts[0].usize(), try steps_of(network, 1, inputs), rule.dt.f32(), rule.tau_m.f32(), rule.tau_r.f32(), 0.0, 0.0, 1.0, 0.0, false, adam_of(network, rule), alignment(network, rule.feedback), rule.threads.usize())
 
+        # Run networks of SIZE cells, which are copies, one after another.
+        def answered(copies: DenseNetwork, size: usize, rule: NetworkRule, inputs: view[f32], rates: mutable view[f32]) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            count = copies.cells.len / size
+            raise NetworkError.Shape if rates.len != count * (try steps_of(copies, count, inputs)) * output_frame(copies)
+            given = inputs.len / count
+            for index in 0..<count |rates, width: usize = rates.len / count|:
+                try followed(member(copies, size, index), without_learning(rule), inputs[index * given:(index + 1) * given], rates[index * width:(index + 1) * width])
+
         def extras_valid(extras: u64) -> bool:
             both = NetworkExtra::MembraneTimes | NetworkExtra::ProspectiveTimes
             extras <= NetworkExtra::All and (extras & NetworkExtra::LearnedTimes == 0 or extras & both == both)
@@ -376,10 +384,4 @@ module DenseNetworks:
             counts: mutable darray[u64] = rested_counts(network)
             size = try cells(counts[:])
             copied: mutable darray[f32] = rested_cells((try members(network))[:], counts[:], size)
-            count = copied.count / size
-            raise NetworkError.Shape if rates.len != count * (try steps_of(network, count, inputs)) * output_frame(network)
-            for index in 0..<count |rates|:
-                one = member(DenseNetwork{counts: counts[:], cells: copied[:]}, size, index)
-                given = inputs.len / count
-                answered = rates.len / count
-                try followed(one, without_learning(rule), inputs[index * given:(index + 1) * given], rates[index * answered:(index + 1) * answered])
+            try answered(DenseNetwork{counts: counts[:], cells: copied[:]}, size, rule, inputs, rates)

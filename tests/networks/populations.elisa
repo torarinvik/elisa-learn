@@ -1,6 +1,7 @@
 """A population made, trained, taken apart, changed, saved and trained on, all in one program."""
 include "../../src/dense.elisa"
 include "../../src/networks/owned_copies.elisa"
+include "../../src/networks/trials.elisa"
 
 const PATH: cstr = "build/test_populations.checkpoint"
 const INPUTS: f32[6] = [0.5, -1.0, 0.25, 1.0, -0.5, 0.75]
@@ -124,12 +125,40 @@ def onward(population: DenseNetwork) -> void error[Failure, NetworkError] can[Ab
     rates: mutable darray[f32] = [0.0, 0.0, 0.0]
     rested: mutable darray[f32] = [0.0, 0.0, 0.0]
     _ = |rates, rested|
-        slow =
-            plain = rule()
-            NetworkRule{..plain, tau_m: 5.0, tau_r: 5.0}
-        try DenseNetworks::predict_onward(network, slow, INPUTS[:], rates[:])
-        try DenseNetworks::predict(network, slow, INPUTS[:], rested[:])
+        try DenseNetworks::answer(network, slow(), NetworkTrial{rested: false}, INPUTS[:], rates[:])
+        try DenseNetworks::predict(network, slow(), INPUTS[:], rested[:])
     try require(not same(rates[:], rested[:]) and same(before[:], network.cells), 12)
+
+# The same with neurons that take their time, so that it matters where they start.
+def slow() -> NetworkRule:
+    plain = rule()
+    NetworkRule{..plain, tau_m: 5.0, tau_r: 5.0}
+
+def answers(population: DenseNetwork, trial: NetworkTrial, inputs: view[f32]) -> darray[f32] error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    rates: mutable darray[f32] = [0.0 for _ in 0..<inputs.len / 2 * trial.copies]
+    try DenseNetworks::answer(population, slow(), trial, inputs, rates[:])
+    rates
+
+def missed(population: DenseNetwork, trial: NetworkTrial, inputs: view[f32], targets: view[f32]) -> darray[f64] error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    losses: mutable darray[f64] = [0.0 for _ in 0..<NETWORKS]
+    try DenseNetworks::judge(population, slow(), trial, inputs, targets, losses[:])
+    losses
+
+# TIMES copies of the same frame for each of the networks.
+def frames(frame: view[f32], times: usize) -> darray[f32] can[Memory.Allocate]:
+    [value for _ in 0..<times * NETWORKS for value in frame]
+
+# A frame that lasts two steps is the same as the frame twice, from where the networks are and from rest.
+def lasting(population: DenseNetwork, rested: bool) -> void error[Failure, NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    before: darray[f32] = population.cells.clone()
+    _ =
+        rates = try answers(population, NetworkTrial{rested: rested, copies: 2}, frames(INPUTS[:], 1)[:])
+        try require(same(rates[:], (try answers(population, NetworkTrial{rested: rested}, frames(INPUTS[:], 2)[:]))[:]), 13)
+    _ =
+        losses = try missed(population, NetworkTrial{rested: rested, copies: 2}, frames(INPUTS[:], 1)[:], frames(TARGETS[:], 1)[:])
+        again = try missed(population, NetworkTrial{rested: rested}, frames(INPUTS[:], 2)[:], frames(TARGETS[:], 2)[:])
+        try require(not any place, loss in losses.enumerate() where loss != again[place], 14)
+    try require(same(before[:], population.cells), 15)
 
 def run() -> void error[Failure, NetworkError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     layers: LayerPlan[2] = [LayerPlan{outputs: 4, activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: 1}]
@@ -142,6 +171,8 @@ def run() -> void error[Failure, NetworkError, CheckpointError] can[Abort.Panic,
         try with_other_times(DenseNetworks::views(&owned))
         try without_times(DenseNetworks::views(&owned))
         try onward(DenseNetworks::views(&owned))
+        try lasting(DenseNetworks::views(&owned), true)
+        try lasting(DenseNetworks::views(&owned), false)
         try held_still(DenseNetworks::views(&owned))
 
 def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
