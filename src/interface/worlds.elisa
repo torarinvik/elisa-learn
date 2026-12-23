@@ -17,6 +17,7 @@ steps last. `withhold` is the share of the observations that lessons hide from
 it, so that it learns to go on without them, and `seed` draws them.
 
 An observation is a row of features, and one that is not a number was not seen.
+A lesson with an infinite number is status 2 and teaches nothing.
 What is done is either `choices`, one for each row counted from 1, and 0 where
 nothing is known, or `vectors`, a row of numbers for each; the other is empty.
 

@@ -6,6 +6,7 @@ model remembers besides is one array of doubles: the cells below, then the
 activity of the network in the one world that it follows, the row that it said
 last there, and what was observed since.
 """
+include "../credit/scaling.elisa"
 include "./world_frames.elisa"
 include "../credit/loop.elisa"
 include "../networks/lending.elisa"
@@ -241,6 +242,10 @@ module WorldModels:
             raise WorldError.Nonfinite if any loss in losses where loss != loss
             signals
 
+        # Whether anything that a lesson teaches is infinite.
+        def endless(lesson: WorldLesson) -> bool:
+            Amounts::unbounded(lesson.observations) or Amounts::unbounded(lesson.actions.vectors) or Amounts::unbounded(lesson.rewards) or Amounts::unbounded(lesson.ended)
+
         # How many rows and steps a lesson has that the model can learn from.
         def lesson_of(model: WorldModel, rule: NetworkRule, lesson: WorldLesson, losses: usize) -> (rows: usize, steps: usize) error[WorldError] can[Abort.Panic, Memory.Allocate]:
             raise WorldError.Shape if losses != WorldLoss::Count
@@ -322,6 +327,7 @@ module WorldModels:
 
         # Learn from one block, and put the loss of each kind in LOSSES. The model stands where it did in the world it follows.
         def learn(model: WorldModel, rule: NetworkRule, lesson: WorldLesson, losses: mutable view[f64]) -> void error[WorldError] can[Abort.Panic, Memory.Allocate]:
+            raise WorldError.Nonfinite if endless(lesson)
             size = try lesson_of(model, rule, lesson, losses.len)
             gradients: mutable darray[f32] = [0.0.f32() for _ in 0..<weights(model.network)]
             _ =

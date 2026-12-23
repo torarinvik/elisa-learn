@@ -164,8 +164,9 @@ class WorldModel(Estimator):
                                       *lend(brought[1]), *lend(found))
         losses = {name: loss for name, loss, given in zip(_LOSSES, found, (shown, *brought)) if len(given)}
         if status == _NOT_A_NUMBER:
-            wrong = next(name for name, loss in losses.items() if isnan(loss))
-            raise ValueError(f"{wrong} has values that do not fit the rows of the block")
+            wrong = next((name for name, loss in losses.items() if isnan(loss)), None)
+            raise ValueError("a lesson takes no infinite numbers" if wrong is None else
+                             f"{wrong} has values that do not fit the rows of the block")
         finished(status)
         self._resident.ran()
         return losses

@@ -5,7 +5,7 @@ from __future__ import annotations
 from array import array
 from copy import deepcopy
 from functools import partial
-from math import exp, log, sin
+from math import exp, isfinite, log, sin
 from random import Random
 from typing import TYPE_CHECKING, Any
 import pickle
@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from types import FrameType
 
 BATCH = 16
+MISSING = float("nan")
 
 
 def saying(row: list[float], features: int, futures: int) -> WorldModel:
@@ -379,6 +380,21 @@ class VariantTests(unittest.TestCase):
             model.correct([0.1])
             model.predict(0, dt=length)
             self.assertAlmostEqual(model.belief().mean[0], 0.1 + 0.2 * length, delta=0.08)
+
+    def test_infinities_teach_nothing(self) -> None:
+        """An infinite number anywhere in a lesson leaves the model as it was, and one that is missing does not matter."""
+        lesson: dict[str, Any] = {"observations": [[[0.5]], [[0.2]]], "actions": [[0.1]], "rewards": [1.0], "ended": [0.0]}
+        model = WorldModel(1, action_width=1, batch=1, hidden=(4,), seed=1)
+        before = [layer.weights.tolist() + layer.bias.tolist() for layer in model.network._layers]
+        for infinite in (float("inf"), -float("inf")):
+            for name, wrong in (("observations", [[[infinite]], [[0.2]]]), ("observations", [[[0.5]], [[infinite]]]),
+                                ("actions", [[infinite]]), ("rewards", [infinite]), ("ended", [infinite])):
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, "infinite"):
+                    model.learn(**{**lesson, name: wrong}, eta=0.1)
+        self.assertEqual([layer.weights.tolist() + layer.bias.tolist() for layer in model.network._layers], before)
+        self.assertEqual((model.network._steps, model.network._adam_steps), (0, 0))
+        model.learn([[[0.5]], [[None]]], [[MISSING]], rewards=[None], ended=[None], eta=0.1)
+        self.assertTrue(all(isfinite(value) for layer in model.network._layers for value in layer.weights))
 
     def test_bad_arguments_are_refused(self) -> None:
         with self.assertRaisesRegex(ValueError, "withhold"):
