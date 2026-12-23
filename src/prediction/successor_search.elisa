@@ -6,9 +6,9 @@ that the last action is expected to lead to. The search imagines all branches
 that it follows together, and the network stays as it is. Which actions are
 possible, what a path is worth, whether it ends there, which state it shows and
 what the network would see of it are the caller's, who performs `Judgement`.
-`branch_search.elisa` decides what to follow.
+`growing_search.elisa` decides what to follow.
 """
-include "./branch_search.elisa"
+include "./growing_search.elisa"
 include "./successor_forecast.elisa"
 include "./successor_learner.elisa"
 include "./correction_learner.elisa"
@@ -91,19 +91,13 @@ module SuccessorSearches:
             hidden: mutable darray[f32]
             rates: mutable darray[f32]
 
-        # The arrays of a `BranchSearch`.
-        struct Decider:
-            counts: mutable darray[u64]
-            scores: mutable darray[f64]
-
         struct Search:
-            decider: mutable Decider
+            decider: mutable GrowingSearch
             trails: mutable Trails
             waiting: mutable Waiting
             frontier: mutable Frontier
             best: mutable SuccessorPath
 
-        const FirstRoom: u64 = 64
         const Largest: u64 = 0xffffffff
 
         def smaller(left: u64, right: u64) -> u64:
@@ -152,13 +146,10 @@ module SuccessorSearches:
             NetworkLayout::width(model.network.counts, layers - 1).usize() if layers > 1 else 0
 
         # What decides which branches to follow, before it has seen any.
-        def deciding(aim: SuccessorAim, room: u64) -> Decider error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate]:
-            counts: mutable darray[u64] = [0 for _ in 0..<BranchSearches::counts_length(room).usize()]
-            scores: mutable darray[f64] = [0.0 for _ in 0..<room.usize() + 1]
-            catch BranchSearches::begin(BranchSearch{counts: counts[:], scores: scores[:]}, SearchRule{queueing: aim.queueing, width: smaller(aim.width, aim.budget), horizon: smaller(aim.horizon, aim.budget), budget: aim.budget, room: room}):
-                _: pass
+        def deciding(aim: SuccessorAim) -> GrowingSearch error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate]:
+            catch GrowingSearches::begun(SearchRule{queueing: aim.queueing, width: aim.width, horizon: aim.horizon, budget: aim.budget, room: 0}):
+                decider: decider
                 error reason: raise searching(reason)
-            Decider{counts: counts, scores: scores}
 
         # A search that has only begun: the frontier is the network's own row.
         def begun(model: SuccessorModel, aim: SuccessorAim, observation: view[f64]) -> Search error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate]:
@@ -169,7 +160,7 @@ module SuccessorSearches:
                 error reason: raise imagining(reason)
             hidden: darray[f32] = [rate for rate in layers[layers.count - 2].rates] if layers.count > 1 else []
             Search{
-                decider: try deciding(aim, smaller(FirstRoom, aim.budget)),
+                decider: try deciding(aim),
                 trails: Trails{parents: [0], actions: [0], candidates: [0], features: [0.0 for _ in 0..<model.features], states: states},
                 waiting: Waiting{base: 1, trails: [], actions: [], features: [], scores: [], ends: [], reached: []},
                 frontier: Frontier{trails: [0], observations: [value for value in observation], hidden: hidden, rates: [rate for rate in layers[layers.count - 1].rates]},
@@ -257,14 +248,6 @@ module SuccessorSearches:
                     remaining - actions.count.u64()
                 return if remaining == 0
 
-        def with_room(aim: SuccessorAim, search: mutable Search&, needed: u64) -> void error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate]:
-            return if needed <= search.decider.counts[SearchCount::Room]
-            larger: mutable Decider = try deciding(aim, smaller(needed if needed > 2 * search.decider.counts[SearchCount::Room] else 2 * search.decider.counts[SearchCount::Room], aim.budget))
-            catch BranchSearches::move(BranchSearch{counts: search.decider.counts[:], scores: search.decider.scores[:]}, BranchSearch{counts: larger.counts[:], scores: larger.scores[:]}, larger.scores.count.u64() - 1):
-                _: pass
-                error reason: raise searching(reason)
-            search.decider <- larger
-
         # Keep the way to a candidate, which waits at PLACE.
         def remember_best(model: SuccessorModel, search: mutable Search&, place: usize) -> void can[Abort.Panic, Memory.Allocate]:
             search.best <-
@@ -273,16 +256,14 @@ module SuccessorSearches:
 
         # Offer the round's candidates, which wait from place FIRST on, and answer those to follow.
         def offered(model: SuccessorModel, aim: SuccessorAim, search: mutable Search&, first: usize) -> darray[u64] error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate]:
-            try with_room(aim, search, search.decider.counts[SearchCount::Evaluated] + (search.waiting.trails.count - first).u64())
-            chosen: mutable darray[u64] = [0 for _ in 0..<search.decider.counts[SearchCount::Width].usize()]
-            count =
+            chosen: darray[u64] =
                 parents: darray[u64] = [search.trails.candidates[trail.usize()] for trail in search.waiting.trails[first:search.waiting.trails.count]]
-                catch BranchSearches::offer(BranchSearch{counts: search.decider.counts[:], scores: search.decider.scores[:]}, SearchOffer{parents: parents[:], scores: search.waiting.scores[first:search.waiting.scores.count], finished: search.waiting.ends[first:search.waiting.ends.count], states: search.waiting.reached[first if aim.meeting else 0:search.waiting.reached.count]}, chosen[:]):
+                catch GrowingSearches::offered(&search.decider, SearchOffer{parents: parents[:], scores: search.waiting.scores[first:search.waiting.scores.count], finished: search.waiting.ends[first:search.waiting.ends.count], states: search.waiting.reached[first if aim.meeting else 0:search.waiting.reached.count]}):
                     found: found
                     error reason: raise searching(reason)
             if search.decider.counts[SearchCount::Best] >= search.waiting.base + first.u64():
                 remember_best(model, search, (search.decider.counts[SearchCount::Best] - search.waiting.base).usize())
-            [candidate for candidate in chosen[0:count]]
+            chosen
 
         def followed(model: SuccessorModel, search: mutable Search&, candidate: u64) -> void can[Abort.Panic, Memory.Allocate]:
             place = (candidate - search.waiting.base).usize()

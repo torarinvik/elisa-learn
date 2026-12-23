@@ -181,6 +181,45 @@ static void ways(void) {
     REQUIRE(signals[0] == 11 && signals[1] == 11.5f && signals[2] == 12.5f && signals[3] == 13);
 }
 
+/* A layer of these weights, a row for each output, that answers each row on its own. */
+static float *answering(uint64_t *counts, uint64_t inputs, uint64_t outputs, const float *weights, size_t *size) {
+    const uint64_t widths[2] = {inputs, outputs}, none = 0;
+    uint64_t place[2];
+    REQUIRE(elisa_learn_network_describe(counts, 9, 1, widths, 2, &none, 1, &none, 1, 0) == 0);
+    *size = (size_t)elisa_learn_network_cells(counts, 9);
+    float *cells = calloc(*size, sizeof *cells);
+    REQUIRE(cells != NULL && elisa_learn_network_place(counts, 9, 0, 0, place, 2) == 0 && place[1] == inputs * outputs);
+    memcpy(cells + place[0], weights, inputs * outputs * sizeof *cells);
+    return cells;
+}
+
+/* On a line, one can go left, stay or go right, or jump by any length. */
+static void routes(void) {
+    const float moves[4] = {1, -1, 0, 1}, wanted[6] = {10, -10, 0, 0, -10, 10}, jumps[2] = {1, 1}, lengths[6] = {0, 0, -1, 1, 0, 0};
+    const float start = 0, goal = 3;
+    ElisaLearnGoalAim aim = {.actions = 3, .steps = 5, .proposals = 2, .width = 4, .close = 0.1};
+    uint64_t forward[9], inverse[9], steps = 9;
+    size_t forward_size, inverse_size;
+    uint32_t choices[5];
+    float codes[5], jumped[5], *forward_cells = answering(forward, 4, 1, moves, &forward_size),
+                               *inverse_cells = answering(inverse, 2, 3, wanted, &inverse_size);
+    double distance = 9;
+#define ROUTE(most, taken, vectors, taken_vectors) elisa_learn_goal_route(forward, 9, forward_cells, forward_size, inverse, 9, inverse_cells, \
+        inverse_size, &aim, &start, 1, &goal, 1, taken, taken ? most : 0, vectors, taken_vectors, codes, most, &steps, &distance)
+    REQUIRE(ROUTE(5, choices, NULL, 0) == 0 && steps == 3 && distance == 0);
+    for (int step = 0; step < 3; ++step) REQUIRE(choices[step] == 2 && codes[step] == (float)(step + 1));
+    aim.steps = 2;
+    REQUIRE(ROUTE(2, choices, NULL, 0) == 0 && steps == 2 && distance == 1);
+    REQUIRE(ROUTE(5, choices, NULL, 0) == SHAPE);
+    aim.proposals = 0;
+    REQUIRE(ROUTE(2, choices, NULL, 0) == SETTING);
+    free(forward_cells), free(inverse_cells);
+    forward_cells = answering(forward, 2, 1, jumps, &forward_size), inverse_cells = answering(inverse, 2, 3, lengths, &inverse_size);
+    aim = (ElisaLearnGoalAim){.actions = 1, .parts = 1, .steps = 5, .proposals = 2, .width = 4, .close = 0.1};
+    REQUIRE(ROUTE(5, (uint32_t *)NULL, jumped, 5) == 0 && steps == 1 && distance == 0 && jumped[0] == 3 && codes[0] == 3);
+    free(forward_cells), free(inverse_cells);
+}
+
 static void kept(World world, const char *path) {
     World copy = begun();
     char missing[512];
@@ -224,6 +263,7 @@ int main(int count, char **arguments) {
     ended(world);
     aimed();
     ways();
+    routes();
     puts("worlds: ok");
     return 0;
 }

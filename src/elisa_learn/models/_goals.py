@@ -3,14 +3,20 @@
 from __future__ import annotations
 
 from array import array
+from operator import index
+from struct import Struct
 from typing import NamedTuple
 
 from .._credit import RowTrainer
-from .._credit._buffers import Workspace, copied, frames_view
+from .._credit._buffers import Workspace, copied, frames_view, zeros
 from .._layers import _cpu_backend
-from .._planning._search import _BranchSearch
 from ..objectives import ChoiceLikelihood, MixtureLikelihood
 from ._buffers import Actions, beside, leading, rows_of
+
+# Why no route was looked for.
+_REFUSED = ("a code and a goal are one row each",
+            "what the encoder's models say of some code is not a number",
+            "a route tries at least one action from at least one code at a time")
 
 
 class Route(NamedTuple):
@@ -37,59 +43,24 @@ class GoalController:
 
     def route(self, code, goal, *, steps=1, close=0.0) -> Route:
         """The best route of at most `steps` actions, or the first to end within `close` of the goal."""
-        size = self.encoder.width
-        code, goal = (tuple(rows_of(values, size, "a code")) for values in (code, goal))
-        near = _distances(array("f", code), array("f", goal))[0]
-        if near <= close or steps < 1:
-            return Route([], [], near)
-        search = _BranchSearch(queueing=False, width=self._width, horizon=steps,
-                               budget=steps * self._width * self._proposals)
-        # What was done to reach each code so far, by its number in the search.
-        tried, best, following = [(None, None, code)], 0, [0]
-        while following:
-            branches = self._continued(tried, following, goal)
-            parents = [parent for parent, _ in branches]
-            led = self.encoder.predict(_codes(tried, parents), self._flat([action for _, action in branches]))
-            far = _distances(led, array("f", goal))
-            for place, (parent, action) in enumerate(branches):
-                tried.append((parent, action, tuple(led[place * size:(place + 1) * size])))
-            following = search.offer(parents, [-distance for distance in far],
-                                     [distance <= close for distance in far], ())
-            reached = far[search.best - len(tried)]
-            if reached < near:
-                near, best = reached, search.best
-        return _retraced(tried, best, near)
-
-    def _continued(self, tried, following, goal):
-        """The most likely actions toward the goal from each of the codes that are followed, beside its number."""
-        proposed = self.encoder.propose(_codes(tried, following), array("f", goal) * len(following), self._proposals)
-        return [(number, action) for number, actions in zip(following, proposed) for action in actions]
-
-    def _flat(self, actions):
-        return actions if self.encoder.actions.discrete else [value for action in actions for value in action]
+        encoder, kind, steps = self.encoder, self.encoder.actions, max(index(steps), 0)
+        size, parts = encoder.width, 0 if kind.discrete else encoder._action_error.parts
+        room = {"choices": array("I", bytes(4 * steps if kind.discrete else 0)),
+                "vectors": zeros(0 if kind.discrete else steps * kind.width), "codes": zeros(steps * size)}
+        aim = {"steps": steps, "close": close, "proposals": max(self._proposals, 0), "width": max(self._width, 0)}
+        found = _cpu_backend().find_route(
+            *encoder.forward.network._cpu_bindings(1.0), *encoder.inverse.network._cpu_bindings(1.0), size, kind.width,
+            parts, encoder.forward._threads, aim, rows_of(code, size, "a code"), rows_of(goal, size, "a goal"), room)
+        if found["status"]:
+            raise ValueError(_REFUSED[found["status"] - 1])
+        taken, codes = found["steps"], room["codes"]
+        actions = room["choices"][:taken].tolist() if kind.discrete else _tuples(room["vectors"], kind.width, taken)
+        return Route(actions, _tuples(codes, size, taken), found["distance"])
 
 
-def _codes(tried, numbers):
-    """The codes reached so far that have these numbers, one after the other."""
-    return array("f", [value for number in numbers for value in tried[number][2]])
-
-
-def _retraced(tried, number, distance):
-    """The route to a code, from the start on."""
-    actions, codes = [], []
-    while number:
-        number, action, code = tried[number]
-        actions.append(action)
-        codes.append(code)
-    return Route(actions[::-1], codes[::-1], distance)
-
-
-def _distances(codes, goal):
-    """How far each row of codes is from the goal."""
-    found = array("d", bytes(8 * (len(codes) // len(goal))))
-    if not _cpu_backend().goal_distances(codes, goal, found):
-        raise ValueError("codes and goals must be equally wide")
-    return found
+def _tuples(values, width, count):
+    """The first rows of a flat buffer."""
+    return list(Struct(f"={width}f").iter_unpack(memoryview(values)[:count * width]))
 
 
 class GoalPolicy:

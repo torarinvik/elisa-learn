@@ -1,0 +1,42 @@
+"""
+A search over branches that makes room for its candidates as they come, and
+answers each round with the candidates to follow.
+"""
+include "./branch_search.elisa"
+
+struct GrowingSearch:
+    counts: mutable darray[u64]
+    scores: mutable darray[f64]
+
+module GrowingSearches:
+    private:
+        const FirstRoom: u64 = 64
+
+        def smaller(left: u64, right: u64) -> u64:
+            left if left < right else right
+
+        def opened(rule: SearchRule) -> GrowingSearch error[SearchError] can[Abort.Panic, Memory.Allocate]:
+            counts: mutable darray[u64] = [0 for _ in 0..<BranchSearches::counts_length(rule.room).usize()]
+            scores: mutable darray[f64] = [0.0 for _ in 0..<rule.room.usize() + 1]
+            try BranchSearches::begin(BranchSearch{counts: counts[:], scores: scores[:]}, rule)
+            GrowingSearch{counts: counts, scores: scores}
+
+        def with_room(search: mutable GrowingSearch&, needed: u64) -> void error[SearchError] can[Abort.Panic, Memory.Allocate]:
+            return if needed <= search.counts[SearchCount::Room]
+            larger: mutable GrowingSearch =
+                doubled = 2 * search.counts[SearchCount::Room]
+                try opened(SearchRule{queueing: search.counts[SearchCount::Queueing] != 0, width: search.counts[SearchCount::Width], horizon: search.counts[SearchCount::Horizon], budget: search.counts[SearchCount::Budget], room: smaller(needed if needed > doubled else doubled, search.counts[SearchCount::Budget])})
+            try BranchSearches::move(BranchSearch{counts: search.counts[:], scores: search.scores[:]}, BranchSearch{counts: larger.counts[:], scores: larger.scores[:]}, larger.counts[SearchCount::Room])
+            search <- larger
+
+    public:
+        # A search that has seen nothing yet, whatever room RULE says. No branch has more steps than there are candidates, and no round continues more branches.
+        def begun(rule: SearchRule) -> GrowingSearch error[SearchError] can[Abort.Panic, Memory.Allocate]:
+            try opened(SearchRule{..rule, width: smaller(rule.width, rule.budget), horizon: smaller(rule.horizon, rule.budget), room: smaller(FirstRoom, rule.budget)})
+
+        # Take a round of candidates, and answer those to follow: none ends the search.
+        def offered(search: mutable GrowingSearch&, offer: SearchOffer) -> darray[u64] error[SearchError] can[Abort.Panic, Memory.Allocate]:
+            try with_room(search, search.counts[SearchCount::Evaluated] + offer.parents.len.u64())
+            chosen: mutable darray[u64] = [0 for _ in 0..<search.counts[SearchCount::Width].usize()]
+            count = try BranchSearches::offer(BranchSearch{counts: search.counts[:], scores: search.scores[:]}, offer, chosen[:])
+            [candidate for candidate in chosen[0:count]]

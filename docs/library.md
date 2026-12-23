@@ -390,9 +390,9 @@ elisa_learn_world_belief(counts, count, cells, size, memory, kept, means, 1, var
 `elisa_learn_plans_draw` and `elisa_learn_plans_learn` search for the best plan
 round by round, as `BeliefPlanner` does. Score the plans yourself, or let
 `elisa_learn_plans_score` weigh what one or several models expect of them.
-`elisa_learn_world_plan` does it all with one model. The `elisa_learn_goal_`
-functions propose actions toward a goal, measure how far codes are from it, and
-turn a way that worked into examples.
+`elisa_learn_world_plan` does it all with one model. `elisa_learn_goal_route` finds
+actions that lead from one code to another, as `GoalController` does, and the other
+`elisa_learn_goal_` functions turn a way that worked into examples.
 
 `elisa_learn_contingent_plan` plans while it is not known which of several
 hypotheses holds, as

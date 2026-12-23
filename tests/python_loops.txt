@@ -66,7 +66,6 @@
 7 16 src/elisa_learn/exploration/_information.py
 12 27 src/elisa_learn/hierarchy/_predictive_coding.py
 7 31 src/elisa_learn/models/_buffers.py
-14 34 src/elisa_learn/models/_goals.py
 11 53 src/elisa_learn/models/_planning.py
 4 35 src/elisa_learn/models/_predictive_encoder.py
 15 79 src/elisa_learn/models/_world_model.py

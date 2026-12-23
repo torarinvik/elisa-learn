@@ -23,12 +23,12 @@ include "./estimation/progress.elisa"
 include "./estimation/least_squares.elisa"
 include "./estimation/square_root_ridge.elisa"
 include "./interface/corrections.elisa"
-include "./interface/searches.elisa"
 include "./interface/contexts.elisa"
 include "./interface/successors.elisa"
 include "./prediction/world_frames.elisa"
 include "./prediction/plan_search.elisa"
 include "./prediction/goal_routes.elisa"
+include "./prediction/goal_search.elisa"
 include "./interface/tracking.elisa"
 include "./estimation/calibration.elisa"
 include "./interface/following.elisa"
@@ -284,6 +284,24 @@ def retain_routes[@r](layers: view[RetainedLayer[r]] @r) -> RetainedRoutes[r] ca
 def release_routes[@r](bound: RetainedRoutes[r]) -> void can[Memory.Release]:
     destroy bound
 
+# How a search for a route went: its status, how many steps the route has and how far from the goal it ends.
+struct RouteOutcome:
+    status: u32
+    steps: usize
+    distance: f64
+
+def find_route(forward_layers: darray[DenseLayer::LayerBuffers], forward_models: darray[DenseLayer::LayerModel], inverse_layers: darray[DenseLayer::LayerBuffers], inverse_models: darray[DenseLayer::LayerModel], width: usize, actions: usize, parts: usize, threads: usize, aim: RouteAim, code: view[f32], goal: view[f32], room: RouteRoom) -> RouteOutcome can[Abort.Panic, Memory.Allocate]:
+    models = RouteModels{forward: RowNetwork{layers: forward_layers, models: forward_models}, inverse: RowNetwork{layers: inverse_layers, models: inverse_models}, width: width, actions: actions, parts: parts, threads: threads}
+    catch RouteSearches::routed(models, aim, code, goal, room):
+        found: RouteOutcome{status: 0, steps: found.steps, distance: found.distance}
+        error reason:
+            status: u32 =
+                match reason:
+                    RouteError.Shape: 1
+                    RouteError.Nonfinite: 2
+                    RouteError.Setting: 3
+            RouteOutcome{status: status, steps: 0, distance: 0.0}
+
 def train_retained_routes[@r](bound: RetainedRoutes[r]&, activations: darray[Activation::Kind], router_layers: darray[DenseLayer::LayerBuffers], router_models: darray[DenseLayer::LayerModel], schedule: Routing::PackedRouteSchedule, choice: Routing::Choice, grouped: Routing::GroupedRows, experts: Routing::ExpertWork, router: Routing::RouterWork, update: Routing::TeamUpdate, seed: usize, step: usize) -> bool can[Memory.Allocate, Abort.Panic]:
     layers = [Routing::MomentLayer{weights: layer.weights, bias: layer.bias, eta_scale: layer.eta_scale, velocity: layer.velocity, second_moment: layer.second_moment} for layer in bound.layers]
     Routing::train_moment_packed_routes(layers, activations, router_layers, router_models, schedule, choice, grouped, experts, router, update, seed, step)
@@ -403,6 +421,7 @@ export pymodule _cpu:
     fn world_likelihood = WorldFrames::likelihood
     fn world_expect = WorldFrames::expect
     fn goal_distances = GoalRoutes::distances
+    fn find_route
     fn goal_choices = GoalRoutes::choices
     fn goal_vectors = GoalRoutes::vectors
     fn goal_pairs = GoalRoutes::paired
@@ -481,10 +500,6 @@ export pymodule _cpu:
     fn context_spread = ContextInterface::spread
     fn context_distances = ContextInterface::distances
     fn context_weigh = ContextInterface::weigh
-    fn search_counts = SearchInterface::counts
-    fn search_begin = SearchInterface::begin
-    fn search_offer = SearchInterface::offer
-    fn search_move = SearchInterface::move
     fn successor_effects = SuccessorInterface::compose
     fn successor_read = SuccessorInterface::read
     fn successor_chances = SuccessorInterface::chances
