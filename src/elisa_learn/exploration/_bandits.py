@@ -170,7 +170,7 @@ class UCB(Bandit):
                  seed: int = 0) -> None:
         self._begin(arms, 0, discount, cost_limit, seed, confidence)
 
-    def run_into(self, rewards: Buffer, draws: Buffer, choices: Buffer, *, costs: Values = (),
+    def run_into(self, rewards: Values, draws: Values, choices: Buffer, *, costs: Values = (),
                  available: Flags = b"") -> None:
         """Play rows of rewards in Elisa with a uniform tie draw per step."""
         self._play(rewards, costs, available, draws, _NOTHING, choices)
@@ -186,7 +186,7 @@ class ThompsonSampling(Bandit):
 
     _KIND = 2
 
-    def run_into(self, rewards: Buffer, draws: Buffer, choices: Buffer, *, samples: Buffer, costs: Values = (),
+    def run_into(self, rewards: Values, draws: Values, choices: Buffer, *, samples: Values, costs: Values = (),
                  available: Flags = b"") -> None:
         """Play rows in Elisa with independent standard normal samples per arm and step."""
         self._play(rewards, costs, available, draws, samples, choices)
@@ -213,7 +213,7 @@ class LinearBandit(Bandit):
     def decision_context(self, context: Context) -> array[float]:
         return array("d", context)  # type: ignore[arg-type]  # without a context this raises TypeError
 
-    def run_into(self, rewards: Buffer, draws: Buffer, choices: Buffer, *, contexts: Buffer, costs: Values = (),
+    def run_into(self, rewards: Values, draws: Values, choices: Buffer, *, contexts: Values, costs: Values = (),
                  available: Flags = b"") -> None:
         """Choose and update one model per step using a flat row of features per step."""
         self._play(rewards, costs, available, draws, contexts, choices)
@@ -232,11 +232,11 @@ class LinearBandit(Bandit):
             raise ValueError("a context has as many numbers as the bandit has features")
         return row
 
-    def _line(self, arm: int) -> tuple[memoryview, memoryview]:
+    def _line(self, arm: int) -> tuple[memoryview[float], memoryview[float]]:
         """The mean and the covariance of what is believed of an option's slopes."""
         size = self._features * (self._features + 1)
         line = memoryview(self._cells)[_FIRST + 4 * self.arms + arm * size:][:size]
-        return line[:self._features], line[self._features:]
+        return line[:self._features], line[self._features:]  # type: ignore[return-value]  # its cells are FP64
 
 
 class Decision(Generic[Name, Settings]):

@@ -26,7 +26,7 @@ _FAILURE = {
 }
 
 
-def _encode_rows(rows: Actions, batch: int, choices: int, output: memoryview, shape_error: str, *,
+def _encode_rows(rows: Actions, batch: int, choices: int, output: memoryview[int], shape_error: str, *,
                  streaming: bool = False) -> None:
     backend = _cpu_backend()
     try:
@@ -42,7 +42,7 @@ def _encode_rows(rows: Actions, batch: int, choices: int, output: memoryview, sh
 
 
 def _executed_actions(actions: Actions, steps: int, batch: int, choices: int, *, encoded_actions: bool = False,
-                      shape_error: str = "actions must have one batch of action indices per step") -> memoryview:
+                      shape_error: str = "actions must have one batch of action indices per step") -> memoryview[int]:
     if encoded_actions:
         codes = memoryview(actions)  # type: ignore[arg-type]  # as the caller says that they are encoded
         if codes.format != "I" or codes.itemsize != 4:

@@ -294,12 +294,13 @@ class SuccessorAdapter:
 
     def predict_packed(self, snapshot: SuccessorSnapshot | None = None, *,
                        actions: Iterable[SupportsIndex] | None = None,
-                       uncertainty: bool = True) -> tuple[memoryview, memoryview | None]:
+                       uncertainty: bool = True) -> tuple[memoryview[float], memoryview[float] | None]:
         """Return read-only FP64 features and optional variances, capturing current rates by default."""
         # Freeze the activity before consuming a potentially stateful action iterator.
         activity = self._live() if snapshot is None else self._packed(snapshot)
         means, variances = self._forecast(activity, self._menu(actions), True, uncertainty)
-        return memoryview(means).toreadonly(), memoryview(variances).toreadonly() if uncertainty else None
+        return (memoryview(means).toreadonly(),  # type: ignore[return-value]  # both hold FP64
+                memoryview(variances).toreadonly() if uncertainty else None)
 
     def predict_into(self, means: array[float] | None, variances: array[float] | None = None, *,
                      snapshot: SuccessorSnapshot | None = None,

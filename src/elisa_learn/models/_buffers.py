@@ -79,7 +79,7 @@ class Actions:
         if self.width < 1:
             raise ValueError("there must be something to do")
 
-    def encode(self, actions: ActionRows) -> memoryview:
+    def encode(self, actions: ActionRows) -> memoryview[int]:
         """Check choices once, so that learning from them again needs no work in Python."""
         listed: Sequence[Any] = (
             actions if isinstance(actions, (list, tuple, array)) else list(actions))  # type: ignore  # rows of any kind
@@ -97,7 +97,7 @@ class Actions:
 
     def known(self, actions: ActionRows, rows: int) -> Sequence[int]:
         """One more than each row's choice, or one for a known vector; zero for an unknown action."""
-        chosen: Sequence[int] | memoryview
+        chosen: Sequence[int] | memoryview[int]
         if self.discrete:
             encoded = isinstance(actions, memoryview) and actions.format == "I"
             chosen = actions if encoded else self.encode(actions)  # type: ignore[assignment]  # a view of indices

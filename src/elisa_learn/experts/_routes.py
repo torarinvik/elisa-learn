@@ -35,8 +35,8 @@ if TYPE_CHECKING:
     RouteUpdate = tuple[int, int, list[LayerRecord], Union[list[LayerModel], None]]
     # Flat routes: the records and the moments they were made for, the library's views, the experts' Adam clocks, the
     # activation kinds, and the binding with its optional buffers held empty.
-    FlatRoutes = tuple[list[LayerRecord], tuple[str, ...], LentRecord, Union[AdamClockColumn, None], memoryview,
-                       tuple[RouteBinding, tuple[memoryview, ...]]]
+    FlatRoutes = tuple[list[LayerRecord], tuple[str, ...], LentRecord, Union[AdamClockColumn, None], memoryview[int],
+                       tuple[RouteBinding, tuple[memoryview[Any], ...]]]
 
 # Python 3.9 has no slots for data classes.
 _SLOTS: Final = {"slots": True} if version_info >= (3, 10) else {}
@@ -202,7 +202,7 @@ def _flat_binding(team: ExpertNetwork, moments: tuple[str, ...]) -> RouteBinding
     return binding
 
 
-def _pin_optional_buffers(binding: RouteBinding) -> tuple[RouteBinding, tuple[memoryview, ...]]:
+def _pin_optional_buffers(binding: RouteBinding) -> tuple[RouteBinding, tuple[memoryview[Any], ...]]:
     """Hold each empty optional buffer of a flat binding at its size.
 
     Plain layers keep their unused moments and plasticity as empty arrays,
@@ -213,12 +213,12 @@ def _pin_optional_buffers(binding: RouteBinding) -> tuple[RouteBinding, tuple[me
     return binding, tuple(map(memoryview, binding[2] or ()))
 
 
-def _kind_column(kinds: Sequence[int]) -> memoryview:
+def _kind_column(kinds: Sequence[int]) -> memoryview[int]:
     # Activation::Kind uses usize storage. Use one read-only native-width column.
     return memoryview(pack(f"@{len(kinds)}P", *kinds)).cast("N")  # type: ignore[call-overload]  # typeshed lacks this format
 
 
-def _router_activations(team: ExpertNetwork, router_layers: list[LayerRecord]) -> memoryview | None:
+def _router_activations(team: ExpertNetwork, router_layers: list[LayerRecord]) -> memoryview[int] | None:
     """The router's activation kinds for flat routes, or None when a layer is more than plain.
 
     Every layer edit gives the router new records, so the column is kept for those records.

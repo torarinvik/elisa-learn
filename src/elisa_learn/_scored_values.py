@@ -118,7 +118,7 @@ def integers(labels: Labels) -> Array[c_int64]:
     return (c_int64 * len(listed))(*listed)
 
 
-def _lendable(view: memoryview) -> bool:
+def _lendable(view: memoryview[Any]) -> bool:
     """Whether these are 64-bit integers in one piece."""
     whole = view.format in ("q", "l") and view.itemsize == sizeof(c_int64)
     return whole and view.nbytes > 0 and view.ndim == 1 and view.c_contiguous

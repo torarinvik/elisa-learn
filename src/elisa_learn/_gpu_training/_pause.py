@@ -44,7 +44,7 @@ class BlockMemory(NamedTuple):
 
 
 @cache
-def _finite_checker() -> Callable[[memoryview], bool] | None:
+def _finite_checker() -> Callable[[memoryview[int]], bool] | None:
     """Load the host scan only when a callback replaces a device buffer."""
     try:
         from .._cpu import finite_fp32_bits

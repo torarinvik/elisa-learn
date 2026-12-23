@@ -47,13 +47,13 @@ class ExplorationRate:
         """Take in how things stand and return how often to explore."""
         return _cpu_backend().explore(self._cells, uncertainty, progress, changed)
 
-    def update_into(self, uncertainty: Buffer, rates: Buffer, *, progress: Values = (),
+    def update_into(self, uncertainty: Values, rates: Buffer, *, progress: Values = (),
                     changed: Sequence[int] | Buffer = b"") -> None:
         """Write successive rates into a double buffer. Omitted progress and change flags are zero."""
         if not _cpu_backend().explore_steps(self._cells, uncertainty, progress, changed, rates):
             raise ValueError(_MISFIT)
 
-    def mix_into(self, probabilities: Buffer, actions: int, uncertainty: Buffer, output: Buffer, *,
+    def mix_into(self, probabilities: Values, actions: int, uncertainty: Values, output: Buffer, *,
                  progress: Values = (), changed: Sequence[int] | Buffer = b"") -> None:
         """Update before mixing each row of action probabilities into a flat double buffer."""
         if not _cpu_backend().explore_actions(self._cells, probabilities, actions, uncertainty, progress, changed, output):

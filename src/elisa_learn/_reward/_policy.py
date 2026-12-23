@@ -33,7 +33,7 @@ _COUNT, _ROOM, _FRAMES = 13, 5, 6
 _CANCELLED: Final = 5
 
 
-def _flags(values: Iterable[bool]) -> array[int]:
+def _flags(values: Iterable[int]) -> array[int]:
     """What is true among some values, as unsigned integers that are other than 0 there."""
     if type(values) is array and values.typecode == "I":
         return values
@@ -141,7 +141,7 @@ class PolicyTrainer:
             self.network.reset_state()
         return self._act("rollout_start", observations)
 
-    def step(self, rewards: Numbers, observations: Matrix, terminated: Iterable[bool] | None = None, *,
+    def step(self, rewards: Numbers, observations: Matrix, terminated: Iterable[int] | None = None, *,
              elapsed: Iterable[float] | None = None) -> array[int]:
         """Take in what the actions led to, and return each environment's next action.
 

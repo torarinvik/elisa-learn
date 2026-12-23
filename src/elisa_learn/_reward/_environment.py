@@ -31,7 +31,6 @@ if TYPE_CHECKING:
     from typing_extensions import Buffer
 
 
-
 class EnvironmentTurn(Structure):
     """One turn of every environment, `ElisaLearnTurn` in elisa_learn_policies.h."""
 

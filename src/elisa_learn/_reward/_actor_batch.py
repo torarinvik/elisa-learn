@@ -183,7 +183,7 @@ class BatchActorCritic:
         self._answer = choice(self._threads), *lend(self._pending)
         self._own = {id(owned) for owned in (counts, cells, values, self._pending)}
         self._chosen = memoryview(self._pending).toreadonly()
-        self._errors = self._part(_ERRORS).toreadonly()
+        self._errors: memoryview[float] = self._part(_ERRORS).toreadonly()  # type: ignore[assignment]  # FP64
         self._seen: NetworkFrames | None = None
         self._frames: tuple[Borrowed, int] = None, 0
         # Only where the parts of a network of this shape lie is asked of this one.
@@ -257,9 +257,10 @@ class BatchActorCritic:
         return self._model
 
     @property
-    def critic_errors(self) -> memoryview:
+    def critic_errors(self) -> memoryview[float]:
         """Each environment's TD errors at the last rewards, a live read-only view of one column per critic."""
-        return self._part(_CRITIC_ERRORS).cast("B").cast("d", (self._rows, len(self._critics))).toreadonly()
+        errors = self._part(_CRITIC_ERRORS).cast("B").cast("d", (self._rows, len(self._critics)))
+        return errors.toreadonly()  # type: ignore[return-value]  # FP64, as cast
 
     @property
     def critic_mix(self) -> dict[str, float]:
@@ -271,16 +272,17 @@ class BatchActorCritic:
         self._critics.set_weights(self._part(_CRITIC_WEIGHTS), weights)
 
     @property
-    def actions(self) -> memoryview:
+    def actions(self) -> memoryview[int]:
         """Each environment's pending action, as a live read-only view of unsigned integers."""
         return self._chosen
 
     @property
-    def probabilities(self) -> memoryview:
+    def probabilities(self) -> memoryview[float]:
         """The policy each pending action was drawn from, as a live read-only (environments, actions) view."""
-        return self._part(_PROBABILITIES).cast("B").cast("d", (self._rows, self._counts[0])).toreadonly()
+        policies = self._part(_PROBABILITIES).cast("B").cast("d", (self._rows, self._counts[0]))
+        return policies.toreadonly()  # type: ignore[return-value]  # FP64, as cast
 
-    def start(self, observations: NetworkFrames) -> memoryview:
+    def start(self, observations: NetworkFrames) -> memoryview[int]:
         """Begin a new episode in every environment and return each one's first action.
 
         Observations have shape (steps, environments, width). Pass one packed
@@ -290,8 +292,8 @@ class BatchActorCritic:
         return self._chosen
 
     def step(self, rewards: Iterable[float], observations: NetworkFrames,
-             terminated: Iterable[bool] | None = None, *, streams: Mapping[str, Iterable[float]] | None = None,
-             elapsed: Iterable[float] | None = None) -> memoryview:
+             terminated: Iterable[int] | None = None, *, streams: Mapping[str, Iterable[float]] | None = None,
+             elapsed: Iterable[float] | None = None) -> memoryview[float]:
         """Credit every pending action, choose the next ones, and return the TD errors.
 
         Give one reward per environment. A flat buffer of doubles, such as

@@ -68,7 +68,8 @@ def _checked(status: int, table: _Table, text: bytes, column: int | None) -> Non
         raise ValueError(_library_binding.explained(status))
 
 
-def _labels(texts: memoryview, ends: array[int], lines: array[int], label_type: Callable[[str], Label]) -> list[Label]:
+def _labels(texts: memoryview[int], ends: array[int], lines: array[int],
+            label_type: Callable[[str], Label]) -> list[Label]:
     """What the caller makes of each label's text."""
     names = [str(texts[first:end], "utf-8") for first, end in zip((0, *ends), ends)]
     if label_type is str:

@@ -52,7 +52,7 @@ class SuccessorReplay:
         self._actions, self._catalog = actions, catalog
         self._kept, self._observed = kept, observed
         self._checked: ReplayBatches | None = None
-        self._schedule_buffers: dict[str, tuple[memoryview | None, array[float]]] = {}
+        self._schedule_buffers: dict[str, tuple[memoryview[int] | None, array[float]]] = {}
         features = shape[-1]
         self._signal_width = actions * features if catalog is None else features + len(catalog[0])
         self._sequence_coordinates = shape[1] * self._signal_width
@@ -71,7 +71,7 @@ class _ScheduleStorage:
 
     __slots__ = ("history", "indices", "scales")
 
-    def __init__(self, history: ReferenceType[SuccessorReplay], indices: memoryview | None,
+    def __init__(self, history: ReferenceType[SuccessorReplay], indices: memoryview[int] | None,
                  scales: array[float]) -> None:
         self.history, self.indices, self.scales = history, indices, scales
 
@@ -96,7 +96,7 @@ class ReplayBatches:
             numbers = bytearray(array("I", numbers))
         self._initialize(replay, batch, numbers, counts)
 
-    def _initialize(self, replay: SuccessorReplay, batch: int, numbers: bytes | bytearray | memoryview,
+    def _initialize(self, replay: SuccessorReplay, batch: int, numbers: bytes | bytearray | memoryview[int],
                     counts: Sequence[int] | None = None) -> None:
         borrowed = isinstance(numbers, memoryview)
         numbers = memoryview(numbers)

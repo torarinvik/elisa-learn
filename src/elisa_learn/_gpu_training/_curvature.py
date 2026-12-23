@@ -109,7 +109,7 @@ class Curvature:
     # Training on a device needs only the shapes and the damping. The host has factors from its first probe, or once
     # they are looked at.
     @cached_property
-    def factors(self) -> memoryview:
+    def factors(self) -> memoryview[float]:
         """Every layer's two factors, in double precision: over its neurons, and over its inputs and the bias."""
         return memoryview(array("d", bytes(8 * self.values)))
 
@@ -119,16 +119,16 @@ class Curvature:
         return _count()(*lent(self.counts, c_uint64, "Q"))
 
     @property
-    def left(self) -> list[memoryview]:
+    def left(self) -> list[memoryview[float]]:
         """Each layer's factor over its neurons."""
         return self._matrices()[::2]
 
     @property
-    def right(self) -> list[memoryview]:
+    def right(self) -> list[memoryview[float]]:
         """Each layer's factor over its inputs and the bias."""
         return self._matrices()[1::2]
 
-    def _matrices(self) -> list[memoryview]:
+    def _matrices(self) -> list[memoryview[float]]:
         found, first = [], 0
         for size in _sizes(self.shapes):
             found.append(self.factors[first:first + size * size].cast("B").cast("d", (size, size)))
@@ -210,13 +210,13 @@ class Preconditioner:
         for network, curvature in enumerate(self.curvatures):
             first = network * (1 + 2 * count) + 1
             memoryview(values)[first:first + count] = curvature.factors
-            curvature.factors = memoryview(values)[first:first + count]
+            curvature.factors = memoryview(values)[first:first + count]  # type: ignore[assignment]  # they are FP64
         return values
 
-    def _inverses(self, network: int) -> memoryview:
+    def _inverses(self, network: int) -> memoryview[float]:
         count = self.curvatures[0].values
         last = (network + 1) * (1 + 2 * count)
-        return memoryview(self.values)[last - count:last]
+        return memoryview(self.values)[last - count:last]  # type: ignore[return-value]  # its values are FP64
 
     def hold(self, gpu: GPUTraining) -> None:
         """Keep every network's gradient from the last block for the step."""

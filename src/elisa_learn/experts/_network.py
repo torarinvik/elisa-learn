@@ -139,7 +139,7 @@ class ExpertNetwork(BoundExperts):
         # The router's gradient size and its flat activation kinds for its current layer
         # records, and the last flat work record.
         self._router_gradient_size: tuple[list[LayerRecord], int] | None = None
-        self._router_activations: tuple[list[LayerRecord], memoryview | None] | None = None
+        self._router_activations: tuple[list[LayerRecord], memoryview[int] | None] | None = None
         self._flat_work: tuple[memoryview[float], array[float], tuple[object, ...], LentRecord] | None = None
         self._moment_names, self._moment_buffers = (), []
         self._unclearable_moments = None

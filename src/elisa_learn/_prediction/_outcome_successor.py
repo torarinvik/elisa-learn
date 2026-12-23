@@ -35,12 +35,12 @@ class SuccessorEvent(NamedTuple):
 class EncodedOutcomes(NamedTuple):
     """Executed actions and events stored as compact indices for repeated training."""
 
-    actions: memoryview
-    events: memoryview
+    actions: memoryview[int]
+    events: memoryview[int]
     action_events: tuple[tuple[SuccessorEvent, ...], ...]
 
 
-def _stable_codes(value: memoryview, dimensions: int) -> memoryview:
+def _stable_codes(value: memoryview[int], dimensions: int) -> memoryview[int]:
     """A read-only view can still alias a writable array."""
     view = memoryview(value)
     if view.format != "I" or view.ndim != dimensions or not view.c_contiguous:
@@ -141,7 +141,7 @@ class OutcomeSuccessor:
             raise ValueError("replay needs at least one example")
         shape = (len(executed) // rows, rows) if example_major else None
 
-        def freeze(values: array[int]) -> memoryview:
+        def freeze(values: array[int]) -> memoryview[int]:
             data = memoryview(values.tobytes())
             return data.cast("I", shape) if shape else data.cast("I")
 

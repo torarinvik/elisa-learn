@@ -216,9 +216,9 @@ def _examples_of(values: Examples, width: int, name: str, *, immutable_snapshot:
 def _numbers(batches: Batches, examples: int | None, batch: int) -> array[int]: ...
 @overload
 def _numbers(batches: Batches, examples: int | None, batch: int, *,
-             for_replay: Literal[True]) -> bytes | bytearray | memoryview: ...
+             for_replay: Literal[True]) -> bytes | bytearray | memoryview[int]: ...
 def _numbers(batches: Batches, examples: int | None, batch: int, *,
-             for_replay: bool = False) -> array[int] | bytes | bytearray | memoryview:
+             for_replay: bool = False) -> array[int] | bytes | bytearray | memoryview[int]:
     """The example numbers `batches` lists, of shape (sequences, batch), as native 32-bit unsigned integers, each
     checked to name one of `examples` examples. Without `examples` the caller checks the upper end.
     Replay checks can borrow contiguous buffers until the caller takes a snapshot."""

@@ -33,7 +33,7 @@ class DenseTeam:
         for network in self.networks:
             described, held = len(network._counts), len(network._cells)
             cells[:held] = memoryview(network._cells)
-            network._keep_in(counts[:described], cells[:held])
+            network._keep_in(counts[:described], cells[:held])  # type: ignore[arg-type]  # its cells are FP32
             counts, cells = counts[described:], cells[held:]
 
     def __len__(self) -> int:

@@ -260,7 +260,7 @@ class NetworkArrays(Generic[Loss]):
     def _lent_counts(self) -> tuple[Borrowed, int]:
         return _library_binding.lent(self._counts, c_uint64, "Q")
 
-    def _keep_in(self, counts: array[int] | memoryview, cells: array[float] | memoryview) -> None:
+    def _keep_in(self, counts: array[int] | memoryview[int], cells: array[float] | memoryview[float]) -> None:
         """Keep the state in these arrays, or in parts of a team's, from now on."""
         self._counts, self._cells = counts, cells
         self._network = (*self._lent_counts(), *_library_binding.lent(cells, c_float, "f"))

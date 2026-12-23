@@ -178,7 +178,7 @@ class CategoricalFilter(Estimator):
             raise ValueError("no situation allows this observation")
         return list(iter_unpack(f"{size}d", rows))
 
-    def smooth_into(self, codes: array[int] | memoryview, rows: Floats, *, action: Hashable = None) -> None:
+    def smooth_into(self, codes: array[int] | memoryview[int], rows: Floats, *, action: Hashable = None) -> None:
         """Smooth a fixed-action sequence into a flat float64 output buffer.
 
         Supply contiguous uint32 codes, zero for missing and one plus the
