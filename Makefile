@@ -91,6 +91,8 @@ test-native-experts:
 	./build/test_expert_mixtures
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_teams tests/experts/teams.elisa
 	./build/test_teams
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_owned_actor tests/reinforcement/owned_actor.elisa
+	./build/test_owned_actor
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe $(CPU_LIBRARIES) -o build/test_actor_teams tests/experts/actor_teams.elisa
 	./build/test_actor_teams
 
@@ -320,7 +322,8 @@ NETWORK_SOURCES := src/interface/elisa_learn_networks.elisa $(wildcard src/netwo
 # The policies step networks, and fuse as they do.
 POLICY_SOURCES := src/interface/elisa_learn_policies.elisa $(wildcard src/reward/*.elisa) $(wildcard src/credit/*.elisa) \
 	src/interface/rollouts.elisa src/interface/device_rollouts.elisa src/interface/actors.elisa src/interface/quantiles.elisa src/objectives/quantiles.elisa \
-	src/exploration/random_numbers.elisa src/plasticity/parameters.elisa src/objectives/outcomes.elisa $(NETWORK_SOURCES)
+	src/exploration/random_numbers.elisa src/plasticity/parameters.elisa src/objectives/outcomes.elisa \
+	src/interface/owned_learners.elisa src/checkpoints/words.elisa src/handles/handles.elisa $(NETWORK_SOURCES)
 CREDIT_SOURCES := src/interface/elisa_learn_credit.elisa $(patsubst %,src/interface/%.elisa,protection device_signals teaching neuron_paces trace_reaches owned_learners) src/handles/handles.elisa \
 	$(wildcard src/checkpoints/*.elisa) $(patsubst %,src/plasticity/%.elisa,neurons neuron_layers neuron_learning neuron_checkpoints) \
 	$(patsubst %,src/plasticity/%.elisa,parameters importance rehearsal feature_gates) $(wildcard src/credit/*.elisa) $(wildcard src/objectives/*.elisa) \

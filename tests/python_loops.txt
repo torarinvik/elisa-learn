@@ -24,6 +24,7 @@
 10 32 src/elisa_learn/_gpu_training/_processor.py
 13 150 src/elisa_learn/_gpu_training/_sequences.py
 3 25 src/elisa_learn/_gpu_training/_signatures.py
+1 4 src/elisa_learn/_handles.py
 4 43 src/elisa_learn/_held_out_score.py
 1 16 src/elisa_learn/_initialization.py
 17 113 src/elisa_learn/_layers.py
@@ -46,7 +47,7 @@
 5 29 src/elisa_learn/_quickstart/delayed_reward.py
 4 12 src/elisa_learn/_quickstart/playground.py
 12 70 src/elisa_learn/_reward/_actor_batch.py
-15 111 src/elisa_learn/_reward/_actor_critic.py
+14 110 src/elisa_learn/_reward/_actor_critic.py
 7 38 src/elisa_learn/_reward/_critics.py
 1 18 src/elisa_learn/_reward/_environment.py
 4 45 src/elisa_learn/_reward/_policy.py
@@ -62,7 +63,7 @@
 1 12 src/elisa_learn/experts/_growth.py
 22 133 src/elisa_learn/experts/_network.py
 7 17 src/elisa_learn/experts/_routes.py
-12 67 src/elisa_learn/experts/_team.py
+7 36 src/elisa_learn/experts/_team.py
 2 8 src/elisa_learn/exploration/_bandits.py
 5 18 src/elisa_learn/exploration/_curiosity.py
 1 4 src/elisa_learn/exploration/_horizons.py
@@ -86,5 +87,5 @@
 7 23 src/elisa_learn/plasticity/_controls.py
 1 2 src/elisa_learn/plasticity/_feature_gates.py
 2 10 src/elisa_learn/plasticity/_importance.py
-4 34 src/elisa_learn/plasticity/_neurons.py
+3 25 src/elisa_learn/plasticity/_neurons.py
 5 19 src/elisa_learn/plasticity/_rehearsal.py

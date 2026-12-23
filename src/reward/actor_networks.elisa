@@ -1,0 +1,85 @@
+"""
+The networks an actor reads: one of one row for each environment. Where rewards teach
+the hidden layers too, all of them use the first network's weights in those.
+"""
+include "./actor_learner.elisa"
+
+# What an actor looks like beside its networks.
+struct ActorPlan:
+    environments: u64
+    actions: u64
+    critics: u64
+    # The layer whose rates the critics read, counted from 0, and the policy too where the next two are 0. It must not be the last.
+    layer: u64
+    # One more than the layer that shows features of each action, the first action's first, or 0.
+    shows: u64 = 0
+    # How many features of each action the caller gives instead, or 0.
+    features: u64 = 0
+    # Whether rewards teach the layers up to the one the policy reads.
+    taught: bool = false
+
+module ActorNetworks:
+    private:
+        # What the hidden layers up to TOP keep for each environment.
+        def beneath(network: view[u64], top: usize) -> (inputs: u64, parameters: u64) can[Abort.Panic]:
+            for layer in 0..<top + 1 |inputs: u64 = 0, parameters: u64 = 0| -> (inputs, parameters):
+                width = NetworkLayout::width(network, layer) + 1
+                inputs <- inputs + width
+                parameters <- parameters + width * NetworkLayout::width(network, layer + 1)
+
+        # One network of several of a kind that lie one after another.
+        def member(networks: DenseNetwork, index: usize, size: usize) -> DenseNetwork can[Abort.Panic]:
+            DenseNetwork{counts: networks.counts, cells: networks.cells[index * size:(index + 1) * size]}
+
+    public:
+        # The numbers that `ActorCount` lists, for networks whose counts are known to be whole, or nothing where the plan does not suit them.
+        def shape(network: view[u64], plan: ActorPlan) -> u64[ActorCount::Fixed]? can[Abort.Panic]:
+            return null if network[0] != 1 or plan.layer + 1 >= network[1] or plan.shows > network[1] or (plan.shows > 0 and plan.features > 0)
+            shown = NetworkLayout::width(network, plan.shows.usize()) / plan.actions if plan.shows > 0 and plan.actions > 0 else plan.features
+            return null if plan.shows > 0 and shown * plan.actions != NetworkLayout::width(network, plan.shows.usize())
+            return null if plan.taught and plan.features > 0
+            layers = 0.u64() if not plan.taught else (plan.shows if plan.shows > 0 else plan.layer + 1)
+            kept: (inputs: u64, parameters: u64) = beneath(network, layers.usize() - 1) if layers > 0 else (inputs: 0, parameters: 0)
+            [plan.environments, NetworkLayout::width(network, plan.layer.usize() + 1), plan.actions, shown, plan.critics, plan.layer, plan.shows, layers, kept.inputs, kept.parameters]
+
+        # The counts of an actor for networks like this one.
+        def described(network: view[u64], plan: ActorPlan) -> darray[u64] error[NetworkError, PolicyError] can[Abort.Panic, Memory.Allocate]:
+            _ = try DenseNetworks::cells(network)
+            raise PolicyError.Setting if plan.environments == 0 or plan.environments > 0xffffffff
+            counts: mutable darray[u64] = [0 for _ in 0..<ActorLayout::count(plan.environments.usize())]
+            _ =
+                wanted = get shape(network, plan) else raise PolicyError.Setting
+                try Actors::describe(counts[:], wanted[:])
+            counts
+
+        # What ACTOR reads of one environment's network, OWN, with the weights of the first one's in the layers that rewards teach.
+        def shared(first: DenseNetwork, own: DenseNetwork, actor: Actor, threads: usize) -> ActorNetwork can[Abort.Panic, Memory.Allocate]:
+            lent = DenseNetworks::lent(own)
+            layers: darray[DenseLayer::LayerBuffers] =
+                taught = actor.counts[ActorCount::Layers].usize()
+                return ActorNetwork{layers: lent.layers, models: lent.models, threads: threads if threads > 0 else 1} if taught == 0
+                teaching = DenseNetworks::lent_layers(first)
+                [DenseLayer::LayerBuffers{..layer, weights: teaching[position].weights, bias: teaching[position].bias, eta_scale: teaching[position].eta_scale, plasticity: teaching[position].plasticity} if position < taught else layer for position, layer in lent.layers.enumerate()]
+            ActorNetwork{layers: layers, models: lent.models, threads: threads if threads > 0 else 1}
+
+        # The same for networks that lie one after another.
+        def nth(networks: DenseNetwork, actor: Actor, environment: usize, threads: usize) -> ActorNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            raise NetworkError.Shape if actor.counts.len < ActorCount::Fixed or environment >= (try DenseNetworks::networks(networks)) or networks.counts[0] != 1
+            size = try DenseNetworks::cells(networks.counts)
+            shared(member(networks, 0, size), member(networks, environment, size), actor, threads)
+
+        # The networks of all environments.
+        def every(networks: DenseNetwork, actor: Actor, threads: usize) -> darray[ActorNetwork] error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            for environment in 0..<ActorLayout::environments(actor.counts) |all: darray[ActorNetwork] = []| -> all:
+                all <- all.push(try nth(networks, actor, environment, threads))
+
+        # Count the steps of the observations that a network was shown, as whoever lends it does.
+        def count_steps(network: DenseNetwork, observations: view[f32]) -> void can[Abort.Panic]:
+            network.counts[2] <- network.counts[2] + observations.len.u64() / NetworkLayout::width(network.counts, 0)
+
+        # Give every network after the first what the first has learned, at rest.
+        def alike(networks: DenseNetwork, counts: view[u64]) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            raise NetworkError.Shape if counts.len < ActorCount::Fixed or (try DenseNetworks::networks(networks)).u64() != counts[ActorCount::Environments] or networks.counts[0] != 1
+            size = try DenseNetworks::cells(networks.counts)
+            for index in 1..<networks.cells.len / size:
+                try DenseNetworks::copy_parameters(member(networks, 0, size), member(networks, index, size))

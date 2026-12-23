@@ -203,7 +203,10 @@ reward can take any share of a step, and the actor can watch, rest or learn
 from errors that another learner found.
 [`actors.elisa`](../src/interface/actors.elisa) is the contract, and
 [`actor_consumer.c`](../tests/interface/actor_consumer.c) a complete program.
-In Python, [`ActorCritic`](delayed_rewards.md) keeps the same arrays.
+The library can also own the actor. `elisa_learn_agent_open` takes over a copy of
+the three arrays and writes a number for it, `_lend` says where they are now, for
+all the functions above, and `_save`, `_load` and `_close` take the number. In
+Python, [`ActorCritic`](delayed_rewards.md) holds such a number.
 
 ### How reward may turn out
 
@@ -504,6 +507,10 @@ To teach a network from signals of your own, include
 `src/credit/signal_trainer.elisa`: `SignalTrainers` runs a block, turns signals
 at its output into gradients and takes the steps, as
 [`signal_trainer.elisa`](../tests/credit/signal_trainer.elisa) shows.
+For an agent that acts, include `src/reward/actor_checkpoint.elisa` and
+`src/reward/actor_networks.elisa`. `OwnedActors` makes an actor that owns its
+memory, `Actors` chooses and learns, and `ActorCheckpoints` saves and loads it, as
+[`owned_actor.elisa`](../tests/reinforcement/owned_actor.elisa) shows.
 For an agent's own rewards in any number of contexts, include
 `src/exploration/contextual_curiosity.elisa`. It learns from a record of how
 errors go in each context, `src/exploration/contextual_progress.elisa`, which

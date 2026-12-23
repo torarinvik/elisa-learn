@@ -62,15 +62,6 @@ module TeamMembers:
                 _: true
                 error _: false
 
-        # What a step leaves of the traces that fade the slowest.
-        def fading(actor: Actor) -> f64 can[Abort.Panic]:
-            settings = Actors::part(actor, ActorPart::Settings)
-            discounts = Actors::part(actor, ActorPart::Discounts)
-            decays = Actors::part(actor, ActorPart::TraceDecays)
-            hidden = settings[PolicySetting::HiddenDecay] if actor.counts[ActorCount::Layers] > 0 else 0.0
-            for critic, decay in decays.enumerate() |slowest: f64 = discounts[0] * max(settings[PolicySetting::ActorDecay], hidden)| -> slowest:
-                slowest <- max(slowest, discounts[critic] * decay)
-
 # The experts come first and the router last, as `Learners` counts them.
 handler static MembersIn(members: view[TeamMember], scene: TeamScene) for Learners:
     def chosen(learner: usize, environment: usize, menu: view[u32], fresh: bool) -> u32?:
@@ -93,7 +84,7 @@ handler static MembersIn(members: view[TeamMember], scene: TeamScene) for Learne
         TeamMembers::keep(members[learner], environment, share)
 
     def fading(learner: usize) -> f64?:
-        TeamMembers::fading(members[learner].actor)
+        Actors::fading(members[learner].actor)
 
     def wanted(learner: usize, _environment: usize) -> bool?:
         any expert in scene.called where expert.usize() == learner

@@ -5,14 +5,16 @@ from __future__ import annotations
 from array import array
 from copy import deepcopy
 from math import exp
+from pathlib import Path
 import pickle
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 import unittest
 from unittest.mock import patch
 
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
-from elisa_learn import ActorCritic, DenseGLE, MultilayerGLE, _cpu_backend
-from reinforcement.reference_actor import ReferenceActor
+from elisa_learn import ActorCritic, Critic, DenseGLE, MultilayerGLE, _cpu_backend
+from reinforcement.reference_actor import POLICY, ReferenceActor
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -161,6 +163,63 @@ class TestActorCriticCPU(ActorCriticChecks, unittest.TestCase):
             first, *others = map(turn, agents)
             self.assertEqual(others, [first] * 2)
         self.assertIs(agents[2]._models[0].layers[0].weights, agents[2]._models[1].layers[0].weights)
+
+    def test_an_actor_from_a_file_carries_on_between_an_action_and_its_reward(self) -> None:
+        def begun(model: MultilayerGLE, actions: int = 3, seed: int = 4) -> ActorCritic:
+            return ActorCritic(model, actions, **TIMING, actor_learning_rate=0.3,
+                               critic_learning_rate=0.2, lambda_actor=0.6, hidden_learning_rate=0.1, lambda_hidden=0.6,
+                               environments=2, seed=seed, critics={"near": Critic(0.5, 0.25, learning_rate=0.1)})
+
+        def turns(agent: ActorCritic) -> list[Any]:
+            made: list[Any] = [agent.report_reward(1.0, WAIT), agent.select_action(), agent.report_reward(0.5, terminated=True)]
+            for environment, reward in ((1, 0.5), (0, -1.0), (1, 0.0), (0, 1.0)):
+                made += [agent.select_action(CHOICE, environment=environment),
+                         agent.report_reward(reward, terminated=True, environment=environment)]
+            return [made, agent.actor_weights, agent.critic_weights, agent.critic_errors, agent._models[0].state_dict()]
+
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "actor"
+            agent = begun(MultilayerGLE.from_widths(1, (1, 4, 2), seed=47))
+            for place in range(6):
+                agent.select_action(CHOICE, environment=place % 2)
+                agent.report_reward(1.0 - place % 3, terminated=True, environment=place % 2)
+            agent.select_action(CHOICE)
+            agent.save(path)
+            again = begun(MultilayerGLE.from_state_dict(agent._models[0].state_dict()), seed=5)
+            expected = turns(agent)
+            again.load(path)
+            self.assertEqual(turns(again), expected)
+            self.assertEqual(again.fading, agent.fading)
+
+            other = begun(MultilayerGLE.from_widths(1, (1, 4, 2), seed=47), actions=2)
+            weights = other.actor_weights
+            with self.assertRaisesRegex(ValueError, "another shape"):
+                other.load(path)
+            path.write_bytes(path.read_bytes()[:-1])
+            with self.assertRaises(ValueError):
+                other.load(path)
+            with self.assertRaises(OSError):
+                other.load(Path(folder) / "missing")
+            self.assertEqual(other.actor_weights, weights)
+            other.select_action(CHOICE)
+
+    def test_what_an_actor_lends_the_library(self) -> None:
+        model = MultilayerGLE.from_widths(1, (1, 4, 2), seed=47)
+        options: dict[str, Any] = {**TIMING, "actor_learning_rate": 0.3, "critic_learning_rate": 0.2, "environments": 2}
+        agent = ActorCritic(model, 3, hidden_learning_rate=0.1, **options)
+        (actor, first, own), (same, shared, second) = agent._lent(0) or (0, 0, 1), agent._lent(1) or (0, 0, 0)
+        self.assertEqual((actor, first), (same, shared))
+        self.assertEqual(first, own)
+        self.assertEqual(len({actor, first, second, 0}), 4)
+        # Rewards teach the second network's layers where the first one has them.
+        self.assertIs(agent._models[1].layers[0].weights, model.layers[0].weights)
+        self.assertEqual(agent._lent(1), (same, shared, second))
+        self.assertIsNone(ActorCritic(model, 3, action_features=lambda _, menu: [[0.0]] * len(menu), action_feature_width=1,
+                                      **options)._lent(0))
+        views = agent._part(POLICY)
+        kept = list(views)
+        del agent
+        self.assertEqual(list(views), kept)
 
     def test_the_network_of_a_second_environment_follows_what_the_first_learns(self) -> None:
         def begun() -> ActorCritic:

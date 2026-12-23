@@ -244,6 +244,13 @@ module Actors:
             return false if (any cell in actor.cells where not (cell - cell == 0.0)) or (any value in actor.values where not finite(value))
             settings_valid(actor)
 
+        # What a step leaves of the traces that fade the slowest.
+        def fading(actor: Actor) -> f64 can[Abort.Panic]:
+            discounts = part(actor, ActorPart::Discounts)
+            own = max(setting(actor, PolicySetting::ActorDecay), setting(actor, PolicySetting::HiddenDecay) if taught(actor) else 0.0)
+            for critic, decay in part(actor, ActorPart::TraceDecays).enumerate() |slowest: f64 = discounts[0] * own| -> slowest:
+                slowest <- max(slowest, discounts[critic] * decay)
+
         # The values of one of the parts `ActorPart` lists.
         def part(actor: Actor, number: usize) -> mutable view[f64] can[Abort.Panic]:
             placed(actor, ActorLayout::places(actor.counts), number)
