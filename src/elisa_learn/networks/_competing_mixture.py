@@ -4,15 +4,20 @@ from __future__ import annotations
 
 from array import array
 from ctypes import Structure, byref, c_double, c_uint64
+from operator import index
 from typing import TYPE_CHECKING, Any, Final
 
+from .._library_binding import Cancellation, flag
 from .._library_calls import lend, quick
 from ._dense_network import DenseNetwork
-from ._mixture_learner import MixtureLearner, _checked
+from ._mixture_learner import ContestRule, MixtureLearner, _checked, _finished
+from ._native_fit import _interruptible
 from ._rollout_learner import _seen
 
 if TYPE_CHECKING:
     from collections.abc import Buffer, Sequence
+
+    from ._mixture_learner import Step
 
 # What the library advises after a lesson, besides nothing and keeping the experts there are.
 _REMOVE, _SPLIT = 2, 3
@@ -23,6 +28,29 @@ class SpecialistRule(Structure):
 
     _fields_: Final = [*((name, c_double) for name in ("good", "gain", "idle")),
                        *((name, c_uint64) for name in ("most", "settle", "least"))]
+
+
+class Contest:
+    """Many examples that experts compete for, and how far they have come."""
+
+    def __init__(self, inputs: Buffer, targets: Buffer, examples: int, epochs: int, *, shuffled: bool, seed: int) -> None:
+        epochs = index(epochs)
+        if min(epochs, examples) < 1:
+            raise ValueError("epochs must be at least 1, and inputs hold an example")
+        self._rule = ContestRule(seed, shuffled)
+        self._given = *_seen(inputs), *_seen(targets)
+        self.losses, self._advice = array("d", bytes(8 * epochs)), array("I", (0, 0))
+        self._progress = *lend(array("I", bytes(4 * examples))), *lend(array("Q", (0, 0)))
+
+    def go_on(self, mixture: MixtureLearner, step: Step, specialists: array[float]) -> tuple[int, int]:
+        """Compete until the experts should change, and return how, and whom. (0, 0) says that all epochs are over."""
+
+        def taken(cancelled: Cancellation | None) -> int:
+            return quick("mixture_contend")(*mixture._mixture, byref(step), byref(self._rule), *lend(specialists), *self._given,
+                                            *self._progress, *lend(self.losses), *lend(self._advice), flag(cancelled))
+
+        _finished(_interruptible(taken, None))
+        return self._advice[0], self._advice[1]
 
 
 class CompetingMixture:
@@ -60,6 +88,24 @@ class CompetingMixture:
                                           *lend(advice)))
         self._follow(*advice)
         return loss[0]
+
+    def fit(self, inputs: Buffer, targets: Buffer, *, eta: float, epochs: int = 1, shuffled: bool = True, seed: int = 0,
+            **settings: Any) -> array[float]:
+        """Learn from many examples in native calls, and return each epoch's mean loss.
+
+        It is what learn() does for each batch of rows in turn. The last batch
+        of an epoch is filled up from the epoch's first examples. A call ends
+        where the experts change. Every epoch takes the examples in an order
+        that seed draws, unless shuffled is false. Ctrl-C ends it between two
+        batches. The other settings are those of `MixtureLearner.learn`.
+        """
+        seen, width = memoryview(inputs), self.mixture.router.widths[0]
+        contest = Contest(inputs, targets, seen.nbytes // seen.itemsize // width, epochs, shuffled=shuffled, seed=seed)
+        while True:
+            advice, expert = contest.go_on(self.mixture, self.mixture._step(eta, **settings), self._specialists)
+            if not advice:
+                return contest.losses
+            self._follow(advice, expert)
 
     def _follow(self, advice: int, expert: int) -> None:
         members = list(range(len(self.mixture.experts)))

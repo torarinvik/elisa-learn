@@ -138,6 +138,9 @@ for _ in range(1500):
 print(error < 0.01)     # True
 ```
 
+With all the examples at hand, `team.fit(inputs, targets, eta=0.01, epochs=20)`
+goes through them in native calls that end only where the experts change.
+
 ## Learners that take turns
 
 Every expert of an `ExpertTeam` is an

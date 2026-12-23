@@ -8,7 +8,7 @@ from random import Random
 from typing import Any
 
 from elisa_learn import MultilayerGLE
-from elisa_learn.experts import ExpertNetwork
+from elisa_learn.experts import ExpertNetwork, SpecialisingExperts
 from elisa_learn.objectives import SquaredError
 
 INPUTS, OUTPUTS, EXPERTS, ROWS = 3, 2, 3, 4
@@ -79,6 +79,27 @@ class FitTest(unittest.TestCase):
             for team in (fitted, taught):
                 self.lesson(team, inputs[:INPUTS], targets[:OUTPUTS], False)
         self.assert_close(self.state(fitted), self.state(taught))
+
+    def test_experts_compete_for_many_examples_as_they_do_for_a_few(self) -> None:
+        inputs, targets = self.normal(2 * ROWS * INPUTS), self.normal(2 * ROWS * OUTPUTS)
+        for candidates in (None, 1):
+            with self.subTest(candidates=candidates):
+                fitted, taught = (SpecialisingExperts(self.team(optimizer="adam"), candidates=candidates, most=5, settle=4)
+                                  for _ in range(2))
+                shares = fitted.shares
+                losses = fitted.fit(inputs, targets, eta=0.02, epochs=40, batch=ROWS, shuffled=False)
+                for epoch in range(40):
+                    lessons = [taught.learn(0.02, inputs[first * INPUTS:(first + ROWS) * INPUTS],
+                                            targets[first * OUTPUTS:(first + ROWS) * OUTPUTS]) for first in (0, ROWS)]
+                    self.assertAlmostEqual(losses[epoch], sum(lessons) / 2)
+                self.assertNotEqual(len(fitted.experts.experts), EXPERTS)
+                self.assertEqual(self.state(fitted.experts), self.state(taught.experts))
+                self.assertEqual((fitted.shares, fitted.errors), (taught.shares, taught.errors))
+                self.assertIsNot(fitted.shares, shares)
+        with self.assertRaises(ValueError):
+            fitted.fit(inputs, targets[:-1], eta=0.02)
+        with self.assertRaises(ValueError):
+            fitted.fit(inputs, targets, eta=0.02, epochs=0)
 
     def test_it_learns_who_is_good_at_what(self) -> None:
         inputs = self.normal(256 * INPUTS)

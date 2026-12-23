@@ -57,9 +57,9 @@
 1 15 src/elisa_learn/estimation/_least_squares.py
 1 5 src/elisa_learn/estimation/_noise.py
 6 15 src/elisa_learn/estimation/_uncertainty.py
-18 72 src/elisa_learn/experts/_fit.py
+16 59 src/elisa_learn/experts/_fit.py
 9 35 src/elisa_learn/experts/_flat_storage.py
-3 51 src/elisa_learn/experts/_growth.py
+4 34 src/elisa_learn/experts/_growth.py
 40 327 src/elisa_learn/experts/_network.py
 16 261 src/elisa_learn/experts/_routes.py
 12 67 src/elisa_learn/experts/_team.py
@@ -73,6 +73,7 @@
 4 35 src/elisa_learn/models/_predictive_encoder.py
 15 79 src/elisa_learn/models/_world_model.py
 3 21 src/elisa_learn/networks/_between_passes.py
+1 8 src/elisa_learn/networks/_competing_mixture.py
 9 25 src/elisa_learn/networks/_dense_network.py
 6 15 src/elisa_learn/networks/_dense_team.py
 4 22 src/elisa_learn/networks/_mixture_learner.py

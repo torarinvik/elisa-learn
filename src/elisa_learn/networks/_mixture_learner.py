@@ -68,6 +68,12 @@ class Practice(Structure):
                 *((name, c_uint32) for name in ("parts", "any_right", "shuffled", "exploring"))]
 
 
+class ContestRule(Structure):
+    """`ElisaLearnMixtureContest`."""
+
+    _fields_ = [("seed", c_uint64), ("shuffled", c_uint32), ("reserved", c_uint32)]
+
+
 # The parameters of each function, as elisa_learn_mixtures.h declares them. All of them answer a status.
 SIGNATURES: Final = {
     "sizes": (*_COUNTS, *_COUNTS, c_uint64, *_COUNTS),
@@ -80,6 +86,8 @@ SIGNATURES: Final = {
     "save": (*_MIXTURE, c_char_p),
     "load": (*_MIXTURE, c_char_p),
     "compete": (*_MIXTURE, POINTER(Step), *_REALS, *_CELLS, *_CELLS, *_REALS, POINTER(c_uint32), c_size_t),
+    "contend": (*_MIXTURE, POINTER(Step), POINTER(ContestRule), *_REALS, *_CELLS, *_CELLS, POINTER(c_uint32), c_size_t,
+                *_COUNTS, *_REALS, POINTER(c_uint32), c_size_t, POINTER(c_uint32)),
     "regroup": (*_MIXTURE, *_MIXTURE, c_uint64, POINTER(c_uint32), c_size_t, c_double, c_uint64),
 }
 
@@ -92,6 +100,13 @@ def _functions() -> dict[str, Any]:
 def _checked(status: int) -> None:
     if status:
         raise NetworkError(status, _library_binding.explained(status))
+
+
+def _finished(status: int) -> None:
+    """Whether a call that goes through many examples got to its end."""
+    if status == _UNDECIDED:
+        raise FloatingPointError("a loss became no number; lower eta, or look for numbers that are missing")
+    _checked(status)
 
 
 class MixtureLearner:
@@ -199,10 +214,7 @@ class MixtureLearner:
         def taken(cancelled: Cancellation | None) -> int:
             return quick("mixture_practise")(*self._mixture, byref(step), byref(practice), *given, flag(cancelled))
 
-        status = _interruptible(taken, None)
-        if status == _UNDECIDED:
-            raise FloatingPointError("a loss became no number; lower eta, or look for numbers that are missing")
-        _checked(status)
+        _finished(_interruptible(taken, None))
         return losses[:completed[0]]
 
     def _step(self, eta: float, *, weight_decay: float = 0.0, momentum: float | None = None, nesterov: bool = False,

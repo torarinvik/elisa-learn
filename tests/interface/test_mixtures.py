@@ -30,7 +30,7 @@ KINDS = {
     "const uint64_t *": "LP_c_ulong", "size_t": "c_ulong", "float *": "LP_c_float", "const float *": "LP_c_float",
     "double *": "LP_c_double", "const double *": "LP_c_double", "const char *": "c_char_p",
     "ElisaLearnMixtureRule *": "LP_Rule", "ElisaLearnMixtureStep *": "LP_Step",
-    "ElisaLearnMixturePractice *": "LP_Practice",
+    "ElisaLearnMixturePractice *": "LP_Practice", "ElisaLearnMixtureContest *": "LP_ContestRule",
 }
 ROWS, INPUTS, OUTPUTS, EXPERTS = 6, 3, 2, 4
 WIDTHS, SCORING = (INPUTS, 7, OUTPUTS), (INPUTS, EXPERTS)
@@ -50,7 +50,7 @@ class HeaderTest(unittest.TestCase):
                                  for call, parts in _mixture_learner.SIGNATURES.items()})
         letters = {"double": "c_double", "float": "c_float", "uint32_t": "c_uint", "uint64_t": "c_ulong"}
         for name, kind in (("MixtureRule", _mixture_learner.Rule), ("MixtureStep", _mixture_learner.Step),
-                           ("MixturePractice", _mixture_learner.Practice),
+                           ("MixturePractice", _mixture_learner.Practice), ("MixtureContest", _mixture_learner.ContestRule),
                            ("SpecialistRule", _competing_mixture.SpecialistRule)):
             fields = re.search(rf"struct ElisaLearn{name} \{{(.*?)\}}", header, re.DOTALL)
             self.assertIsNotNone(fields)
@@ -242,6 +242,18 @@ class MixtureTest(unittest.TestCase):
                         self.assertEqual(growing.mixture.usage, team.usage)
                     self.assertGreater(len(counts), 1)
                     self.assert_alike(growing.mixture, team)
+
+    def test_competing_mixtures_take_many_examples_at_once(self) -> None:
+        inputs, targets = self.normal(2 * ROWS * INPUTS), self.normal(2 * ROWS * OUTPUTS)
+        fitted, taught = (CompetingMixture(self.learner("adam", keep=EXPERTS), most=6, settle=4) for _ in range(2))
+        losses = fitted.fit(inputs, targets, eta=0.02, epochs=40, shuffled=False)
+        for epoch in range(40):
+            lessons = [taught.learn(0.02, inputs[first * INPUTS:(first + ROWS) * INPUTS],
+                                    targets[first * OUTPUTS:(first + ROWS) * OUTPUTS]) for first in (0, ROWS)]
+            self.assertAlmostEqual(losses[epoch], sum(lessons) / 2)
+        self.assertNotEqual(len(fitted.mixture.experts), EXPERTS)
+        self.assertEqual(fitted.mixture._state, taught.mixture._state)
+        self.assertEqual(self.parts(fitted.mixture), self.parts(taught.mixture))
 
     def test_a_saved_mixture_carries_on(self) -> None:
         mixture = self.learner("adam", keep=2)

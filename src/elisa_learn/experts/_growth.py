@@ -7,6 +7,8 @@ from array import array
 from .._credit import RowTrainer
 from .._credit._buffers import flat, zeros
 from .._layers import _cpu_backend
+from ..networks._competing_mixture import Contest
+from ._fit import Loan, rows_of
 
 # Where the library keeps how far apart misses are, and how many numbers come before each expert's.
 _SPREAD, _FIXED = 6, 20
@@ -83,6 +85,36 @@ class SpecialisingExperts:
     def errors(self, values):
         self._exposed["errors"] = values
 
+    def _read_exposed(self):
+        """Take in what a caller may have written to the lists of shares and errors."""
+        for name, values in self._exposed.items():
+            if len(values) != len(self.experts.experts):
+                raise ValueError("expected one share and error per expert")
+            self._held(name)[:] = array("d", values)
+
+    def fit(self, inputs, targets, *, eta, epochs=1, batch=32, shuffled=True, seed=0):
+        """Learn from many examples in native calls, and return each epoch's mean loss.
+
+        It is what learn() does with `batch` of the rows at a time. The last
+        batch of an epoch is filled up from the epoch's first examples. A call
+        ends where the experts change. Every epoch takes the examples in a new
+        order unless shuffled is false. Ctrl-C ends it between two batches.
+        """
+        experts = self.experts
+        seen, examples, rows = rows_of(experts, inputs, batch)
+        contest = Contest(seen, flat(targets, "targets"), examples, epochs, shuffled=shuffled, seed=seed)
+        while True:
+            count = len(experts.experts)
+            self._read_exposed()
+            with Loan(experts, rows, eta, competing=min(self._candidates or count, count)) as loan:
+                try:
+                    advice, expert = contest.go_on(loan.mixture, loan.step, self._state)
+                finally:
+                    self._show_exposed()
+            self._heed(advice, expert)
+            if not advice:
+                return contest.losses
+
     def learn(self, eta, inputs, targets):
         """Learn from rows of inputs and of targets, flat, and return the mean of half the squared errors.
 
@@ -91,10 +123,7 @@ class SpecialisingExperts:
         experts, backend = self.experts, _cpu_backend()
         targets = flat(targets, "targets")
         choice, count = experts._choice, len(experts.experts)
-        for name, values in self._exposed.items():
-            if len(values) != count:
-                raise ValueError("expected one share and error per expert")
-            self._held(name)[:] = array("d", values)
+        self._read_exposed()
         kept = choice["kept"]
         choice["kept"] = candidates = min(self._candidates or count, count)
         try:
@@ -121,12 +150,19 @@ class SpecialisingExperts:
         change = _cpu_backend().follow_specialists(self._state, self._takings, rows, experts._outputs, error)
         if change is None:
             raise ValueError("expected one share and error per expert")
+        self._show_exposed()
+        self._heed(change["advice"], change["expert"])
+
+    def _show_exposed(self):
         for name, values in self._exposed.items():
             values[:] = self._held(name).tolist()
-        if change["advice"] == _REMOVE:
-            experts.remove(change["expert"])
-        elif change["advice"] == _SPLIT:
+
+    def _heed(self, advice, expert):
+        """Change the experts as the library advises."""
+        if advice == _REMOVE:
+            self.experts.remove(expert)
+        elif advice == _SPLIT:
             self._seed += 1
-            experts.split(change["expert"], nudge=self._nudge, seed=self._seed)
-        if change["advice"]:
+            self.experts.split(expert, nudge=self._nudge, seed=self._seed)
+        if advice:
             self._start_over()

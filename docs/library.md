@@ -300,7 +300,8 @@ Instead of `answer` and `learn`, `elisa_learn_mixture_compete` lets the experts
 compete for each row, and says after a lesson whether to take one out or to add
 one. What it goes by is one array, from `elisa_learn_specialists_begin`.
 `elisa_learn_mixture_regroup` makes the change, in the arrays of a mixture
-described for that many experts. `CompetingMixture` does both from Python, with
+described for that many experts. `elisa_learn_mixture_contend` goes through many
+examples and returns whenever there is a change to make. `CompetingMixture` does all from Python, with
 the same results as [`SpecialisingExperts`](experts.md#let-them-find-their-own-specialities).
 
 `elisa_learn_turns_begin` and the functions beside it follow

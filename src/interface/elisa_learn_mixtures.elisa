@@ -45,7 +45,11 @@ experts, as `specialists.elisa` describes, whose array it takes. `regroup` does
 it: it fills the arrays of a mixture described for as many experts as `members`
 lists, `kept` of which answer a row, with the experts of those numbers. One
 that is listed again becomes a new expert that differs from the first by
-`nudge` times the size of its weights. To answer with fewer experts than
+`nudge` times the size of its weights. `contend` competes for many examples in batches,
+as `practise` goes through them, and returns as soon as there is `advice`. Do what it
+says and call it again, with the same arrays beside those of the mixture. `next` holds
+the round and the batch that come next, both 0 at first, and `order` has a number for
+each example, 0 at first too. To answer with fewer experts than
 compete, begin another mixture over the same networks.
 """
 include "../experts/mixture_checkpoint.elisa"
@@ -95,6 +99,12 @@ struct ElisaLearnMixturePractice layout(c):
     any_right: u32
     shuffled: u32
     exploring: u32
+
+# How the examples of `contend` are gone through: nonzero where every round takes them in a new order, which `seed` draws.
+struct ElisaLearnMixtureContest layout(c):
+    seed: u64
+    shuffled: u32
+    reserved: u32
 
 module MixtureInterface:
     private:
@@ -198,6 +208,18 @@ module MixtureInterface:
                 error reason:
                     refused(reason)
 
+        def contend(router_counts: mutable view[u64], router_cells: mutable view[f32], expert_counts: mutable view[u64], expert_cells: mutable view[f32], state: mutable view[f64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnMixtureStep&, contest: ElisaLearnMixtureContest&, specialists: mutable view[f64], inputs: view[f32], targets: view[f32], order: mutable view[u32], next: mutable view[u64], losses: mutable view[f64], advice: mutable view[u32], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Shape if advice.len != 2 or losses.len == 0
+            asked = MixtureContest{shuffled: contest.shuffled != 0, seed: contest.seed.usize(), order: order, next: next, losses: losses}
+            can Cancellation with Flagged(cancelled):
+                catch ExpertMixtures::contend(mixed(router_counts, router_cells, expert_counts, expert_cells, state, choices, cells), rule_of(rule), specialists, asked, MixtureLessons{inputs: inputs, targets: targets}):
+                    change:
+                        advice[0] <- change.advice
+                        advice[1] <- change.expert
+                        Success
+                    error reason:
+                        refused(reason)
+
         def regroup(router_counts: mutable view[u64], router_cells: mutable view[f32], expert_counts: mutable view[u64], expert_cells: mutable view[f32], state: mutable view[f64], choices: mutable view[u32], cells: mutable view[f32], new_router_counts: mutable view[u64], new_router_cells: mutable view[f32], new_expert_counts: mutable view[u64], new_expert_cells: mutable view[f32], new_state: mutable view[f64], new_choices: mutable view[u32], new_cells: mutable view[f32], kept: u64, members: view[u32], nudge: f64, seed: u64) -> i32 can[Abort.Panic, Memory.Allocate]:
             source = mixed(router_counts, router_cells, expert_counts, expert_cells, state, choices, cells)
             catch ExpertMixtures::regroup(source, mixed(new_router_counts, new_router_cells, new_expert_counts, new_expert_cells, new_state, new_choices, new_cells), kept, members, nudge, seed):
@@ -213,4 +235,5 @@ export fn elisa_learn_mixture_practise(router_counts: mutable view[u64], router_
 export fn elisa_learn_mixture_save(router_counts: mutable view[u64], router_cells: mutable view[f32], expert_counts: mutable view[u64], expert_cells: mutable view[f32], state: mutable view[f64], choices: mutable view[u32], cells: mutable view[f32], path: cstr) -> i32 = MixtureInterface::save
 export fn elisa_learn_mixture_load(router_counts: mutable view[u64], router_cells: mutable view[f32], expert_counts: mutable view[u64], expert_cells: mutable view[f32], state: mutable view[f64], choices: mutable view[u32], cells: mutable view[f32], path: cstr) -> i32 = MixtureInterface::resume
 export fn elisa_learn_mixture_compete(router_counts: mutable view[u64], router_cells: mutable view[f32], expert_counts: mutable view[u64], expert_cells: mutable view[f32], state: mutable view[f64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnMixtureStep&, specialists: mutable view[f64], inputs: view[f32], targets: view[f32], loss: mutable view[f64], advice: mutable view[u32]) -> i32 = MixtureInterface::compete
+export fn elisa_learn_mixture_contend(router_counts: mutable view[u64], router_cells: mutable view[f32], expert_counts: mutable view[u64], expert_cells: mutable view[f32], state: mutable view[f64], choices: mutable view[u32], cells: mutable view[f32], rule: ElisaLearnMixtureStep&, contest: ElisaLearnMixtureContest&, specialists: mutable view[f64], inputs: view[f32], targets: view[f32], order: mutable view[u32], next: mutable view[u64], losses: mutable view[f64], advice: mutable view[u32], cancelled: u32&?) -> i32 = MixtureInterface::contend
 export fn elisa_learn_mixture_regroup(router_counts: mutable view[u64], router_cells: mutable view[f32], expert_counts: mutable view[u64], expert_cells: mutable view[f32], state: mutable view[f64], choices: mutable view[u32], cells: mutable view[f32], new_router_counts: mutable view[u64], new_router_cells: mutable view[f32], new_expert_counts: mutable view[u64], new_expert_cells: mutable view[f32], new_state: mutable view[f64], new_choices: mutable view[u32], new_cells: mutable view[f32], kept: u64, members: view[u32], nudge: f64, seed: u64) -> i32 = MixtureInterface::regroup

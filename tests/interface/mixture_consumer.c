@@ -205,6 +205,56 @@ static void practised(void) {
     released(&m);
 }
 
+/* The same with many examples in one call, which returns whenever the experts should change. */
+static double contended(uint64_t *experts) {
+    enum { EXAMPLES = 40 * ROWS, ROUNDS = 150 };
+    static float inputs[EXAMPLES * INPUTS], targets[EXAMPLES];
+    static uint32_t order[EXAMPLES];
+    static double losses[ROUNDS];
+    uint64_t next[2] = {0, 0}, copies = 0, length = elisa_learn_specialists_cells(3);
+    uint32_t random = 11, advice[2] = {0, 0}, members[4], cancelled = 1;
+    ElisaLearnMixtureStep step = {.eta = 0.01, .momentum = 0.9, .second_decay = 0.999, .epsilon = 1e-8, .adam = 1};
+    ElisaLearnSpecialistRule aim = {.good = 1e-3, .gain = 0.05, .idle = 0.005, .most = 3, .settle = 200, .least = 1};
+    ElisaLearnMixtureContest contest = {.seed = 2, .shuffled = 1};
+    ElisaLearnMixtureRule rule = {.seed = 3};
+    double *specialists = calloc(length, sizeof *specialists);
+    for (int place = 0; place < EXAMPLES * INPUTS; place++) inputs[place] = noise(&random);
+    for (int row = 0; row < EXAMPLES; row++)
+        targets[row] = inputs[row * INPUTS] > 0 ? 2 * inputs[row * INPUTS + 1] : 1 - inputs[row * INPUTS + 1];
+    *experts = 1;
+    Mixture m = described(1, 1);
+    REQUIRE(elisa_learn_network_begin(m.router, m.router_length, m.router_cells, m.router_size, 1) == 0);
+    REQUIRE(elisa_learn_network_begin(m.experts, m.expert_length, m.expert_cells, m.expert_size, 2) == 0);
+    REQUIRE(elisa_learn_mixture_begin(WHOLE(m), 1, &rule, NULL, 0) == 0);
+    REQUIRE(elisa_learn_specialists_begin(specialists, length, 1, &aim) == 0);
+#define CONTEND(examples)                                                                                               \
+    elisa_learn_mixture_contend(WHOLE(m), &step, &contest, specialists, length, inputs, EXAMPLES * INPUTS, targets,     \
+                                examples, order, EXAMPLES, next, 2, losses, ROUNDS, advice, 2, &cancelled)
+    REQUIRE(CONTEND(EXAMPLES - 1) == SHAPE);
+    REQUIRE(CONTEND(EXAMPLES) == CANCELLED && next[0] == 0 && next[1] == 0);
+    cancelled = 0;
+    while (next[0] < ROUNDS) {
+        REQUIRE(CONTEND(EXAMPLES) == 0 && (advice[0] != 0 || next[0] == ROUNDS));
+        if (advice[0] == TAKE_OUT || advice[0] == COPY) {
+            uint64_t kept = 0;
+            for (uint32_t expert = 0; expert < *experts; expert++)
+                if (advice[0] == COPY || expert != advice[1]) members[kept++] = expert;
+            if (advice[0] == COPY) members[kept++] = advice[1];
+            Mixture other = described(kept, 1);
+            copies += advice[0] == COPY;
+            REQUIRE(elisa_learn_mixture_regroup(WHOLE(m), WHOLE(other), 1, members, kept, 0.3, copies) == 0);
+            released(&m);
+            m = other;
+            *experts = kept;
+        }
+        if (advice[0] != 0) REQUIRE(elisa_learn_specialists_restart(specialists, length, *experts) == 0);
+    }
+#undef CONTEND
+    released(&m);
+    free(specialists);
+    return losses[ROUNDS - 1];
+}
+
 int main(int count, char **values) {
     REQUIRE(count == 2 && elisa_learn_abi_version() == 1 && strstr(elisa_learn_status_text(ASLEEP), "awake") != NULL);
     ElisaLearnMixtureRule rule = {.price = 0.01, .entropy = 0.01, .seed = 3};
@@ -261,5 +311,7 @@ int main(int count, char **values) {
     practised();
     double error = 0;
     REQUIRE(grown(&error) > 1 && error < 0.08);
+    uint64_t experts;
+    REQUIRE(contended(&experts) < 0.08 && experts > 1);
     return 0;
 }

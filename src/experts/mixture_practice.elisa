@@ -1,8 +1,9 @@
 """
 Teaching a mixture of experts from many examples in one call, batch after batch, by
-any of the aims that `practice.elisa` judges rows by.
+any of the aims that `practice.elisa` judges rows by, or by letting the experts
+compete for them.
 """
-include "./mixture_learner.elisa"
+include "./mixture_growth.elisa"
 include "../credit/practice.elisa"
 
 # The examples in rows, and what each row's answer should have been.
@@ -17,6 +18,17 @@ struct MixturePractice:
     seed: usize
     # Whether the router draws the experts, and learns from each row's loss whom to choose.
     exploring: bool
+
+# Many rounds in which experts compete, which stop wherever the experts should change and go on from there.
+struct MixtureContest:
+    # Whether every round takes the examples in an order of its own, which `seed` draws.
+    shuffled: bool
+    seed: usize
+    # The numbers of the examples in this round's order, and then the round and the batch that come next.
+    order: mutable view[u32]
+    next: mutable view[u64]
+    # Each round's mean loss, as far as it has come.
+    losses: mutable view[f64]
 
 # When a practice ends before the last of its rounds: after `rounds` of them that bring no loss lower by more than `margin`, unless that is 0.
 struct MixturePatience:
@@ -74,6 +86,21 @@ extend ExpertMixtures:
                 gather_lesson(order, batch * shape.rows, lessons.targets, desk.targets, shape.rows)
                 total <- total + (try taught_batch(mixture, shape, rule, practice, desk))
 
+        # Whether the contest's arrays fit the lessons, and it stands somewhere in its rounds of EACH batches.
+        def contestable(contest: MixtureContest, lessons: MixtureLessons, shape: MixtureShape, each: usize) -> bool can[Abort.Panic]:
+            examples = contest.order.len
+            return false if examples * shape.inputs != lessons.inputs.len or examples * shape.outputs != lessons.targets.len or contest.next.len != 2
+            return false if contest.next[0] > contest.losses.len.u64() or contest.next[1] >= each.u64()
+            all number in contest.order where number.usize() < examples
+
+        def begin_round(contest: MixtureContest, round: usize) -> void can[Abort.Panic]:
+            contest.losses[round] <- 0.0
+            if round == 0:
+                for place in 0..<contest.order.len:
+                    contest.order[place] <- place.u32()
+            if contest.shuffled:
+                DenseLayer::shuffle(contest.order, contest.seed, round)
+
         def batches(examples: usize, rows: usize) -> usize:
             requires examples > 0 and rows > 0
             1 + (examples - 1) / rows
@@ -97,6 +124,29 @@ extend ExpertMixtures:
                     DenseLayer::shuffle(order[:], practice.seed, round)
                 losses[round] <- try taught_round(mixture, shape, rule, practice, lessons, order[:], desk)
                 return round + 1 if not DenseLayer::EpochControl.proceed(round + 1, losses[round])
+
+        """
+        Let the experts compete for all the lessons once for each of the contest's losses, and
+        answer what to do about them as soon as `compete` advises anything. The next call goes on
+        where this one stopped. A contest begins with `next` at nought.
+        """
+        def contend(mixture: ExpertMixture, rule: NetworkRule, specialists: mutable view[f64], contest: MixtureContest, lessons: MixtureLessons) -> SpecialistChange error[MixtureError] can[Cancellation, Abort.Panic, Memory.Allocate]:
+            shape = try checked(mixture)
+            each = batches(try example_count(shape, lessons), shape.rows)
+            raise MixtureError.Shape if not contestable(contest, lessons, shape, each)
+            inputs: mutable darray[f32] = [0.0 for _ in 0..<shape.rows * shape.inputs]
+            targets: mutable darray[f32] = [0.0 for _ in 0..<shape.rows * shape.outputs]
+            for turn in contest.next[0].usize() * each + contest.next[1].usize()..<contest.losses.len * each |inputs, targets, next: mutable view[u64] = contest.next, losses: mutable view[f64] = contest.losses| -> SpecialistChange{advice: SpecialistAdvice::Nothing, expert: 0}:
+                raise MixtureError.Cancelled if Cancellation.requested()
+                begin_round(contest, turn / each) if turn % each == 0
+                gather_lesson(contest.order, turn % each * shape.rows, lessons.inputs, inputs[:], shape.rows)
+                gather_lesson(contest.order, turn % each * shape.rows, lessons.targets, targets[:], shape.rows)
+                lesson = try compete(mixture, rule, specialists, inputs[:], targets[:])
+                raise MixtureError.Undecided if lesson.loss != lesson.loss
+                losses[turn / each] <- losses[turn / each] + lesson.loss / each.f64()
+                next[0] <- ((turn + 1) / each).u64()
+                next[1] <- ((turn + 1) % each).u64()
+                return lesson.change if lesson.change.advice != SpecialistAdvice::Nothing
 
         # The same until the PATIENCE is over.
         def practise_until(mixture: ExpertMixture, rule: NetworkRule, practice: MixturePractice, lessons: MixtureLessons, losses: mutable view[f64], patience: MixturePatience) -> usize error[MixtureError] can[Cancellation, Abort.Panic, Memory.Allocate]:
