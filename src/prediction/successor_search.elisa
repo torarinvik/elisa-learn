@@ -1,0 +1,357 @@
+"""
+Looking ahead for the best path through what a successor predictor expects.
+
+Every branch is a path of actions, the network's state after it and the features
+that the last action is expected to lead to. The search imagines all branches
+that it follows together, and the network stays as it is. Which actions are
+possible, what a path is worth, whether it ends there, which state it shows and
+what the network would see of it are the caller's, who performs `Judgement`.
+`branch_search.elisa` decides what to follow.
+"""
+include "./branch_search.elisa"
+include "./successor_forecast.elisa"
+include "./successor_learner.elisa"
+include "./correction_learner.elisa"
+
+# Performed by a search. Each answers less than zero to give the search up.
+effect Judgement:
+    # Fill in what can be done after PATH, where OBSERVATION is seen, and answer how many there are.
+    def menu(observation: view[f64], path: view[u64], actions: mutable view[u64]) -> i64
+    # Fill in what it is worth to get to FEATURES by PATH, and then a number other than zero where nothing comes after that.
+    def judge(features: view[f64], path: view[u64], worth: mutable view[f64]) -> i64
+    # The number of the state that FEATURES show, counted from 1 in the order they are first met. The start has 0.
+    def state(features: view[f64]) -> i64
+    # Fill in what the network sees where FEATURES are.
+    def look(features: view[f64], observation: mutable view[f64]) -> i64
+
+struct SuccessorModel:
+    network: DenseNetwork
+    rule: NetworkRule
+    features: usize
+    actions: usize
+    # A row of coefficients for each action, or nothing where the network has features for each.
+    catalog: view[f64]
+    # What has been learned about the predictor's errors, or empty arrays.
+    correction: Correction
+
+struct SuccessorAim:
+    queueing: bool
+    # Whether branches that get to the same state meet.
+    meeting: bool
+    width: u64
+    horizon: u64
+    budget: u64
+
+struct SuccessorPath:
+    actions: darray[u64]
+    # What each action is expected to lead to, a row for an action.
+    predictions: darray[f64]
+    score: f64
+    terminal: bool
+
+struct SuccessorPathFound:
+    # Without actions where nothing can be done.
+    path: SuccessorPath
+    evaluations: u64
+    # How many steps the search has imagined.
+    imagined: u64
+
+error SuccessorSearchError:
+    Shape
+    Setting
+    Nonfinite
+    Action
+    GivenUp
+
+module SuccessorSearches:
+    private:
+        # A branch that is followed: where it came from, by which action, and what it leads to. The first is the start.
+        struct Trails:
+            parents: mutable darray[u64]
+            actions: mutable darray[u64]
+            # The candidates they were, as the search counts them.
+            candidates: mutable darray[u64]
+            features: mutable darray[f64]
+            states: mutable darray[f32]
+
+        # Branches that may be followed, from candidate BASE on.
+        struct Waiting:
+            base: mutable u64
+            trails: mutable darray[u64]
+            actions: mutable darray[u64]
+            features: mutable darray[f64]
+            scores: mutable darray[f64]
+            ends: mutable darray[u32]
+            reached: mutable darray[u64]
+
+        # What the network's last two layers say after each trail that is to be continued, and what it sees there.
+        struct Frontier:
+            trails: mutable darray[u64]
+            observations: mutable darray[f64]
+            hidden: mutable darray[f32]
+            rates: mutable darray[f32]
+
+        # The arrays of a `BranchSearch`.
+        struct Decider:
+            counts: mutable darray[u64]
+            scores: mutable darray[f64]
+
+        struct Search:
+            decider: mutable Decider
+            trails: mutable Trails
+            waiting: mutable Waiting
+            frontier: mutable Frontier
+            best: mutable SuccessorPath
+
+        const FirstRoom: u64 = 64
+        const Largest: u64 = 0xffffffff
+
+        def smaller(left: u64, right: u64) -> u64:
+            left if left < right else right
+
+        def finite(values: view[f64]) -> bool:
+            not any value in values where value - value != 0.0
+
+        def searching(reason: SearchError) -> SuccessorSearchError:
+            match reason:
+                SearchError.Shape: SuccessorSearchError.Shape
+                SearchError.Setting: SuccessorSearchError.Setting
+                SearchError.Nonfinite: SuccessorSearchError.Nonfinite
+                SearchError.Full: SuccessorSearchError.Setting
+
+        def imagining(reason: SuccessorLearningError) -> SuccessorSearchError:
+            match reason:
+                SuccessorLearningError.Shape: SuccessorSearchError.Shape
+                SuccessorLearningError.Setting: SuccessorSearchError.Setting
+                SuccessorLearningError.Nonfinite: SuccessorSearchError.Nonfinite
+                SuccessorLearningError.Action: SuccessorSearchError.Action
+                SuccessorLearningError.Empty: SuccessorSearchError.Shape
+
+        def reading(reason: SuccessorError) -> SuccessorSearchError:
+            match reason:
+                SuccessorError.Shape: SuccessorSearchError.Shape
+                SuccessorError.Action: SuccessorSearchError.Action
+                SuccessorError.Nonfinite: SuccessorSearchError.Nonfinite
+
+        def correcting(reason: CorrectionError) -> SuccessorSearchError:
+            match reason:
+                CorrectionError.Nonfinite: SuccessorSearchError.Nonfinite
+                CorrectionError.Action: SuccessorSearchError.Action
+                CorrectionError.Setting: SuccessorSearchError.Setting
+                _: SuccessorSearchError.Shape
+
+        def outputs(model: SuccessorModel) -> usize can[Abort.Panic]:
+            NetworkLayout::width(model.network.counts, NetworkLayout::layers(model.network.counts)).usize()
+
+        def inputs(model: SuccessorModel) -> usize can[Abort.Panic]:
+            NetworkLayout::width(model.network.counts, 0).usize()
+
+        # The last hidden layer's width, or nothing for a network without one.
+        def hidden_width(model: SuccessorModel) -> usize can[Abort.Panic]:
+            layers = NetworkLayout::layers(model.network.counts)
+            NetworkLayout::width(model.network.counts, layers - 1).usize() if layers > 1 else 0
+
+        # What decides which branches to follow, before it has seen any.
+        def deciding(aim: SuccessorAim, room: u64) -> Decider error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate]:
+            counts: mutable darray[u64] = [0 for _ in 0..<BranchSearches::counts_length(room).usize()]
+            scores: mutable darray[f64] = [0.0 for _ in 0..<room.usize() + 1]
+            catch BranchSearches::begin(BranchSearch{counts: counts[:], scores: scores[:]}, SearchRule{queueing: aim.queueing, width: smaller(aim.width, aim.budget), horizon: smaller(aim.horizon, aim.budget), budget: aim.budget, room: room}):
+                _: pass
+                error reason: raise searching(reason)
+            Decider{counts: counts, scores: scores}
+
+        # A search that has only begun: the frontier is the network's own row.
+        def begun(model: SuccessorModel, aim: SuccessorAim, observation: view[f64]) -> Search error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate]:
+            layers = DenseNetworks::lent_layers(model.network)
+            states: mutable darray[f32] = [0.0 for _ in 0..<Imagination::neurons(layers)]
+            catch SuccessorLearning::state(model.network, states[:]):
+                _: pass
+                error reason: raise imagining(reason)
+            hidden: darray[f32] = [rate for rate in layers[layers.count - 2].rates] if layers.count > 1 else []
+            Search{
+                decider: try deciding(aim, smaller(FirstRoom, aim.budget)),
+                trails: Trails{parents: [0], actions: [0], candidates: [0], features: [0.0 for _ in 0..<model.features], states: states},
+                waiting: Waiting{base: 1, trails: [], actions: [], features: [], scores: [], ends: [], reached: []},
+                frontier: Frontier{trails: [0], observations: [value for value in observation], hidden: hidden, rates: [rate for rate in layers[layers.count - 1].rates]},
+                best: SuccessorPath{actions: [], predictions: [], score: 0.0, terminal: false}
+            }
+
+        # The trails that lead to one, the first after the start first.
+        def lineage(trails: Trails&, last: u64) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
+            backwards: darray[u64] =
+                while place != 0 |place: u64 = last, found: darray[u64] = []| -> found:
+                    found <- found.push(place)
+                    place <- trails.parents[place.usize()]
+            [backwards[backwards.count - 1 - index] for index in 0..<backwards.count]
+
+        def path_of(trails: Trails&, last: u64) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
+            [trails.actions[place.usize()] for place in lineage(trails, last)]
+
+        def asked_menu(model: SuccessorModel, observation: view[f64], path: view[u64], remaining: u64) -> darray[u64] error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate, Judgement]:
+            actions: mutable darray[u64] = [0 for _ in 0..<model.actions]
+            answer = Judgement.menu(observation, path, actions[:])
+            raise SuccessorSearchError.GivenUp if answer < 0
+            raise SuccessorSearchError.Action if answer > model.actions.i64()
+            raise SuccessorSearchError.Action if any place in 0..<answer.usize() where actions[place] >= model.actions.u64() or (any other in 0..<place where actions[other] == actions[place])
+            [action for action in actions[0:smaller(answer.u64(), remaining).usize()]]
+
+        # What each of some actions is expected to lead to, by what the network says at a place of the frontier.
+        def forecast(model: SuccessorModel, hidden: view[f32], rates: view[f32], actions: view[u64]) -> darray[f64] error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate]:
+            effects: mutable darray[f64] = [0.0 for _ in 0..<actions.len * model.features]
+            if model.correction.counts.len != 0:
+                doubts: mutable darray[f64] = []
+                catch Corrections::predict_menu(model.correction, hidden, rates, actions, effects[:], doubts[:]):
+                    _: pass
+                    error reason: raise correcting(reason)
+            else:
+                if model.catalog.len != 0:
+                    wide: darray[f64] = [rate.f64() for rate in rates]
+                    catch SuccessorForecasts::compose(wide[:], model.catalog, model.features, actions, effects[:]):
+                        _: pass
+                        error reason: raise reading(reason)
+                else:
+                    for place in 0..<effects.count |effects|:
+                        effects[place] <- rates[actions[place / model.features].usize() * model.features + place % model.features].f64()
+            raise SuccessorSearchError.Nonfinite if not finite(effects[:])
+            effects
+
+        def noted(model: SuccessorModel, aim: SuccessorAim, search: mutable Search&, trail: u64, path: view[u64], features: view[f64]) -> void error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate, Judgement]:
+            requires path.len > 0
+            worth: mutable f64[2] = [0.0, 0.0]
+            raise SuccessorSearchError.GivenUp if Judgement.judge(features, path, worth[:]) < 0
+            raise SuccessorSearchError.Nonfinite if worth[0] - worth[0] != 0.0
+            if aim.meeting:
+                reached = Judgement.state(features)
+                raise SuccessorSearchError.GivenUp if reached < 0
+                search.waiting.reached <- search.waiting.reached.push(reached.u64())
+            search.waiting.trails <- search.waiting.trails.push(trail)
+            search.waiting.actions <- search.waiting.actions.push(path[path.len - 1])
+            search.waiting.scores <- search.waiting.scores.push(worth[0])
+            search.waiting.ends <- search.waiting.ends.push(1 if worth[1] != 0.0 else 0)
+            for value in features |search|:
+                search.waiting.features <- search.waiting.features.push(value)
+
+        # What can be done at one place of the frontier.
+        def possible(model: SuccessorModel, search: Search&, place: usize, remaining: u64) -> darray[u64] error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate, Judgement]:
+            path = path_of(&search.trails, search.frontier.trails[place])
+            seen: darray[f64] =
+                width = search.frontier.observations.count / search.frontier.trails.count
+                [value for value in search.frontier.observations[place * width:(place + 1) * width]]
+            try asked_menu(model, seen[:], path[:], remaining)
+
+        # Judge what some actions at one place of the frontier lead to.
+        def widened(model: SuccessorModel, aim: SuccessorAim, search: mutable Search&, place: usize, actions: view[u64]) -> void error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate, Judgement]:
+            effects =
+                hidden = hidden_width(model)
+                try forecast(model, search.frontier.hidden[place * hidden:(place + 1) * hidden], search.frontier.rates[place * outputs(model):(place + 1) * outputs(model)], actions)
+            before = path_of(&search.trails, search.frontier.trails[place])
+            for number, action in actions.enumerate() |search|:
+                path: darray[u64] = [before[index] if index < before.count else action for index in 0..<before.count + 1]
+                try noted(model, aim, search, search.frontier.trails[place], path[:], effects[number * model.features:(number + 1) * model.features])
+
+        def expanded(model: SuccessorModel, aim: SuccessorAim, search: mutable Search&) -> void error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate, Judgement]:
+            for place in 0..<search.frontier.trails.count |search, remaining: u64 = aim.budget - search.decider.counts[SearchCount::Evaluated]|:
+                remaining <- |search|
+                    actions = try possible(model, search, place, remaining)
+                    try widened(model, aim, search, place, actions[:])
+                    remaining - actions.count.u64()
+                return if remaining == 0
+
+        def with_room(aim: SuccessorAim, search: mutable Search&, needed: u64) -> void error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate]:
+            return if needed <= search.decider.counts[SearchCount::Room]
+            larger: mutable Decider = try deciding(aim, smaller(needed if needed > 2 * search.decider.counts[SearchCount::Room] else 2 * search.decider.counts[SearchCount::Room], aim.budget))
+            catch BranchSearches::move(BranchSearch{counts: search.decider.counts[:], scores: search.decider.scores[:]}, BranchSearch{counts: larger.counts[:], scores: larger.scores[:]}, larger.scores.count.u64() - 1):
+                _: pass
+                error reason: raise searching(reason)
+            search.decider <- larger
+
+        # Keep the way to a candidate, which waits at PLACE.
+        def remember_best(model: SuccessorModel, search: mutable Search&, place: usize) -> void can[Abort.Panic, Memory.Allocate]:
+            search.best <-
+                places = lineage(&search.trails, search.waiting.trails[place])
+                SuccessorPath{actions: [search.trails.actions[places[index].usize()] if index < places.count else search.waiting.actions[place] for index in 0..<places.count + 1], predictions: [search.trails.features[places[index / model.features].usize() * model.features + index % model.features] if index / model.features < places.count else search.waiting.features[place * model.features + index % model.features] for index in 0..<(places.count + 1) * model.features], score: search.waiting.scores[place], terminal: search.waiting.ends[place] != 0}
+
+        # Offer the round's candidates, which wait from place FIRST on, and answer those to follow.
+        def offered(model: SuccessorModel, aim: SuccessorAim, search: mutable Search&, first: usize) -> darray[u64] error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate]:
+            try with_room(aim, search, search.decider.counts[SearchCount::Evaluated] + (search.waiting.trails.count - first).u64())
+            chosen: mutable darray[u64] = [0 for _ in 0..<search.decider.counts[SearchCount::Width].usize()]
+            count =
+                parents: darray[u64] = [search.trails.candidates[trail.usize()] for trail in search.waiting.trails[first:search.waiting.trails.count]]
+                catch BranchSearches::offer(BranchSearch{counts: search.decider.counts[:], scores: search.decider.scores[:]}, SearchOffer{parents: parents[:], scores: search.waiting.scores[first:search.waiting.scores.count], finished: search.waiting.ends[first:search.waiting.ends.count], states: search.waiting.reached[first if aim.meeting else 0:search.waiting.reached.count]}, chosen[:]):
+                    found: found
+                    error reason: raise searching(reason)
+            if search.decider.counts[SearchCount::Best] >= search.waiting.base + first.u64():
+                remember_best(model, search, (search.decider.counts[SearchCount::Best] - search.waiting.base).usize())
+            [candidate for candidate in chosen[0:count]]
+
+        def followed(model: SuccessorModel, search: mutable Search&, candidate: u64) -> void can[Abort.Panic, Memory.Allocate]:
+            place = (candidate - search.waiting.base).usize()
+            search.trails.parents <- search.trails.parents.push(search.waiting.trails[place])
+            search.trails.actions <- search.trails.actions.push(search.waiting.actions[place])
+            search.trails.candidates <- search.trails.candidates.push(candidate)
+            for index in 0..<model.features |search|:
+                search.trails.features <- search.trails.features.push(search.waiting.features[place * model.features + index])
+
+        # Imagine a step for each candidate to follow, which leads to the next frontier.
+        def continued(model: SuccessorModel, search: mutable Search&, chosen: view[u64]) -> void error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate, Judgement, Unsafe.PointerCast]:
+            first = search.trails.parents.count
+            for candidate in chosen |search|:
+                followed(model, search, candidate)
+            observations: mutable darray[f64] = [0.0 for _ in 0..<chosen.len * inputs(model)]
+            for place in 0..<chosen.len |search, observations|:
+                features: darray[f64] = [value for value in search.trails.features[(first + place) * model.features:(first + place + 1) * model.features]]
+                raise SuccessorSearchError.GivenUp if Judgement.look(features[:], observations[place * inputs(model):(place + 1) * inputs(model)]) < 0
+            next: mutable darray[f32] = [0.0 for _ in 0..<chosen.len * search.trails.states.count / first]
+            hidden: mutable darray[f32] = [0.0 for _ in 0..<chosen.len * hidden_width(model)]
+            rates: mutable darray[f32] = [0.0 for _ in 0..<chosen.len * outputs(model)]
+            _ =
+                before: darray[f32] =
+                    neurons = next.count / chosen.len
+                    [search.trails.states[search.trails.parents[first + index / neurons].usize() * neurons + index % neurons] for index in 0..<next.count]
+                narrow: darray[f32] = [value.f32() for value in observations]
+                catch SuccessorLearning::imagine(model.network, model.rule, before[:], narrow[:], next[:], hidden[:], rates[:]):
+                    _: pass
+                    error reason: raise imagining(reason)
+            for potential in next |search|:
+                search.trails.states <- search.trails.states.push(potential)
+            search.frontier <- Frontier{trails: [(first + place).u64() for place in 0..<chosen.len], observations: observations, hidden: hidden, rates: rates}
+
+        def forgotten(search: mutable Search&) -> void can[Abort.Panic, Memory.Allocate]:
+            search.waiting <- Waiting{base: search.decider.counts[SearchCount::Evaluated] + 1, trails: [], actions: [], features: [], scores: [], ends: [], reached: []}
+
+        def unfit(reason: NetworkError) -> SuccessorSearchError:
+            match reason:
+                NetworkError.Shape: SuccessorSearchError.Shape
+                NetworkError.Setting: SuccessorSearchError.Setting
+
+        def fits(model: SuccessorModel, aim: SuccessorAim, observation: view[f64]) -> void error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate]:
+            raise SuccessorSearchError.Setting if aim.width == 0 or aim.horizon == 0 or aim.budget == 0 or (aim.queueing and not aim.meeting)
+            raise SuccessorSearchError.Shape if model.features == 0 or model.actions == 0 or model.actions.u64() > Largest or observation.len == 0
+            catch DenseNetworks::checked(model.network, model.rule):
+                _: pass
+                error reason: raise unfit(reason)
+            raise SuccessorSearchError.Shape if model.network.counts[0] != 1
+            if model.correction.counts.len == 0:
+                raise SuccessorSearchError.Shape if model.catalog.len % model.actions != 0
+                raise SuccessorSearchError.Shape if outputs(model) != model.features * (model.actions if model.catalog.len == 0 else model.catalog.len / model.actions)
+
+        # Go on for as long as there are branches to follow, and answer how many steps that imagined.
+        def pursued(model: SuccessorModel, aim: SuccessorAim, search: mutable Search&) -> u64 error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate, Judgement, Unsafe.PointerCast]:
+            while search.frontier.trails.count != 0 |search|:
+                chosen = |search|
+                    first = search.waiting.trails.count
+                    try expanded(model, aim, search)
+                    try offered(model, aim, search, first)
+                return search.decider.counts[SearchCount::Followed] if chosen.count == 0
+                try continued(model, search, chosen[:])
+                if not aim.queueing:
+                    forgotten(search)
+            search.decider.counts[SearchCount::Followed]
+
+    public:
+        # Look for the best path from where the network is, which sees OBSERVATION now.
+        def plan(model: SuccessorModel, aim: SuccessorAim, observation: view[f64]) -> SuccessorPathFound error[SuccessorSearchError] can[Abort.Panic, Memory.Allocate, Judgement, Unsafe.PointerCast]:
+            try fits(model, aim, observation)
+            search: mutable Search = try begun(model, aim, observation)
+            imagined = try pursued(model, aim, &search)
+            SuccessorPathFound{path: search.best, evaluations: search.decider.counts[SearchCount::Evaluated], imagined: imagined}

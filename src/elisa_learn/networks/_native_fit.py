@@ -342,6 +342,23 @@ def native_fit(owner: Any, members: Callable[[], Sequence[MultilayerGLE]], epoch
     return NativeFit(owner, reference, native, moments, rates, rule)
 
 
+def dense_network_of(model: MultilayerGLE, *, moments: bool = True) -> DenseNetwork:
+    """A copy of a CPU network in the library's layout, with all it has learned, and with its moments unless told not to."""
+    layers, kept = model._layers, 0
+    if moments:
+        kept = 2 if any(len(layer.second_moment) for layer in layers) else int(any(len(layer.velocity) for layer in layers))
+    native = DenseNetwork._described(1, layers[0].batch, [layers[0].inputs, *(layer.outputs for layer in layers)],
+                                     [layer.activation for layer in layers], [_extras(layer) for layer in layers], kept)
+    for position, layer in enumerate(layers):
+        native.part(position, "eta_scale")[0] = layer.eta_scale
+        for name in PARTS:
+            values = None if name == "eta_scale" or (not moments and name in _MOMENTS) else getattr(layer, name)
+            if values is not None and len(values):
+                native.part(position, name)[:] = memoryview(values)
+    native._counts[2], native._counts[3] = model._steps, model._adam_steps
+    return native
+
+
 def networks_of(native: DenseNetwork | DensePopulation) -> list[MultilayerGLE]:
     """The networks that the library's arrays hold, on the CPU."""
     from .._network import MultilayerGLE

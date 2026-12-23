@@ -9,7 +9,7 @@ from random import Random
 from typing import Any
 
 from elisa_learn._library_binding import library
-from elisa_learn._reward._actor_batch import _described
+from elisa_learn.networks._native_fit import dense_network_of
 from elisa_learn.models import BeliefPlanner, WorldModel
 from tests.interface.test_predictions import borrowed
 
@@ -61,7 +61,7 @@ class NativeWorld:
     """The arrays of a model that starts out as one of Python's."""
 
     def __init__(self, model: WorldModel) -> None:
-        network = _described(model.network)
+        network = dense_network_of(model.network)
         shape = Shape(FEATURES, model.state, WIDTH, model._shape["parts"], 4, model.floor, model.withhold, model.timed)
         size = library().elisa_learn_world_memory
         size.restype = c_size_t
@@ -115,7 +115,7 @@ class WorldTest(unittest.TestCase):
         if native is not None:
             found = doubles(3)
             native.call("learn", byref(RULE), shown, choices, vectors, array("d", lengths), rewards, over, found)
-            expected = _described(model.network)
+            expected = dense_network_of(model.network)
             self.assertEqual(native.arrays[0], expected._counts)
             self.agree(model, found, losses.values())
             self.agree(model, native.arrays[1], expected._cells)

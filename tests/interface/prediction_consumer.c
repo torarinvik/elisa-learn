@@ -9,7 +9,7 @@
 #include "elisa_learn_predictions.h"
 
 enum { BATCH = 4, STEPS = 8, ROWS = BATCH * STEPS, INPUTS = 2, HIDDEN = 12, LAYERS = 2, ACTIONS = 3, FEATURES = 2, SEEN = 2 };
-enum { SHAPE = 1, NONFINITE = 2, SETTING = 11, NO_ACTION = 24, EMPTY = 25 };
+enum { SHAPE = 1, NONFINITE = 2, CANCELLED = 5, SETTING = 11, NO_ACTION = 24, EMPTY = 25 };
 
 #define REQUIRE(condition)                                            \
     do {                                                              \
@@ -113,6 +113,71 @@ static void imagined(Network network, const float *state, size_t outputs) {
     free(before);
 }
 
+/* What a plan is asked: get far along the first feature, by two actions at a time, and what was found. */
+typedef struct {
+    uint64_t actions[4], count, evaluations;
+    double predictions[4 * FEATURES], score;
+    int judged, asked;
+} Wish;
+
+static int64_t menu(void *context, double *observation, uint64_t *path, uint64_t count, uint64_t *actions) {
+    Wish *wish = context;
+    REQUIRE(observation != NULL && (count == 0 || path[count - 1] < ACTIONS));
+    actions[0] = 0, actions[1] = 2;
+    return ++wish->asked < 1000 ? 2 : -1;
+}
+
+static int64_t judge(void *context, double *features, uint64_t *path, uint64_t count, double *worth) {
+    Wish *wish = context;
+    REQUIRE(path != NULL && count > 0);
+    worth[0] = features[0], worth[1] = 0;
+    return ++wish->judged > 100 ? -1 : 0;
+}
+
+static int64_t state(void *context, double *features) {
+    (void)context, (void)features;
+    return -1;
+}
+
+static int64_t look(void *context, double *features, double *observation) {
+    (void)context;
+    memcpy(observation, features, INPUTS * sizeof *observation);
+    return 0;
+}
+
+static void planned(void *context, ElisaLearnSuccessorPath *path) {
+    Wish *wish = context;
+    REQUIRE(path->count <= 4 && path->terminal == 0);
+    memcpy(wish->actions, path->actions, path->count * sizeof *path->actions);
+    memcpy(wish->predictions, path->predictions, path->count * FEATURES * sizeof *path->predictions);
+    wish->count = path->count, wish->evaluations = path->evaluations, wish->score = path->score;
+}
+
+/* The first feature grows by the first action, so the best path takes it every time. */
+static void looks_ahead(Network network, const double *catalog, size_t coefficients) {
+    const double seen[INPUTS] = {0.3, -0.6};
+    Wish wish = {{0}, 0, 0, {0}, 0, 0, 0};
+    ElisaLearnSuccessorJudge calls = {&wish, menu, judge, state, look, planned};
+    ElisaLearnSuccessorAim aim = {.features = FEATURES, .actions = ACTIONS, .width = 2, .horizon = 3, .budget = 50};
+    float *before = malloc(network.size * sizeof *before);
+    REQUIRE(before != NULL);
+    memcpy(before, network.cells, network.size * sizeof *before);
+#define PLAN() elisa_learn_successor_plan(NET(network), &rule, &aim, catalog, coefficients * ACTIONS, NULL, 0, NULL, 0, seen, INPUTS, &calls)
+    REQUIRE(PLAN() == 0 && wish.count == 3 && wish.evaluations == 10 && wish.judged == 10 && wish.asked == 5);
+    REQUIRE(wish.actions[0] == 0 && wish.actions[1] == 0 && wish.actions[2] == 0);
+    REQUIRE(wish.score == wish.predictions[2 * FEATURES] && wish.score > wish.predictions[0]);
+    REQUIRE(memcmp(before, network.cells, network.size * sizeof *before) == 0);
+    wish.asked = 1000;
+    REQUIRE(PLAN() == CANCELLED);
+    aim.meeting = 1, wish.asked = 0;
+    REQUIRE(PLAN() == CANCELLED);
+    aim.width = 0;
+    REQUIRE(PLAN() == SETTING);
+    aim.width = 2, aim.features = FEATURES + 1;
+    REQUIRE(PLAN() == SHAPE);
+    free(before);
+}
+
 /* A single row forecasts with weights copied from the network that learned. */
 static void forecasts(Network teacher, const double *catalog, size_t coefficients) {
     Network single = begun(1, FEATURES * (coefficients ? coefficients : ACTIONS));
@@ -147,6 +212,7 @@ static void forecasts(Network teacher, const double *catalog, size_t coefficient
     const uint64_t none = ACTIONS;
     REQUIRE(elisa_learn_successor_read(weights, weight_count, bias, bias_count, hidden, hidden_count, catalog,
                                        coefficients * ACTIONS, FEATURES, &none, 1, again, FEATURES) == NO_ACTION);
+    looks_ahead(single, catalog, coefficients);
     ended(single);
 }
 

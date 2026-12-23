@@ -27,7 +27,7 @@ from .._layers import _sequence_buffer
 from .._library_calls import choice, in_pieces, lend, quick
 from .._network import MultilayerGLE
 from ..networks._dense_network import PARTS, DenseNetwork
-from ..networks._native_fit import _extras
+from ..networks._native_fit import _extras, dense_network_of
 from ._critics import Critic, CriticSet, learning_rate, unit_interval
 from ._environment import turns_taken
 
@@ -108,22 +108,6 @@ def _lent(values: Any, code: str) -> Any:
     return view if view.format == code and view.ndim == 1 and view.c_contiguous and len(view) else None
 
 
-def _described(model: MultilayerGLE) -> DenseNetwork:
-    """The network in the library's layout, with everything it has learned."""
-    layers = model._layers
-    moments = 2 if any(len(layer.second_moment) for layer in layers) else int(any(len(layer.velocity) for layer in layers))
-    native = DenseNetwork._described(1, layers[0].batch, [layers[0].inputs, *(layer.outputs for layer in layers)],
-                                     [layer.activation for layer in layers], [_extras(layer) for layer in layers], moments)
-    for position, layer in enumerate(layers):
-        native.part(position, "eta_scale")[0] = layer.eta_scale
-        for name in _SHOWN:
-            values = getattr(layer, name)
-            if values is not None and len(values):
-                native.part(position, name)[:] = memoryview(values)
-    native._counts[2], native._counts[3] = model._steps, model._adam_steps
-    return native
-
-
 class BatchActorCritic:
     """Learn discrete actions in many environments at once from a CPU MultilayerGLE.
 
@@ -178,7 +162,7 @@ class BatchActorCritic:
             raise ValueError("hidden_learning_rate requires hidden layers without time constants of their own")
         copied = model.with_batch(rows)
         copied._models(dt)
-        native = _described(copied)
+        native = dense_network_of(copied)
         counts, cells, values = array("Q", bytes(8 * (_NETWORK + len(native._counts) + rows))), c_uint64(), c_uint64()
         _call("describe", *_borrowed(counts), *_borrowed(native._counts), rows, actions, len(self._critics), layer, taught)
         _call("sizes", *_borrowed(counts), byref(cells), 1, byref(values), 1)

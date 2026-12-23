@@ -8,7 +8,7 @@ from ctypes import Structure, byref, c_double, c_uint32, c_uint64
 from random import Random
 
 from elisa_learn import MultilayerGLE, RowTrainer
-from elisa_learn._reward._actor_batch import _described
+from elisa_learn.networks._native_fit import dense_network_of
 from elisa_learn.objectives import ChoiceLikelihood, NormalLikelihood, SquaredError
 from elisa_learn.plasticity import ContextAdapters
 from tests.interface.test_worlds import called
@@ -30,7 +30,7 @@ class AdapterTest(unittest.TestCase):
             for layers in ((0, 1), (1,)):
                 with self.subTest(objective=type(objective).__name__, layers=layers):
                     network = MultilayerGLE.from_widths(ROWS, WIDTHS, seed=2)
-                    lent, adapters = _described(network), ContextAdapters(RowTrainer(network), CONTEXTS, layers=layers)
+                    lent, adapters = dense_network_of(network), ContextAdapters(RowTrainer(network), CONTEXTS, layers=layers)
                     contexts = array("I", [generator.randrange(CONTEXTS) for _ in range(ROWS * BATCHES)])
                     inputs = array("f", [generator.gauss(0, 1) for _ in range(ROWS * BATCHES * WIDTHS[0])])
                     targets = array("f", [float(generator.random() < 0.3) for _ in range(ROWS * BATCHES * wanted)])

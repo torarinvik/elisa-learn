@@ -356,9 +356,11 @@ as [`OutcomeSuccessor`](outcome_successors.md) does. Save the network with
 
 To plan ahead, `elisa_learn_successor_imagine` moves copies of the network's
 state on by one observation each, all in one call, while the network stays
-where it is. `elisa_learn_search_offer` takes the scores you give the
-candidates of one round and answers which of them to follow next, as
-[`SuccessorPlanner`](successor_planning.md) does.
+where it is. `elisa_learn_successor_plan` looks for the best path by itself, as
+[`SuccessorPlanner`](successor_planning.md) does: it calls your functions to
+learn what is possible, what a path is worth and what the network would see. For
+a model of your own, `elisa_learn_search_offer` takes the scores you give the
+candidates of one round and answers which of them to follow next.
 
 A correction learns, while an agent acts, what a trained predictor gets wrong,
 and says how sure it is. It is two arrays that you own. In Python,

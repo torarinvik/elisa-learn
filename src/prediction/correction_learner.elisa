@@ -372,6 +372,14 @@ module Corrections:
             can Activity with DoubleActivity(hidden, rates):
                 try forecast_one(correction, hidden.len, rates.len, action, means, variance)
 
+        # What a plan expects of a menu of actions: `predict`, or `predict_one` where descriptors tell its only action apart.
+        def predict_menu(correction: Correction, hidden: view[f32], rates: view[f32], actions: view[u64], means: mutable view[f64], variances: mutable view[f64]) -> void error[CorrectionError] can[Abort.Panic]:
+            can Activity with SingleActivity(hidden, rates):
+                if actions.len == 1 and composed(correction):
+                    try forecast_one(correction, hidden.len, rates.len, actions[0], means, variances)
+                else:
+                    try forecast(correction, hidden.len, rates.len, actions, means, variances)
+
         # Learn from the features that ACTION really led to. A refused call changes nothing.
         def update(correction: Correction, hidden: view[f32], rates: view[f32], action: u64, target: view[f64]) -> void error[CorrectionError] can[Abort.Panic, Memory.Allocate]:
             can Activity with SingleActivity(hidden, rates):

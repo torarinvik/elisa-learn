@@ -1,0 +1,103 @@
+"""
+The part of the C interface that looks ahead for the best path of actions through
+what a successor predictor expects, as `successors.elisa` describes predictors.
+`elisa_learn_predictions.elisa` includes it and has the rules for all of it.
+
+The network has one row and has seen where things are now, which `observation`
+says for `menu`; the search leaves it as it is. `catalog` and the correction, two
+arrays that `corrections.elisa` describes, may be empty. The search follows `width`
+branches at once and imagines them together. With `queueing` 0 it follows the best
+of each round. Otherwise the branches wait in a queue, and those with the fewest
+steps less what they are worth go first, which takes a `state` function.
+
+The search calls back to learn what is possible and what it is worth. A callback
+that answers less than zero gives it up, which is status 5. Status 2 says that a
+prediction or a score is not a finite number, and 24 that a menu names no action or
+one twice.
+"""
+include "../prediction/successor_search.elisa"
+include "./successors.elisa"
+
+# A path, which lasts for the call that hands it over.
+struct ElisaLearnSuccessorPath layout(c):
+    actions: u64&?
+    # What each action is expected to lead to, a row for an action.
+    predictions: f64&?
+    count: u64
+    score: f64
+    # Nonzero where nothing comes after it.
+    terminal: u64
+    # How many paths have been judged, and how many steps imagined.
+    evaluations: u64
+    imagined: u64
+
+struct ElisaLearnSuccessorJudge layout(c):
+    # Handed to every callback as it is.
+    context: mutable void&?
+    # Fill in the actions that are possible where the observation is seen after a path, and answer how many. There is room for all.
+    menu: fn(mutable void&?, f64&?, u64&?, u64, mutable u64&?) -> i64
+    # Fill in what it is worth to get to some features by a path, and then a number other than zero where nothing comes after that.
+    judge: fn(mutable void&?, f64&?, u64&?, u64, mutable f64&?) -> i64
+    # The number of the state that some features show, from 0 for the start's. Branches meet in states where `meeting` is set.
+    state: fn(mutable void&?, f64&?) -> i64
+    # Fill in what the network sees where the features are.
+    look: fn(mutable void&?, f64&?, mutable f64&?) -> i64
+    # Take the path. It is not called where nothing can be done.
+    planned: fn(mutable void&?, ElisaLearnSuccessorPath&?) -> void
+
+struct ElisaLearnSuccessorAim layout(c):
+    features: u64
+    actions: u64
+    width: u64
+    # How many steps to look ahead, and how many paths to judge.
+    horizon: u64
+    budget: u64
+    queueing: u32
+    # Other than 0 where `state` is there to be called.
+    meeting: u32
+
+extend SuccessorInterface:
+    private:
+        const Cancelled: i32 = 5
+
+        def abandoned(reason: SuccessorSearchError) -> i32:
+            match reason:
+                SuccessorSearchError.Shape: Shape
+                SuccessorSearchError.Setting: Setting
+                SuccessorSearchError.Nonfinite: Nonfinite
+                SuccessorSearchError.Action: Action
+                SuccessorSearchError.GivenUp: Cancelled
+
+        def start(values: view[u64]) -> u64&? can[Abort.Panic]:
+            null if values.len == 0 else &values[0]
+
+        handler static Calling(judge: ElisaLearnSuccessorJudge&) for Judgement:
+            def menu(observation: view[f64], path: view[u64], actions: mutable view[u64]) -> i64:
+                judge.menu(judge.context, &observation[0], start(path), path.len.u64(), &actions[0])
+
+            def judge(features: view[f64], path: view[u64], worth: mutable view[f64]) -> i64:
+                judge.judge(judge.context, &features[0], start(path), path.len.u64(), &worth[0])
+
+            def state(features: view[f64]) -> i64:
+                judge.state(judge.context, &features[0])
+
+            def look(features: view[f64], observation: mutable view[f64]) -> i64:
+                judge.look(judge.context, &features[0], &observation[0])
+
+        def handed_over(judge: ElisaLearnSuccessorJudge&, found: SuccessorPathFound&) -> void can[Abort.Panic]:
+            return if found.path.actions.count == 0
+            path = ElisaLearnSuccessorPath{actions: &found.path.actions[0], predictions: &found.path.predictions[0], count: found.path.actions.count.u64(), score: found.path.score, terminal: 1 if found.path.terminal else 0, evaluations: found.evaluations, imagined: found.imagined}
+            judge.planned(judge.context, &path)
+
+    public:
+        def plan(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnSuccessorRule&, aim: ElisaLearnSuccessorAim&, catalog: view[f64], correction_counts: mutable view[u64], correction_values: mutable view[f64], observation: view[f64], judge: ElisaLearnSuccessorJudge&) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            model = SuccessorModel{network: DenseNetwork{counts: counts, cells: cells}, rule: ruled(rule), features: aim.features.usize(), actions: aim.actions.usize(), catalog: catalog, correction: Correction{counts: correction_counts, values: correction_values}}
+            can Judgement with Calling(judge):
+                catch SuccessorSearches::plan(model, SuccessorAim{queueing: aim.queueing != 0, meeting: aim.meeting != 0, width: aim.width, horizon: aim.horizon, budget: aim.budget}, observation):
+                    found:
+                        handed_over(judge, &found)
+                        return Success
+                    error reason:
+                        return abandoned(reason)
+
+export fn elisa_learn_successor_plan(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnSuccessorRule&, aim: ElisaLearnSuccessorAim&, catalog: view[f64], correction_counts: mutable view[u64], correction_values: mutable view[f64], observation: view[f64], judge: ElisaLearnSuccessorJudge&) -> i32 = SuccessorInterface::plan

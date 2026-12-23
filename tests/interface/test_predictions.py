@@ -23,7 +23,7 @@ from typing import Any
 from elisa_learn import SuccessorPredictor
 from elisa_learn._library_binding import lent, library
 from elisa_learn._prediction import _successor_adaptation
-from elisa_learn._reward._actor_batch import _described
+from elisa_learn.networks._native_fit import dense_network_of
 
 HEADER = Path(__file__).resolve().parents[2] / "build" / "elisa_learn_predictions.h"
 KINDS = {"uint64_t *": "LP_c_ulong", "size_t": "c_ulong", "double *": "LP_c_double", "const char *": "c_char_p"}
@@ -92,7 +92,7 @@ class LearningTest(unittest.TestCase):
                                                    action_descriptors=descriptors, **TIMING)
                     train = {"eta": 0.01, "encoded_actions": True, **options}
                     predictor.train_blocks(frames, codes, wanted, **train)
-                    native = _described(predictor.network)
+                    native = dense_network_of(predictor.network)
                     rule = Rule(**TIMING, eta=0.01, momentum=0.9, second_decay=0.999, epsilon=1e-8, adam=1)
                     plan = Plan(FEATURES, ACTIONS, options["block"], options.get("checkpoint_steps", 0),
                                 options.get("passes", 1), options.get("start", False),
@@ -100,7 +100,7 @@ class LearningTest(unittest.TestCase):
                     given = observations, actions, features, *none, predictor._catalog, array("f")
                     self.assertEqual(learn(native, rule, plan, given),
                                      predictor.train_blocks(frames, codes, wanted, **train))
-                    expected = _described(predictor.network)
+                    expected = dense_network_of(predictor.network)
                     self.assertEqual(native._counts, expected._counts)
                     self.assertEqual(memoryview(native._cells).tobytes(), memoryview(expected._cells).tobytes())
 

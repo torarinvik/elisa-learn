@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from array import array
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterable, Mapping
 from ctypes import POINTER, c_char_p, c_double, c_int32, c_size_t, c_uint64
 from functools import lru_cache
 from hashlib import sha256
@@ -325,10 +325,6 @@ class SuccessorAdapter:
                     actions: Iterable[SupportsIndex] | None = None) -> tuple[float, ...]:
         """Read epistemic variances for an action menu without computing predicted features."""
         return tuple(self._forecast_menu(self._packed(snapshot), self._menu(actions), False, True)[1])
-
-    def _feature_rows(self, snapshot: SuccessorSnapshot, actions: Sequence[int]) -> Iterator[tuple[float, ...]]:
-        """Planning holds the adapter lock. Each iterator owns its completed menu."""
-        return self._row.iter_unpack(self._forecast_menu(self._packed(snapshot), array("Q", actions), True, False)[0])
 
     def update(self, snapshot: SuccessorSnapshot, executed_action: SupportsIndex,
                next_features: Iterable[float]) -> None:

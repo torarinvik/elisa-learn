@@ -11,7 +11,7 @@ from typing import Any
 
 from elisa_learn import MultilayerGLE
 from elisa_learn._library_binding import library
-from elisa_learn._reward._actor_batch import _described
+from elisa_learn.networks._native_fit import dense_network_of
 from elisa_learn.hierarchy import PredictiveHierarchy
 from elisa_learn.plasticity import resized
 from tests.interface.test_predictions import borrowed
@@ -80,7 +80,7 @@ class ResizeTest(unittest.TestCase):
                 network = MultilayerGLE.from_widths(2, (3, 4, 4, 2), seed=1)
                 network.train([[[generator.gauss(0, 1) for _ in range(3)] for _ in range(2)]] * 4, [[[0.5, -0.5]] * 2] * 4,
                               dt=0.5, tau_m=1.0, tau_r=0.5, eta=0.01, optimizer="adam")
-                own, expected = _described(network), _described(resized(network, layer, kept, added=added, seed=9))
+                own, expected = dense_network_of(network), dense_network_of(resized(network, layer, kept, added=added, seed=9))
                 counts, cells = expected._counts[:], floats(len(expected._cells))
                 called("network_resize", own._counts, own._cells, counts, cells, c_uint64(layer), array("I", kept),
                        c_uint64(9))
