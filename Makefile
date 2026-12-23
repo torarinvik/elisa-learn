@@ -434,6 +434,18 @@ test-without-python:
 	scripts/without_python.sh --self-test
 	ELISA_ALLOW_STALE_STAGE1=1 scripts/without_python.sh $(MAKE) --always-make test-library PYTHON=
 
+# Debian and Ubuntu, as root: the same tests in a root folder that holds no Python at all. The first target also builds
+# there, with the compiler installed in COMPILER, and so shows what building needs. The second runs what was built
+# outside, in a root folder without any compiler, and so shows what running needs.
+COMPILER ?= $(HOME)/.elisac
+.PHONY: python-free-build python-free-run
+python-free-build:
+	scripts/python_free_root.sh "$(COMPILER)" . -- make -j4 test-library PYTHON=
+
+python-free-run:
+	$(MAKE) test-library PYTHON=
+	scripts/python_free_root.sh none . -- make test-library PYTHON=
+
 .PHONY: ridge-qr test-ridge-qr
 ridge-qr: $(QR_MODULE)
 

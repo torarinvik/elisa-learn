@@ -23,7 +23,14 @@ make library                # the library, a static archive and a C header
 make test-library PYTHON=   # Elisa and C callers, with no Python at all
 make test-without-python    # builds it and tests those callers where Python can neither start nor load
 make test-library           # the Elisa and C callers, and the Python binding against both
+make python-free-build      # builds and tests as root in a folder that holds no Python at all
+make python-free-run        # runs there what was built outside, without any compiler
 ```
+
+The last two need Debian or Ubuntu. Building needs `make`, a C compiler and the
+Elisa compiler, which needs LLVM 23 with `clang` and `lld`. Building that
+compiler itself also needs `llvm-23-dev`, which brings Python with it. A program
+that uses the library needs none of these.
 
 `make library` writes `build/elisa_learn.h`, `build/elisa_learn_networks.h`,
 `build/elisa_learn_credit.h`, `build/elisa_learn_policies.h`,
