@@ -11,6 +11,7 @@ action teaches carries over to the others. The variances say how unsure the
 correction is, without the noise of the observations.
 """
 include "./correction_layout.elisa"
+include "./recorded_rows.elisa"
 include "../estimation/square_root_ridge.elisa"
 
 error CorrectionError:
@@ -29,6 +30,19 @@ error CorrectionError:
 struct CorrectionRule:
     precision: f64
     noise: f64
+
+# Steps an agent really made: a row of the predictor's last hidden rates and of its last layer's before each, the action, and a row of the features it led to.
+struct CorrectionStretch:
+    hidden: RecordedRows
+    rates: RecordedRows
+    actions: view[u64]
+    features: RecordedRows
+
+# What every action that has learned holds: which action it is, and a row of its factor and of its targets.
+struct CorrectionHeads:
+    owners: mutable view[u64]
+    factors: mutable view[f64]
+    targets: mutable view[f64]
 
 module Corrections:
     private:
@@ -307,6 +321,25 @@ module Corrections:
                 try rotated(correction, index, design[:], residuals[:])
             kept(correction, index - 1 if index != 0 else try opened(correction, 0 if composed(correction) else action.usize()), learned.factor[:], learned.targets[:])
 
+        # How many heads ACTIONS still need, which are all in the catalog.
+        def unseen(counts: mutable view[u64], actions: view[u64]) -> usize can[Abort.Panic, Memory.Allocate]:
+            slots = CorrectionLayout::slots(counts)
+            marks: mutable darray[bool] = [false for _ in slots]
+            for action in actions |marks|:
+                marks[action.usize() if marks.len > 1 else 0] <- true
+            count place, mark in marks.enumerate() where mark and slots[place] == 0
+
+        # The room there is where it is enough for HEADS, and else twice as much or what they need, but no more than there can be.
+        def room_for(counts: view[u64], heads: usize) -> usize can[Abort.Panic]:
+            room = counts[CorrectionCount::Room].usize()
+            return room if heads <= room
+            min(max(2 * room, heads), CorrectionLayout::owners(counts))
+
+        # How long a head's factor and its targets are.
+        def lengths(counts: view[u64]) -> (factor: usize, block: usize) can[Abort.Panic]:
+            place = CorrectionLayout::bounds(counts, 0)
+            (place.targets - place.first, place.weights - place.targets)
+
     public:
         # Fill in the counts of a correction with room for ROOM heads that reads these of the hidden rates.
         def describe(counts: mutable view[u64], hidden: u64, selected: view[u64], groups: u64, actions: u64, outputs: u64, room: u64) -> void error[CorrectionError] can[Abort.Panic]:
@@ -423,3 +456,78 @@ module Corrections:
                 source.counts.len - source.counts[CorrectionCount::Room].usize() + heads
             for index in CorrectionCount::Heads..<target.counts.len |target|:
                 target.counts[index] <- source.counts[index] if index < learned else 0
+
+        # How long the arrays are that `grow` moves a correction to, so that each of ACTIONS can learn: no longer than now where all of them have room, and else with room for twice as many heads or more.
+        def grown(counts: mutable view[u64], actions: view[u64]) -> (counts: usize, values: usize) error[CorrectionError] can[Abort.Panic, Memory.Allocate]:
+            length = try values(counts)
+            raise CorrectionError.Action if any action in actions where action >= counts[CorrectionCount::Actions]
+            added = room_for(counts, counts[CorrectionCount::Heads].usize() + unseen(counts, actions)) - counts[CorrectionCount::Room].usize()
+            head =
+                place = CorrectionLayout::bounds(counts, 0)
+                place.last - place.first
+            (counts.len + added, length + added * head)
+
+        # Copy SOURCE into the arrays of TARGET, which hold nothing yet and are as long as `grown` says.
+        def grow(source: Correction, target: Correction) -> void error[CorrectionError] can[Abort.Panic]:
+            try checked(source)
+            raise CorrectionError.Shape if target.counts.len < source.counts.len
+            for index in 0..<target.counts.len |target|:
+                target.counts[index] <- source.counts[index] if index < CorrectionCount::Room else 0
+            target.counts[CorrectionCount::Room] <- source.counts[CorrectionCount::Room] + (target.counts.len - source.counts.len).u64()
+            try Corrections::move(source, target)
+
+        """
+        Learn from the steps of STRETCH in turn, and write how many were taken to TAKEN. A step
+        that is refused changes nothing, and those before it stay learned.
+        """
+        def follow(correction: Correction, stretch: CorrectionStretch, taken: mutable view[u64]) -> void error[CorrectionError] can[Abort.Panic, Memory.Allocate]:
+            try checked(correction)
+            hidden = correction.counts[CorrectionCount::Hidden].usize()
+            rates = rates_length(correction)
+            raise CorrectionError.Shape if taken.len != 1
+            taken[0] <- 0
+            raise CorrectionError.Shape if not Recordings::fit(stretch.hidden, stretch.actions.len, hidden) or not Recordings::fit(stretch.rates, stretch.actions.len, rates) or not Recordings::fit(stretch.features, stretch.actions.len, CorrectionLayout::outputs(correction.counts))
+            rows: mutable darray[f64] = [0.0 for _ in 0..<hidden + rates + CorrectionLayout::outputs(correction.counts)]
+            for step, action in stretch.actions.enumerate() |correction, taken, activity: mutable view[f64] = rows[0:hidden], read: mutable view[f64] = rows[hidden:hidden + rates], actual: mutable view[f64] = rows[hidden + rates:]|:
+                Recordings::read(stretch.hidden, step, activity)
+                Recordings::read(stretch.rates, step, read)
+                Recordings::read(stretch.features, step, actual)
+                try update_wide(correction, activity, read, action, actual)
+                taken[0] <- step.u64() + 1
+
+        # How long the factor and the targets of an action that has learned are.
+        def rows(counts: view[u64]) -> (factor: usize, block: usize) error[CorrectionError] can[Abort.Panic]:
+            _ = try values(counts)
+            lengths(counts)
+
+        # Copy what every action has learned into HEADS, in the order of the actions.
+        def shown(correction: Correction, heads: CorrectionHeads) -> void error[CorrectionError] can[Abort.Panic]:
+            try checked(correction)
+            learned = correction.counts[CorrectionCount::Heads].usize()
+            factor, block = lengths(correction.counts)
+            raise CorrectionError.Shape if heads.owners.len != learned or heads.factors.len != learned * factor or heads.targets.len != learned * block
+            for owner, found in CorrectionLayout::slots(correction.counts).enumerate() |row: usize = 0|:
+                if found != 0:
+                    raise CorrectionError.Shape if row == learned or found.usize() > learned
+                    heads.owners[row] <- owner.u64()
+                    _ =
+                        head = CorrectionLayout::head(correction, found.usize() - 1)
+                        copied(head.upper, heads.factors[row * factor:(row + 1) * factor])
+                        copied(head.targets, heads.targets[row * block:(row + 1) * block])
+                    row <- row + 1
+
+        # Give a correction that has learned nothing the heads that `shown` wrote. After a refusal it may hold some of them.
+        def filled(correction: Correction, heads: CorrectionHeads) -> void error[CorrectionError] can[Abort.Panic]:
+            try checked(correction)
+            factor, block = lengths(correction.counts)
+            raise CorrectionError.Shape if heads.factors.len != heads.owners.len * factor or heads.targets.len != heads.owners.len * block
+            for row, owner in heads.owners.enumerate() |correction|:
+                try restore(correction, owner, heads.factors[row * factor:(row + 1) * factor], heads.targets[row * block:(row + 1) * block])
+
+        # Whether two corrections read the same rates of the same predictor's shape, with one prior and one catalog, whatever they have learned.
+        def alike(one: Correction, other: Correction) -> bool error[CorrectionError] can[Abort.Panic]:
+            try checked(one)
+            try checked(other)
+            return false if any index in 0..<CorrectionCount::Room where one.counts[index] != other.counts[index]
+            return false if any index in 0..<CorrectionLayout::selected(one.counts).len where one.counts[CorrectionCount::Fixed + index] != other.counts[CorrectionCount::Fixed + index]
+            all index in 0..<CorrectionLayout::Settings + CorrectionLayout::catalog(one).len where one.values[index] == other.values[index]

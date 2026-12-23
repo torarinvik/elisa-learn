@@ -3,25 +3,27 @@
 from __future__ import annotations
 
 from array import array
-from typing import TYPE_CHECKING, NamedTuple, SupportsIndex
+from ctypes import CFUNCTYPE, Structure, addressof, byref, c_char, c_double, c_int32, c_uint32, c_uint64, c_void_p, memmove
+from itertools import chain
+from typing import TYPE_CHECKING, Any, Final, NamedTuple, SupportsIndex
 
-from .._credit._buffers import native_rows
-from .._layers import _cpu_backend
+from .._credit._buffers import flat, frames_view
+from .._library_calls import fields, in_pieces, lend, quick, sizing, whole
 from .._random_state import random_state
 from ..estimation._estimators import MixtureEstimator
-from ._world_model import WorldModel
+from ..networks._resident import finished
+from ._world_model import Imagined, WorldModel
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
 
-    from .._types import LayerModel, LayerRecord, LentRecord, Numbers, Seed
-    from ._buffers import Actions, Taken
-    from ._world_model import Imagined, PlanSteps
+    from .._types import Numbers, Seed
+    from ._world_model import PlanSteps
 
-# Where the native search keeps how good its best plan looks.
-_SCORE = 6
-# What a native search answers where a plan's score is not a number.
-_NOT_A_NUMBER = 2
+# What the search answers where a plan's score is not a number, and where the models do not fit each other.
+_NOT_A_NUMBER, _UNFIT = 2, 1
+# How many rounds the first native call takes, as one may be long.
+_FIRST_ROUNDS: Final = 4
 
 
 class Plan(NamedTuple):
@@ -30,6 +32,40 @@ class Plan(NamedTuple):
     actions: list[int] | list[list[float]]
     score: float
     expected: list[list[tuple[float, ...]]]
+
+
+class _Rule(Structure):
+    """`ElisaLearnPlanRule`."""
+
+    _fields_ = [*fields(c_uint64, "steps", "width", "candidates", "elite"),
+                *fields(c_uint32, "choosing", "reserved")]
+
+
+class _Worth(Structure):
+    """`ElisaLearnPlanWorth`."""
+
+    _fields_ = [*fields(c_double, "gamma", "caution", "curiosity"), ("features", c_uint64)]
+
+
+class _World(Structure):
+    """`ElisaLearnWorld`, which is all zeros for a model that is not one of the library's."""
+
+    _fields_ = [("counts", c_void_p), ("count_length", c_uint64), ("cells", c_void_p), ("cell_length", c_uint64),
+                ("memory", c_void_p), ("memory_length", c_uint64), *fields(c_double, "dt", "tau_m", "tau_r"),
+                ("threads", c_uint32), ("reserved", c_uint32)]
+
+
+class _Callbacks(Structure):
+    """`ElisaLearnPlanJudge`."""
+
+    _fields_ = [("context", c_void_p), ("foresee", CFUNCTYPE(c_int32, c_void_p, c_uint64, *[c_void_p] * 6)),
+                ("value", CFUNCTYPE(c_int32, c_void_p, c_uint64, *[c_void_p] * 5)), ("valued", c_uint32),
+                ("reserved", c_uint32)]
+
+
+def _own(model: object) -> bool:
+    """Whether the library knows what a model imagines, which a caller may have replaced."""
+    return getattr(getattr(model, "imagine", None), "__func__", None) is WorldModel.imagine
 
 
 class BeliefPlanner:
@@ -43,10 +79,11 @@ class BeliefPlanner:
     number for every plan from a model's Imagined.
 
     Plans are drawn at random and then, round by round, like the best so far.
+
+    A model of the caller's own has predict() and correct(), as every
+    estimator, and imagine(plans), which returns an Imagined. To plan, one
+    needs a model of either kind that says its observation_width.
     """
-    gamma: float
-    caution: float
-    curiosity: float
 
     def __init__(self, models: Iterable[WorldModel], *, gamma: float = 0.95, caution: float = 0.0,
                  curiosity: float = 0.0, score: Callable[[Imagined], Iterable[float]] | None = None,
@@ -55,11 +92,6 @@ class BeliefPlanner:
         self.belief: MixtureEstimator = MixtureEstimator(self.models, switch=switch)
         self.gamma, self.caution, self.curiosity, self._score = gamma, caution, curiosity, score
         self._random = random_state(seed)
-        self._discounts = array("d")
-        self._empty = array("d")
-        # The scoring rule as last passed to Elisa, rebuilt when a setting or the width changes.
-        self._known: tuple[float, float, float, int] | None = None
-        self._rule: LentRecord = None
 
     def predict(self, action: SupportsIndex | Iterable[float] | None = None, dt: float = 1.0) -> None:
         """Tell every model what is being done."""
@@ -71,49 +103,28 @@ class BeliefPlanner:
 
     def plan(self, steps: int, *, candidates: int = 64, rounds: int = 3, keep: float = 0.15) -> Plan:
         """The best plan of so many steps that was found."""
-        kind, backend = self.models[0].actions, _cpu_backend()
+        kind = self.models[0].actions
         if min(steps, candidates, rounds) < 1:
             raise ValueError("a plan needs at least one step, one candidate and one round")
-        rule: LentRecord = {"steps": steps, "width": kind.width, "choosing": kind.discrete, "candidates": candidates,
-                "elite": max(1, round(candidates * keep))}
-        state = array("d", bytes(8 * backend.plan_search_cells(rule)))
-        backend.plan_search_begin(state, rule)
-        if self._score is None and all(getattr(model.imagine, "__func__", None) is WorldModel.imagine for model in self.models):
-            self._search(state, rounds)
-        else:
-            self._search_by_calls(state, rounds, _Drawn(kind, steps, candidates))
-        found = state[-steps * (1 if kind.discrete else kind.width):].tolist()
-        actions = [int(choice) - 1 for choice in found] if kind.discrete else [
-            found[first:first + kind.width] for first in range(0, len(found), kind.width)]
-        expected = [[tuple(row[0]) for row in  # type: ignore[index]  # nested, as the view has three dimensions
-                     model.imagine([actions]).observations.tolist()] for model in self.models]
-        return Plan(actions, state[_SCORE], expected)
+        rule = _Rule(steps, kind.width, candidates, max(1, round(candidates * keep)), kind.discrete)
+        state = array("d", bytes(8 * sizing("plans_cells")(byref(rule))))
+        finished(quick("plans_begin")(*lend(state), byref(rule)))
+        features = next(width for model in self.models if (width := getattr(model, "observation_width", None)) is not None)
+        judge = _Judge(self, rule, features)
+        search, given = quick("worlds_plan"), (*judge.models, *lend(self.belief._trust), *lend(state), *lend(self._random))
 
-    def _search(self, state: array[float], rounds: int) -> None:
-        """Take the rounds of a search in one native call, by models of this library and the reward they expect."""
-        layers: list[LayerRecord] = []
-        configured: list[LayerModel] = []
-        worlds: LentRecord = []
-        for model in self.models:
-            own, settings, world = model._standing()
-            layers += own
-            configured += settings
-            worlds.append(world)
-        aim: LentRecord = {"gamma": self.gamma, "caution": self.caution, "curiosity": self.curiosity,
-               "width": self.models[0].observation_width}
-        outcome = _cpu_backend().search_worlds(layers, configured, worlds, self.belief._trust, state, self._random, rounds, aim)
-        if outcome:
-            raise ValueError("a plan's score is not a number" if outcome == _NOT_A_NUMBER
-                             else "models must agree on forecast dimensions")
+        def taken(_: int, turns: int) -> int:
+            judge.answered(search(*given, whole(turns), *judge.asked))
+            return turns
 
-    def _search_by_calls(self, state: array[float], rounds: int, drawn: _Drawn) -> None:
-        """The same where the caller scores the plans, or has a model of another kind."""
-        backend, totals = _cpu_backend(), array("d", bytes(8 * drawn.candidates))
-        for _ in range(rounds):
-            backend.plan_search_draw(state, self._random, drawn.round)
-            self._value([drawn.imagined(model) for model in self.models], totals)
-            if not backend.plan_search_learn(state, drawn.round, totals):
-                raise ValueError("a plan's score is not a number")
+        in_pieces(rounds, taken, _FIRST_ROUNDS)
+        choices, vectors = array("I", bytes(4 * steps * kind.discrete)), array("d", bytes(8 * steps * kind.width * (not kind.discrete)))
+        score = array("d", [0.0])
+        finished(quick("plans_best")(*lend(state), *lend(choices), *lend(vectors), *lend(score)))
+        actions = _listed(choices, vectors, kind.width)
+        expected = [list(map(tuple, chain.from_iterable(model.imagine([actions]).observations.tolist())))
+                    for model in self.models]
+        return Plan(actions, score[0], expected)
 
     def scores(self, plans: Sequence[PlanSteps]) -> list[float]:
         """How good each plan looks."""
@@ -126,57 +137,109 @@ class BeliefPlanner:
         count = len(plans)
         if not count or not isinstance(totals, array) or totals.typecode != "d" or len(totals) != count:
             raise ValueError("provide a double array with one score per plan")
-        self._value([model.imagine(plans) for model in self.models], totals)
-
-    def _value(self, imagined: Sequence[Imagined], totals: array[float]) -> None:
-        """Score each plan by what every model expects of it."""
-        count, frames = len(totals), imagined[0].observations.shape
-        steps, candidates, width = frames  # type: ignore[misc]  # every view has a shape
-        if candidates != count:
-            raise ValueError("each candidate needs a forecast")
-        rows, score, values = (steps, candidates), self._score, self._empty
-        forecasts: LentRecord = []
-        for model in imagined:
-            observations, variances, rewards, ended = model.observations, model.variances, model.rewards, model.ended
-            if (observations.shape != frames or variances.shape != frames
-                    or rewards.shape != rows or ended.shape != rows):
-                raise ValueError("models must agree on forecast dimensions")
-            if score is not None:
-                values = array("d", score(model))
-                if len(values) != count:
-                    raise ValueError("score must return one value per plan")
-            forecasts.append({"observations": native_rows(observations), "variances": native_rows(variances),
-                              "rewards": native_rows(rewards), "ended": native_rows(ended), "values": values})
-        if len(self._discounts) != steps:
-            self._discounts = array("d", [0.0]) * steps
-        settings = (self.gamma, self.caution, self.curiosity, width)
-        if self._known != settings:
-            self._rule = {"gamma": settings[0], "caution": settings[1], "curiosity": settings[2], "width": width}
-            self._known = settings
-        if not _cpu_backend().plan_scores(forecasts, self.belief._trust, self._rule, self._discounts, totals):
-            raise ValueError("forecast dimensions do not match the plans")
-
-
-class _Drawn:
-    """The plans of one round, as the native search draws them, and what models expect of them."""
-
-    def __init__(self, kind: Actions, steps: int, candidates: int) -> None:
-        self._kind, self._steps, self.candidates = kind, steps, candidates
-        size = steps * candidates
-        self.round: LentRecord = {"choices": array("I", bytes(4 * size if kind.discrete else 0)),
-                      "vectors": array("d", bytes(0 if kind.discrete else 8 * size * kind.width))}
-
-    def imagined(self, model: WorldModel) -> Imagined:
-        """What a model expects: one of this library reads the plans as they are, and any other gets lists."""
-        if getattr(model.imagine, "__func__", None) is not WorldModel.imagine:
-            return model.imagine(self._lists())
-        taken: Taken = {"choices": self.round["choices"], "vectors": array("f", self.round["vectors"])}
-        return model._imagined(taken, self.candidates, self._steps)
-
-    def _lists(self) -> list[list[int]] | list[list[list[float]]]:
-        if self._kind.discrete:
-            taken = [choice - 1 for choice in self.round["choices"]]
+        own = next(filter(_own, self.models), None)
+        if own is None:
+            # Only the callers' models know what the plans mean, and the first says how long they are.
+            told = self.models[0].imagine(plans)
+            steps, _, features = told.observations.shape  # type: ignore[misc]  # every view has a shape
+            rule, done = _Rule(steps, 1, count, 1, 1), {"choices": array("I", bytes(4 * steps * count)), "vectors": array("d")}
         else:
-            values, width = self.round["vectors"].tolist(), self._kind.width
-            taken = [values[first:first + width] for first in range(0, len(values), width)]
-        return [taken[plan::self.candidates] for plan in range(self.candidates)]
+            told, taken, features = None, own._in_turn([list(plan) for plan in plans]), own.observation_width
+            size = len(taken["choices"]) or len(taken["vectors"]) // own.actions.width
+            rule = _Rule(size // count, own.actions.width, count, 1, own.actions.discrete)
+            done = {"choices": taken["choices"], "vectors": array("d", taken["vectors"])}
+        judge = _Judge(self, rule, features, plans, told)
+        judge.answered(quick("worlds_score")(*judge.models, *lend(self.belief._trust), byref(rule), *lend(done["choices"]),
+                                             *lend(done["vectors"]), *judge.asked, *lend(totals)))
+
+
+def _listed(choices: Sequence[int], vectors: Sequence[float], width: int) -> Any:  # noqa: ANN401 - indices or vectors
+    """Actions as a caller takes them, from the library's."""
+    if len(choices):
+        return [choice - 1 for choice in choices]
+    numbers = list(vectors)
+    return [numbers[first:first + width] for first in range(0, len(numbers), width)]
+
+
+class _Judge:
+    """What the library asks of a planner's models and of its caller. What one of them raises ends the call."""
+
+    def __init__(self, planner: BeliefPlanner, rule: _Rule, features: int, plans: Sequence[PlanSteps] | None = None,
+                 told: Imagined | None = None) -> None:
+        self._planner, self._rule, self._features, self._plans, self._told = planner, rule, features, plans, told
+        self._shape = rule.steps, rule.candidates, features
+        self._error: BaseException | None = None
+        worlds = [_world(model) if _own(model) else _World() for model in planner.models]
+        self._worlds = (_World * len(worlds))(*worlds)
+        self.models = byref(self._worlds), whole(len(worlds))
+        self._worth = _Worth(planner.gamma, planner.caution, planner.curiosity, features)
+        judged = planner._score is not None or not all(map(_own, planner.models))
+        self._callbacks = _Callbacks(None, *(kind(self._careful(work)) for (_, kind), work in zip(
+            _Callbacks._fields_[1:3], (self._foresee, self._value))), planner._score is not None) if judged else None  # type: ignore[misc]
+        self.asked = byref(self._worth), None if self._callbacks is None else byref(self._callbacks)
+
+    def answered(self, status: int) -> None:
+        if self._error is not None:
+            raise self._error
+        if status in (_NOT_A_NUMBER, _UNFIT):
+            raise ValueError("a plan's score is not a number" if status == _NOT_A_NUMBER
+                             else "models must agree on forecast dimensions")
+        finished(status)
+
+    def _careful(self, work: Callable[..., None]) -> Callable[..., int]:
+        def called(_: int | None, *arguments: int) -> int:
+            try:
+                work(*arguments)
+            except BaseException as error:  # noqa: BLE001 - raised again once the library has answered
+                self._error = error
+                return 1
+            return 0
+
+        return called
+
+    def _foresee(self, place: int, choices: int | None, vectors: int | None, *rooms: int) -> None:
+        """Put what a model of the caller's own expects of the plans where the library has room for it."""
+        told, self._told = self._told, None
+        if told is None:
+            told = self._planner.models[place].imagine(self._listed(choices, vectors) if self._plans is None else self._plans)
+        steps, plans, features = self._shape
+        for part, room, shape in zip(told, rooms, ((steps, plans, features),) * 2 + ((steps, plans),) * 2):
+            if part.shape != shape:
+                raise ValueError("models must agree on forecast dimensions")
+            memmove(room, flat(part).tobytes(), part.nbytes)
+
+    def _listed(self, choices: int | None, vectors: int | None) -> list[Any]:
+        """The plans of a round, one list of actions for each."""
+        steps, plans, _ = self._shape
+        width = self._rule.width
+        chosen, numbers = _copy("I", choices, steps * plans), _copy("d", vectors, steps * plans * width)
+        actions = _listed(chosen, numbers, width)
+        return [actions[plan::plans] for plan in range(plans)]
+
+    def _value(self, _: int, means: int, variances: int, rewards: int, ended: int, values: int) -> None:
+        """Ask the caller what each plan is worth, by a copy of what a model expects that the caller may keep."""
+        steps, plans, features = self._shape
+        frames = steps * plans
+        imagined = Imagined(*(frames_view(_copy("f", place, frames * features), self._shape) for place in (means, variances)),
+                            *(frames_view(_copy("f", place, frames), (steps, plans)) for place in (rewards, ended)))
+        worth = array("d", self._planner._score(imagined))  # type: ignore[misc]  # asked only where there is one
+        if len(worth) != plans:
+            raise ValueError("score must return one value per plan")
+        memmove(values, worth.tobytes(), 8 * plans)
+
+
+def _copy(kind: str, place: int | None, size: int) -> array[Any]:
+    """So many numbers that the library lends, or none where it lends nothing."""
+    values = array(kind)
+    if place is not None:
+        values.frombytes((c_char * (size * values.itemsize)).from_address(place))
+    return values
+
+
+def _world(model: WorldModel) -> _World:
+    """Where a model's arrays lie, and how it integrates."""
+    model._resident.lent()
+    rule, native = model._rule, model._resident.native
+    arrays = (addressof(c_char.from_buffer(values)) if part else len(values)
+              for values in (native._counts, native._cells, model._memory) for part in (True, False))
+    return _World(*arrays, rule.dt, rule.tau_m, rule.tau_r, rule.threads)

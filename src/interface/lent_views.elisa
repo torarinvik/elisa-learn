@@ -1,0 +1,20 @@
+"""
+Arrays that a structure of the C interface points to, for the calls that take several
+such structures at once.
+"""
+include "std:collections.elisa"
+
+module LentViews:
+    private:
+        def somewhere[Number](place: mutable Number&?) -> bool:
+            _: mutable Number& = get place else return false
+            true
+
+    public:
+        # The numbers at PLACE, for as long as the caller keeps them, or none where that is nowhere.
+        def at[Number](place: mutable Number&?, length: u64) -> mutable view[Number] can[Unsafe.PointerCast]:
+            view_from_parts[Number](place.cast[void&?], length.usize() if somewhere(place) else 0) can Unsafe.PointerCast
+
+        # Where the values start, as a callback takes them, or nowhere if there are none.
+        def start[Number](values: view[Number]) -> Number&? can[Abort.Panic]:
+            null if values.len == 0 else &values[0]

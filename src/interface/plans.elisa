@@ -48,12 +48,6 @@ module PlanInterface:
         const Nonfinite: i32 = 2
         const Largest: u64 = 0xffffff
 
-        def rule_of(rule: ElisaLearnPlanRule&) -> PlanRule:
-            PlanRule{steps: rule.steps.usize(), width: rule.width.usize(), choosing: rule.choosing != 0, candidates: rule.candidates.usize(), elite: rule.elite.usize()}
-
-        def sized(rule: ElisaLearnPlanRule&) -> bool:
-            not (any size in [rule.steps, rule.width, rule.candidates, rule.elite] where size == 0 or size > Largest)
-
         # One model's share of an array that holds several models' numbers.
         def part(values: view[f32], model: usize, models: usize) -> view[f32] can[Abort.Panic]:
             values[model * (values.len / models):(model + 1) * (values.len / models)]
@@ -62,6 +56,12 @@ module PlanInterface:
             [Planning::Forecast{observations: part(means, model, models), variances: part(variances, model, models), rewards: part(rewards, model, models), ended: part(ended, model, models), values: values[model * (values.len / models):(model + 1) * (values.len / models)]} for model in 0..<models]
 
     public:
+        def rule_of(rule: ElisaLearnPlanRule&) -> PlanRule:
+            PlanRule{steps: rule.steps.usize(), width: rule.width.usize(), choosing: rule.choosing != 0, candidates: rule.candidates.usize(), elite: rule.elite.usize()}
+
+        def sized(rule: ElisaLearnPlanRule&) -> bool:
+            not (any size in [rule.steps, rule.width, rule.candidates, rule.elite] where size == 0 or size > Largest)
+
         def cells(rule: ElisaLearnPlanRule&) -> u64:
             PlanSearches::cells(rule_of(rule)).u64() if sized(rule) else 0
 

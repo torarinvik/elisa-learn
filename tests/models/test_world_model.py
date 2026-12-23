@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 from array import array
+from copy import deepcopy
 from functools import partial
-from math import sin
+from math import exp, isfinite, log, sin
 from random import Random
 from typing import TYPE_CHECKING, Any
+import pickle
 import signal
 import time
 import unittest
 
-from elisa_learn import _cpu
 from elisa_learn.estimation import KalmanFilter
 from elisa_learn.models import BeliefPlanner, WorldModel
 
@@ -19,6 +20,16 @@ if TYPE_CHECKING:
     from types import FrameType
 
 BATCH = 16
+MISSING = float("nan")
+
+
+def saying(row: list[float], features: int, futures: int) -> WorldModel:
+    """A model whose network says one row, whatever it reads: what follows the state and, with several outcomes, the guesses."""
+    model = WorldModel(features, actions=2, state=2, hidden=(), batch=1, futures=futures, floor=0.02)
+    layer = model.network._layers[0]
+    layer.weights[:] = array("f", bytes(4 * len(layer.weights)))
+    layer.bias[:] = array("f", [0.0] * (layer.outputs - len(row)) + row)
+    return model
 
 
 class ForecastTests(unittest.TestCase):
@@ -35,40 +46,42 @@ class ForecastTests(unittest.TestCase):
             self.assertEqual(model.belief(), before)
 
     def test_opposing_forecasts_preserve_small_component(self) -> None:
-        model = WorldModel(1, actions=1, futures=3)
         for guesses in ([1e16, 1, -1e16], [1, 1e16, -1e16], [-1e16, 1e16, 1]):
-            rates = array("f", [0] * model._spread_at + [0] * 3 + guesses + [0] * 5)
-            outputs = [array("f", [0]) for _ in range(4)]
-            self.assertTrue(_cpu.forecast(rates, model._spread_at, model.floor, model._shares, *outputs))
-            self.assertEqual(outputs[0], array("f", [1 / 3]))
-            self.assertEqual(outputs[1], array("f", model._expected(rates)[1]))
+            model = saying([0] * 3 + guesses + [0] * 5, 1, 3)
+            imagined = model.imagine([[0]])
+            self.assertEqual(imagined.observations.tolist(), [[[array("f", [1 / 3])[0]]]])
+            model.predict(0)
+            self.assertAlmostEqual(model.belief().mean[0], 1 / 3)
+            self.assertEqual(imagined.variances.tolist(), [[[array("f", model.belief().variance)[0]]]])
 
-    def test_batched_moments_match_individual_outcomes(self) -> None:
+    def test_outcomes_are_joined_by_how_likely_they_are(self) -> None:
         random = Random(11)
         for futures in (1, 2, 4, 9):
-            model = WorldModel(3, actions=2, futures=futures, floor=0.02)
-            rates, expected, variance = array("f"), array("f"), array("f")
-            rewards, logits = array("f"), array("f")
-            for step in range(32):
-                row = array("f", (random.uniform(-10, 10) for _ in range(model._outputs)))
-                if futures > 1 and step < 2:
-                    start = model._spread_at
-                    row[start:start + futures] = array("f", [1000] * futures)
-                    row[start] = -1000 if step else 1000
-                mean, spread = model._expected(row)
-                expected.extend(mean)
-                variance.extend(spread)
-                rewards.append(row[-2])
-                logits.append(row[-1])
-                rates.extend(row)
-            ends = array("f", [0]) * len(logits)
-            self.assertTrue(_cpu.yes_chances(logits, ends))
-            outputs = [array("f", [0]) * len(values) for values in (expected, variance, rewards, ends)]
-            self.assertTrue(_cpu.forecast(rates, model._spread_at, model.floor, model._shares, *outputs))
-            self.assertEqual(outputs, [expected, variance, rewards, ends])
-            before = [values[:] for values in outputs]
-            self.assertFalse(_cpu.forecast(rates, model._spread_at + 1, model.floor, model._shares, *outputs))
-            self.assertEqual(outputs, before)
+            for trial in range(8):
+                # What a step's outcomes are worth, then the means and the spreads of each, the reward and the end.
+                shares = [random.uniform(-10, 10) for _ in range(futures if futures > 1 else 0)]
+                if shares and trial < 2:
+                    shares = [-1000 if trial else 1000] + [1000] * (futures - 1)
+                parts = [[[random.uniform(-10, 10) for _ in range(3)] for _ in range(2)] for _ in range(futures)]
+                reward, end = random.uniform(-10, 10), random.uniform(-10, 10)
+                numbers = [value for kind in range(2) for part in parts for value in part[kind]]
+                model = saying([*shares, *numbers, reward, end], 3, futures)
+                imagined = model.imagine([[1], [0]])
+                model.predict(1)
+                belief = model.belief()
+                chances = [exp(share - max(shares, default=0)) for share in shares or [0]]
+                for feature in range(3):
+                    means = [part[0][feature] for part in parts]
+                    spreads = [0.02 + log(1 + exp(part[1][feature])) for part in parts]
+                    mean = sum(chance * value for chance, value in zip(chances, means)) / sum(chances)
+                    spread = sum(chance * (own + (value - mean) ** 2) for chance, own, value in zip(chances, spreads, means))
+                    self.assertAlmostEqual(belief.mean[feature], mean, delta=1e-5)
+                    self.assertAlmostEqual(belief.variance[feature], spread / sum(chances), delta=1e-4)
+                for plan in range(2):
+                    self.assertEqual(imagined.observations.tolist()[0][plan], array("f", belief.mean).tolist())
+                    self.assertEqual(imagined.variances.tolist()[0][plan], array("f", belief.variance).tolist())
+                    self.assertAlmostEqual(imagined.rewards[0, plan], reward, places=5)
+                    self.assertAlmostEqual(imagined.ended[0, plan], 1 / (1 + exp(-end)), places=6)
 
 
 class VanishingTests(unittest.TestCase):
@@ -271,6 +284,68 @@ class ChoosingTests(unittest.TestCase):
         self.assertGreater(unknown, known)
 
 
+class RecordTests(unittest.TestCase):
+    def test_a_recorded_stretch_in_one_call_is_what_every_step_alone_is(self) -> None:
+        draw = Random(8)
+        settings: dict[str, Any]
+        for settings in ({"actions": 3}, {"action_width": 2, "futures": 3, "timed": True}, {"actions": 3, "hidden": ()}):
+            for steps in (1, 7):
+                model = WorldModel(2, state=3, batch=2, seed=3, dt=0.5, **settings)
+                seen = [[None if draw.random() < 0.3 else draw.gauss(0, 1) for _ in range(2)] for _ in range(steps)]
+                actions = [None if draw.random() < 0.2 else draw.randrange(3) if "actions" in settings
+                           else [draw.gauss(0, 1), draw.gauss(0, 1)] for _ in range(steps)]
+                if "actions" not in settings:
+                    actions = [[float("nan")] * 2 if action is None else action for action in actions]
+                lengths = [draw.choice((0.5, 1.0, 2.0)) for _ in range(steps)]
+                model.correct([0.5, None])
+                follower = pickle.loads(pickle.dumps(model))
+                found = follower.follow(seen, actions, elapsed=lengths)
+                for step in range(steps):
+                    model.predict(actions[step], dt=lengths[step])
+                    belief = model.belief()
+                    self.assertEqual((tuple(found.means.tolist()[step]), tuple(found.variances.tolist()[step])), belief[:2])
+                    self.assertEqual(found.likelihoods[step], model.correct(seen[step]))
+                self.assertEqual(follower.belief(), model.belief())
+
+
+class OwnershipTests(unittest.TestCase):
+    """The network stays the caller's, though the library learns in its arrays."""
+
+    def lesson(self, model: WorldModel, draw: Random) -> dict[str, float]:
+        shown = [[[draw.gauss(0, 1)] for _ in range(2)] for _ in range(4)]
+        return model.learn(shown, [draw.randrange(2) for _ in range(6)], eta=0.01)
+
+    def test_copies_go_their_own_way(self) -> None:
+        model = WorldModel(1, actions=2, state=2, hidden=(4,), batch=2, seed=1)
+        self.lesson(model, Random(1))
+        model.predict(1)
+        for made in (deepcopy, lambda one: pickle.loads(pickle.dumps(one))):
+            copied, before = made(model), model.belief()
+            self.assertEqual(copied.belief(), before)
+            twin = made(model)
+            self.assertEqual(self.lesson(copied, Random(2)), self.lesson(twin, Random(2)))
+            self.assertEqual(model.belief(), before)
+            for one in (copied, twin):
+                one.predict(0)
+            self.assertEqual(copied.belief(), twin.belief())
+            self.assertEqual(copied.network._adam_steps, model.network._adam_steps + 1)
+
+    def test_weights_that_the_caller_replaces_are_used(self) -> None:
+        model, other = (WorldModel(1, actions=2, state=2, hidden=(4,), batch=2, seed=seed) for seed in (1, 2))
+        for own, given in zip(model.network._layers, other.network._layers):
+            own.weights, own.bias = array("f", given.weights), array("f", given.bias)
+        for one in (model, other):
+            one.predict(1)
+        self.assertEqual(model.belief(), other.belief())
+        # Training between two lessons starts from where the latest one ended.
+        inputs, targets = ([[[0.0] * width] * 2] * 3 for width in (model.network._layers[0].inputs, model.network._layers[-1].outputs))
+        self.lesson(model, Random(3))
+        model.network.train(inputs, targets, dt=1.0, tau_m=1.0, tau_r=1.0, eta=0.01)
+        steps = model.network._steps
+        self.lesson(model, Random(4))
+        self.assertEqual(model.network._steps, steps + 3)
+
+
 class VariantTests(unittest.TestCase):
     def test_several_futures(self) -> None:
         """A coin lands on either side: one guess in the middle would never come true."""
@@ -282,8 +357,9 @@ class VariantTests(unittest.TestCase):
                          for _ in range(4)]
                 model.learn(coins, [0.0] * (3 * BATCH), eta=0.01)
             model.predict([0.0])
+            expected = model.belief().mean[0]
             scores.append(model.correct([1.0]))
-            self.assertAlmostEqual(model._expected(model._latest)[0][0], 0.0, delta=0.3)
+            self.assertAlmostEqual(expected, 0.0, delta=0.3)
             self.assertEqual(model.imagine([[[0.0]] * 2]).observations.shape, (2, 1, 1))
         self.assertGreater(scores[1], scores[0] + 1.0)
 
@@ -305,6 +381,21 @@ class VariantTests(unittest.TestCase):
             model.predict(0, dt=length)
             self.assertAlmostEqual(model.belief().mean[0], 0.1 + 0.2 * length, delta=0.08)
 
+    def test_infinities_teach_nothing(self) -> None:
+        """An infinite number anywhere in a lesson leaves the model as it was, and one that is missing does not matter."""
+        lesson: dict[str, Any] = {"observations": [[[0.5]], [[0.2]]], "actions": [[0.1]], "rewards": [1.0], "ended": [0.0]}
+        model = WorldModel(1, action_width=1, batch=1, hidden=(4,), seed=1)
+        before = [layer.weights.tolist() + layer.bias.tolist() for layer in model.network._layers]
+        for infinite in (float("inf"), -float("inf")):
+            for name, wrong in (("observations", [[[infinite]], [[0.2]]]), ("observations", [[[0.5]], [[infinite]]]),
+                                ("actions", [[infinite]]), ("rewards", [infinite]), ("ended", [infinite])):
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, "infinite"):
+                    model.learn(**{**lesson, name: wrong}, eta=0.1)
+        self.assertEqual([layer.weights.tolist() + layer.bias.tolist() for layer in model.network._layers], before)
+        self.assertEqual((model.network._steps, model.network._adam_steps), (0, 0))
+        model.learn([[[0.5]], [[None]]], [[MISSING]], rewards=[None], ended=[None], eta=0.1)
+        self.assertTrue(all(isfinite(value) for layer in model.network._layers for value in layer.weights))
+
     def test_bad_arguments_are_refused(self) -> None:
         with self.assertRaisesRegex(ValueError, "withhold"):
             WorldModel(1, actions=1, withhold=1.0)
@@ -314,6 +405,15 @@ class VariantTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "equally long"):
             model.imagine([[0], [0, 0]])
         self.assertEqual(model.belief().variance, (float("inf"),) * 2)
+        for wrong, reason in ((lambda: model.predict(1), "outside"), (lambda: model.correct([0.0]), "row"),
+                              (lambda: WorldModel(1, actions=1, seed=-1), "seed"),
+                              (lambda: model.follow([[0.0, 0.0]] * 2, [0]), "2 rows"),
+                              (lambda: WorldModel(1, action_width=2).predict([0.0]), "2 numbers")):
+            with self.assertRaisesRegex(ValueError, reason):
+                wrong()
+        with self.assertRaisesRegex(ValueError, "shape"):
+            model.learn([[[0.0, 0.0]]] * 2, [0], rewards=[0.0, 0.0], eta=0.1)
+        self.assertEqual((model.network._steps, model.network._adam_steps), (0, 0))
 
 
 if __name__ == "__main__":

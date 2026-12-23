@@ -9,7 +9,7 @@
 #include "elisa_learn_predictions.h"
 
 enum { BATCH = 8, STEPS = 6, ROWS = BATCH * STEPS, FEATURES = 1, ACTIONS = 2, HIDDEN = 16, PLANS = 16, AHEAD = 3 };
-enum { SHAPE = 1, NONFINITE = 2, STORAGE = 6, FORMAT = 7, SETTING = 11 };
+enum { SHAPE = 1, NONFINITE = 2, GIVEN_UP = 5, STORAGE = 6, FORMAT = 7, SETTING = 11 };
 
 #define REQUIRE(condition)                                            \
     do {                                                              \
@@ -105,6 +105,33 @@ static void followed(World world) {
     }
 }
 
+/* A recorded stretch in one call, against a copy that takes every step by itself. */
+static void recorded(World world) {
+    enum { LONG = 6 };
+    World copy = {.counts = world.counts, .cells = world.cells, .memory = malloc(world.remembered * sizeof *copy.memory),
+                  .length = world.length, .size = world.size, .remembered = world.remembered};
+    const float seen[LONG] = {0.1f, 0.5f, NAN, -0.2f, NAN, 0.7f};
+    const uint32_t choices[LONG] = {1, 2, 0, 1, 1, 2};
+    const double lengths[LONG] = {1, 0.5, 1, 2, 1, 1};
+    double means[LONG], variances[LONG], held[LONG], mean, variance, likelihood;
+    REQUIRE(copy.memory != NULL);
+    memcpy(copy.memory, world.memory, world.remembered * sizeof *copy.memory);
+    REQUIRE(elisa_learn_world_follow(WHOLE(world), &rule, choices, LONG, NOTHING, lengths, LONG, seen, LONG, means, LONG,
+                                     variances, LONG, held, LONG) == 0);
+    for (int step = 0; step < LONG; ++step) {
+        REQUIRE(elisa_learn_world_predict(WHOLE(copy), &rule, choices + step, 1, NOTHING, lengths[step]) == 0);
+        REQUIRE(elisa_learn_world_belief(WHOLE(copy), &mean, 1, &variance, 1) == 0);
+        REQUIRE(elisa_learn_world_correct(WHOLE(copy), seen + step, 1, &likelihood, 1) == 0);
+        REQUIRE(mean == means[step] && variance == variances[step] && likelihood == held[step]);
+    }
+    REQUIRE(memcmp(copy.memory, world.memory, world.remembered * sizeof *copy.memory) == 0);
+    REQUIRE(elisa_learn_world_follow(WHOLE(world), &rule, choices, LONG - 1, NOTHING, NOTHING, seen, LONG, means, LONG,
+                                     variances, LONG, held, LONG) == SHAPE);
+    REQUIRE(elisa_learn_world_follow(WHOLE(world), &rule, choices, LONG, NOTHING, lengths, 2, seen, LONG, means, LONG,
+                                     variances, LONG, held, LONG) == SHAPE);
+    free(copy.memory);
+}
+
 /* The best plan goes to the right all the way, whether the library or the caller joins the parts. */
 static void planned(World world) {
     ElisaLearnPlanRule search = {.steps = AHEAD, .width = ACTIONS, .candidates = PLANS, .elite = 3, .choosing = 1};
@@ -184,6 +211,77 @@ static void agreed(World world) {
     all.memory[world.remembered] = 1e300;
     REQUIRE(elisa_learn_world_plan_with(WHOLE(all), trust, MODELS, &rule, state, cells, random, 627, 1, 0.9, 0, 0) == SHAPE);
     ended(all);
+    free(state);
+    free(random);
+}
+
+/* A caller whose own model is one of the library's in disguise, and to whom a plan is worth where its first step leads. */
+typedef struct {
+    World world;
+    int foreseen, valued, patience;
+} Caller;
+
+static int32_t foresee(void *context, uint64_t model, uint32_t *choices, double *vectors, float *means, float *variances,
+                       float *rewards, float *over) {
+    Caller *caller = context;
+    REQUIRE(model == 1 && vectors == NULL);
+    if (caller->foreseen++ == caller->patience) return 1;
+    return elisa_learn_world_imagine(WHOLE(caller->world), &rule, PLANS, choices, AHEAD * PLANS, NOTHING, means, AHEAD * PLANS,
+                                     variances, AHEAD * PLANS, rewards, AHEAD * PLANS, over, AHEAD * PLANS);
+}
+
+static int32_t value(void *context, uint64_t model, float *means, float *variances, float *rewards, float *over, double *values) {
+    Caller *caller = context;
+    (void)variances, (void)rewards, (void)over;
+    caller->valued++;
+    for (int plan = 0; plan < PLANS; ++plan) values[plan] = (model + 1) * means[plan];
+    return 0;
+}
+
+/* The caller's own model and the caller's own aim take part in one call. */
+static void judged(World world) {
+    enum { MODELS = 2, SEEN = AHEAD * PLANS };
+    const ElisaLearnWorld own = {.counts = (void *)world.counts, .count_length = world.length, .cells = world.cells, .cell_length = world.size,
+                                 .memory = world.memory, .memory_length = world.remembered, .dt = rule.dt, .tau_m = rule.tau_m,
+                                 .tau_r = rule.tau_r};
+    const ElisaLearnWorld known[MODELS] = {own, own}, told[MODELS] = {own, {0}};
+    const double trust[MODELS] = {0.75, 0.25}, all = 1;
+    Caller caller = {.world = world, .patience = 100};
+    ElisaLearnPlanJudge judge = {.context = &caller, .foresee = foresee, .value = value};
+    ElisaLearnPlanRule search = {.steps = AHEAD, .width = ACTIONS, .candidates = PLANS, .elite = 3, .choosing = 1};
+    ElisaLearnPlanWorth worth = {.gamma = 0.9, .caution = 0.1, .curiosity = 0.5, .features = FEATURES};
+    const size_t cells = (size_t)elisa_learn_plans_cells(&search);
+    double *state = calloc(2 * cells, sizeof *state), *random = calloc(2 * 627, sizeof *random), scores[2][PLANS];
+    uint32_t choices[SEEN];
+    float means[SEEN], variances[SEEN], rewards[SEEN], over[SEEN];
+    REQUIRE(state != NULL && random != NULL);
+    for (int search_of = 0; search_of < 2; ++search_of)
+        REQUIRE(elisa_learn_plans_seed(random + search_of * 627, 627, 4) == 0 &&
+                elisa_learn_plans_begin(state + search_of * cells, cells, &search) == 0);
+#define PLAN(worlds, search_of, judge) elisa_learn_worlds_plan(worlds, MODELS, trust, MODELS, state + (search_of) * cells, cells, \
+        random + (search_of) * 627, 627, 3, &worth, judge)
+    REQUIRE(PLAN(known, 0, NULL) == 0 && PLAN(told, 1, &judge) == 0 && caller.foreseen == 3 && caller.valued == 0);
+    REQUIRE(memcmp(state, state + cells, cells * sizeof *state) == 0 && memcmp(random, random + 627, 627 * sizeof *random) == 0);
+    /* Nobody answers for the second model, and then the caller gives up in the second round. */
+    REQUIRE(PLAN(told, 0, NULL) == GIVEN_UP);
+    caller.patience = 4;
+    REQUIRE(PLAN(told, 1, &judge) == GIVEN_UP && caller.foreseen == 5);
+    caller.patience = 100;
+#define SCORE(judge, found) elisa_learn_worlds_score(told, MODELS, trust, MODELS, &search, choices, SEEN, NOTHING, &worth, judge, found, PLANS)
+    for (int action = 0; action < SEEN; ++action) choices[action] = (uint32_t)(action % 5 % ACTIONS + 1);
+    REQUIRE(elisa_learn_world_imagine(WHOLE(world), &rule, PLANS, choices, SEEN, NOTHING, means, SEEN, variances, SEEN, rewards, SEEN,
+                                      over, SEEN) == 0);
+    REQUIRE(elisa_learn_plans_score(&worth, &all, 1, means, SEEN, variances, SEEN, rewards, SEEN, over, SEEN, NOTHING, scores[0],
+                                    PLANS) == 0);
+    /* Two models that say the same are worth as much as one that is trusted alone. */
+    REQUIRE(SCORE(&judge, scores[1]) == 0 && caller.valued == 0);
+    for (int plan = 0; plan < PLANS; ++plan) REQUIRE(fabs(scores[1][plan] - scores[0][plan]) < 1e-6);
+    judge.valued = 1;
+    worth.caution = worth.curiosity = 0;
+    REQUIRE(SCORE(&judge, scores[1]) == 0 && caller.valued == MODELS);
+    for (int plan = 0; plan < PLANS; ++plan) REQUIRE(fabs(scores[1][plan] - (0.75 + 2 * 0.25) * means[plan]) < 1e-9);
+    search.steps = AHEAD + 1;
+    REQUIRE(SCORE(&judge, scores[1]) == SHAPE);
     free(state);
     free(random);
 }
@@ -302,8 +400,10 @@ int main(int count, char **arguments) {
     taught(world, 1500, late);
     REQUIRE(late[0] < early[0] - 1 && late[1] < 0.2 * early[1] && late[2] < 0.1 * early[2]);
     followed(world);
+    recorded(world);
     planned(world);
     agreed(world);
+    judged(world);
     kept(world, arguments[1]);
     refused(world);
     ended(world);

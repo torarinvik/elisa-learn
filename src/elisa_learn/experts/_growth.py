@@ -11,7 +11,7 @@ from .._arguments import _finite_fp32
 from .._credit._buffers import flat
 from .._library_calls import lend, quick
 from ..networks._competing_mixture import Contest, SpecialistRule
-from ._arrays import finished
+from ..networks._resident import finished
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator

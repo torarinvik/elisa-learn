@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from array import array
+from functools import partial
 from math import exp
 from typing import TYPE_CHECKING, Any
 import unittest
-from unittest.mock import patch
 
 from elisa_learn import SuccessorAdapter, SuccessorContextFilter, SuccessorPredictor
 
@@ -59,20 +59,17 @@ class ContextRecognition(unittest.TestCase):
         adapter, states, moment = bank(vectors)
         fixed = adapter.predictor.network.state_dict()
         recognizer = SuccessorContextFilter(adapter, states, unknown_prior=0.0)
-        with patch.object(adapter.predictor, "_effects_from_rates",
-                          wraps=adapter.predictor._effects_from_rates) as effects:
-            scores = recognizer.probe_scores(moment, actions=(0, 1, 2))
-            self.assertEqual(effects.call_count, 0)
-            recognizer.observe(moment, 0, (1.0,))
-            self.assertEqual(effects.call_count, 1)
+        scores = recognizer.probe_scores(moment, actions=(0, 1, 2))
+        recognizer.observe(moment, 0, (1.0,))
         self.assertAlmostEqual(scores[0], scores[1])
         self.assertEqual(scores[2], 0.0)
         self.assertIsNone(recognizer.belief.resolve())
-        with patch.object(recognizer, "_forecast", wraps=recognizer._forecast) as forecasts:
-            updated = recognizer.probe_scores(moment, actions=(0, 1, 2))
-            self.assertEqual(forecasts.call_count, 0)
-        dynamic = recognizer.probe_scores(moment, actions=(0, 1, 2))
-        self.assertEqual(updated, dynamic)
+        updated = recognizer.probe_scores(moment, actions=(0, 1, 2))
+        self.assertEqual(updated, recognizer.probe_scores(moment, actions=(0, 1, 2)))
+        # What was kept from the first probe gives the scores that new forecasts give.
+        fresh = SuccessorContextFilter(adapter, states, unknown_prior=0.0)
+        fresh.observe(moment, 0, (1.0,))
+        self.assertEqual(updated, fresh.probe_scores(moment, actions=(0, 1, 2)))
         self.assertGreater(updated[1], updated[0])
         self.assertEqual(recognizer.observe(moment, 1, (-1.0,)).resolve(), "10")
         self.assertEqual(adapter.predictor.network.state_dict(), fixed)
@@ -91,6 +88,45 @@ class ContextRecognition(unittest.TestCase):
             right = general.probe_scores(other_moment, actions=(0, 1, 2))
             for value, expected in zip(left, right):
                 self.assertAlmostEqual(value, expected, places=12)
+
+    def test_a_recorded_stretch_does_what_single_steps_do(self) -> None:
+        for hidden in ((), None):
+            adapter, states, moment = bank({"left": (-1.0, 0.5), "right": (1.0, 0.5)}, hidden_indices=hidden)
+            steps = [(0, 0.3), (1, 0.4), (0, -0.7), (0, -1.2)]
+            single, whole = (SuccessorContextFilter(adapter, states, switch_probability=0.1) for _ in range(2))
+            expected = [single.observe(moment, action, (value,)) for action, value in steps]
+            chances = whole.follow(moment.hidden * 4, moment.rates * 4, [action for action, _ in steps], [value for _, value in steps])
+            self.assertEqual(chances.tolist(), [[*dict(one.probabilities).values(), one.unknown_probability] for one in expected])
+            self.assertEqual(whole.belief, single.belief)
+            with self.assertRaisesRegex(ValueError, "fit the predictor"):
+                whole.follow(moment.hidden, moment.rates, [0], [0.0, 0.0])
+            with self.assertRaises(ValueError):
+                whole.follow(moment.hidden, moment.rates, [2], [0.0])
+            self.assertEqual(whole.belief, single.belief)
+            # The step before the one that nothing can explain counts.
+            with self.assertRaises(FloatingPointError):
+                whole.follow(moment.hidden * 2, moment.rates * 2, [0, 0], [0.1, float("inf")])
+            self.assertEqual(whole.belief, single.observe(moment, 0, (0.1,)))
+
+    def test_a_stretch_is_read_in_whatever_its_numbers_are_kept(self) -> None:
+        adapter, states, moment = bank({"left": (-1.0, 0.5), "right": (1.0, 0.5)}, hidden_indices=None)
+        rows = [value / 8 for value in range(3 * len(moment.hidden))], [value / 4 for value in range(3 * len(moment.rates))], [0.25, -0.5, 1.0]
+        actions, answers = [0, 1, 0], []
+        for numbers in (list, tuple, iter, partial(array, "f"), partial(array, "d"), lambda row: memoryview(array("f", row)).toreadonly(),
+                        lambda row: memoryview(array("d", row)).cast("B").cast("d", (1, len(row))), lambda row: memoryview(array("d", (part for value in row for part in (value, 9.0))))[::2]):
+            for indices in (list, iter, partial(array, "B"), partial(array, "q"), partial(array, "Q"), lambda row: memoryview(array("Q", row)).toreadonly()):
+                known = SuccessorContextFilter(adapter, states)
+                answers.append((known.follow(numbers(rows[0]), numbers(rows[1]), indices(actions), numbers(rows[2])).tolist(), known.belief))
+        self.assertEqual(answers, [answers[0]] * len(answers))
+        before = known.belief
+        for wrong in ([0, 1, 2], [0, -1, 0], array("q", [0, -1, 0])):
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                known.follow(*rows[:2], wrong, rows[2])
+        with self.assertRaises(ValueError):
+            known.probe_scores(moment, actions=[0, 2])
+        with self.assertRaises(TypeError):
+            known.follow(*rows[:2], [0.0, 1.0, 0.0], rows[2])
+        self.assertEqual(known.belief, before)
 
     def test_novel_evidence_abstains_and_does_not_rewrite_the_bank(self) -> None:
         adapter, states, moment = bank({"left": (-1.0,), "right": (1.0,)})

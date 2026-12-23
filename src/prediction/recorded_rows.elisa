@@ -1,0 +1,25 @@
+"""
+Rows of numbers that a caller recorded, in the precision it has them: a network's rates
+in single precision, or what came from elsewhere in double. They are read a row at a time
+into double precision, which holds both exactly.
+"""
+
+# One of the two holds the rows, one after another, and the other is empty.
+struct RecordedRows:
+    singles: view[f32]
+    doubles: view[f64]
+
+module Recordings:
+    public:
+        # Whether there are COUNT rows of WIDTH numbers, all in one precision.
+        def fit(rows: RecordedRows, count: usize, width: usize) -> bool:
+            (rows.singles.len == 0 or rows.doubles.len == 0) and rows.singles.len + rows.doubles.len == count * width
+
+        # Copy the row at INDEX into ROW, whose length is the width of all of them.
+        def read(rows: RecordedRows, index: usize, row: mutable view[f64]) -> void can[Abort.Panic]:
+            if rows.singles.len != 0:
+                for place, value in rows.singles[index * row.len:(index + 1) * row.len].enumerate() |row|:
+                    row[place] <- value.f64()
+            else:
+                for place, value in rows.doubles[index * row.len:(index + 1) * row.len].enumerate() |row|:
+                    row[place] <- value
