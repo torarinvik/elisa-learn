@@ -1,0 +1,158 @@
+"""Neurons that learn as freely as their gradients agree, and traces that fade as slowly as they matter, also after a reload."""
+include "../../src/dense.elisa"
+include "../../src/plasticity/neuron_checkpoints.elisa"
+include "../../src/networks/owned_network.elisa"
+
+module NeuronLearningTests:
+    private:
+        const Rows: usize = 8
+        const Steps: usize = 20
+        const Eta: f64 = 0.001
+        const Rule: NeuronRule = NeuronRule{rate: 0.1, least: 0.1, full: 0.3}
+        const Decays: f32[4] = [0.0, 0.5, 0.75, 0.9]
+
+        def path() -> cstr:
+            "build/neuron_checkpoint".cast[cstr]
+
+        def made(inputs: u64, extras: u64) -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            layers: LayerPlan[1] = [LayerPlan{outputs: 2, extras: extras}]
+            try DenseNetworks::made(Rows.u64(), inputs, layers[:], Descent.Plain, 7)
+
+        def trained(network: DenseNetwork, decays: view[f32]) -> SignalTrainer error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            try SignalTrainers::begin(network, DenseNetworks::rule_for_rows(Eta, Descent.Plain), decays)
+
+        def drawn(count: usize, seed: u32) -> darray[f32] can[Abort.Panic, Memory.Allocate]:
+            values: mutable darray[f32] = [0.0 for _ in 0..<count]
+            _ = for place in 0..<count |state: u32 = seed, values| -> state:
+                state <- state * 1664525 + 1013904223
+                values[place] <- (state >> 16).f32() / 32768.0 - 1.0
+            values
+
+        def taught(trainer: mutable SignalTrainer&, network: DenseNetwork, inputs: view[f32], signals: view[f32]) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            try SignalTrainers::forward(trainer, network, SignalBlock{inputs: inputs, rows: 0, elapsed: inputs[0:0], gates: inputs[0:0], fresh: true})
+            _ = |trainer|
+                nowhere: mutable darray[f32] = []
+                try SignalTrainers::backward(trainer, network, signals, nowhere[:])
+
+        # One lesson, which asks the same of the first neuron every time and anything of the second.
+        def lesson(pace: mutable NeuronPace&, trainer: mutable SignalTrainer&, network: DenseNetwork, number: u32) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            _ = |trainer|
+                signals: darray[f32] =
+                    noise = drawn(1, number * 7919 + 5)[0]
+                    [1.0 if place % 2 == 0 else noise for place in 0..<2 * Rows]
+                try taught(trainer, network, drawn(3 * Rows, 3)[:], signals[:])
+            try NeuronPaces::step(pace, trainer, network, Eta)
+
+        def kept_pace(pace: NeuronPace&) -> NeuronPace error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try PaceCheckpoints::save(pace, path())
+            try PaceCheckpoints::load(path())
+
+        # The last share of each neuron after 200 lessons, of which the pace is kept in a file after half where RELOADS says so.
+        def shares_after(network: DenseNetwork, reloads: bool) -> darray[f32] error[SignalError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            _ =
+                pace: mutable NeuronPace = try NeuronPaces::begin(network, Rule)
+                trainer: mutable SignalTrainer = try trained(network, Decays[0:0])
+                for number in 0..<100 |pace, trainer|:
+                    try lesson(&pace, &trainer, network, number.u32())
+                other: mutable NeuronPace = try kept_pace(&pace)
+                for number in 100..<200 |pace, other, trainer|:
+                    try lesson(&other if reloads else &pace, &trainer, network, number.u32())
+            (try NeuronPaces::shares(network, 0)).clone()
+
+        def follows_agreement() -> bool error[SignalError, NetworkError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            own: mutable OwnedNetwork = try made(3, NetworkExtra::Plasticity)
+            twin: mutable OwnedNetwork = try made(3, NetworkExtra::Plasticity)
+            shares = try shares_after(DenseNetworks::views(&own), false)
+            again = try shares_after(DenseNetworks::views(&twin), true)
+            shares[0] > 0.99 and shares[1] < 0.5 and shares[1] >= 0.1 and shares[0] == again[0] and shares[1] == again[1] and not any place, cell in own.cells.enumerate() where cell != twin.cells[place]
+
+        # What is asked of the first neuron goes by the cue now, and of the second by the three cues before.
+        def asked_for(cues: view[f32]) -> darray[f32] can[Abort.Panic, Memory.Allocate]:
+            [cues[place / 2] if place % 2 == 0 else (cues[place / 2 - Rows] + cues[place / 2 - 2 * Rows] + cues[place / 2 - 3 * Rows] if place / 2 >= 3 * Rows else 0.0) for place in 0..<2 * cues.len]
+
+        def block(reach: mutable TraceReach, trainer: mutable SignalTrainer&, network: DenseNetwork, number: u32) -> TraceReach error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            _ = |trainer|
+                cues = drawn(Rows * Steps, number + 11)
+                try taught(trainer, network, cues[:], asked_for(cues[:])[:])
+            try TraceReaches::update(&reach, trainer, network)
+            try SignalTrainers::step(trainer, network, 0.0)
+            move reach
+
+        def finds_reach() -> bool error[SignalError, NetworkError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            own: mutable OwnedNetwork = try made(1, 0)
+            network = DenseNetworks::views(&own)
+            for layer in DenseNetworks::lent_layers(network):
+                for place in 0..<layer.weights.len:
+                    layer.weights[place] <- 1.0
+            trainer: mutable SignalTrainer = try trained(network, Decays[1:2])
+            reach: mutable TraceReach = try TraceReaches::begin(network, Decays[:], 0.95)
+            for number in 0..<5 |reach, trainer|:
+                reach <- try block(move reach, &trainer, network, number.u32())
+            try ReachCheckpoints::save(&reach, path())
+            other: mutable TraceReach = try ReachCheckpoints::load(path())
+            for number in 5..<10 |reach, other, trainer|:
+                reach <- try block(move reach, &trainer, network, number.u32())
+                other <- try block(move other, &trainer, network, number.u32())
+            trainer.decays.count == 2 and trainer.decays[0] == 0.0 and trainer.decays[1] >= 0.5 and not any place, product in reach.products.enumerate() where product != other.products[place] or reach.squares[place] != other.squares[place]
+
+        def pace_refused(network: DenseNetwork, rule: NeuronRule, wanted: SignalError) -> bool can[Abort.Panic, Memory.Allocate]:
+            catch NeuronPaces::begin(network, rule):
+                _: false
+                error reason: reason == wanted
+
+        def reach_refused(network: DenseNetwork, decays: view[f32], kept: f64) -> bool can[Abort.Panic, Memory.Allocate]:
+            catch TraceReaches::begin(network, decays, kept):
+                _: false
+                error reason: reason == SignalError.Setting
+
+        def waits(pace: mutable NeuronPace&, trainer: mutable SignalTrainer&, network: DenseNetwork) -> bool can[Abort.Panic, Memory.Allocate]:
+            catch NeuronPaces::step(pace, trainer, network, Eta):
+                _: false
+                error reason: reason == SignalError.Unrun
+
+        def untraced(reach: mutable TraceReach&, trainer: mutable SignalTrainer&, network: DenseNetwork) -> bool can[Abort.Panic, Memory.Allocate]:
+            catch TraceReaches::update(reach, trainer, network):
+                _: false
+                error reason: reason == SignalError.Setting
+
+        def wrong_file() -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch PaceCheckpoints::load(path()):
+                _: false
+                error reason: reason == CheckpointError.Format
+
+        # Neurons cannot learn at paces of their own in a network without shares.
+        def shareless_refused() -> bool error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            plain: mutable OwnedNetwork = try made(3, 0)
+            pace_refused(DenseNetworks::views(&plain), Rule, SignalError.Shape)
+
+        def refuses() -> bool error[SignalError, NetworkError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            own: mutable OwnedNetwork = try made(3, NetworkExtra::Plasticity)
+            network = DenseNetworks::views(&own)
+            return false if not (try shareless_refused()) or not pace_refused(network, NeuronRule{rate: 1.0, least: 0.1, full: 0.3}, SignalError.Setting)
+            return false if not reach_refused(network, Decays[0:0], 0.9) or not reach_refused(network, Decays[:], 1.0) or not reach_refused(network, [2.0.f32()][:], 0.9)
+            pace: mutable NeuronPace = try NeuronPaces::begin(network, Rule)
+            reach: mutable TraceReach = try TraceReaches::begin(network, Decays[:], 0.9)
+            trainer: mutable SignalTrainer = try trained(network, Decays[0:0])
+            try ReachCheckpoints::save(&reach, path())
+            waits(&pace, &trainer, network) and untraced(&reach, &trainer, network) and wrong_file()
+
+        def held(number: i32) -> bool error[SignalError, NetworkError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            match number:
+                1: try follows_agreement()
+                2: try finds_reach()
+                _: try refuses()
+
+        def passes(number: i32) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch held(number):
+                good: good
+                error _: false
+
+    public:
+        # The number of the first test that fails, or 0.
+        def run() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            for number in 1..<4:
+                return number if not passes(number)
+            0
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    NeuronLearningTests::run()

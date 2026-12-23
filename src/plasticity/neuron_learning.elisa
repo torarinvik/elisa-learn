@@ -1,0 +1,92 @@
+"""
+How a trainer lets each neuron learn at its own pace: as freely as its gradients agree
+from step to step, and with traces that fade as slowly as its activity goes on to matter.
+Each owns what it remembers of earlier lessons. The network and the trainer stay the
+caller's.
+"""
+include "../credit/signal_trainer.elisa"
+include "./neuron_layers.elisa"
+
+# How far the gradients of each neuron agree. Its memory goes with it, so it can be moved but not copied.
+struct NeuronPace:
+    memory: owned region
+    rule: NeuronRule
+    # Averages of the gradients, laid out as they are, and one of their squares for each neuron.
+    means: mutable darray[f32] @memory
+    powers: mutable darray[f32] @memory
+    # What `NeuronTrack` names.
+    track: mutable darray[f64] @memory
+
+# How well each neuron's activity, fading by each of some decays, foretells the signals that reach it.
+struct TraceReach:
+    memory: owned region
+    candidates: darray[f32] @memory
+    # What remains of the earlier blocks after each one.
+    kept: f64
+    # A number for every neuron and candidate, the first neuron's first.
+    products: mutable darray[f64] @memory
+    squares: mutable darray[f64] @memory
+
+module NeuronPaces:
+    public:
+        # A pace for the neurons of networks like this one, whose layers all need shares of their own.
+        def begin(network: DenseNetwork, rule: NeuronRule) -> NeuronPace error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            track: f64[NeuronTrack::Count] = []
+            raise SignalError.Shape if any layer in DenseNetworks::neuron_layers(network) where layer.plasticity.len == 0
+            means: darray[f32] = [0.0 for _ in 0..<(sum + layer.plasticity.len for layer in DenseNetworks::neuron_layers(network) with sum: usize = 0)]
+            powers: darray[f32] = [0.0 for _ in 0..<(sum + layer.neurons for layer in DenseNetworks::neuron_layers(network) with sum: usize = 0)]
+            try restored(rule, means[:], powers[:], track[:])
+
+        # The pace that remembers this.
+        def restored(rule: NeuronRule, means: view[f32], powers: view[f32], track: view[f64]) -> NeuronPace error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            raise SignalError.Setting if not Neurons::valid(rule) or track.len != NeuronTrack::Count or not (track[NeuronTrack::Lessons] >= 0.0)
+            raise SignalError.Shape if powers.len == 0 or means.len < 2 * powers.len
+            region memory(4096)
+            own: mutable darray[f32] @memory = means.clone()
+            own_powers: mutable darray[f32] @memory = powers.clone()
+            own_track: mutable darray[f64] @memory = track.clone()
+            NeuronPace{memory: move memory, rule: rule, means: move own, powers: move own_powers, track: move own_track}
+
+        # Weigh the gradients that wait in the trainer, and take its step: every neuron by the share that they allow it.
+        def step(pace: mutable NeuronPace&, trainer: mutable SignalTrainer&, network: DenseNetwork, eta: f64) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            raise SignalError.Unrun if trainer.added == 0
+            raise SignalError.Shape if not Neurons::weigh(DenseNetworks::neuron_layers(network), trainer.gradients[:], NeuronAverages{means: pace.means[:], powers: pace.powers[:]}, pace.track[:], pace.rule)
+            try SignalTrainers::step(trainer, network, eta)
+
+        # The share of a step that each of a layer's neurons takes.
+        def shares(network: DenseNetwork, layer: usize) -> view[f32] error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            layers = DenseNetworks::neuron_layers(network)
+            raise SignalError.Shape if layer >= layers.count or layers[layer].plasticity.len < layers[layer].neurons
+            layers[layer].plasticity[layers[layer].plasticity.len - layers[layer].neurons:]
+
+module TraceReaches:
+    private:
+        def widths(network: DenseNetwork) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
+            [NetworkLayout::width(network.counts, layer + 1) for layer in 0..<NetworkLayout::layers(network.counts)]
+
+    public:
+        # Choose among these decays for each neuron of networks like this one.
+        def begin(network: DenseNetwork, candidates: view[f32], kept: f64) -> TraceReach error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            nothing: darray[f64] =
+                neurons = (sum + width.usize() for width in widths(network) with sum: usize = 0)
+                [0.0 for _ in 0..<neurons * candidates.len]
+            try restored(candidates, kept, nothing[:], nothing[:])
+
+        # The choice that remembers this.
+        def restored(candidates: view[f32], kept: f64, products: view[f64], squares: view[f64]) -> TraceReach error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            raise SignalError.Setting if candidates.len == 0 or not (kept >= 0.0 and kept < 1.0) or not (all decay in candidates where decay >= 0.0 and decay <= 1.0)
+            raise SignalError.Shape if products.len == 0 or products.len % candidates.len != 0 or squares.len != products.len
+            region memory(4096)
+            own: darray[f32] @memory = candidates.clone()
+            own_products: mutable darray[f64] @memory = products.clone()
+            own_squares: mutable darray[f64] @memory = squares.clone()
+            TraceReach{memory: move memory, candidates: move own, kept: kept, products: move own_products, squares: move own_squares}
+
+        # Take in the trainer's latest block, whose signals have gone back, and let every neuron's traces fade by its best decay from now on.
+        def update(reach: mutable TraceReach&, trainer: mutable SignalTrainer&, network: DenseNetwork) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            raise SignalError.Setting if trainer.decays.count == 0
+            raise SignalError.Unrun if trainer.added == 0
+            trainer.decays <- |reach|
+                best: mutable darray[f32] = [0.0 for _ in 0..<reach.products.count / reach.candidates.count]
+                raise SignalError.Shape if not Neurons::choose_decays(trainer.rates[:], trainer.asked[:], widths(network)[:], trainer.rows, reach.candidates[:], DecayRecord{products: reach.products[:], squares: reach.squares[:]}, reach.kept, best[:])
+                best

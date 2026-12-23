@@ -12,20 +12,12 @@ module GuardCheckpoints:
         def magic() -> sview:
             "ELGUARD1"
 
-        def with_parameters(words: mutable darray[u64], values: view[f32]) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
-            numbers: darray[f64] = [value.f64() for value in values]
-            WordFiles::with_counted(words, numbers[:])
-
-        def parameters(left: mutable WordsLeft&) -> darray[f32] error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
-            numbers = try WordFiles::counted(left)
-            [number.f32() for number in numbers]
-
         def taken(left: mutable WordsLeft&) -> GuardedSteps error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
             rule = try WordFiles::numbers(left, 2)
-            importance = try parameters(left)
-            anchors = try parameters(left)
-            start = try parameters(left)
-            path = try parameters(left)
+            importance = try WordFiles::singles(left)
+            anchors = try WordFiles::singles(left)
+            start = try WordFiles::singles(left)
+            path = try WordFiles::singles(left)
             catch GuardedLearning::restored(GuardedNumbers{importance: importance[:], anchors: anchors[:], start: start[:], path: path[:]}, rule[0], rule[1]):
                 guard: return move guard
                 error _: raise CheckpointError.Format
@@ -35,8 +27,8 @@ module GuardCheckpoints:
             words: darray[u64] =
                 held =
                     rule: f64[2] = [guard.strength, guard.limit]
-                    with_parameters(WordFiles::with_numbers([], rule[:]), guard.importance[:])
-                with_parameters(with_parameters(with_parameters(held, guard.anchors[0:guard.anchors.count if guard.holds else 0]), guard.start[:]), guard.path[:])
+                    WordFiles::with_singles(WordFiles::with_numbers([], rule[:]), guard.importance[:])
+                WordFiles::with_singles(WordFiles::with_singles(WordFiles::with_singles(held, guard.anchors[0:guard.anchors.count if guard.holds else 0]), guard.start[:]), guard.path[:])
             try WordFiles::save(words[:], magic(), path)
 
         def load(path: cstr) -> GuardedSteps error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

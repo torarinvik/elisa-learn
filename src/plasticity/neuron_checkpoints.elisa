@@ -1,0 +1,61 @@
+"""
+Checkpoints of the paces of a network's neurons and of how far back their traces reach,
+in the format of `checkpoints/words.elisa`. The network, which has the shares, and the
+trainer's settings are kept apart. What is resumed goes on as if it had never stopped.
+"""
+include "../checkpoints/words.elisa"
+include "./neuron_learning.elisa"
+
+module PaceCheckpoints:
+    private:
+        def magic() -> sview:
+            "ELPACES1"
+
+        def taken(left: mutable WordsLeft&) -> NeuronPace error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            rule = try WordFiles::numbers(left, 3)
+            track = try WordFiles::numbers(left, NeuronTrack::Count.u64())
+            means = try WordFiles::singles(left)
+            powers = try WordFiles::singles(left)
+            catch NeuronPaces::restored(NeuronRule{rate: rule[0], least: rule[1], full: rule[2]}, means[:], powers[:], track[:]):
+                pace: return move pace
+                error _: raise CheckpointError.Format
+
+    public:
+        def save(pace: NeuronPace&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            words: darray[u64] =
+                rule: f64[3] = [pace.rule.rate, pace.rule.least, pace.rule.full]
+                WordFiles::with_singles(WordFiles::with_singles(WordFiles::with_numbers(WordFiles::with_numbers([], rule[:]), pace.track[:]), pace.means[:]), pace.powers[:])
+            try WordFiles::save(words[:], magic(), path)
+
+        def load(path: cstr) -> NeuronPace error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            left: mutable WordsLeft = try WordFiles::load(magic(), path)
+            pace = try taken(&left)
+            try WordFiles::finish(&left)
+            move pace
+
+module ReachCheckpoints:
+    private:
+        def magic() -> sview:
+            "ELREACH1"
+
+        def taken(left: mutable WordsLeft&) -> TraceReach error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            kept = try WordFiles::numbers(left, 1)
+            candidates = try WordFiles::singles(left)
+            products = try WordFiles::counted(left)
+            squares = try WordFiles::counted(left)
+            catch TraceReaches::restored(candidates[:], kept[0], products[:], squares[:]):
+                reach: return move reach
+                error _: raise CheckpointError.Format
+
+    public:
+        def save(reach: TraceReach&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            words: darray[u64] =
+                kept: f64[1] = [reach.kept]
+                WordFiles::with_counted(WordFiles::with_counted(WordFiles::with_singles(WordFiles::with_numbers([], kept[:]), reach.candidates[:]), reach.products[:]), reach.squares[:])
+            try WordFiles::save(words[:], magic(), path)
+
+        def load(path: cstr) -> TraceReach error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            left: mutable WordsLeft = try WordFiles::load(magic(), path)
+            reach = try taken(&left)
+            try WordFiles::finish(&left)
+            move reach

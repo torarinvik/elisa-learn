@@ -24,6 +24,11 @@ module WordFiles:
             words <- words.push(values.len.u64())
             with_numbers(words, values)
 
+        # Numbers of single precision, which double precision holds exactly, for `singles`.
+        def with_singles(words: mutable darray[u64], values: view[f32]) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
+            numbers: darray[f64] = [value.f64() for value in values]
+            with_counted(words, numbers[:])
+
         def with_words(words: mutable darray[u64], values: view[u64]) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
             words <- words.push(values.len.u64())
             for value in values |words| -> words:
@@ -60,6 +65,10 @@ module WordFiles:
         def counted(left: mutable WordsLeft&) -> darray[f64] error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
             count = try one(left)
             try numbers(left, count)
+
+        def singles(left: mutable WordsLeft&) -> darray[f32] error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            numbers = try counted(left)
+            [number.f32() for number in numbers]
 
         # Refuse a file that holds more than was taken.
         def finish(left: WordsLeft&) -> void error[CheckpointError]:
