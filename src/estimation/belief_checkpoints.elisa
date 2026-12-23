@@ -1,6 +1,7 @@
 """
 Checkpoints of what is believed: a track with all its steps, a cloud of
-weighted guesses and the shares of a few situations, in the format of `checkpoints/doubles.elisa`. How the state
+weighted guesses, the shares of a few situations and how far each of several
+estimators is trusted, in the format of `checkpoints/doubles.elisa`. How the state
 moves and is seen is the program's to say again.
 """
 include "../checkpoints/doubles.elisa"
@@ -18,6 +19,15 @@ module BeliefCheckpoints:
 
         def situation_magic() -> sview:
             "ELSITUA1"
+
+        def trust_magic() -> sview:
+            "ELTRUST1"
+
+        # Whether each estimator has a share that is not negative, and some have one.
+        def trust_sound(trust: view[f64]) -> bool:
+            return false if any share in trust where not share >= 0.0
+            total = (sum + share for share in trust with sum: f64 = 0.0)
+            total > 0.0 and total - total == 0.0
 
         def require(sound: bool) -> void error[CheckpointError]:
             raise CheckpointError.Format if not sound
@@ -98,3 +108,19 @@ module BeliefCheckpoints:
             try DoubleFiles::load(numbers[:], situation_magic(), path)
             try require(Situations::usable(SituationBelief{cells: numbers[:]}))
             copied(numbers[:], belief.cells)
+
+        # Save how far each estimator is trusted. The estimators have checkpoints of their own.
+        def save_trust(trust: mutable view[f64], path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try require(trust_sound(trust))
+            try DoubleFiles::save(trust, trust_magic(), path)
+
+        # How many estimators the trust saved at PATH is about.
+        def trust_cells(path: cstr) -> usize error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try DoubleFiles::count(trust_magic(), path)
+
+        # Fill the trust in as many estimators as were saved. A file that does not fit changes nothing.
+        def load_trust(trust: mutable view[f64], path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            numbers: mutable darray[f64] = [0.0 for _ in trust]
+            try DoubleFiles::load(numbers[:], trust_magic(), path)
+            try require(trust_sound(numbers[:]))
+            copied(numbers[:], trust)

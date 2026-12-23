@@ -1,4 +1,5 @@
 include "../../src/estimation/belief_checkpoints.elisa"
+include "../../src/estimation/trust.elisa"
 
 const PATH: cstr = "build/test_keeping.checkpoint"
 
@@ -113,10 +114,41 @@ def situations() -> void error[Failure, SituationError, CheckpointError] can[Abo
     try require(belief.cells[1] == 0.25 and belief.cells[2] == 0.75, 14)
     try situation_goes_on(belief, seen)
 
-def run() -> void error[Failure, TrackError, SituationError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+# Two estimators, of which the first always expects better what comes.
+handler static Steady for Candidates:
+    def moved(_place: usize) -> void:
+        pass
+
+    def expected(place: usize) -> f64:
+        -1.0 - place.f64()
+
+def step(shares: mutable view[f64]) -> f64 error[TrustError] can[Memory.Allocate]:
+    can Candidates with Steady():
+        try Trust::predict(shares, 0.125)
+        return try Trust::correct(shares)
+
+# The trust from the file changes by the next step as the trust that never stopped. What is no trust is not saved.
+def trusted() -> void error[Failure, TrustError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    shares: mutable darray[f64] = try Trust::begin(2)
+    _ = try step(shares[:])
+    try BeliefCheckpoints::save_trust(shares[:], PATH)
+    again: mutable darray[f64] = [0.0 for _ in 0..<try BeliefCheckpoints::trust_cells(PATH)]
+    try BeliefCheckpoints::load_trust(again[:], PATH)
+    try require(same(again[:], shares[:]) and shares[0] > 0.5, 15)
+    try require((try step(again[:])) == (try step(shares[:])) and same(again[:], shares[:]), 16)
+    shares[0] <- -0.5
+    try require(not savable(shares[:]) and again[0] > 0.0, 17)
+
+def savable(shares: mutable view[f64]) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    catch BeliefCheckpoints::save_trust(shares, PATH):
+        _: true
+        error _: false
+
+def run() -> void error[Failure, TrackError, SituationError, TrustError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     try tracks()
     try clouds()
     try situations()
+    try trusted()
 
 def main() -> i32:
     catch run():

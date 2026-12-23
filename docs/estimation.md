@@ -228,10 +228,13 @@ See `tests/estimation/particles.elisa` for a two-dimensional model.
 `ParticleWalk` write what they believe to a file with `save(path)`. A filter made with the same model
 takes it up with `restore(path)`; a Kalman filter then also has every earlier step
 for `smooth()`. The matrices and functions of the model are not in the file, nor is
-what a `ParticleFilter` draws next. In Elisa and in C a file is the same:
+what a `ParticleFilter` draws next. A `MixtureEstimator` writes with `save_trust(path)`
+how far it trusts each estimator, and reads it with `restore_trust(path)`; save its
+estimators by themselves, each to a file of its own. In Elisa and in C a file is the same:
 `BeliefCheckpoints` in
 [`belief_checkpoints.elisa`](../src/estimation/belief_checkpoints.elisa) saves a
-`StateTrack`, a cloud of guesses or a `SituationBelief`, which
+`StateTrack`, a cloud of guesses, the shares that `Trust` works with, or a
+`SituationBelief`, which
 [`situation_filter.elisa`](../src/estimation/situation_filter.elisa) follows step by step, and
 [`keeping.elisa`](../tests/estimation/keeping.elisa) is a complete program.
 
