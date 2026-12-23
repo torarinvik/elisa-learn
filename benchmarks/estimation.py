@@ -1,4 +1,4 @@
-"""CPU budgets for batched filters, trust updates, plan scores and bandit policies."""
+"""CPU budgets for batched filters, trust updates and bandit policies."""
 
 from __future__ import annotations
 
@@ -6,18 +6,15 @@ import argparse
 import os
 from array import array
 from functools import partial
-from math import prod
 from pathlib import Path
 from random import Random
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
 from elisa_learn import _cpu
 from elisa_learn.estimation import CategoricalFilter, KalmanFilter, MixtureEstimator, ParticleWalk
 from elisa_learn.exploration import LinearBandit, ThompsonSampling, UCB
-from elisa_learn.models import BeliefPlanner, Imagined
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -72,24 +69,6 @@ def mixture(count: int = 4, steps: int = 8192) -> tuple[Callable[[], object], Ca
     return model.prepare_combination(likelihoods, scores), lambda: (scores.tolist(), model.trust)
 
 
-def plan_scores(members: int = 4, steps: int = 16, count: int = 128,
-                features: int = 8) -> tuple[Callable[[], object], Callable[[], object]]:
-    random = Random(7)
-
-    def frame(*shape: object) -> memoryview[float]:
-        values = array("f", (random.random() for _ in range(prod(shape))))
-        return memoryview(values).cast("B").cast("f", shape)
-
-    def predictor() -> SimpleNamespace:
-        forecast = Imagined(frame(steps, count, features), frame(steps, count, features),
-                            frame(steps, count), frame(steps, count))
-        return SimpleNamespace(imagine=lambda plans: forecast)
-
-    planner = BeliefPlanner([predictor() for _ in range(members)], gamma=0.93, caution=0.3, curiosity=0.2)
-    plans, scores = range(count), array("d", [0.0]) * count
-    return (lambda: planner.scores_into(plans, scores)), scores.tolist
-
-
 def bandit(kind: type[LinearBandit] | type[ThompsonSampling] | type[UCB], steps: int = 16384, arms: int = 16,
            features: int = 4) -> tuple[Callable[[], object], Callable[[], object]]:
     random = Random(3)
@@ -120,7 +99,6 @@ CONTROLS = (
     *((f"categorical smoothing, {states} states x 16,384 steps", "smooth_belief",
        partial(categorical_smoothing, states)) for states in (2, 16)),
     ("mixture trust, 4 members x 8,192 steps", "combine_sequence", mixture),
-    ("plan scores, 4 models x 128 plans", "plan_scores", plan_scores),
     ("UCB, 16,384 steps", "ucb_batch", partial(bandit, UCB)),
     ("Thompson sampling, 16,384 steps", "thompson_batch", partial(bandit, ThompsonSampling)),
     ("linear bandit, 4,096 steps", "linear_batch", partial(bandit, LinearBandit, steps=4096, arms=8)),

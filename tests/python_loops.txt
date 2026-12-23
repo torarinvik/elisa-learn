@@ -28,7 +28,7 @@
 1 16 src/elisa_learn/_initialization.py
 17 114 src/elisa_learn/_layers.py
 2 6 src/elisa_learn/_library_binding.py
-1 10 src/elisa_learn/_library_calls.py
+2 12 src/elisa_learn/_library_calls.py
 10 24 src/elisa_learn/_metrics.py
 26 191 src/elisa_learn/_network.py
 5 53 src/elisa_learn/_planning/__init__.py
@@ -57,7 +57,7 @@
 1 15 src/elisa_learn/estimation/_least_squares.py
 1 5 src/elisa_learn/estimation/_noise.py
 6 15 src/elisa_learn/estimation/_uncertainty.py
-6 35 src/elisa_learn/experts/_arrays.py
+3 18 src/elisa_learn/experts/_arrays.py
 1 12 src/elisa_learn/experts/_growth.py
 22 133 src/elisa_learn/experts/_network.py
 7 17 src/elisa_learn/experts/_routes.py
@@ -68,15 +68,16 @@
 7 16 src/elisa_learn/exploration/_information.py
 11 28 src/elisa_learn/hierarchy/_predictive_coding.py
 7 33 src/elisa_learn/models/_buffers.py
-13 69 src/elisa_learn/models/_planning.py
+13 79 src/elisa_learn/models/_planning.py
 4 36 src/elisa_learn/models/_predictive_encoder.py
-15 83 src/elisa_learn/models/_world_model.py
+10 57 src/elisa_learn/models/_world_model.py
 3 23 src/elisa_learn/networks/_between_passes.py
 1 8 src/elisa_learn/networks/_competing_mixture.py
 9 26 src/elisa_learn/networks/_dense_network.py
 6 15 src/elisa_learn/networks/_dense_team.py
 4 22 src/elisa_learn/networks/_mixture_learner.py
 43 172 src/elisa_learn/networks/_native_fit.py
+6 41 src/elisa_learn/networks/_resident.py
 1 14 src/elisa_learn/networks/_rollout_learner.py
 34 147 src/elisa_learn/objectives/_collection.py
 1 9 src/elisa_learn/objectives/_outcomes.py

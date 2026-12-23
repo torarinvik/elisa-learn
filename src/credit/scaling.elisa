@@ -1,10 +1,18 @@
 """Scaling and moving amounts in place, apart from `amounts.elisa` for code that needs nothing else of it."""
 
 module Amounts:
+    private:
+        # The largest number that an f32 holds.
+        const LARGEST: f32 = 3.4028234663852886e38
+
     public:
         @inline(always)
         def between(value: f32, least: f32, most: f32) -> f32:
             least if value < least else (most if value > most else value)
+
+        # Whether any of the values is infinite. One that is not a number is not.
+        def unbounded(values: view[f32]) -> bool:
+            any value in values where value > LARGEST or value < -LARGEST
 
         def scale(values: mutable view[f32], factor: f32) -> void:
             for position in 0..<values.len:
