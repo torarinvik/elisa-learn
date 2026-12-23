@@ -48,7 +48,7 @@ class HeaderTest(unittest.TestCase):
     @staticmethod
     def declared(header: str, prefix: str) -> dict[str, list[str]]:
         """The types of each function's parameters, by the names that ctypes has for them."""
-        return {call: [KINDS[re.sub(r"arg\d+(_len)?$", "", part).strip()] for part in parameters.split(", ")]
+        return {call: [KINDS[re.sub(r"arg\d+(_len)?$|^const (?=Elisa)", "", part).strip()] for part in parameters.split(", ")]
                 for call, parameters in re.findall(rf"^int32_t elisa_learn_{prefix}_(\w+)\((.*)\);$", header, re.MULTILINE)
                 if call not in OF_C}
 
@@ -76,7 +76,7 @@ class HeaderTest(unittest.TestCase):
         for kind, name in ((_environment.EnvironmentTurn, "Turn"), (_environment._Environment, "Environment"),
                            (_environment._Recording, "Recording")):
             fields = re.search(rf"struct ElisaLearn{name} \{{(.*?)\n\}}", HEADER.read_text(), re.DOTALL).group(1)
-            declared = re.findall(r"^ +\w+ \(?(\**)(\w+)", fields, re.MULTILINE)
+            declared = re.findall(r"^ +(?:const )?\w+ \(?(\**)(\w+)", fields, re.MULTILINE)
             self.assertEqual([(field, bool(star)) for star, field in declared],
                              [(field, letter is not c_uint64) for field, letter in kind._fields_])
 

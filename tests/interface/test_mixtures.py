@@ -46,7 +46,7 @@ class HeaderTest(unittest.TestCase):
     def test_the_binding_declares_what_the_header_does(self) -> None:
         header, found = HEADER.read_text(), {}
         for call, parameters in re.findall(r"^int32_t elisa_learn_mixture_(\w+)\((.*)\);$", header, re.MULTILINE):
-            found[call] = [KINDS[re.sub(r"arg\d+(_len)?$", "", part).strip()] for part in parameters.split(", ")]
+            found[call] = [KINDS[re.sub(r"arg\d+(_len)?$|^const (?=Elisa)", "", part).strip()] for part in parameters.split(", ")]
         self.assertEqual(found, {call: [part.__name__ for part in parts]
                                  for call, parts in _mixture_learner.SIGNATURES.items()})
         letters = {"double": "c_double", "float": "c_float", "uint32_t": "c_uint", "uint64_t": "c_ulong"}
