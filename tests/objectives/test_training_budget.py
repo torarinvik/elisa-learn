@@ -13,7 +13,6 @@ from benchmarks._cpu_budget import Budget
 from .test_cpu_budget import clocks
 
 if TYPE_CHECKING:
-    from array import array
     from collections.abc import Callable
 
 
@@ -46,7 +45,7 @@ class SequenceBudget(unittest.TestCase):
         with clocks([0, 10000, 10000, 20000]), self.assertRaisesRegex(RuntimeError, "expected crossings"):
             budget.check("epoch", "train_sequence", lambda: None, 2, expected_calls=schedule)
 
-    def test_epoch_gate_rejects_wrong_order_and_restores_backend(self) -> None:
+    def test_epoch_gate_rejects_wrong_loss_and_restores_backend(self) -> None:
         from benchmarks.multilayer import _FIT_ENTRIES, measure_fit
         from elisa_learn import _cpu
 
@@ -59,12 +58,10 @@ class SequenceBudget(unittest.TestCase):
         installed = {name: getattr(_cpu, name) for name in _FIT_ENTRIES}
         extension = Mock(**installed)
 
-        def reversed_order(seed: int, order: array[int]) -> bool:
-            self.assertTrue(installed["epoch_order_from_seed"](seed, order))
-            order.reverse()
-            return True
+        def wrong(*arguments: Any, **options: Any) -> float:
+            return installed["train_sequence"](*arguments, **options) + 1.0
 
-        extension.epoch_order_from_seed = reversed_order
+        extension.train_sequence = wrong
         with self.assertRaisesRegex(RuntimeError, "instrumentation changed"):
             measure_fit(2, (2, 3, 1), 8, Mock(check=check), extension)
         for name, implementation in installed.items():
