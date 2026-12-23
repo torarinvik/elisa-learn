@@ -128,14 +128,14 @@ class LearnerFit:
         such as Ctrl-C, which Python handles as soon as it runs again, ends up there too.
         """
         answer = 0
-        while not errors:
-            try:
+        try:
+            while True:
                 asked = (yield answer).contents
                 answer = 1 + self._answer(asked)
-            except GeneratorExit:
-                return
-            except BaseException as error:  # noqa: BLE001 - raised again once the library has returned
-                errors.append(error)
+        except GeneratorExit:
+            return
+        except BaseException as error:  # noqa: BLE001 - raised again once the library has returned
+            errors.append(error)
         yield 0
 
     def _answer(self, asked: _Question) -> int:
