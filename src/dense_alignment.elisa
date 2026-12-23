@@ -74,24 +74,20 @@ extend DenseLayer:
 
         def copy_run(source: view[f32], destination: mutable view[f32], first: usize, stop: usize) -> void:
             requires stop <= source.len and stop <= destination.len
-            for position in first..<stop:
-                destination[position] <- source[position]
+            destination[first:stop] <- source[first:stop]
 
         # Leaves `current` less what `differences` held in each position of the run.
         def subtract_run(current: view[f32], differences: mutable view[f32], first: usize, stop: usize) -> void:
             requires stop <= current.len and stop <= differences.len
-            for position in first..<stop:
-                differences[position] <- current[position] - differences[position]
+            differences[first:stop] <- [current[position] - differences[position] for position in first..<stop]
 
         def draw_noise(noise: mutable view[f32], key: u32, scale: f32, first: usize, stop: usize) -> void:
             requires stop <= noise.len
-            for position in first..<stop:
-                noise[position] <- Noise::value(key, position.u32(), scale)
+            noise[first:stop] <- [Noise::value(key, position.u32(), scale) for position in first..<stop]
 
         def add_drawn_noise(values: mutable view[f32], key: u32, scale: f32, first: usize, stop: usize) -> void:
             requires stop <= values.len
-            for position in first..<stop:
-                values[position] <- values[position] + Noise::value(key, position.u32(), scale)
+            values[first:stop] += [Noise::value(key, position.u32(), scale) for position in first..<stop]
 
         # Learns the aligned weights of inputs `first` up to `stop`. They keep no transposed copy.
         def learn_aligned(work: LayerStep&, first: usize, stop: usize) -> void:

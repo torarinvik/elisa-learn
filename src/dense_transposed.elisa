@@ -60,8 +60,7 @@ extend DenseLayer:
         """
         def project_all(transposed: view[f32], bias: view[f32], inputs: view[f32], drives: mutable view[f32], sample: usize, input_count: usize, output_count: usize) -> void:
             row: usize = sample * output_count
-            for output in 0..<output_count:
-                drives[row + output] <- bias[output]
+            drives[row:row + output_count] <- bias[0:output_count]
             for panel in 0..<panel_count(output_count):
                 panel_rows: view[f32] = transposed[panel * MatrixProducts::LANES * input_count:(panel + 1) * MatrixProducts::LANES * input_count]
                 sample_inputs: view[f32] = inputs[sample * input_count:(sample + 1) * input_count]
