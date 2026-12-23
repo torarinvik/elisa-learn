@@ -283,8 +283,7 @@ module Processor:
             return false if not alike(places(trainer.layout), layers) and not emptied_for(trainer, layers.len)
             _ =
                 noted = places(trainer.layout)
-                for index, layer in layers.enumerate():
-                    noted[index] <- layer
+                noted[0:layers.len] <- layers
             return true if trainer.shape.length == shape.length and trainer.shape.batch == shape.batch
             moved_to(trainer, room_for(block_count(shape), size_of(f32)), shape)
 

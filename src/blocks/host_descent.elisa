@@ -25,8 +25,7 @@ module HostDescent:
             Matrices::fill(gradient, 0.0)
             for index, layer in layers.enumerate():
                 Matrices::gather_gradient(HostForward::inputs_of(layers, index, frames, rates, extent), HostForward::taped(credits, layer, extent), layer.outputs, gradient[layer.first_parameter:layer.first_parameter + layer.outputs * (layer.inputs + 1)], threads)
-            for index in 0..<gradient.len |gradient|:
-                gradient[index] <- gradient[index] / extent.batch.f32()
+            gradient[:] /= extent.batch.f32()
 
         def step(layers: view[HostLayers::Layer], gradient: view[f32], descent: Descent) -> void can[Abort.Panic]:
             for layer in layers:

@@ -224,8 +224,7 @@ module BlockTraining:
                 for index, loss in losses.enumerate() |totals|:
                     totals[index] <- totals[index] + loss * steps.f64()
                 taken <- taken + steps
-            for index, total in totals.enumerate() |losses|:
-                losses[index] <- quotient(total, stretch.steps.f64())
+            losses[0:totals.len] <- [quotient(total, stretch.steps.f64()) for total in totals]
 
         # A quotient rounded as it is. In a loop of divisions by one number the compiler may multiply by its reciprocal instead.
         @inline(never)

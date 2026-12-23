@@ -101,8 +101,7 @@ module HostFactors:
             (total + factor[row * (size + 1)] for row in 0..<size with total: f64 = 0.0)
 
         def invert_one(factor: view[f64], inverse: mutable view[f64], size: usize, shift: f64, correction: f64, scale: f64, block: u32) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            for index in 0..<inverse.len |inverse|:
-                inverse[index] <- 0.0
+            inverse[:] <- [0.0 for _ in inverse]
             for part in 0..<NewtonLayout::block_count(size.u32(), block) |inverse| -> true:
                 first, rows =
                     span = NewtonLayout::diagonal_block(size.u32(), block, part)

@@ -168,8 +168,7 @@ module HostBlocks:
         def begin(work: HostWork) -> void can[Abort.Panic]:
             for index in 0..<work.networks:
                 values = boundary_of(work, index)
-                for place, value in kept_of(work, index).enumerate():
-                    values[place] <- value.f32()
+                values[:] <- [value.f32() for value in kept_of(work, index)]
 
         # Give it back.
         def finish(work: HostWork) -> void can[Abort.Panic]:
@@ -264,8 +263,7 @@ module HostBlocks:
                 Matrices::copy_row(own[gradient.len:width], boundary_sums(work, index)[0:width - gradient.len])
 
         def replay(work: HostWork, block: Stretch, losses: mutable view[f64]) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            for index in 0..<work.networks |losses|:
-                losses[index] <- taped(work, index, block)
+            losses[0:work.networks] <- [taped(work, index, block) for index in 0..<work.networks]
 
         # The curvature factors of the network at INDEX of a learner, and their inverses.
         def factors_of(learner: BlockLearner, index: usize) -> mutable view[f64] can[Abort.Panic]:
