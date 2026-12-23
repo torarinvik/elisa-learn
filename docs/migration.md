@@ -59,6 +59,15 @@ Checkpoints and pickles from before can be read, and go on as they would have.
 | An `ExpertTeam` asked each learner from Python | Where the experts and the router are all `ActorCritic`s on the CPU, with networks of their own and the same critics, the library takes the turn in one call: about 85 µs for two small experts. It asks other learners, such as teams within teams, through callbacks into Python, which takes about 115 µs for the same team. Give a team learners of the first kind where the time counts. |
 | After `ExpertTeam.select_action()` refused `available_actions` that name an unknown action or one twice, the router waited for a reward | A team that takes its turns in one call refuses them before anyone has chosen: call `select_action()` again with the right ones. |
 
+## Plasticity
+
+| Before | Now |
+| --- | --- |
+| `Protection.importance` was a live array that could be written | It is a new array each time. Give `consolidate` the numbers you want. |
+| `consolidate` took importance below zero | Refused, as is a negative `keep`. Pass zero for a weight that may move freely. |
+| `Controls.trial()` shared the importance of its `Protection` with the original | Each has its own from then on. |
+| `copy` and `pickle` took a `Protection`, a `PathImportance` or an `AdaptiveCapacity` | Refused. Use `save(path)` and `load(path, trainer)`. |
+
 ## Objectives
 
 | Before | Now |

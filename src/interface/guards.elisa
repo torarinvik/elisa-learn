@@ -1,0 +1,153 @@
+"""
+Steps that keep what a network learned before while it learns something else, as part of
+`elisa_learn_credit.elisa`. The library owns what a guard remembers, for which a program
+holds a number that `open`, `copy` or `load` writes and `close` gives back. One thread at
+a time uses it.
+
+`elisa_learn_guard_open` begins for one network, whose counts and cells every other call
+that takes them is for. `strength` says how hard important weights are drawn back; it is
+0 or more, and `strengthen` changes it. With `records` the guard notes what each weight's
+moves gain: read the parameters and keep a copy of the gradients before every step, take
+the step, and give both to `follow`.
+
+`hold` keeps what the network knows now. `importance` has a number for every weight and
+bias, none below 0, laid out as gradients are, and `keep` says how much of what was
+important before still counts. `pull` draws the weights back after a step with learning
+rate `eta`, and does nothing before the first `hold`. `shares` instead writes which share
+of a step each weight should take, for the network's plasticity.
+
+`gained` writes how important each weight is by what its moves gained since the guard
+began, over the square of how far it went plus `damping`, which is above 0. `restart`
+begins to record anew. `importance` writes what `hold` has gathered. `parameters`,
+`strength` and `records` answer for how many weights and biases a guard is, how hard it
+draws them back, and whether it notes gains.
+
+`copy` writes the number of another guard that goes on where this one is, and `save` keeps
+it in a file, which `load` opens. The network is saved on its own.
+
+Status 40 says that a setting is outside its range.
+"""
+include "./owned_learners.elisa"
+include "./signal_statuses.elisa"
+include "../plasticity/guard_checkpoint.elisa"
+
+module GuardInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+
+        def at(guard: u64) -> mutable GuardedSteps& can[Unsafe.PointerCast]:
+            Handles::at[GuardedSteps](guard)
+
+        def network(counts: mutable view[u64], cells: mutable view[f32]) -> DenseNetwork:
+            DenseNetwork{counts: counts, cells: cells}
+
+        # Fill TARGET with values of which there are as many.
+        def written(values: view[f32], target: mutable view[f32]) -> i32 can[Abort.Panic]:
+            return Shape if target.len != values.len
+            for place, value in values.enumerate():
+                target[place] <- value
+            Success
+
+    public:
+        def open(counts: mutable view[u64], cells: mutable view[f32], strength: f64, records: u32, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch GuardedLearning::begin(network(counts, cells), strength, 1.0 / 0.0, records != 0):
+                guard: return OwnedLearners::keep[GuardedSteps](move guard, handle)
+                error reason: SignalStatuses::refused(reason)
+
+        def copy(guard: u64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if guard == 0 or handle.len != 1
+            catch GuardedLearning::copied(at(guard)):
+                other: return OwnedLearners::keep[GuardedSteps](move other, handle)
+                error reason: SignalStatuses::refused(reason)
+
+        def parameters(guard: u64) -> u64 can[Unsafe.PointerCast]:
+            return 0 if guard == 0
+            at(guard).importance.count.u64()
+
+        def strength(guard: u64) -> f64 can[Unsafe.PointerCast]:
+            return -1.0 if guard == 0
+            at(guard).strength
+
+        def records(guard: u64) -> u64 can[Unsafe.PointerCast]:
+            return 0 if guard == 0
+            1 if at(guard).path.count > 0 else 0
+
+        def strengthen(guard: u64, strength: f64) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if guard == 0
+            catch GuardedLearning::strengthen(at(guard), strength):
+                _: Success
+                error reason: SignalStatuses::refused(reason)
+
+        def hold(guard: u64, counts: mutable view[u64], cells: mutable view[f32], importance: view[f32], keep: f64) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if guard == 0
+            catch GuardedLearning::hold(at(guard), network(counts, cells), importance, keep):
+                _: Success
+                error reason: SignalStatuses::refused(reason)
+
+        def pull(guard: u64, counts: mutable view[u64], cells: mutable view[f32], eta: f64) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if guard == 0
+            catch GuardedLearning::pull(at(guard), network(counts, cells), eta):
+                _: Success
+                error reason: SignalStatuses::refused(reason)
+
+        def follow(guard: u64, counts: mutable view[u64], cells: mutable view[f32], before: view[f32], gradients: view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if guard == 0
+            catch GuardedLearning::follow(at(guard), network(counts, cells), before, gradients):
+                _: Success
+                error reason: SignalStatuses::refused(reason)
+
+        def restart(guard: u64, counts: mutable view[u64], cells: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if guard == 0
+            catch GuardedLearning::restart(at(guard), network(counts, cells)):
+                _: Success
+                error reason: SignalStatuses::refused(reason)
+
+        def gained(guard: u64, counts: mutable view[u64], cells: mutable view[f32], damping: f64, importance: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if guard == 0
+            catch GuardedLearning::gained(at(guard), network(counts, cells), damping):
+                found: written(found[:], importance)
+                error reason: SignalStatuses::refused(reason)
+
+        def importance(guard: u64, importance: mutable view[f32]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if guard == 0
+            written(at(guard).importance[:], importance)
+
+        def shares(guard: u64, shares: mutable view[f32]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if guard == 0
+            catch GuardedLearning::shares(at(guard), shares):
+                _: Success
+                error reason: SignalStatuses::refused(reason)
+
+        def save(guard: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if guard == 0
+            catch GuardCheckpoints::save(at(guard), path):
+                _: Success
+                error reason: OwnedLearners::keeping(reason)
+
+        def load(path: cstr, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch GuardCheckpoints::load(path):
+                loaded: return OwnedLearners::keep[GuardedSteps](move loaded, handle)
+                error reason: OwnedLearners::keeping(reason)
+
+        def close(guard: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            OwnedLearners::close[GuardedSteps](guard)
+
+export fn elisa_learn_guard_open(counts: mutable view[u64], cells: mutable view[f32], strength: f64, records: u32, handle: mutable view[u64]) -> i32 = GuardInterface::open
+export fn elisa_learn_guard_copy(guard: u64, handle: mutable view[u64]) -> i32 = GuardInterface::copy
+export fn elisa_learn_guard_parameters(guard: u64) -> u64 = GuardInterface::parameters
+export fn elisa_learn_guard_strength(guard: u64) -> f64 = GuardInterface::strength
+export fn elisa_learn_guard_records(guard: u64) -> u64 = GuardInterface::records
+export fn elisa_learn_guard_strengthen(guard: u64, strength: f64) -> i32 = GuardInterface::strengthen
+export fn elisa_learn_guard_hold(guard: u64, counts: mutable view[u64], cells: mutable view[f32], importance: view[f32], keep: f64) -> i32 = GuardInterface::hold
+export fn elisa_learn_guard_pull(guard: u64, counts: mutable view[u64], cells: mutable view[f32], eta: f64) -> i32 = GuardInterface::pull
+export fn elisa_learn_guard_follow(guard: u64, counts: mutable view[u64], cells: mutable view[f32], before: view[f32], gradients: view[f32]) -> i32 = GuardInterface::follow
+export fn elisa_learn_guard_restart(guard: u64, counts: mutable view[u64], cells: mutable view[f32]) -> i32 = GuardInterface::restart
+export fn elisa_learn_guard_gained(guard: u64, counts: mutable view[u64], cells: mutable view[f32], damping: f64, importance: mutable view[f32]) -> i32 = GuardInterface::gained
+export fn elisa_learn_guard_importance(guard: u64, importance: mutable view[f32]) -> i32 = GuardInterface::importance
+export fn elisa_learn_guard_shares(guard: u64, shares: mutable view[f32]) -> i32 = GuardInterface::shares
+export fn elisa_learn_guard_save(guard: u64, path: cstr) -> i32 = GuardInterface::save
+export fn elisa_learn_guard_load(path: cstr, handle: mutable view[u64]) -> i32 = GuardInterface::load
+export fn elisa_learn_guard_close(guard: u64) -> i32 = GuardInterface::close

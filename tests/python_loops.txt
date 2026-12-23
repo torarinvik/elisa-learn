@@ -84,7 +84,7 @@
 1 14 src/elisa_learn/networks/_rollout_learner.py
 10 34 src/elisa_learn/objectives/_collection.py
 8 37 src/elisa_learn/plasticity/_adapters.py
-8 42 src/elisa_learn/plasticity/_capacity.py
+3 19 src/elisa_learn/plasticity/_capacity.py
 7 23 src/elisa_learn/plasticity/_controls.py
 1 2 src/elisa_learn/plasticity/_feature_gates.py
 2 10 src/elisa_learn/plasticity/_importance.py

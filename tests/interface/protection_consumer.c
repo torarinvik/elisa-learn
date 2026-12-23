@@ -10,7 +10,7 @@
 #include "elisa_learn_networks.h"
 
 enum { INPUTS = 3, LAYERS = 1, LENGTH = 5 + 3 * LAYERS + 1, WEIGHTS = INPUTS + 1, ROWS = 64, KEPT = 10 };
-enum { SHAPE = 1, SETTING = 11 };
+enum { SHAPE = 1, STORAGE = 6, SETTING = 11, LIMITS = 40 };
 
 #define REQUIRE(condition)                                            \
     do {                                                              \
@@ -49,6 +49,62 @@ static void lesson(int column, float slope, float *path) {
     REQUIRE(elisa_learn_importance_follow(NETWORK, before, WEIGHTS, made, WEIGHTS, ROWS, path, WEIGHTS) == 0);
 }
 
+/* Guards of the library's do the same as the functions for arrays, and go on from a file. */
+static void guards(const float *importance) {
+    float start[WEIGHTS], after[WEIGHTS], found[WEIGHTS], expected[WEIGHTS], path[WEIGHTS] = {0}, gradients[WEIGHTS] = {1, -2, 0.5f, 0};
+    const char *file = "build/library_test/guard";
+    ElisaLearnCreditRule rule = {.eta = 0.1};
+    uint64_t guard = 0, other = 0, loaded = 0;
+    REQUIRE(elisa_learn_guard_open(NETWORK, -1, 0, &guard, 1) == LIMITS && guard == 0);
+    REQUIRE(elisa_learn_guard_open(counts, LENGTH, cells, size - 1, 1, 0, &guard, 1) == SHAPE && guard == 0);
+    REQUIRE(elisa_learn_guard_open(NETWORK, 1, 1, &guard, 1) == 0);
+    REQUIRE(elisa_learn_guard_parameters(guard) == WEIGHTS && elisa_learn_guard_records(guard) == 1 && elisa_learn_guard_strength(guard) == 1);
+
+    /* What a step gains is what the function for arrays says of it. */
+    REQUIRE(elisa_learn_parameters_read(NETWORK, start, WEIGHTS) == 0);
+    memcpy(found, gradients, sizeof found);
+    REQUIRE(elisa_learn_credit_step(NETWORK, &rule, found, WEIGHTS, 1) == 0);
+    REQUIRE(elisa_learn_guard_follow(guard, NETWORK, start, WEIGHTS, gradients, WEIGHTS) == 0);
+    REQUIRE(elisa_learn_importance_follow(NETWORK, start, WEIGHTS, gradients, WEIGHTS, counts[0], path, WEIGHTS) == 0);
+    REQUIRE(elisa_learn_parameters_read(NETWORK, after, WEIGHTS) == 0);
+    REQUIRE(elisa_learn_importance_path(path, WEIGHTS, start, WEIGHTS, after, WEIGHTS, 0.1, expected, WEIGHTS) == 0);
+    REQUIRE(elisa_learn_guard_gained(guard, NETWORK, 0.1, found, WEIGHTS) == 0 && memcmp(found, expected, sizeof found) == 0 && found[0] > 0);
+    REQUIRE(elisa_learn_guard_gained(guard, NETWORK, 0, found, WEIGHTS) == LIMITS);
+
+    /* Nothing is drawn back before something is held. */
+    REQUIRE(elisa_learn_guard_pull(guard, NETWORK, 1) == 0);
+    REQUIRE(elisa_learn_parameters_read(NETWORK, found, WEIGHTS) == 0 && memcmp(found, after, sizeof found) == 0);
+    REQUIRE(elisa_learn_guard_hold(guard, NETWORK, importance, WEIGHTS - 1, 1) == SHAPE);
+    REQUIRE(elisa_learn_guard_hold(guard, NETWORK, importance, WEIGHTS, -1) == LIMITS);
+    REQUIRE(elisa_learn_guard_hold(guard, NETWORK, importance, WEIGHTS, 1) == 0 && elisa_learn_guard_strengthen(guard, 10) == 0);
+    REQUIRE(elisa_learn_guard_strengthen(guard, INFINITY) == LIMITS);
+    REQUIRE(elisa_learn_guard_importance(guard, found, WEIGHTS) == 0 && memcmp(found, importance, sizeof found) == 0);
+    REQUIRE(elisa_learn_parameters_shares(importance, WEIGHTS, 10, expected, WEIGHTS) == 0);
+    REQUIRE(elisa_learn_guard_shares(guard, found, WEIGHTS) == 0 && memcmp(found, expected, sizeof found) == 0);
+
+    /* A copy and one from a file hold on to the same, and forget the gains apart from the first. */
+    REQUIRE(elisa_learn_guard_copy(guard, &other, 1) == 0 && elisa_learn_guard_save(guard, file) == 0);
+    REQUIRE(elisa_learn_guard_load(file, &loaded, 1) == 0 && other != guard && loaded != guard);
+    REQUIRE(elisa_learn_guard_restart(guard, NETWORK) == 0 && elisa_learn_guard_strengthen(guard, 0) == 0);
+    REQUIRE(elisa_learn_guard_gained(guard, NETWORK, 0.1, found, WEIGHTS) == 0 && found[0] == 0);
+    REQUIRE(elisa_learn_guard_gained(loaded, NETWORK, 0.1, found, WEIGHTS) == 0 && found[0] > 0);
+    REQUIRE(elisa_learn_parameters_read(NETWORK, expected, WEIGHTS) == 0);
+    for (int round = 0; round < 2; ++round) {
+        float moved[WEIGHTS] = {1, 1, 1, 1};
+        REQUIRE(elisa_learn_credit_step(NETWORK, &rule, moved, WEIGHTS, 1) == 0);
+        REQUIRE(elisa_learn_guard_pull(round ? loaded : other, NETWORK, 0.5) == 0);
+        REQUIRE(elisa_learn_parameters_read(NETWORK, found, WEIGHTS) == 0);
+        /* The important weight is drawn back, and the second one, which matters nothing, is not. */
+        REQUIRE(found[0] - expected[0] < 0.1f * (float)(round + 1) && fabsf(found[1] - expected[1] - 0.1f * (float)(round + 1)) < 1e-5f);
+    }
+    REQUIRE(elisa_learn_guard_load("build/library_test/no_guard", &loaded, 1) == STORAGE);
+    REQUIRE(elisa_learn_guard_pull(0, NETWORK, 1) == SHAPE && elisa_learn_guard_parameters(0) == 0);
+    REQUIRE(elisa_learn_guard_close(guard) == 0 && elisa_learn_guard_close(other) == 0 && elisa_learn_guard_close(loaded) == 0);
+    /* The network gets back what it had. */
+    for (int place = 0; place < WEIGHTS; ++place) after[place] = 1;
+    REQUIRE(elisa_learn_parameters_pull(NETWORK, start, WEIGHTS, after, WEIGHTS, 1e9) == 0);
+}
+
 static void weights_are_held(void) {
     float start[WEIGHTS], anchors[WEIGHTS], now[WEIGHTS], path[WEIGHTS] = {0}, importance[WEIGHTS], seen[WEIGHTS] = {0}, shares[WEIGHTS];
     double moved = 0;
@@ -73,6 +129,8 @@ static void weights_are_held(void) {
     REQUIRE(fabsf(now[0] - 2) < 0.05f && fabsf(now[1] + 1) < 0.05f);
     REQUIRE(elisa_learn_parameters_shares(importance, WEIGHTS, 10, shares, WEIGHTS) == 0);
     REQUIRE(shares[1] == 1 && shares[0] == (float)(1 / (1 + 10 * (double)importance[0])));
+
+    guards(importance);
 
     /* A step from `start` to here was longer than one. */
     REQUIRE(elisa_learn_parameters_limit(NETWORK, start, WEIGHTS, 1, &moved, 1) == 0 && moved > 1);

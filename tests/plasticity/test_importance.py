@@ -157,6 +157,42 @@ class ProtectionTests(unittest.TestCase):
         self.assertEqual(list(protection._trainer.network.layers[0].plasticity), [0.5, 0.5, 1.0])
 
 
+    def test_a_protection_and_a_record_go_on_from_files(self) -> None:
+        def learn(trainer: RowTrainer, path: PathImportance, protection: Protection) -> list[float]:
+            for seed in range(5):
+                answers = trainer.rows(noise(BATCH * 3, seed))
+                trainer.signals[:] = array("f", (1.0 - answer for answer in answers))
+                trainer.backward()
+                path.step(0.05)
+                protection.pull(0.05)
+            return [*flat_weights(trainer.network), *path.values, *protection.importance]
+
+        first = RowTrainer(network(3, 1))
+        path, protection = PathImportance(first), Protection(first, strength=5.0, keep=0.5)
+        learn(first, path, protection)
+        protection.consolidate(path)
+        with TemporaryDirectory() as folder:
+            files = [Path(folder) / name for name in ("path", "protection")]
+            path.save(files[0])
+            protection.save(files[1])
+            second = RowTrainer(first.network.copy())
+            others = PathImportance.load(files[0], second), Protection.load(files[1], second, keep=0.5)
+            self.assertEqual(others[1].strength, 5.0)
+            self.assertEqual(learn(second, *others), learn(first, path, protection))
+            with self.assertRaisesRegex(ValueError, "other layers"):
+                Protection.load(files[1], RowTrainer(network(2, 1)))
+            with self.assertRaisesRegex(ValueError, "records nothing"):
+                PathImportance.load(files[1], second)
+
+    def test_unsound_importance_is_refused_and_changes_nothing(self) -> None:
+        protection = Protection(RowTrainer(network(2, 1)))
+        protection.consolidate([1.0, 0.0, 1.0])
+        for wrong in ([-1.0, 0.0, 0.0], [float("nan"), 0.0, 0.0]):
+            with self.assertRaisesRegex(ValueError, "finite"):
+                protection.consolidate(wrong)
+        self.assertEqual(list(protection.importance), [1.0, 0.0, 1.0])
+
+
 class ForgettingTests(unittest.TestCase):
     """One task after another, on inputs that overlap in part."""
 

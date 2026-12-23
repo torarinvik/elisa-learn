@@ -3,18 +3,23 @@
 from __future__ import annotations
 
 from array import array
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from .._arguments import _finite_fp32
 from .._credit._buffers import copied, zeros
+from .._handles import Handle, done
 from .._layers import _cpu_backend
+from .._library_calls import choice, lend, measuring, quick, real, sizing
+from .._owned import at_home
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
+    from typing_extensions import Self
+
     from .._credit._signal_trainer import SignalTrainer
     from .._network import MultilayerGLE
-    from .._types import LayerRecord, Numbers
+    from .._types import FilePath, LayerRecord, Numbers
 
 
 def parameter_count(network: MultilayerGLE) -> int:
@@ -86,6 +91,19 @@ class Importance:
         return values
 
 
+def _guard(trainer: SignalTrainer, handle: Handle) -> Handle:
+    """A guard of the library's, which must be of a network with as many weights and biases."""
+    if sizing("guard_parameters")(handle.number) != parameter_count(trainer.network):
+        raise ValueError("the file is about a network with other layers")
+    return handle
+
+
+def _own(trainer: SignalTrainer) -> tuple[Any, ...]:
+    """The trainer's network, as the library takes it."""
+    own = at_home(trainer.network).arrays()
+    return *lend(own._counts), *lend(own._cells)
+
+
 class PathImportance:
     """How much every weight and bias matters, from what its moves gained while it learned.
 
@@ -95,17 +113,33 @@ class PathImportance:
     """
 
     def __init__(self, trainer: SignalTrainer, *, damping: float = 0.1) -> None:
+        self._on(trainer, damping)
+        self._handle = Handle("guard", *_own(trainer), real(0.0), choice(1))
+
+    def _on(self, trainer: SignalTrainer, damping: float) -> None:
         if trainer.network.device != "cpu":
             raise ValueError("importance is measured on the CPU")
         if not damping > 0.0:
             raise ValueError("damping must be positive")
         self._trainer, self._damping = trainer, damping
-        self.restart()
+
+    @classmethod
+    def load(cls, path: FilePath, trainer: SignalTrainer, *, damping: float = 0.1) -> Self:
+        """The record that a file holds, for a trainer of the same network, which goes on from there."""
+        found = cls.__new__(cls)
+        found._on(trainer, damping)
+        found._handle = _guard(trainer, Handle.load("guard", path))
+        if not sizing("guard_records")(found._handle.number):
+            raise ValueError("the file is of a Protection, which records nothing")
+        return found
+
+    def save(self, path: FilePath) -> None:
+        """Keep what was recorded so far in a file, for load(). Keep the network too."""
+        self._handle.save(path)
 
     def restart(self) -> None:
         """Start on another task."""
-        self._start = read_parameters(self._trainer)
-        self._path = zeros(len(self._start))
+        done(quick("guard_restart")(self._handle.number, *_own(self._trainer)))
 
     def step(self, eta: float) -> None:
         """Take the trainer's step, and note what it gained."""
@@ -114,13 +148,13 @@ class PathImportance:
         gradients = trainer._gradients and trainer._gradients[:]
         trainer.step(eta)
         assert gradients is not None  # step() refuses to go without
-        _cpu_backend().follow_path(records(trainer), before, gradients, trainer._batch, self._path)
+        done(quick("guard_follow")(self._handle.number, *_own(trainer), *lend(before), *lend(gradients)))
 
     @property
     def values(self) -> array[float]:
         """The importance of each weight and bias so far: what it gained over the square of how far it went."""
-        values = zeros(len(self._path))
-        _cpu_backend().path_importance(self._path, self._start, read_parameters(self._trainer), self._damping, values)
+        values = zeros(parameter_count(self._trainer.network))
+        done(quick("guard_gained")(self._handle.number, *_own(self._trainer), real(self._damping), *lend(values)))
         return values
 
 
@@ -136,44 +170,73 @@ class Protection:
     keep: float
 
     def __init__(self, trainer: SignalTrainer, *, strength: float = 1.0, keep: float = 1.0) -> None:
+        self._on(trainer, keep)
+        self._handle = Handle("guard", *_own(trainer), real(0.0), choice(0))
+        self.strength = strength
+
+    def _on(self, trainer: SignalTrainer, keep: float) -> None:
         if trainer.network.device != "cpu":
             raise ValueError("weights are protected on the CPU")
         self._trainer, self.keep = trainer, _finite_fp32(keep, "keep")
-        self.strength = strength
-        self.importance: array[float] = zeros(parameter_count(trainer.network))
-        self._anchors: array[float] | None = None
+
+    @classmethod
+    def load(cls, path: FilePath, trainer: SignalTrainer, *, keep: float = 1.0) -> Self:
+        """The protection that a file holds, for a trainer of the same network. Its strength comes from the file too."""
+        protection = cls.__new__(cls)
+        protection._on(trainer, keep)
+        protection._handle = _guard(trainer, Handle.load("guard", path))
+        return protection
+
+    def save(self, path: FilePath) -> None:
+        """Keep in a file what is held on to, and how hard, for load(). Keep the network too."""
+        self._handle.save(path)
+
+    def _for(self, trainer: SignalTrainer) -> Protection:
+        """The same protection for a copy of the network, which goes its own way from here."""
+        other = Protection.__new__(Protection)
+        other._on(trainer, self.keep)
+        other._handle = Handle("guard", self._handle.number, how="copy")
+        return other
 
     @property
     def strength(self) -> float:
-        return self._strength
+        return measuring("guard_strength")(self._handle.number)
 
     @strength.setter
     def strength(self, value: float) -> None:
         value = _finite_fp32(value, "strength")
         if value < 0.0:
             raise ValueError("strength must not be negative")
-        self._strength = value
+        done(quick("guard_strengthen")(self._handle.number, real(value)))
+
+    @property
+    def importance(self) -> array[float]:
+        """How important each weight and bias is by now, each layer's weights and then its biases."""
+        values = zeros(parameter_count(self._trainer.network))
+        done(quick("guard_importance")(self._handle.number, *lend(values)))
+        return values
 
     def consolidate(self, importance: Importance | PathImportance | Iterable[float]) -> None:
-        """Hold on to what the network knows now. importance has a number for every weight and bias."""
+        """Hold on to what the network knows now. importance has a number for every weight and bias, none of them negative."""
         taken = array("f", getattr(importance, "values", importance))  # type: ignore[arg-type]  # numbers, both ways
-        if len(taken) != len(self.importance):
-            raise ValueError(f"importance must have {len(self.importance)} numbers")
-        _cpu_backend().scale_values(self.importance, self.keep)
-        _cpu_backend().add_scaled(self.importance, taken, 1.0)
-        self._anchors = read_parameters(self._trainer)
+        wanted = parameter_count(self._trainer.network)
+        if len(taken) != wanted:
+            raise ValueError(f"importance must have {wanted} numbers")
+        try:
+            done(quick("guard_hold")(self._handle.number, *_own(self._trainer), *lend(taken), real(self.keep)))
+        except ValueError as error:
+            raise ValueError("importance and keep must be finite and not negative") from error
 
     def pull(self, eta: float) -> None:
         """Draw the weights back after a step with learning rate `eta`."""
-        if self._anchors is not None:
-            _cpu_backend().pull_parameters(records(self._trainer), self._anchors, self.importance, eta * self._strength)
+        done(quick("guard_pull")(self._handle.number, *_own(self._trainer), real(eta)))
 
     def shield(self) -> None:
         """Let each weight take a share of every step from now on that is the smaller the more important it is."""
-        shares = zeros(len(self.importance))
-        _cpu_backend().guarded_shares(self.importance, self._strength, shares)
-        first = 0
-        for position, layer in enumerate(self._trainer.network._layers):
+        network = self._trainer.network
+        shares, first = zeros(parameter_count(network)), 0
+        done(quick("guard_shares")(self._handle.number, *lend(shares)))
+        for position, layer in enumerate(network._layers):
             size = (layer.inputs + 1) * layer.outputs
-            self._trainer.network.set_plasticity(position, shares[first:first + size])
+            network.set_plasticity(position, shares[first:first + size])
             first += size

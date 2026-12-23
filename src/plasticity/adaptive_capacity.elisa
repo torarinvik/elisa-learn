@@ -15,6 +15,11 @@ error CapacityError:
     # No block has run since the layer changed.
     Unrun
 
+# What is to become of a layer: which of its neurons stay, and how many new ones come after them.
+struct NeuronPlan:
+    kept: darray[u32]
+    added: usize
+
 # Its memory goes with it, so it can be moved but not copied.
 struct LayerCapacity:
     memory: owned region
@@ -42,38 +47,25 @@ module LayerCapacities:
                 SignalError.Setting: CapacityError.Setting
                 SignalError.Unrun: CapacityError.Unrun
 
-        # Whether this is the hidden layer that is watched, as wide as it was.
-        def follows(capacity: LayerCapacity&, network: DenseNetwork) -> bool can[Abort.Panic]:
-            catch DenseNetworks::shaped(network):
-                _: capacity.layer + 1 < NetworkLayout::layers(network.counts) and capacity.cells[CapacityCell::Width] == width_of(network, capacity.layer).f64()
-                error _: false
-
         def weights_above(network: DenseNetwork, layer: usize) -> view[f32] can[Abort.Panic, Memory.Allocate]:
             DenseNetworks::lent_layers(network)[layer + 1].weights
 
         def bias_above(network: DenseNetwork, layer: usize) -> mutable view[f32] can[Abort.Panic, Memory.Allocate]:
             DenseNetworks::lent_layers(network)[layer + 1].bias
 
-        # The network with the neurons that stay, for which the layer above has what the others did on average.
-        def without(capacity: mutable LayerCapacity&, network: mutable OwnedNetwork&, kept: view[u32]) -> OwnedNetwork error[CapacityError] can[Abort.Panic, Memory.Allocate]:
-            catch DenseNetworks::resized(network, capacity.layer, kept, 0, 0):
-                changed:
-                    other: mutable OwnedNetwork = move changed
-                    _ = Capacity::absorb(capacity.cells[:], kept, weights_above(DenseNetworks::views(network), capacity.layer), bias_above(DenseNetworks::views(&other), capacity.layer))
-                    return move other
-                error reason:
-                    raise refused(reason)
-
-        def with_new(capacity: mutable LayerCapacity&, network: mutable OwnedNetwork&, added: usize) -> OwnedNetwork error[CapacityError] can[Abort.Panic, Memory.Allocate]:
-            capacity.seed <- capacity.seed + 1
-            every: darray[u32] = [neuron.u32() for neuron in 0..<width_of(DenseNetworks::views(network), capacity.layer)]
-            catch DenseNetworks::resized(network, capacity.layer, every[:], added, capacity.seed):
-                changed: return move changed
+        # A network at rest like this one, but whose layer has WIDTH neurons, to be filled in.
+        def room_for(network: DenseNetwork, layer: usize, width: usize) -> OwnedNetwork error[CapacityError] can[Abort.Panic, Memory.Allocate]:
+            counts: mutable darray[u64] = network.counts.clone()
+            counts[NetworkLayout::Fixed + layer + 1] <- width.u64()
+            catch DenseNetworks::cells(counts[:]):
+                size: return DenseNetworks::holding(counts[:], size)
                 error reason: raise refused(reason)
 
-        def changed(capacity: mutable LayerCapacity&, network: mutable OwnedNetwork&, change: CapacityChange, kept: view[u32]) -> OwnedNetwork error[CapacityError] can[Abort.Panic, Memory.Allocate]:
-            return try without(capacity, network, kept[0:change.count]) if change.step == CapacityStep::Keep
-            try with_new(capacity, network, change.count)
+        # The network that the plan asks for.
+        def replaced(capacity: mutable LayerCapacity&, network: DenseNetwork, plan: NeuronPlan) -> OwnedNetwork error[CapacityError] can[Abort.Panic, Memory.Allocate]:
+            other: mutable OwnedNetwork = try room_for(network, capacity.layer, plan.kept.count + plan.added)
+            try LayerCapacities::carry(capacity, network, DenseNetworks::views(&other), plan)
+            move other
 
         # The cells of a watch over a layer that is WIDTH wide.
         def begun(rule: CapacityRule, width: usize) -> darray[f64] error[CapacityError] can[Abort.Panic, Memory.Allocate]:
@@ -91,6 +83,18 @@ module LayerCapacities:
             raise CapacityError.Setting if rule.most > Largest or rule.grow > Largest
             try restored((try begun(rule, width_of(network, layer)))[:], layer, seed)
 
+        # Whether this is the hidden layer that is watched, as wide as it was.
+        def follows(capacity: LayerCapacity&, network: DenseNetwork) -> bool can[Abort.Panic]:
+            catch DenseNetworks::shaped(network):
+                _: capacity.layer + 1 < NetworkLayout::layers(network.counts) and capacity.cells[CapacityCell::Width] == width_of(network, capacity.layer).f64()
+                error _: false
+
+        # Whether a changed network has the layer that is watched, with room for the KEPT neurons that stay.
+        def takes(capacity: LayerCapacity&, changed: DenseNetwork, kept: usize) -> bool can[Abort.Panic]:
+            catch DenseNetworks::shaped(changed):
+                _: capacity.layer + 1 < NetworkLayout::layers(changed.counts) and width_of(changed, capacity.layer) >= kept
+                error _: false
+
         # The one that knows this.
         def restored(cells: view[f64], layer: usize, seed: u64) -> LayerCapacity error[CapacityError] can[Abort.Panic, Memory.Allocate]:
             raise CapacityError.Setting if layer > Largest or not Capacity::valid(cells) or not (Capacity::cells(cells[CapacityCell::Most].usize()) <= cells.len)
@@ -105,19 +109,45 @@ module LayerCapacities:
             raise CapacityError.Shape if not Capacity::weigh(capacity.cells[:], weights_above(network, capacity.layer), worth[:])
             worth
 
+        # Take in what the layer's neurons did in a lesson, in rows of RATES, and the ERRORS it made. Answer what has to become of the layer.
+        def judge(capacity: mutable LayerCapacity&, network: DenseNetwork, rates: view[f32], errors: view[f32]) -> NeuronPlan error[CapacityError] can[Abort.Panic, Memory.Allocate]:
+            raise CapacityError.Shape if not follows(capacity, network)
+            kept: mutable darray[u32] = [0 for _ in 0..<width_of(network, capacity.layer)]
+            change = get Capacity::observe(capacity.cells[:], rates, errors, weights_above(network, capacity.layer), kept[:]) else raise CapacityError.Shape
+            staying: darray[u32] = [neuron for neuron in kept[0:change.count]] if change.step == CapacityStep::Keep else [place.u32() for place in 0..<kept.count]
+            NeuronPlan{kept: staying, added: change.count if change.step == CapacityStep::Grow else 0}
+
+        # Whether the plan leaves a layer of so many neurons as it is.
+        def stays(plan: NeuronPlan, width: usize) -> bool:
+            plan.kept.count == width and plan.added == 0
+
         """
-        Take in what the layer's neurons did in a lesson, in rows of RATES, and the ERRORS it
-        made. Answer whether the layer changed: then NETWORK is another one, and what followed
-        its weights has to begin anew.
+        Fill CHANGED, of the shape that the plan asks for, with what the network has learned,
+        and watch it from now on. Where neurons go, the layer above gets what they did on
+        average.
+        """
+        def carry(capacity: mutable LayerCapacity&, network: DenseNetwork, changed: DenseNetwork, plan: NeuronPlan) -> void error[CapacityError] can[Abort.Panic, Memory.Allocate]:
+            raise CapacityError.Shape if not follows(capacity, network) or not takes(capacity, changed, plan.kept.count) or width_of(changed, capacity.layer) != plan.kept.count + plan.added
+            capacity.seed <-
+                seed = capacity.seed + (1 if plan.added > 0 else 0)
+                catch DenseNetworks::resize(network, changed, capacity.layer, plan.kept[:], seed):
+                    _: seed
+                    error reason: raise refused(reason)
+            if plan.added == 0:
+                _ = Capacity::absorb(capacity.cells[:], plan.kept[:], weights_above(network, capacity.layer), bias_above(changed, capacity.layer))
+            raise CapacityError.Shape if not Capacity::moved(capacity.cells[:], width_of(changed, capacity.layer))
+
+        """
+        Take in a lesson as `judge` does, and change the network if need be. Answer whether
+        the layer changed: then NETWORK is another one, and what followed its weights has to
+        begin anew.
         """
         def observe(capacity: mutable LayerCapacity&, network: mutable OwnedNetwork&, rates: view[f32], errors: view[f32]) -> bool error[CapacityError] can[Abort.Panic, Memory.Allocate]:
-            raise CapacityError.Shape if not follows(capacity, DenseNetworks::views(network))
             network <- |capacity, network|
-                kept: mutable darray[u32] = [0 for _ in 0..<width_of(DenseNetworks::views(network), capacity.layer)]
-                change = get Capacity::observe(capacity.cells[:], rates, errors, weights_above(DenseNetworks::views(network), capacity.layer), kept[:]) else raise CapacityError.Shape
-                return false if change.step == CapacityStep::Stay
-                try changed(capacity, network, change, kept[:])
-            Capacity::moved(capacity.cells[:], width_of(DenseNetworks::views(network), capacity.layer))
+                plan = try judge(capacity, DenseNetworks::views(network), rates, errors)
+                return false if stays(plan, width_of(DenseNetworks::views(network), capacity.layer))
+                try replaced(capacity, DenseNetworks::views(network), plan)
+            true
 
         # The same after a lesson of the trainer's, which begins anew with the changed network.
         def follow(capacity: mutable LayerCapacity&, trainer: mutable SignalTrainer&, network: mutable OwnedNetwork&, errors: view[f32]) -> bool error[CapacityError] can[Abort.Panic, Memory.Allocate]:

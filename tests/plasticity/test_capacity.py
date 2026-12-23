@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from array import array
+from pathlib import Path
 from random import Random
+from tempfile import TemporaryDirectory
 from typing import Any
 import unittest
 
 from elisa_learn import DenseGLE, MultilayerGLE, RowTrainer, SignalTrainer
 from elisa_learn.plasticity import AdaptiveCapacity, FeatureGates, resized
+from plasticity.reference_resizing import reference_resized
 
 
 def network(*widths: int, batch: int = 4, seed: int = 1, **options: Any) -> MultilayerGLE:
@@ -121,11 +124,39 @@ class ResizingTests(unittest.TestCase):
         self.assertEqual(list(grown.layers[0].plasticity)[6:9], [1.0] * 3)
         self.assertEqual(grown.layers[0].tau_m[2], 3.0)
 
+    def test_it_is_what_is_written_out(self) -> None:
+        def part(seed: int, inputs: int, outputs: int) -> DenseGLE:
+            return DenseGLE(4, inputs, outputs, noise(inputs * outputs, seed), bias=noise(outputs, seed + 1), activation="tanh",
+                            tau_m=[1.0 + place for place in range(outputs)], tau_r=[2.0] * outputs, eta_scale=0.5,
+                            backward_weights=noise(inputs * outputs, seed + 2))
+
+        for optimizer in ("sgd", "adam"):
+            original = MultilayerGLE([part(2, 3, 5), part(5, 5, 4), part(8, 4, 2)])
+            original.set_plasticity(1, array("f", (place / 24 for place in range(24))))
+            original.train([noise(12)] * 4, [noise(8)] * 4, dt=0.1, tau_m=1.0, tau_r=1.0, eta=0.1, optimizer=optimizer)
+            for layer in range(3):
+                for neurons, added in (([1, 0], 0), ([1, 1, 0], 2), ([0, 1], 3), ([], 2)):
+                    with self.subTest(optimizer=optimizer, layer=layer, neurons=neurons, added=added):
+                        own = resized(original, layer, neurons, added=added, seed=9).state_dict()
+                        expected = reference_resized(original, layer, neurons, added=added, seed=9).state_dict()
+                        self.assertEqual(own.keys(), expected.keys())
+                        self.assertEqual(own["steps"], expected["steps"])
+                        for mine, yours in zip(own["layers"], expected["layers"]):
+                            self.assertEqual(mine.keys(), yours.keys())
+                            for name, value in mine.items():
+                                if isinstance(value, list):
+                                    self.assertClose(value, yours[name])
+                                else:
+                                    self.assertEqual(value, yours[name])
+
     def test_bad_arguments_are_refused(self) -> None:
         with self.assertRaisesRegex(ValueError, "neurons"):
             resized(network(3, 5, 2), 0, [5])
         with self.assertRaisesRegex(ValueError, "some must be left"):
             resized(network(3, 5, 2), 0, [])
+        learning = DenseGLE(4, 5, 2, noise(10), tau_m=[1.0] * 2, tau_r=[1.0] * 2, learns_time_constants=True)
+        with self.assertRaisesRegex(ValueError, "keeps its neurons"):
+            resized(MultilayerGLE([DenseGLE(4, 3, 5, noise(15)), learning]), 0, [0])
 
 
 class CapacityTests(unittest.TestCase):
@@ -171,6 +202,29 @@ class CapacityTests(unittest.TestCase):
                     if capacity.observe(1.0):
                         widths.append(capacity.width)
                 self.assertEqual(widths, [width, width + grow, width])
+
+    def test_one_from_a_file_goes_on_while_new_neurons_are_on_trial(self) -> None:
+        trainer = RowTrainer(network(3, 4, 1))
+        capacity = AdaptiveCapacity(trainer, grow=2, idle=0.0, settle=5, seed=3)
+
+        def lesson(trainer: RowTrainer, capacity: AdaptiveCapacity, seed: int) -> tuple[bool, int, list[float]]:
+            trainer.rows(noise(12, seed))
+            return capacity.observe(1.0), capacity.width, list(capacity.worth)
+
+        seed = 0
+        while not lesson(trainer, capacity, seed)[0]:
+            seed += 1
+        lesson(trainer, capacity, 1000)
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "capacity"
+            capacity.save(path)
+            other = RowTrainer(trainer.network.copy())
+            loaded = AdaptiveCapacity.load(path, other)
+            for seed in range(60):
+                self.assertEqual(lesson(other, loaded, seed), lesson(trainer, capacity, seed))
+            self.assertEqual(other.network.state_dict(), trainer.network.state_dict())
+            with self.assertRaisesRegex(ValueError, "other layers"):
+                AdaptiveCapacity.load(path, RowTrainer(network(3, 9, 1)))
 
     def test_bad_arguments_are_refused(self) -> None:
         trainer = SignalTrainer(network(2, 3, 1), dt=1.0, tau_m=1.0, tau_r=1.0)

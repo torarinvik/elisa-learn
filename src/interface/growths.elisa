@@ -1,0 +1,118 @@
+"""
+Hidden layers that get more neurons where their network cannot learn on, and lose those
+that do nothing, as part of `elisa_learn_credit.elisa`. The library owns what is known of
+such a layer, for which a program holds a number that `open` or `load` writes and `close`
+gives back. One thread at a time uses it.
+
+`elisa_learn_growth_open` watches a hidden `layer`, counted from 0, of the network whose
+counts and cells every other call takes. The numbers of the rule are those of
+`ElisaLearnCapacityRule` in `elisa_learn_networks.elisa`, and `seed` picks the weights of
+new neurons.
+
+Call `judge` after every lesson with the rates of the layer's neurons, one row after
+another, and the errors that the lesson made. `kept` has room for all the layer's neurons
+and receives those that stay, and `change` how many those are and how many new ones there
+should be. The layer stays as it is where all are kept and none are new. Otherwise
+describe a network whose layer is as wide as both together, with cells of zero, and give
+it to `carry` with the neurons that stay: it is filled with what the network has learned,
+and is watched from then on. Whatever followed the old network's weights begins anew.
+
+`worth` writes how much the layer above would miss each neuron. `follows` answers 1
+where this is a network with the layer that is watched, and 0 elsewhere. `save` keeps what
+is known in a file, which `load` opens. The network is saved on its own.
+
+Status 40 says that a setting is outside its range, or that the layer or the one above
+learns its time constants and so keeps its neurons.
+"""
+include "./owned_learners.elisa"
+include "../plasticity/capacity_checkpoint.elisa"
+
+module GrowthInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Setting: i32 = 40
+
+        def at(growth: u64) -> mutable LayerCapacity& can[Unsafe.PointerCast]:
+            Handles::at[LayerCapacity](growth)
+
+        def network(counts: mutable view[u64], cells: mutable view[f32]) -> DenseNetwork:
+            DenseNetwork{counts: counts, cells: cells}
+
+        def refused(reason: CapacityError) -> i32:
+            Setting if reason == CapacityError.Setting else Shape
+
+        # A number of neurons or lessons, which no layer has more of than this.
+        def index(number: u64) -> usize:
+            (number if number < 0xffffffff else 0xffffffff).usize()
+
+    public:
+        def open(counts: mutable view[u64], cells: mutable view[f32], layer: u64, good: f64, least: u64, most: u64, grow: u64, idle: f64, gain: f64, settle: u64, seed: u64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            rule = CapacityRule{good: good, least: index(least), most: index(most), grow: index(grow), idle: idle, gain: gain, settle: index(settle)}
+            catch LayerCapacities::begin(network(counts, cells), index(layer), rule, seed):
+                growth: return OwnedLearners::keep[LayerCapacity](move growth, handle)
+                error reason: refused(reason)
+
+        def follows(growth: u64, counts: mutable view[u64], cells: mutable view[f32]) -> u64 can[Abort.Panic, Unsafe.PointerCast]:
+            return 0 if growth == 0
+            1 if LayerCapacities::follows(at(growth), network(counts, cells)) else 0
+
+        def layer(growth: u64) -> u64 can[Unsafe.PointerCast]:
+            return 0 if growth == 0
+            at(growth).layer.u64()
+
+        def judge(growth: u64, counts: mutable view[u64], cells: mutable view[f32], rates: view[f32], errors: view[f32], change: mutable view[u64], kept: mutable view[u32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if growth == 0 or change.len != 2 or follows(growth, counts, cells) == 0 or kept.len.u64() != NetworkLayout::width(counts, at(growth).layer + 1)
+            catch LayerCapacities::judge(at(growth), network(counts, cells), rates, errors):
+                plan:
+                    change[0] <- plan.kept.count.u64()
+                    change[1] <- plan.added.u64()
+                    for place, neuron in plan.kept.enumerate():
+                        kept[place] <- neuron
+                    Success
+                error reason:
+                    refused(reason)
+
+        def carry(growth: u64, counts: mutable view[u64], cells: mutable view[f32], changed_counts: mutable view[u64], changed_cells: mutable view[f32], kept: view[u32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            changed = network(changed_counts, changed_cells)
+            return Shape if growth == 0 or not LayerCapacities::takes(at(growth), changed, kept.len)
+            catch LayerCapacities::carry(at(growth), network(counts, cells), changed, NeuronPlan{kept: kept.clone(), added: NetworkLayout::width(changed_counts, at(growth).layer + 1).usize() - kept.len}):
+                _: Success
+                error reason: refused(reason)
+
+        def worth(growth: u64, counts: mutable view[u64], cells: mutable view[f32], worth: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if growth == 0
+            catch LayerCapacities::worth(at(growth), network(counts, cells)):
+                found:
+                    return Shape if worth.len != found.count
+                    for neuron, value in found.enumerate():
+                        worth[neuron] <- value
+                    Success
+                error reason:
+                    refused(reason)
+
+        def save(growth: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if growth == 0
+            catch CapacityCheckpoints::save(at(growth), path):
+                _: Success
+                error reason: OwnedLearners::keeping(reason)
+
+        def load(path: cstr, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch CapacityCheckpoints::load(path):
+                loaded: return OwnedLearners::keep[LayerCapacity](move loaded, handle)
+                error reason: OwnedLearners::keeping(reason)
+
+        def close(growth: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            OwnedLearners::close[LayerCapacity](growth)
+
+export fn elisa_learn_growth_open(counts: mutable view[u64], cells: mutable view[f32], layer: u64, good: f64, least: u64, most: u64, grow: u64, idle: f64, gain: f64, settle: u64, seed: u64, handle: mutable view[u64]) -> i32 = GrowthInterface::open
+export fn elisa_learn_growth_follows(growth: u64, counts: mutable view[u64], cells: mutable view[f32]) -> u64 = GrowthInterface::follows
+export fn elisa_learn_growth_layer(growth: u64) -> u64 = GrowthInterface::layer
+export fn elisa_learn_growth_judge(growth: u64, counts: mutable view[u64], cells: mutable view[f32], rates: view[f32], errors: view[f32], change: mutable view[u64], kept: mutable view[u32]) -> i32 = GrowthInterface::judge
+export fn elisa_learn_growth_carry(growth: u64, counts: mutable view[u64], cells: mutable view[f32], changed_counts: mutable view[u64], changed_cells: mutable view[f32], kept: view[u32]) -> i32 = GrowthInterface::carry
+export fn elisa_learn_growth_worth(growth: u64, counts: mutable view[u64], cells: mutable view[f32], worth: mutable view[f32]) -> i32 = GrowthInterface::worth
+export fn elisa_learn_growth_save(growth: u64, path: cstr) -> i32 = GrowthInterface::save
+export fn elisa_learn_growth_load(path: cstr, handle: mutable view[u64]) -> i32 = GrowthInterface::load
+export fn elisa_learn_growth_close(growth: u64) -> i32 = GrowthInterface::close
