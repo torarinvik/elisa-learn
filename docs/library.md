@@ -393,11 +393,13 @@ candidates of one round and answers which of them to follow next.
 A correction learns, while an agent acts, what a trained predictor gets wrong,
 and says how sure it is. It is two arrays that you own. In Python,
 [`SuccessorAdapter`](continual_adaptation.md) holds one, and its `save` writes
-a file that `elisa_learn_correction_load` reads. With one correction for each
+a file that `elisa_learn_correction_load` reads. `elisa_learn_correction_follow`
+learns from a whole stretch of steps, once `_grown` and `_grow` have made room for
+its actions. With one correction for each
 context an agent may be in, `elisa_learn_context_observe` works out which holds,
 and `elisa_learn_context_spread` which action would tell.
 `elisa_learn_context_follow` and `elisa_learn_context_probe` ask the corrections
-themselves, for a whole stretch of steps at once, as
+themselves, for a whole stretch of steps at once and in either precision, as
 [`SuccessorContextFilter`](context_recognition.md) does.
 
 A [`WorldModel`](world_models.md) learns how a world goes on that is seen in

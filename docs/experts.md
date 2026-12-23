@@ -59,9 +59,11 @@ A batch runs only the experts that it was sent to, and a step moves only those
 that have learned something since the last one.
 
 The networks of a team keep their weights and moments in arrays that the team
-shares. `layer.weights` and the others are live views of fixed size: writing to
-them changes the network, and `array("f", layer.weights)` is a copy. For another
-length, assign another array. A network belongs to one place in one team.
+shares. `layer.weights` and the others are live and of fixed size: writing to
+them changes the network. As with an array, `layer.weights[:]` and `copy.copy` give
+a copy. Reading or writing a whole buffer at once is much faster than one number
+after another, and `layer.weights.view` is a `memoryview` whose slices are live too.
+For another length, assign another array. A network belongs to one place in one team.
 
 An expert that is a team itself keeps the state of its latest forward pass. Finish
 the parent's `backward` and `reward` calls before running that child on its own.

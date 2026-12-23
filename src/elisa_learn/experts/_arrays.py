@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from .._library_binding import lent
 from .._library_calls import count, lend, quick
+from .._live import as_view, live
 from ..networks._resident import finished
 
 if TYPE_CHECKING:
@@ -74,10 +75,10 @@ def move_in(network: MultilayerGLE, native: DenseNetwork, clock: memoryview[Any]
         views = {}
         for name in _LEARNED:
             own, values = native.part(position, name), getattr(layer, name)
-            if len(own) and not (type(values) is memoryview and values.obj is own.obj):
+            if len(own) and as_view(values).obj is not own.obj:
                 if not filled:
-                    own[:] = memoryview(values if len(values) else array("f", bytes(4 * len(own))))
-                views[name] = own
+                    own[:] = as_view(values if len(values) else array("f", bytes(4 * len(own))))
+                views[name] = live(own)
         if not filled:
             native.part(position, "eta_scale")[0] = layer.eta_scale
         if views:

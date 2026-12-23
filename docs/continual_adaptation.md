@@ -48,7 +48,10 @@ that C and Elisa programs can [carry on from](library.md#predictions-from-c).
 observation. They never advance it. The adapter treats the submitted
 next features as an observation, including a final observation when
 available. Skip updates where the environment did not return the
-actual successor. The planner reads the correction at each imagined
+actual successor. `adapter.follow(hidden, rates, executed_actions,
+next_features)` learns from a recorded stretch of steps in one call, with a row
+of the two layers' rates and of the next features for each step, one after
+another. The planner reads the correction at each imagined
 state while using its separate rollout buffers.
 
 For large action menus, `means, variances = adapter.predict_packed(snapshot,

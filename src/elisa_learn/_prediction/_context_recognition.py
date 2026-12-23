@@ -6,18 +6,19 @@ from array import array
 from collections.abc import Hashable, Iterable, Mapping
 from ctypes import Structure, addressof, byref, c_char, c_double, c_uint64, c_void_p
 from math import isfinite
-from operator import index
 from threading import RLock
 from typing import Any, NamedTuple, SupportsIndex
 
 from .._library_binding import explained
-from .._library_calls import lend, quick, sizing, whole
+from .._library_calls import lend, lend_indices, lend_rows, quick, sizing, whole
 from ._successor_adaptation import SuccessorAdapter, SuccessorSnapshot
 
 # How many numbers a filter keeps at most, so that a probe asked for again needs no forecast.
 _PROBE_CACHE_VALUES = 8192
 # The status that says that something is infinite or not a number.
 _NONFINITE = 2
+# The status that says that there is no such action.
+_NO_ACTION = 11
 
 
 class _Lent(Structure):
@@ -109,14 +110,10 @@ class SuccessorContextFilter:
                 raise ValueError("prior context weights must be finite, nonnegative, and nonzero in total")
             return self._read()
 
-    def _menu(self, actions: Iterable[SupportsIndex]) -> tuple[int, ...]:
-        selected = tuple(map(index, actions))
-        if any(not 0 <= action < self.adapter._actions for action in selected):
-            raise ValueError("action index is outside the adapter's catalog")
-        return selected
-
     @staticmethod
     def _checked(status: int) -> None:
+        if status == _NO_ACTION:
+            raise ValueError("action index is outside the adapter's catalog")
         if status:
             raise RuntimeError(f"the library refused the context belief: {explained(status)}")
 
@@ -125,50 +122,50 @@ class SuccessorContextFilter:
     ) -> ContextBelief:
         """Condition on the successor of one confirmed real action."""
         adapter = self.adapter
-        adapter._packed(snapshot)
-        actions = self._menu((executed_action,))
+        activity = adapter._packed(snapshot)
         actual = tuple(map(float, next_features))
         if len(actual) != adapter._outputs or not all(map(isfinite, actual)):
             raise ValueError("next_features must contain one finite value per predicted feature")
         with self._lock:
-            hidden, rates = (array("d", values) for values in adapter._packed(snapshot))
-            return self._believed(self._followed(hidden, rates, array("Q", actions), array("d", actual)).tolist())
+            return self._believed(self._followed(*activity, (executed_action,), actual, 1).tolist())
 
     def follow(self, hidden: Iterable[float], rates: Iterable[float], executed_actions: Iterable[SupportsIndex],
                next_features: Iterable[float]) -> memoryview[float]:
         """Condition on a recorded stretch of real steps in one call, and return the chances after each.
 
         hidden and rates are flat rows of the predictor's last two layers' rates before each step, as a snapshot has them,
-        and next_features flat rows of what each action led to. The result has shape (steps, contexts + 1), the unknown
+        and next_features flat rows of what each action led to. Buffers of single or double precision, and of 64-bit
+        integers for the actions, are read where they are, which spares converting them. The result has shape (steps, contexts + 1), the unknown
         context's chance last. After an error the steps before the one that caused it are taken in.
         """
-        actions = array("Q", self._menu(executed_actions))
-        numbers = [array("d", values) for values in (hidden, rates, next_features)]
+        steps = executed_actions if hasattr(executed_actions, "__len__") else tuple(executed_actions)
         with self._lock:
             try:
-                chances = self._followed(*numbers[:2], actions, numbers[2])
+                chances = self._followed(hidden, rates, steps, next_features, len(steps))
             finally:
                 self._read()
-        return memoryview(chances).cast("B").cast("d", (len(actions), len(self._chances)))
+        return memoryview(chances).cast("B").cast("d", (len(steps), len(self._chances)))
 
-    def _followed(self, hidden: array[float], rates: array[float], actions: array[int],
-                  features: array[float]) -> array[float]:
-        chances = array("d", bytes(8 * len(actions) * len(self._chances)))
-        status = quick("context_follow")(*lend(self._belief), byref(self._lent), whole(len(self._lent)), *lend(hidden), *lend(rates),
-                                         *lend(actions), *lend(features), *lend(chances))
+    def _followed(self, hidden: Iterable[float], rates: Iterable[float], actions: Iterable[SupportsIndex],
+                  features: Iterable[float], steps: int) -> array[float]:
+        chances = array("d", bytes(8 * steps * len(self._chances)))
+        status = quick("context_follow")(*lend(self._belief), byref(self._lent), whole(len(self._lent)), *lend_rows(hidden),
+                                         *lend_rows(rates), *lend_indices(actions), *lend_rows(features), *lend(chances))
         if status == _NONFINITE:
             raise FloatingPointError("successor evidence is outside the finite likelihood range")
+        if status == _NO_ACTION:
+            raise ValueError("action index is outside the adapter's catalog")
         if status:
             raise ValueError(f"the stretch does not fit the predictor: {explained(status)}")
         return chances
 
     def probe_scores(self, snapshot: SuccessorSnapshot, *, actions: Iterable[SupportsIndex]) -> tuple[float, ...]:
         """Order legal probes by posterior-weighted separation of predicted outcomes."""
-        hidden, selected = array("d", self.adapter._packed(snapshot)[0]), array("Q", self._menu(actions))
+        hidden, selected = self.adapter._packed(snapshot)[0], tuple(actions)
         scores = array("d", bytes(8 * len(selected)))
         with self._lock:
-            status = quick("context_probe")(*lend(self._belief), byref(self._lent), whole(len(self._lent)), *lend(hidden),
-                                            *lend(selected), *lend(self._kept), *lend(scores))
+            status = quick("context_probe")(*lend(self._belief), byref(self._lent), whole(len(self._lent)), *lend_rows(hidden),
+                                            *lend_indices(selected), *lend(self._kept), *lend(scores))
         if status == _NONFINITE:
             raise FloatingPointError("successor forecast requires finite activity")
         self._checked(status)

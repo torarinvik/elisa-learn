@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Union
 
 from .._devices import _device_kind, _device_number
 from ._signatures import _declare, _declare_blocks
+from .._live import as_view
 
 if TYPE_CHECKING:
     from ctypes import Array
@@ -148,7 +149,7 @@ def _pointer(values: Floats | Array[c_uint]) -> Owner:
     """A ctypes object that reads `values` in place, or a copy where they are read-only; None for no values."""
     if not len(values):
         return None
-    view = memoryview(values)
+    view = as_view(values)
     if type(view.obj) is bytes and view.nbytes == len(view.obj):
         # A full view starts at the first byte. ctypes keeps this owner alive
         # until native submission, including any asynchronous upload, finishes.

@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Final
 
 from .._credit._buffers import flat
 from .._library_binding import explained, functions
+from .._live import as_view
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -110,7 +111,7 @@ class PythonEnvironment(NativeEnvironment):
 def _doubles(values: Buffer | Iterable[float]) -> array[float]:
     """A flat copy of numbers, whatever the shape of the buffer they are in."""
     try:
-        view = memoryview(values)  # type: ignore[arg-type]  # a TypeError says that it is no buffer
+        view = as_view(values)  # type: ignore[arg-type]  # a TypeError says that it is no buffer
     except TypeError:
         return array("d", values)  # type: ignore[arg-type]  # what is no buffer is iterable
     return array("d", view.cast("B").cast(view.format) if view.ndim > 1 else view)  # type: ignore  # the view's own format

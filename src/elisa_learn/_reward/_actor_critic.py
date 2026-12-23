@@ -125,9 +125,15 @@ class ActorCritic:
             raise ValueError("hidden_learning_rate requires the native CPU backend and a policy that reads the network "
                              "through layers without softmax or time constants of their own")
         self._models = (model, *(model.with_batch(1) for _ in range(environments - 1)))
+        self._share_taught()
+
+    def _share_taught(self) -> None:
+        """Let the layers that rewards teach have one set of weights, the first environment's, wherever that lies now."""
+        first = self._models[0]._layers[:self._counts[_TAUGHT]]
         for other in self._models[1:]:
-            for own, layer in zip(other._layers, taught):
-                own.weights, own.bias = layer.weights, layer.bias
+            for own, layer in zip(other._layers, first):
+                if own.weights is not layer.weights:
+                    own._install_packed_views({"weights": layer.weights, "bias": layer.bias})
 
     def _scoring(self, model: MultilayerGLE, features: Scored | SupportsIndex | None,
                  width: SupportsIndex | None) -> tuple[int | None, Scored | None, int]:
@@ -186,6 +192,7 @@ class ActorCritic:
     def __setstate__(self, state: dict[str, Any]) -> None:
         self.__dict__.update(state)
         self._hold(*self._actor)
+        self._share_taught()
 
     @property
     def actor_weights(self) -> tuple[tuple[float, ...], ...]:
@@ -242,6 +249,8 @@ class ActorCritic:
         environment = index(environment)
         if not 0 <= environment < len(self._models):
             raise IndexError("environment is out of range")
+        if environment and self._counts[_TAUGHT]:
+            self._share_taught()
         return environment
 
     def _stage(self, environment: int) -> int:
@@ -439,6 +448,7 @@ class ActorCritic:
             raise ValueError("turns must be positive")
         if self._action_features is not None or not all(map(_lends_layers, self._models)):
             raise ValueError("practise() needs networks and action features that the library can run")
+        self._share_taught()
         bound = [model._cpu_bindings(self._timing["dt"]) for model in self._models]
         # The layers that rewards teach have one set of weights, which only the first environment's network lends.
         taught, lent = self._counts[_TAUGHT], {"weights": _NO_FRAMES, "bias": _NO_FRAMES}

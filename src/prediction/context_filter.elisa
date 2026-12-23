@@ -7,15 +7,16 @@ says what an unknown context would show.
 """
 include "./context_belief.elisa"
 include "./correction_learner.elisa"
+include "./recorded_rows.elisa"
 include "./successor_forecast.elisa"
 
 # What the predictor's last hidden layer and its last layer said before each step, what was done and what came of it,
 # a row for each step.
 struct ContextStretch:
-    hidden: view[f64]
-    rates: view[f64]
+    hidden: RecordedRows
+    rates: RecordedRows
     actions: view[u64]
-    features: view[f64]
+    features: RecordedRows
 
 # Room for what every context expects of one action.
 struct ContextRoom:
@@ -101,27 +102,39 @@ module ContextFilters:
         # context's last. The steps before one that no context can explain stay taken in.
         def follow(belief: mutable view[f64], corrections: view[Correction], stretch: ContextStretch, chances: mutable view[f64]) -> void error[ContextError] can[Abort.Panic, Memory.Allocate]:
             width = try features(belief, corrections)
-            steps = stretch.actions.len
-            raise ContextError.Shape if steps == 0 or stretch.hidden.len % steps != 0 or stretch.rates.len % steps != 0 or stretch.features.len != steps * width or chances.len != steps * (corrections.len + 1)
+            read = corrections[0].counts[CorrectionCount::Hidden].usize()
+            told = said(corrections[0].counts)
+            raise ContextError.Shape if:
+                stretch.actions.len == 0 or chances.len != stretch.actions.len * (corrections.len + 1)
+                not Recordings::fit(stretch.hidden, stretch.actions.len, read)
+                not Recordings::fit(stretch.rates, stretch.actions.len, told)
+                not Recordings::fit(stretch.features, stretch.actions.len, width)
+            raise ContextError.Setting if any action in stretch.actions where action >= corrections[0].counts[CorrectionCount::Actions]
             owned: mutable darray[f64] = [0.0 for _ in 0..<room_for(corrections.len, width)]
-            for step, action in stretch.actions.enumerate() |belief, chances, room: ContextRoom = lent(owned[:], corrections.len, width), read: usize = stretch.hidden.len / steps, said: usize = stretch.rates.len / steps|:
+            rows: mutable darray[f64] = [0.0 for _ in 0..<read + told + width]
+            for step, action in stretch.actions.enumerate() |belief, chances, room: ContextRoom = lent(owned[:], corrections.len, width), hidden: mutable view[f64] = rows[0:read], rates: mutable view[f64] = rows[read:read + told], actual: mutable view[f64] = rows[read + told:]|:
+                Recordings::read(stretch.hidden, step, hidden)
+                Recordings::read(stretch.rates, step, rates)
+                Recordings::read(stretch.features, step, actual)
                 try ContextBeliefs::expect(belief, room.chances)
-                rates = stretch.rates[step * said:(step + 1) * said]
-                try foreseen(corrections, room, stretch.hidden[step * read:(step + 1) * read], rates, action, false)
+                try foreseen(corrections, room, hidden, rates, action, false)
                 try alone(corrections[0], rates, action, room.baseline)
-                try ContextBeliefs::observe(belief, forecasts(room), stretch.features[step * width:(step + 1) * width])
+                try ContextBeliefs::observe(belief, forecasts(room), actual)
                 try ContextBeliefs::read(belief, chances[step * (corrections.len + 1):(step + 1) * (corrections.len + 1)])
 
         # Put in SCORES how much trying each of ACTIONS would tell the contexts apart. Where the corrections read nothing of
         # the hidden activity, KEPT may hold what was worked out for every action before, `ContextBeliefs::pairs` numbers
         # each, whose first is not a number until then.
-        def probe(belief: view[f64], corrections: view[Correction], hidden: view[f64], actions: view[u64], kept: mutable view[f64], scores: mutable view[f64]) -> void error[ContextError] can[Abort.Panic, Memory.Allocate]:
+        def probe(belief: view[f64], corrections: view[Correction], activity: RecordedRows, actions: view[u64], kept: mutable view[f64], scores: mutable view[f64]) -> void error[ContextError] can[Abort.Panic, Memory.Allocate]:
             width = try features(belief, corrections)
             raise ContextError.Shape if scores.len != actions.len
             pairs = try pairs_kept(belief, corrections[0], actions, kept)
             owned: mutable darray[f64] = [0.0 for _ in 0..<room_for(corrections.len, width)]
+            hidden: mutable darray[f64] = [0.0 for _ in 0..<corrections[0].counts[CorrectionCount::Hidden].usize()]
+            raise ContextError.Shape if not Recordings::fit(activity, 1, hidden.len)
+            Recordings::read(activity, 0, hidden[:])
             # What is common to all contexts does not tell them apart, so the predictor's own forecast is left out.
             silence: darray[f64] = [0.0 for _ in 0..<said(corrections[0].counts)]
             for place, action in actions.enumerate() |scores, kept, room: ContextRoom = lent(owned[:], corrections.len, width)|:
                 try ContextBeliefs::expect(belief, room.chances)
-                scores[place] <- (try scored(belief, corrections, room, hidden, silence[:], action)) if kept.len == 0 else try remembered(belief, corrections, room, hidden, silence[:], action, kept[action.usize() * pairs:(action.usize() + 1) * pairs])
+                scores[place] <- (try scored(belief, corrections, room, hidden[:], silence[:], action)) if kept.len == 0 else try remembered(belief, corrections, room, hidden[:], silence[:], action, kept[action.usize() * pairs:(action.usize() + 1) * pairs])

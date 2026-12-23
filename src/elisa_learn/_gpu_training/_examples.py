@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Literal, Union, overload
 from .._layers import _cpu_backend
 from ._blocks import _check_learns_blocks
 from ._sequences import Packed, train_source
+from .._live import as_view
 
 if TYPE_CHECKING:
     from ctypes import Array
@@ -160,7 +161,7 @@ def _examples_of(values: Examples, width: int, name: str, *, immutable_snapshot:
     by bytes already supplies one.
     """
     try:
-        view = memoryview(values)  # type: ignore[arg-type]  # a TypeError says that it is no buffer
+        view = as_view(values)  # type: ignore[arg-type]  # a TypeError says that it is no buffer
     except TypeError:
         view = None
     copied = array("f")

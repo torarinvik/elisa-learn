@@ -241,7 +241,7 @@ static int32_t value(void *context, uint64_t model, float *means, float *varianc
 /* The caller's own model and the caller's own aim take part in one call. */
 static void judged(World world) {
     enum { MODELS = 2, SEEN = AHEAD * PLANS };
-    const ElisaLearnWorld own = {.counts = world.counts, .count_length = world.length, .cells = world.cells, .cell_length = world.size,
+    const ElisaLearnWorld own = {.counts = (void *)world.counts, .count_length = world.length, .cells = world.cells, .cell_length = world.size,
                                  .memory = world.memory, .memory_length = world.remembered, .dt = rule.dt, .tau_m = rule.tau_m,
                                  .tau_r = rule.tau_r};
     const ElisaLearnWorld known[MODELS] = {own, own}, told[MODELS] = {own, {0}};
