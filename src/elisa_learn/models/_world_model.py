@@ -7,7 +7,7 @@ from typing import NamedTuple
 
 from .._credit import LoopTrainer
 from .._credit._buffers import MISSING, Workspace, copied, frames_view, zeros
-from .._layers import _cpu_backend
+from .._layers import _cpu_backend, _latest_change
 from .._network import MultilayerGLE
 from ..estimation._estimators import Belief, Estimator
 from ..objectives import MixtureLikelihood, NormalLikelihood
@@ -72,6 +72,7 @@ class WorldModel(Estimator):
         self._trainer = LoopTrainer(self.network, self._feedback, optimizer=optimizer, **self._timing, **options)
         self._learned, self._kept = 0, Workspace()
         self._acting = self._latest = None
+        self._ahead, self._ahead_at = {}, 0
         self.reset()
 
     # Learning.
@@ -136,17 +137,30 @@ class WorldModel(Estimator):
 
     def _following(self, rows):
         """A trainer whose network has `rows` rows and the latest weights, to run one block."""
-        trainer = LoopTrainer(self.network.with_batch(rows), self._feedback, **self._timing)
-        return trainer
+        return LoopTrainer(self.network.with_batch(rows), self._feedback, **self._timing)
 
     def _actor(self):
         if self._acting is None:
             self._acting, self._acting_at = self._following(1), self._learned
         elif self._acting_at != self._learned:
-            for own, source in zip(self._acting.network._layers, self.network._layers):
-                own.weights[:], own.bias[:] = source.weights, source.bias
+            self._refresh(self._acting)
             self._acting_at = self._learned
         return self._acting
+
+    def _planner(self, rows):
+        """A trainer to follow so many plans with, kept for the next ones until some layer is made or set differently."""
+        if self._ahead_at != _latest_change[0] or len(self._ahead) > 3:
+            self._ahead.clear()
+        if rows in self._ahead:
+            self._refresh(self._ahead[rows])
+        else:
+            self._ahead[rows] = self._following(rows)
+        self._ahead_at = _latest_change[0]
+        return self._ahead[rows]
+
+    def _refresh(self, trainer):
+        for own, source in zip(trainer.network._layers, self.network._layers):
+            own.weights[:], own.bias[:] = source.weights, source.bias
 
     def predict(self, action=None, dt: float = 1.0) -> None:
         taken = [action] if self.actions.discrete else (action or [MISSING] * self.actions.width)
@@ -198,7 +212,7 @@ class WorldModel(Estimator):
 
     def _imagined(self, taken, rows, steps):
         """What so many plans are expected to lead to, given every plan's first action, then the second."""
-        own, trainer = self._actor(), self._following(rows)
+        own, trainer = self._actor(), self._planner(rows)
         for layer, source in zip(trainer.network._layers, own.network._layers):
             layer.soma[:], layer.rates[:] = source.soma * rows, source.rates * rows
         features = self.observation_width
