@@ -299,11 +299,10 @@ class DevicePreconditioner(Preconditioner):
 
     def drawn(self, probes, inverted):
         """Count `probes` probes that the device drew and folded on its own, and take the inverses it left after
-        them as current where `inverted`."""
+        them as current where `inverted`, and else as stale, whatever the counts say."""
         for curvature in self.curvatures:
             curvature.probes += probes
-        if inverted:
-            self._inverted_at = self._inversions()
+        self._inverted_at = self._inversions() if inverted else None
 
     def invert(self, gpu):
         """Take every network's inverses anew, on the device and, where it refuses a network's, on the host."""

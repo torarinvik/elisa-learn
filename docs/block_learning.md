@@ -101,6 +101,11 @@ notes](gauss_newton.md) say how, and how `matrix_precision="half"` or
 `"plain_half"` takes a wide layer's fold and step with half-precision
 operands on each of them.
 
+There [the native library](library.md) takes all the blocks of a call at once,
+so a checkout needs `make library`. Python goes from block to block only with
+`before_step`, where the host keeps the curvature, and for a `curvature_decay`
+outside [0, 1).
+
 ## Many sequences in one call
 
 Training on a dataset of independent examples is a loop of

@@ -240,10 +240,16 @@ module GpuBlocks:
         def damping_of(work: GpuWork, index: usize) -> f64 can[Abort.Panic]:
             BlockLearners::member(work.learner, index)[BlockLearners::Damping]
 
-        def invert_one(work: GpuWork, index: usize, correction: f64) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            outcome = timed(work, now(), GpuLibrary::entry(device_of(work), "elisa_gpu_invert_curvature").call_as[fn(uintptr, u32, u32, u32, f32, f32, u32, uintptr, usize) -> i32](work.trainer, layer_count(work), work.networks.u32(), index.u32(), damping_of(work, index).f32(), correction.f32(), work.rule.curvature.block, GpuLibrary::text_address(work.message), work.message.len))
-            return false if outcome == 0
-            outcome == 1 or recovered(work, index, damping_of(work, index), correction)
+        # What the device's inversion of one network's factors came to, as `NewtonLayout::Inversion` says.
+        def inverted_there(work: GpuWork, index: usize, correction: f64) -> i32 can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            timed(work, now(), GpuLibrary::entry(device_of(work), "elisa_gpu_invert_curvature").call_as[fn(uintptr, u32, u32, u32, f32, f32, u32, uintptr, usize) -> i32](work.trainer, layer_count(work), work.networks.u32(), index.u32(), damping_of(work, index).f32(), correction.f32(), work.rule.curvature.block, GpuLibrary::text_address(work.message), work.message.len))
+
+        # Invert every network's factors. The device tries them all before the processor takes those it refused, since it remembers what each one's last try needed.
+        def invert_all(work: GpuWork, correction: f64) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            outcomes: darray[i32] = [inverted_there(work, index, correction) for index in 0..<work.networks]
+            return false if any outcome in outcomes where outcome == 0
+            for index, outcome in outcomes.enumerate() |sound: bool = true| -> sound:
+                sound <- sound and (outcome == 1 or recovered(work, index, damping_of(work, index), correction))
 
         # The part of values that network INDEX has.
         def share(work: GpuWork, values: mutable view[f32], index: usize) -> mutable view[f32] can[Abort.Panic]:
@@ -303,8 +309,7 @@ module GpuBlocks:
         def advanced(work: GpuWork, outcome: Sequences::Outcome, resumed: u32) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             count(work.learner.progress, outcome, resumed)
             return true if outcome.refused == 0
-            correction = 1.0 - pow(work.rule.curvature.decay, work.learner.progress[BlockProgress::Folds].f64())
-            all index in 0..<work.networks where invert_one(work, index, correction)
+            invert_all(work, 1.0 - pow(work.rule.curvature.decay, work.learner.progress[BlockProgress::Folds].f64()))
 
         def count(progress: mutable view[u64], outcome: Sequences::Outcome, resumed: u32) -> void can[Abort.Panic]:
             progress[BlockProgress::Blocks] <- progress[BlockProgress::Blocks] + (outcome.blocks + outcome.refused - resumed).u64()
@@ -433,7 +438,7 @@ module GpuBlocks:
                 HostFactors::fold(network_layers(work, index), gradient[:], matrices(work, index)[0:HostFactors::count(counts(work))], work.rule.curvature.decay, work.rule.curvature.block)
 
         def invert(work: GpuWork, correction: f64) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            return (all index in 0..<work.networks where invert_one(work, index, correction)) if work.curves
+            return invert_all(work, correction) if work.curves
             count = HostFactors::count(counts(work))
             all index in 0..<work.networks where HostFactors::invert(network_layers(work, index), matrices(work, index)[0:count], matrices(work, index)[count:2 * count], damping_of(work, index), correction, work.rule.curvature.block)
 

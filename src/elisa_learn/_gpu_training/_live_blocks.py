@@ -96,7 +96,7 @@ def follow(gpu: GPUTraining, lessons: Lessons, integration: Sequence[float], set
                      whiten=settings.strength, whiten_cut=settings.cut, whiten_band=settings.band,
                      halves=int(settings.products != 0), curvature=_CURVATURES[newton["curvature"]],
                      probe_every=newton["probe_every"], probe_seed=newton["seed"] % _COUNTER_RANGE,
-                     trust=int(newton["trust"]), damping_floor=first.damping_floor, curvature_decay=first.decay,
+                     trust=bool(newton["trust"]), damping_floor=first.damping_floor, curvature_decay=first.decay,
                      step_bound=first.step_bound or 0.0, invert_every=first.invert_every, curvature_block=first.block)
     kept = array("Q", (*counts, not steps.stale, _APART, first.block))
     dampings, losses = array("d", (each.damping for each in steps.curvatures)), array("d", bytes(8 * gpu.networks))

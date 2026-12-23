@@ -1,5 +1,6 @@
 """Curvature steps that the library takes in one call on a GPU, against the same ones a device call at a time."""
 import unittest
+from array import array
 from unittest import mock
 
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
@@ -18,10 +19,10 @@ from elisa_learn._gpu_training import _blocks, _curvature
 CALLS = 3
 
 
-def trained(whole, count, damping=None, **options):
+def trained(whole, count, damping=None, native=None, **options):
     """What `CALLS` calls leave of `count` networks: the losses, the device's state, where their learner is, and
     how much the device raised the factors it inverted last. A pause that does nothing has Python take the blocks
-    unless `whole`."""
+    unless `whole`. Checks that the library took them then, or as `native` says."""
     model = (GLEPopulation(members()[:count], device=BLOCK_DEVICE) if count > 1
              else MultilayerGLE.from_widths(BATCH, WIDTHS, seed=0, device=BLOCK_DEVICE))
     lessons = [[of(network) for network in range(count)] if count > 1 else of(0) for of in (inputs_of, targets_of)]
@@ -34,7 +35,7 @@ def trained(whole, count, damping=None, **options):
                 learner.curvatures[0].damping = damping
     if not isinstance(learner._preconditioner, _curvature.DevicePreconditioner):
         raise unittest.SkipTest(f"the {BLOCK_DEVICE} device does not keep the curvature")
-    if calls.call_count != (CALLS if whole else 0):
+    if calls.call_count != (CALLS if (whole if native is None else native) else 0):
         raise AssertionError(f"the library took {calls.call_count} of {CALLS} calls")
     counts = (learner.newton_counts, learner.accepted, learner.rejected, learner.continues)
     dampings, covers = [each.damping for each in learner.curvatures], learner._preconditioner.covers(model._gpu)
@@ -53,6 +54,27 @@ class LiveBlocks(unittest.TestCase):
                     options = {"optimizer": "gauss_newton", "trust": True, **options}
                     self.assertEqual(trained(True, count, **options), trained(False, count, **options))
 
+    def test_a_damping_that_moves_and_comes_back_leaves_the_inverses_stale(self):
+        """Where the trust region refuses a step and keeps the next two, a call ends at the damping it began with, but
+        with the inverses of another. No probe follows that would have them taken anew."""
+        def ended(**pause):
+            model = MultilayerGLE.from_widths(BATCH, WIDTHS, seed=1, device=BLOCK_DEVICE)
+            learner, dampings = model._block_learner, []
+            for first in (0, 3, 6, 9) * 3:
+                lessons = (of(0)[first:first + 3] for of in (inputs_of, targets_of))
+                model.train_blocks(*lessons, block=1, eta=.1, optimizer="gauss_newton", trust=True, step_bound=None,
+                                   damping=1.0, damping_floor=1.0, probe_every=64, **pause, **INTEGRATION)
+                dampings.append(learner.curvatures[0].damping)
+            return dampings, model._gpu.raw_state().tobytes(), (learner.accepted, learner.rejected)
+
+        self.assertEqual(ended(), ended(before_step=lambda pause: None))
+
+    def test_settings_the_library_does_not_hold_stay_with_python(self):
+        for options in ({"probe_every": 2**32 + 1}, {"curvature_decay": -.5}):
+            with self.subTest(**options):
+                options = {"optimizer": "gauss_newton", "trust": True, **options}
+                self.assertEqual(trained(True, 1, native=False, **options), trained(False, 1, **options))
+
     def test_the_processor_inverts_what_the_device_refuses(self):
         """A damping below zero leaves no damped factor positive definite, so the device refuses the inversion."""
         for count in (1, NETWORKS):
@@ -61,6 +83,25 @@ class LiveBlocks(unittest.TestCase):
                 ended = trained(True, count, **options)
                 self.assertEqual(ended, trained(False, count, **options))
                 self.assertGreater(ended[-1][0], 0.0)
+
+    def test_every_network_is_tried_where_one_has_no_inverse(self):
+        """The first network's factors are zero, so nothing inverts them, and the device refuses the last one's. The
+        device notes how far it raised each network's factors, which the next call starts from."""
+        def tried(**pause):
+            population = GLEPopulation(members(), device=BLOCK_DEVICE)
+            lessons = [[of(network) for network in range(NETWORKS)] for of in (inputs_of, targets_of)]
+            options = {"block": 5, "eta": .5, "optimizer": "gauss_newton", "probe_every": 64, **pause, **INTEGRATION}
+            population.train_blocks(*lessons, **options)
+            learner, steps = population._block_learner, population._block_learner._preconditioner
+            population._gpu.write_curvature(array("f", bytes(4 * steps._factors)), 0)
+            learner.curvatures[-1]._damped(-1.0)
+            with self.assertRaisesRegex(ArithmeticError, "Cannot invert the damped curvature"):
+                population.train_blocks(*lessons, **options)
+            return steps.covers(population._gpu), learner.newton_counts
+
+        whole = tried()
+        self.assertGreater(whole[0][-1], 0.0)
+        self.assertEqual(whole, tried(before_step=lambda pause: None))
 
 
 if __name__ == "__main__":

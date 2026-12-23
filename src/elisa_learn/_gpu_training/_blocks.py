@@ -214,7 +214,7 @@ class BlockLearner:
         `frames` and `targets` hold every network's chunk, network by network. Returns each network's
         mean squared failure before its blocks' steps.
         """
-        take = self._follow if self._goes_on_in_one_call(newton) else self._newton_one_by_one
+        take = self._follow if self._goes_on_in_one_call(settings, newton) else self._newton_one_by_one
         return take(self._model._gpu, frames, targets, batch, steps, integration, settings, newton)
 
     def _newton_one_by_one(self, gpu, frames, targets, batch, steps, integration, settings, newton):
@@ -228,12 +228,14 @@ class BlockLearner:
                 totals[network] += count * loss
         return _chunk_losses(totals, steps, gpu.networks)
 
-    def _goes_on_in_one_call(self, newton):
+    def _goes_on_in_one_call(self, settings, newton):
         """Whether the library takes the call's blocks: nothing looks at them on the way, the device keeps the
-        curvature, and no earlier pause cut a probe off before the curvature took it."""
-        steps = self.preconditioner(newton)
-        return (newton.get("before_step") is None and isinstance(steps, DevicePreconditioner)
-                and self.curvatures[0].probes == self._probes)
+        curvature, no earlier pause cut a probe off before the curvature took it, and the library has the settings:
+        its counts are of 32 bits, its decays shares below one and its dampings numbers."""
+        steps, first = self.preconditioner(newton), self.curvatures[0]
+        held = max(settings["length"], newton["probe_every"]) < _COUNTER_RANGE and 0 <= first.decay < 1
+        return (held and first.damping == first.damping and first.probes == self._probes
+                and newton.get("before_step") is None and isinstance(steps, DevicePreconditioner))
 
     def _follow(self, gpu, frames, targets, batch, steps, integration, settings, newton):
         """`train_gauss_newton` in one call of the library, block after block."""
