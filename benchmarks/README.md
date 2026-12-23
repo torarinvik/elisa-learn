@@ -5,16 +5,15 @@ to compare as its arguments.
 
 ## Context adaptation
 
-Run `python3 -m benchmarks.learning.context_budget` with the
-same compiler and runtime as the objective benchmarks below. Each sample fits 128 consecutive batches of 32
+Run `python3 -m benchmarks.learning.context_budget` after `make library`,
+with a C compiler at hand. Each sample fits 128 consecutive batches of 32
 rows at one hidden width (48 or 256), using seed 5 and a fixed stream
 of FP32 observations, targets and unsigned context indices. Data generation
 is outside the sample. Each timed call includes validation, binding,
 workspace allocation, gathering, inference, objective evaluation, reverse
 credit, gate updates and loss construction. One warm-up precedes four
-measured windows. The separate row API supplies a numerical reference
-with 768 verified crossings per window. Its final gate tables must agree
-with the one-call path.
+measured windows. The separate row API supplies a numerical reference,
+whose final gate tables must agree with the one-call path.
 
 ## Native clocks for objective batches
 

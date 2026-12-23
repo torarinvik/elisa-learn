@@ -1,0 +1,113 @@
+"""
+Gates that fit one network to several contexts, as `adapters.elisa` has them for arrays of
+the caller's. The library owns these, for which a program holds a number that `open` or
+`load` writes and `close` gives back. One thread at a time uses it.
+
+`elisa_learn_fitting_open` begins with gates of one, for `contexts` contexts, on what these
+`layers` of a network with these counts read, or on what all of them read where `layers` is
+empty. `fit` and `predict` are what `elisa_learn_adapter_fit` and `_predict` are, and `fit`
+also writes how many batches it learned from into `finished`, less than all where it refuses
+one. The network must have the layers that the gates were made for.
+
+To learn in steps of your own, `gather` writes the gates for rows in these contexts, as
+`elisa_learn_credit_run` takes them: every layer's in turn, and ones for a layer without
+gates. Then hand to `adapt` what `elisa_learn_credit_reverse` says that the rows ask of
+them, and it moves the gates gathered last by `eta` times the average. `restore` is what
+undoes a scale that the signals had, and otherwise 1. `start` gives the context `target`
+what `source` has learned.
+
+`lend` writes where the gates are and how many, and the same for the layers that have some
+and for how many values each layer of the network reads. The gates of one layer follow the
+other's, a row for each context. They stay there until `close`, and may be written into.
+`save` keeps it all in a file, which `load` opens.
+"""
+include "./adapters.elisa"
+include "./owned_learners.elisa"
+include "../plasticity/context_checkpoint.elisa"
+
+extend AdapterInterface:
+    private:
+        def fitted_at(fitting: u64) -> mutable FittedContexts& can[Unsafe.PointerCast]:
+            Handles::at[FittedContexts](fitting)
+
+        def start_of[Number](numbers: view[Number]) -> u64 can[Abort.Panic, Unsafe.PointerCast]:
+            (&numbers[0]).uintptr().u64()
+
+    public:
+        def open(counts: view[u64], contexts: u64, layers: view[u64], handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch ContextFitting::begin(counts, contexts, layers):
+                fitted: return OwnedLearners::keep[FittedContexts](move fitted, handle)
+                error reason: refused(reason)
+
+        def lend(fitting: u64, found_at: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if fitting == 0 or found_at.len != 6
+            found_at[0] <- start_of[f32](fitted_at(fitting).gates[:])
+            found_at[1] <- fitted_at(fitting).gates.count.u64()
+            found_at[2] <- start_of[u64](fitted_at(fitting).chosen[:])
+            found_at[3] <- fitted_at(fitting).chosen.count.u64()
+            found_at[4] <- start_of[u64](fitted_at(fitting).widths[:])
+            found_at[5] <- fitted_at(fitting).widths.count.u64()
+            Success
+
+        def gather(fitting: u64, contexts: view[u32], gates: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if fitting == 0
+            catch ContextFitting::gather(fitted_at(fitting), contexts, gates):
+                _: Success
+                error reason: refused(reason)
+
+        def adapt(fitting: u64, signals: view[f32], restore: f64, eta: f64) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if fitting == 0
+            catch ContextFitting::adapt(fitted_at(fitting), signals, restore, eta):
+                _: Success
+                error reason: refused(reason)
+
+        def start(fitting: u64, source: u64, target: u64) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if fitting == 0
+            catch ContextFitting::start(fitted_at(fitting), source, target):
+                _: Success
+                error reason: refused(reason)
+
+        def predict_fitted(fitting: u64, counts: mutable view[u64], cells: mutable view[f32], contexts: view[u32], inputs: view[f32], threads: u32, answers: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if fitting == 0
+            catch ContextFitting::predict(fitted_at(fitting), DenseNetwork{counts: counts, cells: cells}, contexts, inputs, threads.usize(), answers):
+                _: Success
+                error reason: refused(reason)
+
+        def fit_owned(fitting: u64, counts: mutable view[u64], cells: mutable view[f32], contexts: view[u32], goal: ElisaLearnGoal&, precision: view[f32], inputs: view[f32], targets: view[f32], rows: u64, eta: f64, threads: u32, losses: mutable view[f64], finished: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if fitting == 0 or finished.len != 1
+            finished[0] <- 0
+            return Setting if goal.aim > 4 or goal.parts > Largest or rows > Largest
+            done: mutable usize = 0
+            status =
+                catch ContextFitting::fit(fitted_at(fitting), DenseNetwork{counts: counts, cells: cells}, contexts, inputs, targets, AdapterPractice{goal: goal_of(goal, precision), rows: rows.usize(), eta: eta, threads: threads.usize()}, losses, &done):
+                    _: Success
+                    error reason: refused(reason)
+            finished[0] <- done.u64()
+            status
+
+        def save(fitting: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if fitting == 0
+            catch ContextCheckpoints::save(fitted_at(fitting), path):
+                _: Success
+                error reason: OwnedLearners::keeping(reason)
+
+        def load(path: cstr, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch ContextCheckpoints::load(path):
+                loaded: return OwnedLearners::keep[FittedContexts](move loaded, handle)
+                error reason: OwnedLearners::keeping(reason)
+
+        def close(fitting: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            OwnedLearners::close[FittedContexts](fitting)
+
+export fn elisa_learn_fitting_open(counts: view[u64], contexts: u64, layers: view[u64], handle: mutable view[u64]) -> i32 = AdapterInterface::open
+export fn elisa_learn_fitting_lend(fitting: u64, found_at: mutable view[u64]) -> i32 = AdapterInterface::lend
+export fn elisa_learn_fitting_gather(fitting: u64, contexts: view[u32], gates: mutable view[f32]) -> i32 = AdapterInterface::gather
+export fn elisa_learn_fitting_adapt(fitting: u64, signals: view[f32], restore: f64, eta: f64) -> i32 = AdapterInterface::adapt
+export fn elisa_learn_fitting_start(fitting: u64, source: u64, target: u64) -> i32 = AdapterInterface::start
+export fn elisa_learn_fitting_predict(fitting: u64, counts: mutable view[u64], cells: mutable view[f32], contexts: view[u32], inputs: view[f32], threads: u32, answers: mutable view[f32]) -> i32 = AdapterInterface::predict_fitted
+export fn elisa_learn_fitting_fit(fitting: u64, counts: mutable view[u64], cells: mutable view[f32], contexts: view[u32], goal: ElisaLearnGoal&, precision: view[f32], inputs: view[f32], targets: view[f32], rows: u64, eta: f64, threads: u32, losses: mutable view[f64], finished: mutable view[u64]) -> i32 = AdapterInterface::fit_owned
+export fn elisa_learn_fitting_save(fitting: u64, path: cstr) -> i32 = AdapterInterface::save
+export fn elisa_learn_fitting_load(path: cstr, handle: mutable view[u64]) -> i32 = AdapterInterface::load
+export fn elisa_learn_fitting_close(fitting: u64) -> i32 = AdapterInterface::close

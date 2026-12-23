@@ -1,0 +1,123 @@
+"""One linear network that adds in one context and subtracts in another by gates alone, in one call and in steps, and from a file."""
+include "../../src/dense.elisa"
+include "../../src/networks/owned_network.elisa"
+include "../../src/plasticity/context_checkpoint.elisa"
+
+module FittedContextTests:
+    private:
+        const Rows: usize = 4
+        const Batches: usize = 300
+        const Inputs: usize = 2
+        const Contexts: u64 = 3
+        # Nothing, cut from something.
+        const Some: f32[1] = [0.0]
+        const Path: cstr = "build/test_fitted_contexts.checkpoint"
+
+        def made() -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            layers: LayerPlan[1] = [LayerPlan{outputs: 1}]
+            try DenseNetworks::made(Rows, Inputs, layers[:], Descent.Plain, 7)
+
+        def begun(network: DenseNetwork) -> FittedContexts error[AdapterError] can[Abort.Panic, Memory.Allocate]:
+            everything: darray[u64] = []
+            try ContextFitting::begin(network.counts, Contexts, everything[:])
+
+        # Rows that take turns between the first context and the last.
+        def situations(count: usize) -> darray[u32] can[Memory.Allocate]:
+            [(0 if row % 2 == 0 else 2).u32() for row in 0..<count]
+
+        def shown(count: usize) -> darray[f32] can[Memory.Allocate]:
+            [(Noise::chance(3, 0, place) * 2.0 - 1.0).f32() for place in 0..<count * Inputs]
+
+        # What a network with these weights would answer if its gates turned them into one and one, or one and minus one.
+        def wanted(rows: view[f32]) -> darray[f32] can[Abort.Panic, Memory.Allocate]:
+            [rows[Inputs * row] + rows[Inputs * row + 1] * (1.0 if row % 2 == 0 else -1.0) for row in 0..<rows.len / Inputs]
+
+        def practice() -> AdapterPractice:
+            AdapterPractice{goal: DenseLayer::Goal{aim: DenseLayer::Aim.Squared, weight: 1.0, precision: Some[0:0], floor: 0.0, even: 0.0, parts: 0, any_right: false}, rows: Rows, eta: 0.5, threads: 1}
+
+        # Every batch in turn, and the losses.
+        def lesson(fitted: mutable FittedContexts&, network: DenseNetwork) -> darray[f64] error[AdapterError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            losses: mutable darray[f64] = [0.0 for _ in 0..<Batches]
+            _ = |losses|
+                rows = shown(Rows * Batches)
+                done: mutable usize = 0
+                try ContextFitting::fit(fitted, network, situations(Rows * Batches)[:], rows[:], wanted(rows[:])[:], practice(), losses[:], &done)
+            losses
+
+        def learns(network: DenseNetwork) -> bool error[AdapterError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            fitted: mutable FittedContexts = try begun(network)
+            losses = try lesson(&fitted, network)
+            unseen = fitted.gates[Inputs:2 * Inputs]
+            losses[Batches - 1] < 0.01 * losses[0] and not any gate in unseen where gate != 1.0
+
+        def goes_on(network: DenseNetwork) -> bool error[AdapterError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            fitted: mutable FittedContexts = try begun(network)
+            try lesson(&fitted, network)
+            try ContextCheckpoints::save(&fitted, Path)
+            loaded: mutable FittedContexts = try ContextCheckpoints::load(Path)
+            try lesson(&fitted, network)
+            try lesson(&loaded, network)
+            loaded.contexts == Contexts and not any place, gate in fitted.gates.enumerate() where gate != loaded.gates[place]
+
+        # Gates move by the average of what their rows ask, and one context starts from another.
+        def moves(network: DenseNetwork) -> bool error[AdapterError] can[Abort.Panic, Memory.Allocate]:
+            fitted: mutable FittedContexts = try begun(network)
+            _ = |fitted|
+                gathered: mutable darray[f32] = [0.0 for _ in 0..<Rows * Inputs]
+                try ContextFitting::gather(&fitted, situations(Rows)[:], gathered[:])
+            _ = |fitted|
+                asked: darray[f32] = [place.f32() for place in 0..<Rows * Inputs]
+                try ContextFitting::adapt(&fitted, asked[:], 1.0, 1.0)
+            try ContextFitting::start(&fitted, 2, 1)
+            # The first context has the rows that asked for 0, 1, 4 and 5, and the last those for 2, 3, 6 and 7.
+            expected: f32[6] = [2.0, 2.5, 3.0, 3.5, 3.0, 3.5]
+            not any place, gate in fitted.gates.enumerate() where gate != expected[place]
+
+        # A context that there is none of is refused, and nothing is gathered.
+        def refuses(network: DenseNetwork) -> bool error[AdapterError] can[Abort.Panic, Memory.Allocate]:
+            fitted: mutable FittedContexts = try begun(network)
+            gathered: mutable darray[f32] = [0.0 for _ in 0..<Inputs]
+            beyond: u32[1] = [Contexts.u32()]
+            catch ContextFitting::gather(&fitted, beyond[:], gathered[:]):
+                _: false
+                error reason: reason == AdapterError.Shape and fitted.rows.count == 0
+
+        # A second table that overlaps the first, leaves the row or lacks the context moves nothing of the first either.
+        def tables_fit(offset: usize, context: u32) -> bool can[Abort.Panic, Memory.Allocate]:
+            first: mutable f32[2] = [1.0, 2.0]
+            last: mutable f32[2] = [3.0, 4.0]
+            gates: mutable f32[4] = [-1.0, -1.0, -1.0, -1.0]
+            taken = |first, last, gates|
+                tables: DenseLayer::ContextTable[2] = [DenseLayer::ContextTable{offset: 0, width: 1, values: first[:]}, DenseLayer::ContextTable{offset: offset, width: 1, values: last[:]}]
+                rows: u32[2] = [0, context]
+                signals: f32[4] = [1.0, 2.0, 3.0, 4.0]
+                DenseLayer::gather_contexts(tables[:], rows[:], gates[:], 2) or DenseLayer::adapt_contexts(tables[:], rows[:], signals[:], 2, 1.0, 0.5)
+            taken or first[0] != 1.0 or first[1] != 2.0 or last[0] != 3.0 or last[1] != 4.0 or (any gate in gates where gate != -1.0)
+
+        def tried(number: i32) -> bool error[AdapterError, NetworkError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            owned: mutable OwnedNetwork = try made()
+            network = DenseNetworks::views(&owned)
+            # Both weights, so that every gate has as much to say.
+            for place in 0..<Inputs:
+                network.cells[place] <- 1.0
+            match number:
+                1: try learns(network)
+                2: try goes_on(network)
+                3: try moves(network)
+                4: try refuses(network)
+                _: tables_fit(1, 1) and not (tables_fit(1, 2) or tables_fit(2, 1) or tables_fit(0, 1))
+
+        def passes(number: i32) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch tried(number):
+                good: good
+                error _: false
+
+    public:
+        # The number of the first test that fails, or 0.
+        def run() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            for number in 1..<6:
+                return number if not passes(number)
+            0
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    FittedContextTests::run()

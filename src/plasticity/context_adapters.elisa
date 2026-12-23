@@ -68,12 +68,16 @@ module ContextAdapters:
 
         # What the network answers to rows of inputs, each in its context.
         def predict(network: DenseNetwork, gates: mutable view[f32], chosen: view[u64], contexts: view[u32], inputs: view[f32], threads: usize, answers: mutable view[f32]) -> void error[AdapterError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            raise AdapterError.Shape if not single(network)
+            owned = try tables(network.counts, gates, chosen)
+            try predict_by(network, owned[:], contexts, inputs, threads, answers)
+
+        # The same with these tables of gates, one for each layer that has some.
+        def predict_by(network: DenseNetwork, owned: view[DenseLayer::ContextTable], contexts: view[u32], inputs: view[f32], threads: usize, answers: mutable view[f32]) -> void error[AdapterError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             raise AdapterError.Shape if not single(network) or answers.len != NetworkLayout::width(network.counts, NetworkLayout::layers(network.counts)).usize() * contexts.len
             rates =
                 own: mutable darray[f32] = [1.0 for _ in 0..<read_by_all(network.counts) * contexts.len]
-                _ = |own|
-                    owned = try tables(network.counts, gates, chosen)
-                    raise AdapterError.Shape if not DenseLayer::gather_contexts(owned[:], contexts, own[:], read_by_all(network.counts))
+                raise AdapterError.Shape if not DenseLayer::gather_contexts(owned, contexts, own[:], read_by_all(network.counts))
                 try answered(network, own[:], contexts.len, inputs, threads)
             for place, rate in rates[rates.count - answers.len:].enumerate() |answers|:
                 answers[place] <- rate
@@ -81,12 +85,18 @@ module ContextAdapters:
         # Learn the gates of the contexts that the rows are in, and nothing else, from one batch after another. Every batch
         # has a loss.
         def fit(network: DenseNetwork, gates: mutable view[f32], chosen: view[u64], contexts: view[u32], inputs: view[f32], targets: view[f32], practice: AdapterPractice, losses: mutable view[f64]) -> void error[AdapterError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            raise AdapterError.Shape if not single(network)
+            owned = try tables(network.counts, gates, chosen)
+            done: mutable usize = 0
+            try fit_by(network, owned[:], contexts, inputs, targets, practice, losses, &done)
+
+        # The same with these tables of gates. DONE says how many batches they have learned from, also where one was refused.
+        def fit_by(network: DenseNetwork, owned: view[DenseLayer::ContextTable], contexts: view[u32], inputs: view[f32], targets: view[f32], practice: AdapterPractice, losses: mutable view[f64], done: mutable usize&) -> void error[AdapterError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             raise AdapterError.Setting if practice.rows == 0 or not (practice.eta.f32() - practice.eta.f32() == 0.0)
             raise AdapterError.Shape if not single(network) or losses.len == 0 or losses.len * practice.rows != contexts.len
             # A gate would never recover from what it had learned from one.
             raise AdapterError.Nonfinite if any value in inputs where value - value != 0.0
-            done = |losses|
+            _ = |losses, done|
                 lent = DenseNetworks::lent(network)
-                owned = try tables(network.counts, gates, chosen)
-                DenseLayer::fit_contexts(lent.layers, lent.models, owned[:], contexts, inputs, targets, practice.goal, DenseLayer::Practice{rows: practice.rows, count: practice.rows, shuffled: false, seed: 0, threads: practice.threads}, practice.eta, losses)
+                done <- DenseLayer::fit_contexts(lent.layers, lent.models, owned, contexts, inputs, targets, practice.goal, DenseLayer::Practice{rows: practice.rows, count: practice.rows, shuffled: false, seed: 0, threads: practice.threads}, practice.eta, losses)
             raise stopped_by(losses[done]) if done != losses.len

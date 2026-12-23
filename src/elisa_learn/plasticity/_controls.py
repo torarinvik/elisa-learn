@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from array import array
 from copy import copy
 from math import inf
 from typing import TYPE_CHECKING, NamedTuple, Protocol
 
-from .._layers import _cpu_backend
-from ._importance import read_parameters, records
+from .._handles import done
+from .._library_calls import lend, quick, real
+from ._importance import lent_network, read_parameters
 
 if TYPE_CHECKING:
     from .._credit._signal_trainer import SignalTrainer
@@ -111,8 +113,10 @@ class Controls:
         self._steps.step(self._learning_rate)
         if self.protection is not None:
             self.protection.pull(self._learning_rate)
-        self.latest_change = _cpu_backend().limit_change(records(self.trainer), before, self._update_limit or inf)
-        return self.latest_change
+        moved = array("d", (0.0,))
+        done(quick("parameters_limit")(*lent_network(self.trainer), *lend(before), real(self._update_limit or inf), *lend(moved)))
+        self.latest_change = moved[0]
+        return moved[0]
 
     def trial(self) -> Controls:
         """The same controls of a copy of the network, which learns apart from this one."""
