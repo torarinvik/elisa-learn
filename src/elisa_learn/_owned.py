@@ -11,6 +11,7 @@ from weakref import ref
 
 from ._library_binding import explained
 from ._library_calls import lend, quick, whole
+from ._live import as_view, live
 from .networks._dense_network import PARTS, DenseNetwork
 
 if TYPE_CHECKING:
@@ -139,7 +140,7 @@ class OwnedNetwork:
 
     @staticmethod
     def _fitting(values: Any, place: slice, position: int, name: str) -> memoryview[float]:  # noqa: ANN401 - any buffer
-        view, wanted = memoryview(values), place.stop - place.start
+        view, wanted = as_view(values), place.stop - place.start
         if view.format != "f" or len(view) != wanted:
             raise ValueError(f"layers[{position}].{name} expects {wanted} FP32 values, received {len(view)} "
                              f"of format {view.format!r}")
@@ -154,7 +155,7 @@ class OwnedNetwork:
         if self.counts[:STEPS].tobytes() + self.counts[MOMENTS:].tobytes() != (
                 layout.counts[:8 * STEPS] + layout.counts[8 * MOMENTS:]) or len(self._cells) != layout.cells:
             raise RuntimeError("the library's network has another shape than its layers")
-        self._shown = [{name: self._cells[place] for name, place in parts} for parts in layout.parts]
+        self._shown = [{name: live(self._cells[place]) for name, place in parts} for parts in layout.parts]
         for layer, views in zip(self._layers, self._shown):
             layer._install_packed_views(views)
             layer.__dict__["_home"] = self._owner
