@@ -17,7 +17,8 @@ from elisa_learn.estimation import Cancellation, RidgeCancelled, RidgeError, Rid
 BUILD = Path(__file__).resolve().parents[2] / "build"
 WIDTH, OUTPUTS, FIRST, ROWS = 24, 3, 300, 633
 KINDS = {
-    "uint32_t *": "LP_c_uint", "uint64_t": "c_ulong", "uint64_t *": "LP_c_ulong", "size_t": "c_ulong",
+    "uint32_t *": "LP_c_uint", "const uint32_t *": "LP_c_uint", "uint64_t": "c_ulong", "uint64_t *": "LP_c_ulong",
+    "const uint64_t *": "LP_c_ulong", "size_t": "c_ulong",
     "double": "c_double", "double *": "LP_c_double", "const double *": "LP_c_double", "const char *": "c_char_p",
 }
 
