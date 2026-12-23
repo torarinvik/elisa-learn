@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 from ._layers import (_ACTIVATIONS, _MODEL_PARTS, _borrowed, _cpu_backend, _layer_checkpoint, _model_part, _record,
                       _sequence_buffer)
-from ._network import MultilayerGLE, _adam_count
+from ._network import _PASS_SETTINGS as _NETWORK_PASS_SETTINGS, MultilayerGLE, _adam_count
 from ._arguments import (_alignment, _check_time_constants, _eta_scale, _finite_fp32, _step_parameters,
                          _population_thread_count, _weight_keep)
 from ._gpu_training._blocks import BlockLearner, train_population_blocks
@@ -20,6 +20,10 @@ from ._gpu_training._sequences import train_sequences
 from ._schedules import foreseeable
 from .networks import _native_fit
 from ._workflow import _FITTED_BY, _chunk, _fit_history, _fitting_threads, _repeat, _shuffled_population
+
+
+# What `train` takes and a pass on a GPU can be told.
+_PASS_SETTINGS = _NETWORK_PASS_SETTINGS - {"eta_tau", "vectorized"}
 
 
 def _owned(values):
@@ -165,17 +169,13 @@ class GLEPopulation(PopulationFitting):
         if isinstance(inputs, DeviceChunk) != isinstance(targets, DeviceChunk):
             raise TypeError("inputs and targets must both come from to_device(), or neither")
         width, outputs = self._shape[0][1], self._shape[-1][2]
-        backward_rate = _finite_fp32(eta_backward, "eta_backward")
-        alignment = _alignment(pal_noise, pal_rate, pal_decay, pal_seed, self._steps)
-        _, *integration = _step_parameters(1, dt, tau_m, tau_r, eta)
-        rates = (backward_rate, _weight_keep(integration[3], weight_decay))
-        momentum, nesterov, adam = _descent(optimizer, momentum, nesterov, betas, epsilon, self._adam_steps)
+        integration, alignment, (momentum, nesterov, adam) = self._settled(
+            dt, tau_m, tau_r, eta, eta_backward, weight_decay, (optimizer, momentum, nesterov, betas, epsilon),
+            (pal_noise, pal_rate, pal_decay, pal_seed))
         self._start_moments(_wanted_moments(momentum, adam))
         if self._device == "cpu":
-            return self._train_on_cpu(inputs, targets, (*integration, *rates, momentum, nesterov, adam), alignment,
+            return self._train_on_cpu(inputs, targets, (*integration, momentum, nesterov, adam), alignment,
                                       threads)
-        for layer in self._layers:
-            _check_time_constants(layer, integration[0])
         batch = self._shape[0][0]
         frames, wanted = self._packed(inputs, width, "inputs"), self._packed(targets, outputs, "targets")
         steps = len(frames) // (self._count * batch * width)
@@ -184,10 +184,48 @@ class GLEPopulation(PopulationFitting):
         if steps == 0:
             raise ValueError("targets must contain at least one frame")
         losses = self._gpu.run(frames, wanted, array("f"), len(self._shape), batch, steps, True,
-                               (*integration, *rates), alignment, (momentum, nesterov, adam))
+                               integration, alignment, (momentum, nesterov, adam))
         self._steps += steps
         self._adam_steps += steps if adam["stepping"] else 0
         return losses if self._count > 1 else (losses,)
+
+    def _settled(self, dt, tau_m, tau_r, eta, eta_backward, weight_decay, descent, alignment):
+        """What a call's settings come to, once they are known to be sound: the numbers that every step takes, and the
+        settings of alignment and of descent."""
+        backward_rate = _finite_fp32(eta_backward, "eta_backward")
+        alignment = _alignment(*alignment, self._steps)
+        _, *integration = _step_parameters(1, dt, tau_m, tau_r, eta)
+        integration += backward_rate, _weight_keep(integration[3], weight_decay)
+        descent = _descent(*descent, self._adam_steps)
+        if self._gpu is not None:
+            for layer in self._layers:
+                _check_time_constants(layer, integration[0])
+        return integration, alignment, descent
+
+    def _fit_pass(self, sources, wanted, steps, length, repeat, settings, order, hold):
+        """Each network's mean loss over a pass, which a GPU takes in one call unless `train` has to take its
+        chunks."""
+        losses = None
+        if self._gpu is not None and self._fits_natively() and settings.keys() <= _PASS_SETTINGS:
+            losses = self._pass_on_gpu(sources, wanted, steps, length, repeat, order, hold, **settings)
+        return super()._fit_pass(sources, wanted, steps, length, repeat, settings, order, hold) if losses is None else losses
+
+    def _pass_on_gpu(self, sources, wanted, steps, length, repeat, order, hold, *, dt, tau_m, tau_r, eta,
+                     eta_backward=0.0, weight_decay=0.0, momentum=0.0, nesterov=False, optimizer="sgd", betas=None,
+                     epsilon=None, pal_noise=0.0, pal_rate=0.0, pal_decay=None, pal_seed=0, threads=None):
+        from ._gpu_training._passes import Course, whole_pass
+        integration, alignment, descent = self._settled(
+            dt, tau_m, tau_r, eta, eta_backward, weight_decay, (optimizer, momentum, nesterov, betas, epsilon),
+            (pal_noise, pal_rate, pal_decay, pal_seed))
+        self._start_moments(_wanted_moments(descent[0], descent[2]))
+        course = Course(list(zip(sources, wanted)), self._shape[0][0], (self._shape[0][1], self._shape[-1][2]), steps,
+                        length, repeat, hold, order)
+        return whole_pass(self, course, integration, alignment, descent)
+
+    def _fits_natively(self):
+        """Whether the library may take a fit's passes. A population with one of a fit's methods of its own is trained
+        by those."""
+        return type(self) is GLEPopulation and _FITTED_BY.isdisjoint(vars(self))
 
     def to_device(self, inputs, targets):
         """Inputs and targets packed once and kept on the population's device, as two DeviceChunks for train().
@@ -368,8 +406,7 @@ class GLEPopulation(PopulationFitting):
 
         `take(companions=...)` takes them together with networks elsewhere.
         """
-        overridden = type(self) is not GLEPopulation or not _FITTED_BY.isdisjoint(vars(self))
-        if overridden or self._gpu is not None or "eta_tau" in settings:
+        if not self._fits_natively() or self._gpu is not None or "eta_tau" in settings:
             return None
         if "between" not in plan and not (schedule is None or foreseeable(schedule)):
             return None

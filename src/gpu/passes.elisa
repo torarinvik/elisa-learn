@@ -1,0 +1,188 @@
+"""
+A pass of training over whole sequences, one for each network, a chunk at a
+time. Every GPU host includes this file after its `Session`, so all of them
+take a pass alike. The host gathers each chunk where the frames come in
+another order, last several steps or belong to several networks, and lends
+the sequence itself otherwise. It owns no memory: the caller lends the room.
+"""
+include "../objectives/grouping.elisa"
+include "../control/cancellation.elisa"
+include "std:elisacore_runtime_atomics.elisa"
+include "./host_views.elisa"
+include "./layout.elisa"
+
+module Passes:
+    public:
+        # One network's frames and their targets, one step after another.
+        struct Lesson:
+            inputs: view[f32]
+            targets: view[f32]
+
+        # How the weights move, and the time constants the layers share.
+        struct Rule:
+            dt: f32
+            tau_m: f32
+            tau_r: f32
+            eta: f32
+            eta_backward: f32
+            weight_keep: f32
+            alignment: Layout::AlignmentPlan
+            # How many Adam steps the networks have taken before the pass.
+            adam_steps: u64
+
+        """
+        What a pass trains on, a lesson for each network, and which steps a
+        chunk takes. Every frame lasts `repeat` steps, and a
+        chunk has at most `length` of them. `order` numbers the groups of
+        `hold` frames in the order they come in, or is empty where they stay
+        in their own.
+        """
+        struct Course:
+            length: u64
+            repeat: u64
+            hold: u64
+            order: view[u64]
+            lessons: view[Lesson]
+
+        """
+        Where chunks are gathered, with room for the longest one's inputs and
+        targets of all networks, or for none where one network takes its
+        frames as they are, and for each network's loss.
+        """
+        struct Room:
+            inputs: mutable view[f32]
+            targets: mutable view[f32]
+            losses: mutable view[f32]
+
+        # What a pass hands back: each network's mean loss, how many steps were taken, and the seconds and memory that the last chunk took on the device.
+        struct Account:
+            losses: mutable view[f64]
+            steps: mutable u64
+            seconds: mutable f64
+            memory: mutable u64
+
+        # What a call came to, as its caller reads it.
+        const Failed: i32 = 0
+        const Taken: i32 = 1
+        const Cancelled: i32 = 2
+
+        """
+        Trains every network on its lesson. The layers' Adam steps and the
+        alignment's go on from chunk to chunk. Where `cancelled` is set, the
+        pass ends after the chunk it is at, and `account.steps` says how far
+        it came.
+        """
+        def take(handle: uintptr, layers: mutable Layout::LayerLayout&, layer_count: u32, batch: u32, rule: Rule&, course: Course&, room: Room&, cancelled: u32&?, account: mutable Account&, message: mutable view[u8]) -> i32 can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Message::fail(message, "a pass needs layers, a batch, lessons and room for their losses") if layer_count == 0 or batch == 0 or course.lessons.len == 0 or account.losses.len != course.lessons.len or room.losses.len != course.lessons.len
+            stride = Stride{inputs: batch.usize() * layers[0].inputs.usize(), targets: batch.usize() * layers[layer_count - 1].outputs.usize()}
+            return Message::fail(message, "every lesson needs as many whole frames as targets") if not fits(course, stride)
+            return Message::fail(message, "the room must hold the longest chunk of every network") if not lends(course, course.lessons.len) and (room.inputs.len != rows_of(course, stride) * stride.inputs or room.targets.len != rows_of(course, stride) * stride.targets)
+            can Cancellation with Flagged(cancelled):
+                chunks(Trainer{handle: handle, layer_count: layer_count, batch: batch}, layers, rule, course, stride, room, account, message)
+
+    private:
+        # Past this many Adam steps the bias corrections are one in 32-bit numbers.
+        const AdamStepLimit: u64 = 2147483648
+
+        struct Trainer:
+            handle: uintptr
+            layer_count: u32
+            batch: u32
+
+        # How many values a step of a whole batch has.
+        struct Stride:
+            inputs: usize
+            targets: usize
+
+        # Consecutive steps of a pass.
+        struct Span:
+            first: usize
+            last: usize
+
+        def fits(course: Course&, stride: Stride) -> bool can[Abort.Panic]:
+            return false if course.length == 0 or course.repeat == 0 or course.hold == 0 or stride.inputs == 0 or stride.targets == 0
+            frames = course.lessons[0].inputs.len / stride.inputs
+            return false if frames == 0 or (course.order.len != 0 and course.order.len.u64() * course.hold != frames.u64())
+            not any lesson in course.lessons where lesson.inputs.len != frames * stride.inputs or lesson.targets.len != frames * stride.targets
+
+        # Whether the host can lend the sequences as they are.
+        def lends(course: Course&, networks: usize) -> bool:
+            networks == 1 and course.repeat == 1 and course.order.len == 0
+
+        def steps_of(course: Course&, stride: Stride) -> usize can[Abort.Panic]:
+            course.lessons[0].inputs.len / stride.inputs * course.repeat.usize()
+
+        # How many steps the longest chunk has.
+        def longest(course: Course&, steps: usize) -> usize:
+            course.length.usize() if course.length < steps.u64() else steps
+
+        # How many steps the longest chunk has over all networks.
+        def rows_of(course: Course&, stride: Stride) -> usize can[Abort.Panic]:
+            course.lessons.len * longest(course, steps_of(course, stride))
+
+        def chunks(trainer: Trainer, layers: mutable Layout::LayerLayout&, rule: Rule&, course: Course&, stride: Stride, room: Room&, account: mutable Account&, message: mutable view[u8]) -> i32 can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall, Cancellation]:
+            steps = steps_of(course, stride)
+            while account.steps < steps.u64() |account, layers|:
+                return Cancelled if Cancellation.requested()
+                span = span_from(account.steps.usize(), longest(course, steps), steps)
+                return Message::fail(message, "the order must number every group of frames once") if not lends(course, course.lessons.len) and not gathered(course, stride, span, room)
+                advance(layers, trainer.layer_count, rule.adam_steps + span.first.u64())
+                return Failed if not ran(trainer, layers, rule, span, lent(course, stride, span, room), room, account, message)
+            averaged(account, steps)
+
+        # Make the losses added up over STEPS their mean.
+        def averaged(account: mutable Account&, steps: usize) -> i32:
+            for network in 0..<account.losses.len |account|:
+                account.losses[network] <- quotient(account.losses[network], steps.f64())
+            Taken
+
+        # A quotient rounded as it is. In a loop of divisions by one number the compiler may multiply by its reciprocal instead.
+        @inline(never)
+        def quotient(value: f64, divisor: f64) -> f64:
+            value / divisor
+
+        def span_from(first: usize, length: usize, steps: usize) -> Span:
+            requires first < steps
+            Span{first: first, last: first + length if steps - first > length else steps}
+
+        # What a chunk reads: its part of the one sequence, or the room it was gathered in.
+        def lent(course: Course&, stride: Stride, span: Span, room: Room&) -> Lesson can[Abort.Panic]:
+            return Lesson{inputs: course.lessons[0].inputs[span.first * stride.inputs:span.last * stride.inputs], targets: course.lessons[0].targets[span.first * stride.targets:span.last * stride.targets]} if lends(course, course.lessons.len)
+            rows = course.lessons.len * (span.last - span.first)
+            Lesson{inputs: room.inputs[0:rows * stride.inputs], targets: room.targets[0:rows * stride.targets]}
+
+        # Put every network's steps of SPAN one after another.
+        def gathered(course: Course&, stride: Stride, span: Span, room: Room&) -> bool can[Abort.Panic]:
+            count = span.last - span.first
+            for network, lesson in course.lessons.enumerate() |done: bool = true| -> done:
+                done <- done and gathered_one(course, lesson, stride, span, room.inputs[network * count * stride.inputs:(network + 1) * count * stride.inputs], room.targets[network * count * stride.targets:(network + 1) * count * stride.targets])
+
+        def gathered_one(course: Course&, lesson: Lesson, stride: Stride, span: Span, inputs: mutable view[f32], targets: mutable view[f32]) -> bool can[Abort.Panic]:
+            return Grouping::shuffled_chunk(lesson.inputs, lesson.targets, course.order, course.hold.usize(), course.repeat.usize(), span.first, span.last, stride.inputs, stride.targets, inputs, targets) if course.order.len > 0
+            Grouping::repeat_frames(lesson.inputs, span.first, span.last, course.repeat.usize(), stride.inputs, inputs) and Grouping::repeat_frames(lesson.targets, span.first, span.last, course.repeat.usize(), stride.targets, targets)
+
+        # Tell every layer how many Adam steps came before the chunk.
+        def advance(layers: mutable Layout::LayerLayout&, layer_count: u32, taken: u64) -> void:
+            for layer in 0..<layer_count |layers|:
+                if layers[layer].descent.adam.stepping != 0:
+                    layers[layer].descent.adam.first_step <- (taken if taken < AdamStepLimit else AdamStepLimit).u32()
+
+        # Train on one chunk, and add each network's loss times its steps.
+        def ran(trainer: Trainer, layers: Layout::LayerLayout&, rule: Rule&, span: Span, lesson: Lesson, room: Room&, account: mutable Account&, message: mutable view[u8]) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return false if Session::run(trainer.handle, layers, trainer.layer_count, room.losses.len.u32(), Views::address(lesson.inputs), Views::address(lesson.targets), trainer.batch, (span.last - span.first).u32(), trainer.layer_count, 1, rule.dt, rule.tau_m, rule.tau_r, rule.eta, rule.eta_backward, rule.weight_keep, rule.alignment.deviation, rule.alignment.rate, rule.alignment.decay, rule.alignment.seed, noise_step(rule, span), &room.losses[0], 0, &account.seconds, &account.memory, 0, message) == 0
+            for network, loss in room.losses.enumerate() |account|:
+                account.losses[network] <- account.losses[network] + loss.f64() * (span.last - span.first).f64()
+            account.steps <- span.last.u64()
+            true
+
+        # The step that picks a chunk's noise. It counts in 32 bits.
+        def noise_step(rule: Rule&, span: Span) -> u32:
+            ((rule.alignment.first_step.u64() + span.first.u64()) & 0xFFFFFFFF).u32()
+
+        # A flag that another thread may set.
+        handler static Flagged(flag: u32&?) for Cancellation:
+            def requested() -> bool:
+                place: u32& = get flag else return false
+                (load[u32](place.cast[AtomicSlot[u32]&], MemoryOrder.Acquire) != 0) can Atomics.Load, Unsafe.PointerCast
+
+export fn elisa_gpu_train_pass(handle: uintptr, layers: mutable Layout::LayerLayout&, layer_count: u32, batch: u32, rule: Passes::Rule&, course: Passes::Course&, room: Passes::Room&, cancelled: u32&?, account: mutable Passes::Account&, message: mutable view[u8]) -> i32 = Passes::take

@@ -509,10 +509,8 @@ class NetworkWorkflow:
 
     def _native_fit(self, inputs, targets, steps, epochs, schedule, timing, validation, settings, *, between, **plan):
         """The history of the passes, taken in one call to the library, or None where Python has to take them."""
-        from . import MultilayerGLE
         from .networks._native_fit import native_fit
-        # A network with one of a fit's methods of its own is trained by those.
-        if type(self) is not MultilayerGLE or not _FITTED_BY.isdisjoint(vars(self)):
+        if not self._fits_natively():
             return None
         threads = _fitting_threads(settings, _thread_count)
         native = threads and native_fit(self, lambda: [self], epochs, schedule, plan["seed"], steps, threads, timing,
@@ -530,6 +528,12 @@ class NetworkWorkflow:
                 raise ValueError("targets must contain at least one frame")
             validation = given, wanted
         return _fit_history(native.run(inputs, targets, validation, between=between, **plan))
+
+    def _fits_natively(self):
+        """Whether the library may take a fit's passes. A network with one of a fit's methods of its own is trained by
+        those."""
+        from . import MultilayerGLE
+        return type(self) is MultilayerGLE and _FITTED_BY.isdisjoint(vars(self))
 
     def _train_pass(self, inputs, targets, steps, length, repeat, settings, *, order=None, hold=1):
         """Train on a flat sequence in chunks of `length` steps and return the mean loss over its steps."""

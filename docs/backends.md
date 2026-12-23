@@ -92,6 +92,14 @@ on the GPU and reuse model state and workspace across calls. A GPU
 loss-only call returns one scalar. Requesting a trajectory also reads
 back the recorded rates.
 
+`fit` hands a GPU each pass in one call
+([`src/gpu/passes.elisa`](../src/gpu/passes.elisa), which the three hosts
+share). The host gathers the chunks in the pass's order, repeats frames, and
+counts Adam's steps, and looks between chunks for a Ctrl-C. A model with a
+`train` of its own, a pass that leaves the weights still and a profiled run
+(`ELISA_GPU_PROFILE=1`) go through `train` chunk by chunk instead, to the
+same result.
+
 The Metal host is written in Elisa
 ([`src/gpu/metal/metal.elisa`](../src/gpu/metal/metal.elisa)). It calls Metal through the
 Objective-C runtime

@@ -125,6 +125,8 @@ class GPUTraining:
     _FORWARDS_IN_BLOCKS = ("metal",)
     # The backends whose spans may keep their tape of rates in half precision.
     _HALF_RATES = ("cuda", "rocm")
+    # Where passes gather their chunks, from the first pass on.
+    room = None
 
     def __init__(self, device, layers, states, activations, networks=1):
         self._handle = None

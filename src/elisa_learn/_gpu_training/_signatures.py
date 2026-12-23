@@ -35,6 +35,10 @@ def _declare(native):
         native.elisa_gpu_release_kept.argtypes = [c_void_p]
         native.elisa_gpu_release_kept.restype = None
         native.elisa_gpu_run_networks_kept.argtypes = native.elisa_gpu_run_networks.argtypes
+    if hasattr(native, "elisa_gpu_train_pass"):
+        # The layer count and the batch, then the rule, the course, the room, the flag that cancels the pass, what it
+        # hands back, and the message.
+        native.elisa_gpu_train_pass.argtypes = [c_void_p, c_void_p, c_uint, c_uint, *[c_void_p] * 5, *_VIEW]
     if hasattr(native, "elisa_gpu_compile"):
         native.elisa_gpu_compile.argtypes = [c_char_p, *_VIEW]
         native.elisa_gpu_compile.restype = c_void_p

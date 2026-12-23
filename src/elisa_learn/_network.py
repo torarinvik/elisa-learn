@@ -80,6 +80,12 @@ class _CpuBinding:
                     self.change = layer._revision
 
 
+# What `train` takes and a pass on a GPU can be told.
+_PASS_SETTINGS = frozenset({
+    "dt", "tau_m", "tau_r", "eta", "eta_backward", "weight_decay", "momentum", "nesterov", "optimizer", "betas", "epsilon",
+    "pal_noise", "pal_rate", "pal_decay", "pal_seed", "eta_tau", "vectorized", "threads"})
+
+
 class MultilayerGLE(NetworkWorkflow, BlockMethods):
     """A chain of dense layers with staggered, one-step feedback at each connection."""
 
@@ -346,19 +352,50 @@ class MultilayerGLE(NetworkWorkflow, BlockMethods):
         self._bound = _CpuBinding(change, dt, self._layers, bound)
         return bound
 
-    def _run(self, inputs, values, values_name, dt, tau_m, tau_r, eta, record_layer, *, vectorized=False,
-             threads=None, eta_backward=0.0, weight_decay=0.0, descent=("sgd", 0.0, False, None, None),
-             alignment=(0.0, 0.0, None, 0), eta_tau=0.0):
-        supervised = values_name == "targets"
+    def _settled(self, dt, tau_m, tau_r, eta, eta_backward, weight_decay, descent, alignment, eta_tau):
+        """What a call's settings come to, once they are known to be sound: the numbers that every step takes, the
+        settings of alignment and of descent, and the rate of the time constants."""
         _, *integration = _step_parameters(1, dt, tau_m, tau_r, eta)
         eta_tau = _eta_scale(eta_tau, "eta_tau")
         integration.append(_finite_fp32(eta_backward, "eta_backward"))
         integration.append(_weight_keep(integration[3], weight_decay))
-        momentum, nesterov, adam = _descent(*descent, self._adam_steps)
+        descent = _descent(*descent, self._adam_steps)
         alignment = _alignment(*alignment, self._steps)
         if self._gpu is not None:
             for layer in self._layers:
                 _check_time_constants(layer, integration[0])
+        return integration, alignment, descent, eta_tau
+
+    def _train_pass(self, inputs, targets, steps, length, repeat, settings, *, order=None, hold=1):
+        """The mean loss of a pass, which a GPU takes in one call unless `train` has to take its chunks."""
+        losses = None
+        if self._gpu is not None and self._fits_natively() and settings.keys() <= _PASS_SETTINGS:
+            losses = self._pass_on_gpu(inputs, targets, steps, length, repeat, order, hold, **settings)
+        if losses is None:
+            return super()._train_pass(inputs, targets, steps, length, repeat, settings, order=order, hold=hold)
+        return losses[0]
+
+    def _pass_on_gpu(self, inputs, targets, steps, length, repeat, order, hold, *, dt, tau_m, tau_r, eta,
+                     eta_backward=0.0, weight_decay=0.0, momentum=0.0, nesterov=False, optimizer="sgd", betas=None,
+                     epsilon=None, pal_noise=0.0, pal_rate=0.0, pal_decay=None, pal_seed=0, eta_tau=0.0,
+                     vectorized=False, threads=None):
+        from ._gpu_training._passes import Course, whole_pass
+        integration, alignment, descent, eta_tau = self._settled(
+            dt, tau_m, tau_r, eta, eta_backward, weight_decay, (optimizer, momentum, nesterov, betas, epsilon),
+            (pal_noise, pal_rate, pal_decay, pal_seed), eta_tau)
+        self._start_moments(_wanted_moments(descent[0], descent[2]))
+        first, last = self._layers[0], self._layers[-1]
+        course = Course([(inputs, targets)], first.batch, (first.inputs, last.outputs), steps, length, repeat, hold, order)
+        losses = whole_pass(self, course, integration, alignment, descent, eta_tau)
+        self._block_learner.continues = False
+        return losses
+
+    def _run(self, inputs, values, values_name, dt, tau_m, tau_r, eta, record_layer, *, vectorized=False,
+             threads=None, eta_backward=0.0, weight_decay=0.0, descent=("sgd", 0.0, False, None, None),
+             alignment=(0.0, 0.0, None, 0), eta_tau=0.0):
+        supervised = values_name == "targets"
+        integration, alignment, (momentum, nesterov, adam), eta_tau = self._settled(
+            dt, tau_m, tau_r, eta, eta_backward, weight_decay, descent, alignment, eta_tau)
         layer_count = len(self._layers)
         recorded_index = layer_count
         if record_layer is not None:

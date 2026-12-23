@@ -15,6 +15,7 @@
 38 135 src/elisa_learn/_gpu_training/_curvature.py
 3 97 src/elisa_learn/_gpu_training/_examples.py
 14 122 src/elisa_learn/_gpu_training/_gpu.py
+4 30 src/elisa_learn/_gpu_training/_passes.py
 3 20 src/elisa_learn/_gpu_training/_pause.py
 3 93 src/elisa_learn/_gpu_training/_prediction_replay.py
 12 145 src/elisa_learn/_gpu_training/_sequences.py
@@ -24,11 +25,11 @@
 15 110 src/elisa_learn/_layers.py
 2 6 src/elisa_learn/_library_binding.py
 10 24 src/elisa_learn/_metrics.py
-28 243 src/elisa_learn/_network.py
+28 191 src/elisa_learn/_network.py
 13 89 src/elisa_learn/_planning/__init__.py
 32 135 src/elisa_learn/_planning/_contingent.py
 6 33 src/elisa_learn/_planning/_rollout.py
-54 211 src/elisa_learn/_population.py
+54 196 src/elisa_learn/_population.py
 9 85 src/elisa_learn/_population_fit.py
 10 54 src/elisa_learn/_prediction/_context_recognition.py
 4 61 src/elisa_learn/_prediction/_indexed_training.py
