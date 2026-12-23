@@ -45,7 +45,7 @@ class Objective:
         block = Block(rates, inputs)
         loss = self._add(_cpu_backend(), block, flat(signals, "signals"), self.weight)
         if isnan(loss):
-            raise ValueError(f"{type(self).__name__} cannot read buffers of these sizes")
+            raise ValueError(f"{type(self).__name__} cannot read buffers of these sizes, or a rate that is not a number")
         return loss
 
     def _add(self, backend, block: Block, signals, weight: float) -> float:

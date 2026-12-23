@@ -143,11 +143,12 @@ class _Batch:
                 continue
             loss = self.losses[index]
             if loss != loss:
-                raise ValueError(f"{type(self.members[index]).__name__} cannot read buffers of these sizes")
+                raise ValueError(f"{type(self.members[index]).__name__} cannot read buffers of these sizes, or a rate that "
+                                 "is not a number")
             collection.losses[name] = loss
             collection.sizes[name] = self.sizes[index]
         if total != total:
-            raise ValueError("objectives cannot read buffers of these sizes")
+            raise ValueError("objectives cannot read buffers of these sizes, or a rate that is not a number")
         return total
 
 

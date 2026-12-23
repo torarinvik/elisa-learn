@@ -17,7 +17,7 @@ module Outcomes:
             return no_loss() if features == 0 or targets.len != rates.len or signals.len != rates.len or rates.len % features != 0
             return no_loss() if precision.len != 0 and precision.len != features and precision.len != rates.len
             total: f64 = for position in 0..<rates.len |total: f64 = 0.0, signals| -> total:
-                miss: f32 = known(targets[position] - rates[position])
+                miss: f32 = gap(targets[position], rates[position])
                 trust: f32 = 1.0 if precision.len == 0 else precision[position if precision.len == rates.len else position % features]
                 signals[position] <- signals[position] + weight * trust * miss
                 total <- total + 0.5 * (trust * miss * miss).f64()
@@ -199,10 +199,10 @@ module Outcomes:
 
         const LOG_TWO_PI: f64 = 1.8378770664093453
 
-        # A value, or zero where it is missing.
+        # How far a rate is below its target, or zero where the target is missing. A rate that is not a number shows.
         @inline(always)
-        def known(value: f32) -> f32:
-            0.0 if value != value else value
+        def gap(target: f32, rate: f32) -> f32:
+            target - rate if target == target else 0.0
 
         def softplus(value: f64) -> f64:
             value if value > 30.0 else log(1.0 + exp(value))

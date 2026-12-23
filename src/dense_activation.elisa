@@ -30,7 +30,7 @@ module Activation:
             match kind:
                 Kind.HyperbolicTangent: tanhf(potential)
                 Kind.Logistic: 1.0 / (1.0 + expf(-potential))
-                Kind.Rectifier: potential if potential > 0.0 else 0.0
+                Kind.Rectifier: 0.0 if potential <= 0.0 else potential
                 Kind.LeakyRectifier: potential if potential > 0.0 else LEAK * potential
                 Kind.ExponentialLinear: potential if potential > 0.0 else expf(potential) - 1.0
                 Kind.Softplus: softplus(potential)
