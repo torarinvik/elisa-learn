@@ -1,0 +1,112 @@
+"""What the compiler wrote is written anew when the compiler changes, and only then."""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import ClassVar
+
+ROOT = Path(__file__).resolve().parents[1]
+# Stands in for the compiler: it notes what it was asked for, and writes that file.
+PRODUCT = """#!/bin/sh
+# {version}
+while [ $# -gt 1 ]; do [ "$1" = -o ] && output=$2; shift; done
+echo "$output" >> "{log}"
+echo "written by {version}" > "$output"
+"""
+TARGETS = ("build/elisa_learn.o", "build/elisa_learn_credit.o", "build/elisa_learn.h", "build/ridge_direct")
+
+
+@unittest.skipUnless(shutil.which("make"), "needs make")
+class CompilerStampTests(unittest.TestCase):
+    root: ClassVar[Path]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        folder = TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.root = Path(folder.name, "a folder")
+        cls.root.mkdir()
+        shutil.copy(ROOT / "Makefile", cls.root)
+        for name in ("src", "scripts", "tests/interface"):
+            shutil.copytree(ROOT / name, cls.root / name, ignore=shutil.ignore_patterns("*.py", "*.so", "*.dylib", "__pycache__"))
+        # Older than anything that is built from them.
+        for source in cls.root.rglob("*.elisa"):
+            os.utime(source, (0, 0))
+
+    def setUp(self) -> None:
+        shutil.rmtree(self.root / "build", ignore_errors=True)
+        shutil.rmtree(self.root / "compiler", ignore_errors=True)
+        self.log = self.root / "log"
+        # A launcher and the program behind it, as the compiler's checkout has them, and an installed script that starts those.
+        self.product = self.root / "compiler/bin/elisac-stage1"
+        self.launcher = self.root / "compiler/scripts/elisac_stage1.sh"
+        self.installed = self.root / "installed/elisac-stage1"
+        self.release("one")
+        self.script(self.launcher, f'#!/bin/sh\nexec "{self.product}" "$@"\n')
+        self.script(self.installed, f'#!/bin/sh\nroot="{self.root}/compiler"\nexec "$root/scripts/elisac_stage1.sh" "$@"\n')
+
+    def script(self, path: Path, text: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        path.chmod(0o755)
+
+    def release(self, version: str) -> None:
+        self.script(self.product, PRODUCT.format(version=version, log=self.log))
+
+    def built(self, compiler: Path | str) -> set[str]:
+        """What the compiler wrote while make brought the targets up to date."""
+        self.log.write_text("")
+        # Some versions of make compare whole seconds, and all this happens within one.
+        for path in self.root.glob("build/*"):
+            os.utime(path, ns=(0, path.stat().st_mtime_ns - 5 * 10**9))
+        subprocess.run(["make", f"ELISAC={compiler}", *TARGETS], cwd=self.root, check=True, capture_output=True, timeout=60)
+        return set(self.log.read_text().split())
+
+    def test_a_changed_compiler_builds_anew_and_the_same_one_does_not(self) -> None:
+        everything = set(TARGETS)
+        for compiler in (self.launcher, self.installed):
+            with self.subTest(compiler=compiler.parent.name):
+                self.release(f"first for {compiler.parent.name}")
+                self.assertEqual(self.built(compiler), everything)
+                self.assertEqual(self.built(compiler), set())
+                # The same program, installed once more, is no other compiler.
+                self.release(f"first for {compiler.parent.name}")
+                self.assertEqual(self.built(compiler), set())
+                self.release(f"second for {compiler.parent.name}")
+                self.assertEqual(self.built(compiler), everything)
+                self.assertEqual(self.built(compiler), set())
+
+    def test_sources_that_the_compiler_names_count_too(self) -> None:
+        provenance = self.product.with_name("elisac-stage1.provenance.json")
+        provenance.write_text('{\n  "source_revision": "a",\n  "built_at": 1\n}\n')
+        self.built(self.launcher)
+        provenance.write_text('{\n  "source_revision": "a",\n  "built_at": 2\n}\n')
+        self.assertEqual(self.built(self.launcher), set())
+        provenance.write_text('{\n  "source_revision": "b",\n  "built_at": 2\n}\n')
+        self.assertEqual(self.built(self.launcher), set(TARGETS))
+
+    def test_without_a_compiler_what_was_built_stays(self) -> None:
+        self.built(self.launcher)
+        self.assertEqual(self.built("no-such-compiler"), set())
+        (self.root / "build/compiler").unlink()
+        self.assertEqual(self.built("no-such-compiler"), set())
+
+
+class RuleTests(unittest.TestCase):
+    def test_every_file_that_the_compiler_writes_depends_on_the_stamp(self) -> None:
+        """The recipes that call the compiler for a file, and not for a test that runs at once."""
+        rules = re.findall(r"^([^\s#:=][^:=\n]*):(?!=)([^\n]*)\n((?:\t[^\n]*\n)+)", (ROOT / "Makefile").read_text(), re.MULTILINE)
+        compiled = {target: needs for target, needs, recipe in rules
+                    if re.search(r'"\$\(ELISAC\)" .*-o "(\$@|build/\$\(@F\))"', recipe)}
+        self.assertGreater(len(compiled), 30)
+        self.assertEqual([target for target, needs in compiled.items() if not needs.endswith(" $(COMPILER_STAMP)")], [])
+
+
+if __name__ == "__main__":
+    unittest.main()
