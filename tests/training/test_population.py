@@ -10,6 +10,7 @@ from random import Random
 from typing import Any
 import tempfile
 import unittest
+from unittest.mock import Mock
 
 from elisa_learn import DenseGLE, GLEPopulation, MultilayerGLE, reduce_on_plateau, warmup
 from elisa_learn._gpu_training._gpu import DeviceFrames
@@ -175,7 +176,7 @@ class PopulationTests(unittest.TestCase):
         population = GLEPopulation((network(seed) for seed in range(NETWORKS)), device=DEVICE)
         # The mean validation loss falls to pass 1 and then rises.
         scripted = iter([(.5,) * NETWORKS, (.2,) * NETWORKS, (.1, .9) + (.3,) * (NETWORKS - 2), (.4,) * NETWORKS])
-        population.evaluate = lambda inputs, targets, **settings: next(scripted)
+        population.evaluate = Mock(side_effect=scripted)
         states = []
         settings = {name: OPTIONS[name] for name in ("dt", "tau_m", "tau_r")}
 
@@ -240,7 +241,7 @@ class PopulationTests(unittest.TestCase):
         inputs, targets = chunks(9, WIDTHS[0]), chunks(10, WIDTHS[-1])
         population = GLEPopulation((network(seed) for seed in range(NETWORKS)), device=DEVICE)
         schedule = reduce_on_plateau(.05, patience=1)
-        population.evaluate = lambda *args, **kwargs: list(range(NETWORKS))
+        population.evaluate = Mock(return_value=list(range(NETWORKS)))
         population.fit(inputs, targets, epochs=2, schedule=warmup(schedule, 2),
                        validation=(inputs, targets), **OPTIONS)
         self.assertEqual(schedule.best, (NETWORKS - 1) / 2)

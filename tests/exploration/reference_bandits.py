@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from array import array
 from collections.abc import Callable, Sequence
+from functools import partial
 from math import inf, log, sqrt
 from random import Random
 
@@ -22,7 +23,7 @@ class Reference:
         self.counts, self.sums, self.squares, self.costs = ([0.0] * arms for _ in range(4))
         random = Random(seed)
         self.pick: Callable[[list[int]], int] = random.choice
-        self.normal: Callable[[], float] = lambda: random.gauss(0.0, 1.0)
+        self.normal: Callable[[], float] = partial(random.gauss, 0.0, 1.0)
         self.noise = noise
         self.lines = [{"mean": array("d", bytes(8 * features)),
                        "covariance": array("d", (prior * (row == column) for row in range(features)
