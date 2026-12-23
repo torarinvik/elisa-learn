@@ -1,0 +1,152 @@
+"""A team whose learners write down what they are asked: who acts, who sleeps, and who learns from whom."""
+include "../../src/experts/teams.elisa"
+
+const PATH: cstr = "build/test_teams.checkpoint"
+
+error Failure:
+    Case(number: i32)
+
+def require(sound: bool, number: i32) -> void error[Failure]:
+    raise Failure.Case(number) if not sound
+
+struct Notes:
+    # What the learners were asked: a digit for the question, one for the learner and one for the rest.
+    asked: mutable view[u32]
+    # How many questions there were, and whom the router is to choose.
+    counts: mutable view[usize]
+
+def note(notes: Notes, question: usize) -> void can[Abort.Panic]:
+    notes.asked[notes.counts[0]] <- question.u32()
+    notes.counts[0] <- notes.counts[0] + 1
+
+# Two experts, 0 and 1, and the router, 2. An alarm calls for expert 0.
+handler static Scripted(notes: Notes, alarm: bool) for Learners:
+    def chosen(learner: usize, _environment: usize, menu: view[u32], fresh: bool) -> u32?:
+        note(notes, 100 + 10 * learner + (1 if fresh else 0))
+        return menu[0] if menu.len == 1
+        notes.counts[1].u32() if learner == 2 else 7
+
+    def rewarded(learner: usize, _environment: usize, cost: f64, _step: TeamStep) -> f64?:
+        note(notes, 200 + 10 * learner + (4.0 * cost).usize())
+        0.5
+
+    def taught(learner: usize, teacher: usize, _environment: usize, _step: TeamStep) -> bool:
+        note(notes, 300 + 10 * learner + teacher)
+        true
+
+    def watched(learner: usize, _environment: usize) -> bool:
+        note(notes, 400 + 10 * learner)
+        true
+
+    def rested(learner: usize, _environment: usize) -> bool:
+        note(notes, 500 + 10 * learner)
+        true
+
+    def kept(learner: usize, _environment: usize, share: f64) -> bool:
+        note(notes, 600 + 10 * learner + (8.0 * share).usize())
+        true
+
+    def fading(_learner: usize) -> f64?:
+        0.9
+
+    def wanted(learner: usize, _environment: usize) -> bool?:
+        alarm and learner == 0
+
+# Whether exactly this was asked since the last time.
+def asked(notes: Notes, expected: view[int]) -> bool can[Abort.Panic]:
+    same = notes.counts[0] == expected.len and not any place, value in expected.enumerate() where notes.asked[place] != value.u32()
+    notes.counts[0] <- 0
+    same
+
+def acts(team: Team, notes: Notes, expert: usize, alarm: bool) -> TeamChoice error[TeamError] can[Abort.Panic, Memory.Allocate]:
+    notes.counts[1] <- expert
+    can Learners with Scripted(notes, alarm):
+        return try Teams::choose(team, 0, notes.asked[0:0])
+
+def earns(team: Team, notes: Notes, ended: bool) -> void error[TeamError] can[Abort.Panic, Memory.Allocate]:
+    can Learners with Scripted(notes, false):
+        _ = try Teams::reward(team, 0, TeamStep{elapsed: 1.0, ended: ended})
+
+# Expert 0 keeps half of its activity after two steps asleep, and expert 1 looks at every second step.
+def turns(team: Team, notes: Notes) -> void error[Failure, TeamError] can[Abort.Panic, Memory.Allocate]:
+    _ =
+        first = try acts(team, notes, 0, false)
+        try require(first.expert == 0 and first.action == 7 and asked(notes, [121, 101][:]), 1)
+    try earns(team, notes, false)
+    try require(asked(notes, [200, 221][:]), 2)
+    _ = try acts(team, notes, 1, false)
+    try require(asked(notes, [120, 500, 111][:]), 3)
+    try earns(team, notes, false)
+    try require(asked(notes, [210, 222, 301][:]), 4)
+    _ = try acts(team, notes, 1, false)
+    try earns(team, notes, false)
+    try require(asked(notes, [120, 110, 210, 222, 301][:]), 5)
+
+# After two steps asleep half is left of expert 0. The alarm calls for it though the router would rather have expert 1.
+def wakes(team: Team, notes: Notes) -> void error[Failure, TeamError] can[Abort.Panic, Memory.Allocate]:
+    _ =
+        choice = try acts(team, notes, 1, true)
+        try require(choice.expert == 0 and asked(notes, [120, 510, 604, 101][:]), 6)
+    try earns(team, notes, false)
+    try require(asked(notes, [200, 221, 310][:]), 7)
+    _ = try acts(team, notes, 0, false)
+    try earns(team, notes, false)
+    try require(asked(notes, [120, 100, 200, 221, 310, 410][:]), 8)
+    try require(Teams::usage(team)[0] == 3.0 and Teams::usage(team)[1] == 2.0, 9)
+
+# The end of an episode teaches everybody. The next one begins with a look at what is seen.
+def ends(team: Team, notes: Notes) -> void error[Failure, TeamError] can[Abort.Panic, Memory.Allocate]:
+    _ = try acts(team, notes, 0, false)
+    try earns(team, notes, true)
+    try require(asked(notes, [120, 100, 200, 221, 310][:]) and (try Teams::acting(team, 0)) == null, 10)
+    _ = try acts(team, notes, 1, false)
+    try require(asked(notes, [121, 111][:]), 11)
+    try earns(team, notes, true)
+    notes.counts[0] <- 0
+
+def unstarted(team: Team, notes: Notes) -> bool can[Abort.Panic, Memory.Allocate]:
+    catch earns(team, notes, false):
+        _: false
+        error reason: reason == TeamError.Unstarted
+
+def refused(team: Team, notes: Notes) -> bool can[Abort.Panic, Memory.Allocate]:
+    catch acts(team, notes, 5, false):
+        _: false
+        error reason: reason == TeamError.Refused
+
+# A team from a file asks its learners the same as the one that never stopped.
+def goes_on(team: Team, notes: Notes) -> void error[Failure, TeamError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    _ = try acts(team, notes, 0, false)
+    try earns(team, notes, false)
+    _ = try acts(team, notes, 1, false)
+    try earns(team, notes, false)
+    try TeamCheckpoints::save(team, PATH)
+    cells: mutable darray[f64] = [0.0 for _ in 0..<try TeamCheckpoints::cells(PATH)]
+    again = Team{cells: cells[:]}
+    try TeamCheckpoints::load(again, PATH)
+    notes.counts[0] <- 0
+    _ = try acts(team, notes, 0, false)
+    try require(asked(notes, [120, 510, 605, 101][:]), 14)
+    _ = try acts(again, notes, 0, false)
+    try require(asked(notes, [120, 510, 605, 101][:]), 15)
+    try require(not any place, value in team.cells.enumerate() where value != again.cells[place], 16)
+
+def run() -> void error[Failure, TeamError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    cells: mutable darray[f64] = [0.0 for _ in 0..<Teams::cells(2, 1)]
+    questions: mutable darray[u32] = [0 for _ in 0..<64]
+    counts: mutable darray[usize] = [0, 0]
+    team = Team{cells: cells[:]}
+    notes = Notes{asked: questions[:], counts: counts[:]}
+    try Teams::begin(team, [SleepWay::Decay, SleepWay::Slow][:], [0.25, 0.5][:], 1, 2.0, 2.0)
+    try require(unstarted(team, notes), 12)
+    try turns(team, notes)
+    try wakes(team, notes)
+    try ends(team, notes)
+    try require(refused(team, notes), 13)
+    notes.counts[0] <- 0
+    try goes_on(team, notes)
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    catch run():
+        _: 0
+        error _: 1

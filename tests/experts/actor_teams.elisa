@@ -1,0 +1,136 @@
+"""
+A team of real actors. A lamp shows one of two colors, and under each only one of
+two actions pays. The team learns which, and one from files goes on as the one
+that never stopped.
+"""
+include "../../src/dense.elisa"
+include "../../src/networks/owned_copies.elisa"
+include "../../src/reward/actor_checkpoint.elisa"
+include "../../src/experts/actor_teams.elisa"
+
+const TEAM_PATH: cstr = "build/test_actor_teams.checkpoint"
+const ACTOR_PATH: cstr = "build/test_actor_teams_actor.checkpoint"
+const MEMBERS: usize = 3
+const TURNS: usize = 1200
+
+error Failure:
+    Case(number: i32)
+
+def require(sound: bool, number: i32) -> void error[Failure]:
+    raise Failure.Case(number) if not sound
+
+# The memory of a team and its members, an array of each kind for all of them together.
+struct Memory:
+    networks: mutable darray[f32]
+    shape: mutable darray[u64]
+    counts: mutable darray[u64]
+    values: mutable darray[f64]
+    cells: mutable darray[f64]
+
+# The same, lent.
+struct Players:
+    networks: mutable view[f32]
+    shape: mutable view[u64]
+    counts: mutable view[u64]
+    values: mutable view[f64]
+    team: Team
+
+def lent(memory: mutable Memory&) -> Players can[Abort.Panic]:
+    Players{networks: memory.networks[:], shape: memory.shape[:], counts: memory.counts[:], values: memory.values[:], team: Team{cells: memory.cells[:]}}
+
+def actor(players: Players, index: usize) -> Actor can[Abort.Panic]:
+    counts = players.counts.len / MEMBERS
+    values = players.values.len / MEMBERS
+    Actor{counts: players.counts[index * counts:(index + 1) * counts], cells: players.networks[0:0], values: players.values[index * values:(index + 1) * values]}
+
+def member(players: Players, index: usize) -> TeamMember can[Abort.Panic, Memory.Allocate]:
+    parts =
+        size = players.networks.len / MEMBERS
+        DenseNetworks::lent(DenseNetwork{counts: players.shape, cells: players.networks[index * size:(index + 1) * size]})
+    TeamMember{actor: actor(players, index), networks: [ActorNetwork{layers: parts.layers, models: parts.models, threads: 1}]}
+
+# How many values each actor has, once its counts say that it has one environment, the six rates of the first layer, two
+# actions and one critic.
+def described(counts: mutable view[u64]) -> usize error[PolicyError] can[Abort.Panic, Memory.Allocate]:
+    size = counts.len / MEMBERS
+    for index in 0..<MEMBERS |counts, shape: darray[u64] = [1, 6, 2, 0, 1, 0, 0, 0, 0, 0]|:
+        try Actors::describe(counts[index * size:(index + 1) * size], shape[:])
+    (try Actors::sizes(counts[0:size])).values
+
+def made() -> Memory error[NetworkError, PolicyError] can[Abort.Panic, Memory.Allocate]:
+    layers: LayerPlan[2] = [LayerPlan{outputs: 6, activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: 1}]
+    networks: mutable OwnedNetwork = try DenseNetworks::made_together(MEMBERS, 1, 2, layers[:], Descent.Plain, 5)
+    counts: mutable darray[u64] = [0 for _ in 0..<MEMBERS * ActorLayout::count(1)]
+    values = try described(counts[:])
+    Memory{networks: networks.cells.clone(), shape: networks.counts.clone(), counts: counts, values: [0.0 for _ in 0..<MEMBERS * values], cells: [0.0 for _ in 0..<Teams::cells(MEMBERS - 1, 1)]}
+
+# One expert starts from rest when it wakes, and the other looks at every third step while it sleeps.
+def begun(players: Players) -> void error[PolicyError, TeamError] can[Abort.Panic, Memory.Allocate]:
+    for index in 0..<MEMBERS |critics: darray[f64] = [0.5, 0.0, 0.2, 1.0]|:
+        try Actors::begin(actor(players, index), PolicyRule{dt: 0.1, tau_m: 0.1, tau_r: 0.1, actor_rate: 0.3, actor_decay: 0.5, hidden_rate: 0.0, hidden_decay: 0.0, hidden_limit: 0.0}, critics[:], index.u64() + 1)
+    ways: darray[u32] = [SleepWay::Reset, SleepWay::Slow]
+    prices: darray[f64] = [0.0, 0.0]
+    try Teams::begin(players.team, ways[:], prices[:], 1, 4.0, 3.0)
+
+# Which of its two colors the lamp shows.
+def color(turn: usize) -> usize:
+    (turn * 7 + turn / 5) % 2
+
+def lamp(turn: usize) -> darray[f32] can[Memory.Allocate]:
+    [1.0 if place == color(turn) else 0.0 for place in 0..<2]
+
+# Whether the action is the one that pays.
+def chosen(players: Players, members: view[TeamMember], turn: usize) -> bool error[TeamError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    choice =
+        nobody: darray[u32] = []
+        seen = lamp(turn)
+        try ActorTeams::choose(players.team, members, 0, TeamScene{seen: seen[:], called: nobody[:], amounts: players.values[0:0]}, nobody[:])
+    choice.action.usize() == color(turn)
+
+# Take a turn of an episode of three, and answer whether the action was right.
+def turned(players: Players, members: view[TeamMember], turn: usize) -> bool error[TeamError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    right = try chosen(players, members, turn)
+    _ =
+        nobody: darray[u32] = []
+        rewards: darray[f64] = [1.0 if right else -1.0]
+        next = lamp(turn + 1)
+        try ActorTeams::reward(players.team, members, 0, TeamScene{seen: next[:], called: nobody[:], amounts: rewards[:], ending: ActorEnding.Ended if turn % 3 == 2 else ActorEnding.Open})
+    right
+
+def practised(players: Players, first: usize, turns: usize) -> usize error[TeamError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    members: darray[TeamMember] = [member(players, index) for index in 0..<MEMBERS]
+    for turn in first..<first + turns |right: usize = 0| -> right:
+        right <- right + (1 if (try turned(players, members[:], turn)) else 0)
+
+def saved(players: Players, again: Players) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    try TeamCheckpoints::save(players.team, TEAM_PATH)
+    try TeamCheckpoints::load(again.team, TEAM_PATH)
+    for index in 0..<MEMBERS:
+        try ActorCheckpoints::save(actor(players, index), ACTOR_PATH)
+        try ActorCheckpoints::resume(actor(again, index), ACTOR_PATH)
+
+def same(left: view[f64], right: view[f64]) -> bool can[Abort.Panic]:
+    left.len == right.len and not any place, value in left.enumerate() where value != right[place]
+
+# A second team, stopped in the middle of an episode, where somebody sleeps. Its networks are copies, and all else comes from files.
+def goes_on(players: Players) -> void error[Failure, TeamError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    again: mutable Memory = Memory{networks: [cell for cell in players.networks], shape: [count for count in players.shape], counts: [0 for _ in players.counts], values: [0.0 for _ in players.values], cells: [0.0 for _ in players.team.cells]}
+    others = lent(&again)
+    try saved(players, others)
+    try require((try practised(others, TURNS + 100, 50)) == (try practised(players, TURNS + 100, 50)), 2)
+    try require(same(others.values, players.values) and same(others.team.cells, players.team.cells), 3)
+
+def run() -> void error[Failure, NetworkError, PolicyError, TeamError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    memory: mutable Memory = try made()
+    players = lent(&memory)
+    try begun(players)
+    _ = try practised(players, 0, TURNS)
+    try require((try practised(players, TURNS, 100)) >= 90, 1)
+    try goes_on(players)
+    used = Teams::usage(players.team)
+    try require(used[0] + used[1] == (TURNS + 150).f64() and used[0] > 0.0 and used[1] > 0.0, 4)
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    catch run():
+        _: 0
+        error _: 1

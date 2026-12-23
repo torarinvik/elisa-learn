@@ -1,0 +1,137 @@
+"""
+A team of actors: experts and a router that are all `Actors`, each with networks
+of its own. `Teams` decides who acts and who learns from what.
+"""
+include "../reward/actor_learner.elisa"
+include "./teams.elisa"
+
+struct TeamMember:
+    actor: Actor
+    # One for every environment.
+    networks: darray[ActorNetwork]
+
+# What the members of a team find in an environment. What a call has no use for is empty.
+struct TeamScene:
+    # What is seen now. An episode that has ended shows nothing more.
+    seen: view[f32]
+    # The experts that what is seen calls for. Where there are any, the router chooses among them.
+    called: view[u32]
+    # One number for each critic: the rewards of the latest action, or the errors that a learner outside the team found.
+    amounts: view[f64]
+    elapsed: f64 = 1.0
+    ending: ActorEnding = ActorEnding.Open
+
+# What one member does when the team asks. A member that cannot do it answers nothing, or false.
+module TeamMembers:
+    private:
+        def everything(actor: Actor) -> darray[u32] can[Abort.Panic, Memory.Allocate]:
+            [action.u32() for action in 0..<actor.counts[ActorCount::Actions].usize()]
+
+    public:
+        def choose(member: TeamMember, environment: usize, seen: view[f32], menu: view[u32]) -> u32? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            offered: darray[u32] = everything(member.actor) if menu.len == 0 else [action for action in menu]
+            nothing: darray[f64] = []
+            catch Actors::choose(member.actor, member.networks[environment], environment, seen, offered[:], nothing[:]):
+                action: action
+                error _: null
+
+        # COST is paid out of the first critic's reward.
+        def reward(member: TeamMember, environment: usize, cost: f64, scene: TeamScene) -> f64? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            rewards: darray[f64] = [reward - cost if critic == 0 else reward for critic, reward in scene.amounts.enumerate()]
+            catch Actors::reward(member.actor, member.networks[environment], environment, ActorOutcome{rewards: rewards[:], elapsed: scene.elapsed, ending: scene.ending}, scene.seen):
+                found: found
+                error _: null
+
+        def learn(member: TeamMember, environment: usize, errors: view[f64], step: TeamStep) -> bool can[Abort.Panic]:
+            catch Actors::learn_from(member.actor, member.networks[environment], environment, errors, step.elapsed, step.ended):
+                _: true
+                error _: false
+
+        def watch(member: TeamMember, environment: usize, seen: view[f32]) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            catch Actors::watch(member.actor, member.networks[environment], environment, seen):
+                _: true
+                error _: false
+
+        def rest(member: TeamMember, environment: usize) -> bool can[Abort.Panic]:
+            catch Actors::rest(member.actor, environment):
+                _: true
+                error _: false
+
+        def keep(member: TeamMember, environment: usize, share: f64) -> bool can[Abort.Panic]:
+            catch Actors::keep_activity(member.actor, member.networks[environment], environment, share):
+                _: true
+                error _: false
+
+        # What a step leaves of the traces that fade the slowest.
+        def fading(actor: Actor) -> f64 can[Abort.Panic]:
+            settings = Actors::part(actor, ActorPart::Settings)
+            discounts = Actors::part(actor, ActorPart::Discounts)
+            decays = Actors::part(actor, ActorPart::TraceDecays)
+            hidden = settings[PolicySetting::HiddenDecay] if actor.counts[ActorCount::Layers] > 0 else 0.0
+            for critic, decay in decays.enumerate() |slowest: f64 = discounts[0] * max(settings[PolicySetting::ActorDecay], hidden)| -> slowest:
+                slowest <- max(slowest, discounts[critic] * decay)
+
+# The experts come first and the router last, as `Learners` counts them.
+handler static MembersIn(members: view[TeamMember], scene: TeamScene) for Learners:
+    def chosen(learner: usize, environment: usize, menu: view[u32], fresh: bool) -> u32?:
+        TeamMembers::choose(members[learner], environment, scene.seen if fresh else scene.seen[0:0], menu)
+
+    def rewarded(learner: usize, environment: usize, cost: f64, _step: TeamStep) -> f64?:
+        TeamMembers::reward(members[learner], environment, cost, scene)
+
+    def taught(learner: usize, teacher: usize, environment: usize, step: TeamStep) -> bool:
+        errors = Actors::part(members[teacher].actor, ActorPart::Errors) if teacher < members.len else scene.amounts
+        TeamMembers::learn(members[learner], environment, errors, step)
+
+    def watched(learner: usize, environment: usize) -> bool:
+        TeamMembers::watch(members[learner], environment, scene.seen)
+
+    def rested(learner: usize, environment: usize) -> bool:
+        TeamMembers::rest(members[learner], environment)
+
+    def kept(learner: usize, environment: usize, share: f64) -> bool:
+        TeamMembers::keep(members[learner], environment, share)
+
+    def fading(learner: usize) -> f64?:
+        TeamMembers::fading(members[learner].actor)
+
+    def wanted(learner: usize, _environment: usize) -> bool?:
+        any expert in scene.called where expert.usize() == learner
+
+# The calls of `Teams` for members that are actors.
+module ActorTeams:
+    private:
+        # Whether every expert chooses among the same actions, the router among the experts, and all have such an environment.
+        def matched(team: Team, members: view[TeamMember], environment: usize) -> void error[TeamError] can[Abort.Panic]:
+            raise TeamError.Shape if not Teams::usable(team) or members.len != team.cells[TurnCell::Learners].usize() + 1
+            raise TeamError.Shape if any member in members where member.networks.count <= environment or ActorLayout::environments(member.actor.counts) <= environment
+            raise TeamError.Shape if members[members.len - 1].actor.counts[ActorCount::Actions].usize() != members.len - 1
+            raise TeamError.Shape if any member in members[0:members.len - 1] where member.actor.counts[ActorCount::Actions] != members[0].actor.counts[ActorCount::Actions]
+
+        def step_of(scene: TeamScene) -> TeamStep:
+            TeamStep{elapsed: scene.elapsed, ended: scene.ending != ActorEnding.Open}
+
+    public:
+        # Choose an action from MENU, or from all there are where it is empty.
+        def choose(team: Team, members: view[TeamMember], environment: usize, scene: TeamScene, menu: view[u32]) -> TeamChoice error[TeamError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            try matched(team, members, environment)
+            can Learners with MembersIn(members, scene):
+                return try Teams::choose(team, environment, menu)
+
+        # Learn from the rewards of the latest action. Answers the error that taught whoever chose it.
+        def reward(team: Team, members: view[TeamMember], environment: usize, scene: TeamScene) -> f64 error[TeamError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            try matched(team, members, environment)
+            can Learners with MembersIn(members, scene):
+                return try Teams::reward(team, environment, step_of(scene))
+
+        # Leave an episode to others for now.
+        def rest(team: Team, members: view[TeamMember], environment: usize, scene: TeamScene) -> void error[TeamError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            try matched(team, members, environment)
+            can Learners with MembersIn(members, scene):
+                try Teams::rest(team, environment)
+
+        # Learn from the errors that a learner outside the team found.
+        def learn(team: Team, members: view[TeamMember], environment: usize, scene: TeamScene) -> void error[TeamError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            try matched(team, members, environment)
+            can Learners with MembersIn(members, scene):
+                try Teams::learn(team, environment, step_of(scene))

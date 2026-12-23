@@ -20,7 +20,86 @@ enum { LEARN = 1, WATCH = 2 };
         }                                                             \
     } while (0)
 
+/* What the learners of a team were asked: how often each of the first two acted, and what taught them. */
+typedef struct Asked {
+    uint32_t next, chosen[3];
+    double paid[3];
+    int refuses;
+} Asked;
+
+static int32_t choose(void *context, uint64_t learner, uint64_t environment, const uint32_t *menu, uint64_t count, uint32_t fresh, uint32_t *action) {
+    Asked *asked = context;
+    (void)environment, (void)fresh;
+    asked->chosen[learner] += 1;
+    *action = learner < 2 ? 7 : count > 0 ? menu[0] : asked->next;
+    return asked->refuses;
+}
+
+static int32_t reward(void *context, uint64_t learner, uint64_t environment, double cost, double elapsed, uint32_t ended, double *error) {
+    (void)environment, (void)elapsed, (void)ended;
+    ((Asked *)context)->paid[learner] += 1 - cost;
+    *error = 0.5;
+    return 0;
+}
+
+static int32_t learn(void *context, uint64_t learner, uint64_t teacher, uint64_t environment, double elapsed, uint32_t ended) {
+    (void)environment, (void)elapsed, (void)ended;
+    ((Asked *)context)->paid[learner] += 100 * (double)teacher;
+    return 0;
+}
+
+static int32_t nothing(void *context, uint64_t learner, uint64_t environment) {
+    (void)context, (void)learner, (void)environment;
+    return 0;
+}
+
+static int32_t keep(void *context, uint64_t learner, uint64_t environment, double share) {
+    (void)context, (void)learner, (void)environment;
+    return share == 1;
+}
+
+static double fading(void *context, uint64_t learner) {
+    (void)context, (void)learner;
+    return 0.9;
+}
+
+static void teams(void) {
+    const uint32_t ways[2] = {FREEZE, RESET};
+    const double prices[2] = {0, 0.25};
+    Asked asked = {.next = 0};
+    const ElisaLearnLearners learners = {&asked, choose, reward, learn, nothing, nothing, keep, fading, nothing, 1, 0};
+    size_t length = elisa_learn_teams_cells(2, 1);
+    double *cells = calloc(length, sizeof *cells), *again = calloc(length, sizeof *again), error = 0;
+    uint32_t chosen[2];
+    uint64_t saved = 0;
+    REQUIRE(elisa_learn_teams_acting(cells, length, 0) == -1);
+    REQUIRE(elisa_learn_teams_begin(cells, length, ways, 2, prices, 2, 1, 2, 2) == 0);
+    REQUIRE(elisa_learn_teams_acting(cells, length, 0) == 2);
+    REQUIRE(elisa_learn_teams_reward(cells, length, 0, 1, 0, (ElisaLearnLearners *)&learners, &error, 1) == 30);
+    REQUIRE(elisa_learn_teams_choose(cells, length, 0, (ElisaLearnLearners *)&learners, chosen, 2) == 0 && chosen[0] == 0 && chosen[1] == 7);
+    REQUIRE(elisa_learn_teams_reward(cells, length, 0, 1, 0, (ElisaLearnLearners *)&learners, &error, 1) == 0 && error == 0.5);
+    asked.next = 1;
+    REQUIRE(elisa_learn_teams_choose(cells, length, 0, (ElisaLearnLearners *)&learners, chosen, 2) == 0 && chosen[0] == 1);
+    REQUIRE(elisa_learn_teams_acting(cells, length, 0) == 1);
+    REQUIRE(elisa_learn_teams_reward(cells, length, 0, 1, 0, (ElisaLearnLearners *)&learners, &error, 1) == 0);
+    /* The second expert taught the first, which had gone to sleep, and cost the router a quarter. */
+    REQUIRE(asked.paid[0] == 101 && asked.paid[1] == 1 && asked.paid[2] == 1.75 && asked.chosen[2] == 2);
+    REQUIRE(elisa_learn_teams_save(cells, length, "build/teams.checkpoint") == 0);
+    REQUIRE(elisa_learn_teams_saved("build/teams.checkpoint", &saved, 1) == 0 && saved == length);
+    REQUIRE(elisa_learn_teams_load(again, length, "build/teams.checkpoint") == 0 && memcmp(again, cells, length * sizeof *cells) == 0);
+    REQUIRE(elisa_learn_teams_keep(cells, length, 0, 0.5, (ElisaLearnLearners *)&learners) == 0);
+    REQUIRE(elisa_learn_teams_keep(cells, length, 0, 1, (ElisaLearnLearners *)&learners) == 5);
+    REQUIRE(elisa_learn_teams_watch(cells, length, 0, (ElisaLearnLearners *)&learners) == 0);
+    REQUIRE(elisa_learn_teams_learn(cells, length, 0, 1, 0, (ElisaLearnLearners *)&learners) == 0 && asked.paid[1] == 301);
+    REQUIRE(elisa_learn_teams_rest(cells, length, 0, (ElisaLearnLearners *)&learners) == 0 && elisa_learn_teams_acting(cells, length, 0) == 2);
+    asked.refuses = 1;
+    REQUIRE(elisa_learn_teams_choose(cells, length, 0, (ElisaLearnLearners *)&learners, chosen, 2) == 5);
+    free(cells);
+    free(again);
+}
+
 int main(void) {
+    teams();
     const uint32_t ways[LEARNERS] = {FREEZE, RESET, DECAY, SLOW}, unknown[LEARNERS] = {FREEZE, RESET, DECAY, 4};
     const double fading[LEARNERS] = {0.9, 0.9, 0.9, 0.9};
     size_t length = elisa_learn_turns_cells(LEARNERS, ENVIRONMENTS);

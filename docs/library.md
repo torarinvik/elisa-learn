@@ -348,6 +348,10 @@ Python's `ExpertNetwork` is made of these calls.
 long the others have slept, what is left of their activity when they wake, and
 which of them still learn from what comes. The learners and whoever chooses
 among them are yours.
+
+`elisa_learn_teams_begin` and the functions beside it are the whole team. You give it
+callbacks that say how each learner chooses, learns and rests, and it calls them in
+the right order. Python's `ExpertTeam` is made of these calls.
 [`turn_consumer.c`](../tests/interface/turn_consumer.c) shows every call.
 
 ## Learning from whole rollouts
