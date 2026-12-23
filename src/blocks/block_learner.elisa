@@ -43,6 +43,8 @@ const module BlockProgress:
 
     # Under `Curved`, of a learner whose device keeps its boundary and its curvature from call to call: the values are the dampings alone.
     Apart: u64 = 2
+    # The same where the processor keeps the curvature: each network's values are its damping, its factors and their inverses.
+    Beside: u64 = 3
 
 struct BlockLearner:
     network: DenseNetwork
@@ -92,8 +94,15 @@ module BlockLearners:
 
         # The values of the network at INDEX.
         def member(learner: BlockLearner, index: usize) -> mutable view[f64] can[Abort.Panic]:
-            width = 1 if learner.progress[BlockProgress::Curved] == BlockProgress::Apart else stride(learner.network.counts, curved(learner))
+            width = member_width(learner)
             learner.values[index * width:(index + 1) * width]
+
+        # How many values one network of a learner has.
+        def member_width(learner: BlockLearner) -> usize can[Abort.Panic]:
+            match learner.progress[BlockProgress::Curved]:
+                BlockProgress::Apart: 1
+                BlockProgress::Beside: 1 + 2 * HostFactors::count(learner.network.counts)
+                _: stride(learner.network.counts, curved(learner))
 
         # Start with nothing learned besides the network.
         def begin(learner: BlockLearner, rule: BlockRule) -> void error[BlockError] can[Abort.Panic]:

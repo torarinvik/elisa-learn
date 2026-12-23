@@ -313,7 +313,6 @@ export pymodule _cpu:
     fn concrete_rows
     fn stream_actions
     fn known_outcomes
-    fn prefer_native_curvature = HostCurvature::preferred
     fn invert_curvature = HostCurvature::invert
     fn advance = DenseLayer::advance
     fn advance_pair = DenseLayer::advance_pair

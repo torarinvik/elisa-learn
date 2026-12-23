@@ -155,11 +155,9 @@ class KeptExamples(unittest.TestCase):
     def test_adam_trains_on_the_sequences_the_batches_name(self):
         self.check_rule(eta=.01, optimizer="adam", weight_decay=.1)
 
-    @unittest.skipUnless(HAS_NUMPY, "Gauss-Newton steps need NumPy")
     def test_gauss_newton_trains_on_the_sequences_the_batches_name(self):
         self.check_rule(eta=[1.0, .8, .6, .4, .2], optimizer="gauss_newton", probe_every=2)
 
-    @unittest.skipUnless(HAS_NUMPY, "Gauss-Newton steps need NumPy")
     def test_a_call_resumed_after_a_refused_inversion_gathers_the_rest(self):
         # A negative damping leaves no damped factor positive definite, so the device refuses every inversion.
         made = Curvature.__init__

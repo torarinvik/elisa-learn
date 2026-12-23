@@ -95,8 +95,8 @@ class DeviceOnlyCurvature(unittest.TestCase):
             model = trained(SEQUENCE_WIDTHS)
             solver = model._block_learner._preconditioner
             self.assertEqual(solver.covers(model._gpu), [0.0])
-            with self.assertRaisesRegex(ModuleNotFoundError, "NumPy"):
-                solver.refresh(model._gpu)
+            solver.refresh(model._gpu)
+            self.assertGreater(solver.curvatures[0].left[0][0, 0], 0.0)
 
 
 @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)

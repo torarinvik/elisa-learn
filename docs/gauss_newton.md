@@ -32,23 +32,18 @@ device skips that pass the same way.
 
 ## Where the curvature lives
 
-Training entirely on the device and reading the solver's cover do not
-require NumPy. The Learn CPU extension also handles refused device
-inversions without NumPy. Install NumPy for host training steps and
-factor inspection. Without it these operations raise `ModuleNotFoundError`.
-Host arrays are allocated on demand.
-
 Every GPU backend keeps the matrices on the device, in a curvature buffer
 of its own ([`src/gpu/newton/`](../src/gpu/newton)), wherever the damping
 floor is at least 0.001. Under a smaller floor the single-precision factors
-would not be damped beyond their rounding, so the host takes the step
-instead: it reads each network's gradient out and writes its step back,
-keeps the matrices in NumPy, one pair of factors per layer and network,
-and takes every network's step for a layer in one batched product, with
-the inverted factors kept until `invert_every` or a change of damping
-calls for an inversion. A Metal
+would not be damped beyond their rounding, so the library takes the step
+on the processor instead
+([`src/blocks/host_factors.elisa`](../src/blocks/host_factors.elisa)): it
+reads each network's gradient out and writes its step back, and keeps the
+matrices in double precision, with the inverted factors kept until
+`invert_every` or a change of damping calls for an inversion. The whole call
+still goes to the library at once, and nothing here needs NumPy. A Metal
 device that cannot run the step's kernels or Metal Performance Shaders
-leaves the step to the host the same way.
+leaves the step to the processor the same way.
 
 CUDA, ROCm and Metal lay out the curvature buffer alike and run the same
 kernels on it. Each network's share of the buffer holds every layer's two
@@ -234,7 +229,5 @@ them. A failed solve raises `ArithmeticError` and leaves the device
 inverses stale. Factor inspection tracks device versions separately
 for each network.
 
-Without linked LAPACK, if any diagonal block exceeds 16 rows and NumPy
-is installed, Learn warns and selects batched NumPy inversion for the
-session's recovery operations. The portable Elisa solver handles all
-sizes when NumPy is absent. Wide blocks can be slower in that case.
+Elsewhere the portable Elisa solver inverts blocks of every size, and wide
+ones take longer.

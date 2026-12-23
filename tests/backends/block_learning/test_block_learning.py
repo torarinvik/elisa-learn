@@ -1,6 +1,5 @@
 """Block learning on a GPU: the block's loss, its exact gradient, the boundary and the optimizers."""
 from array import array
-import importlib.util
 from math import sin
 import unittest
 from unittest import mock
@@ -105,7 +104,6 @@ class BlockLearning(unittest.TestCase):
             self.assertTrue(all(value == value for value in changed))
             self.assertGreater(max(abs(one - other) for one, other in zip(results[0], changed)), 1e-6)
 
-    @unittest.skipIf(importlib.util.find_spec("numpy") is None, "Gauss-Newton steps need NumPy")
     def test_a_gauss_newton_step_divides_the_whitened_gradient_by_the_plain_curvature(self):
         """Whitening changes the gradient the curvature divides, not the probes the curvature comes from."""
         steps, curvatures = [], []
@@ -123,17 +121,12 @@ class BlockLearning(unittest.TestCase):
     def test_every_optimizer_lowers_the_loss(self):
         """Gauss-Newton steps take the whole sequence as one block: a step from four steps' probes is too noisy to
         lower this loss reliably, whatever the probe noise."""
+        whole = dict(optimizer="gauss_newton", eta=1.0, block=STEPS)
+        trusting = dict(whole, trust=True, damping=1.0, damping_floor=0.0, probe_every=1, step_bound=None)
         choices = [dict(optimizer="sgd", eta=.02), dict(optimizer="sgd", eta=.01, momentum=.9),
-                   dict(optimizer="adam", eta=.01)]
-        try:
-            import numpy  # noqa: F401
-            whole = dict(optimizer="gauss_newton", eta=1.0, block=STEPS)
-            trusting = dict(whole, trust=True, damping=1.0, damping_floor=0.0, probe_every=1, step_bound=None)
-            choices.extend([trusting, dict(trusting, damping_floor=.01, step_bound=.5),
-                            dict(trusting, damping_floor=.01, step_bound=.5, probe_every=3),
-                            dict(whole, step_bound=.05, probe_every=1), dict(whole, eta=10.0)])
-        except ImportError:
-            pass
+                   dict(optimizer="adam", eta=.01), trusting, dict(trusting, damping_floor=.01, step_bound=.5),
+                   dict(trusting, damping_floor=.01, step_bound=.5, probe_every=3),
+                   dict(whole, step_bound=.05, probe_every=1), dict(whole, eta=10.0)]
         for choice in choices:
             model, losses = network(), []
             for _ in range(40):
@@ -141,7 +134,6 @@ class BlockLearning(unittest.TestCase):
                 losses.append(model.train_blocks(INPUTS, TARGETS, **{"block": 4, **choice}, **INTEGRATION))
             self.assertLess(losses[-1], .7 * losses[0], msg=str(choice))
 
-    @unittest.skipIf(importlib.util.find_spec("numpy") is None, "Gauss-Newton steps need NumPy")
     def test_gauss_newton_probes_every_probe_every_blocks(self):
         """The first block probes, then every probe_every-th, counted across calls."""
         model = network()
@@ -154,9 +146,8 @@ class BlockLearning(unittest.TestCase):
     def test_the_wavefronts_give_the_bits_of_the_passes_a_layer_at_a_time(self):
         """The zero boundary takes both wavefronts, the calibrated one the reverse's, and a Gauss-Newton probe the
         reverse's on noise; taking the layers one at a time gives the same losses and parameters."""
-        choices = [dict(boundary="zero", optimizer="adam", eta=.05), dict(boundary="calibrated", optimizer="adam", eta=.05)]
-        if importlib.util.find_spec("numpy") is not None:
-            choices.append(dict(boundary="zero", optimizer="gauss_newton", eta=1.0, probe_every=1))
+        choices = [dict(boundary="zero", optimizer="adam", eta=.05), dict(boundary="calibrated", optimizer="adam", eta=.05),
+                   dict(boundary="zero", optimizer="gauss_newton", eta=1.0, probe_every=1)]
         for choice in choices:
             self.assert_both_passes_agree(WIDTHS, choice)
 

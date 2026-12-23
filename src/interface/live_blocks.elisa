@@ -5,16 +5,30 @@ curvature stay on the device between calls, so nothing is copied but the
 lessons, and what the trust region compares.
 
 `counts` describe the networks as `elisa_learn_network_describe` fills them in.
-`progress` holds a block learner's counts, the seventh of them 2, and
-`dampings` one number for each network: both go on from call to call. `ranges`
-are what a trajectory keeps between steps, as pairs of a first number of the
-trainer's state and a count. `settled`, one number, receives how the backend
+`progress` and `values` are a block learner's, and go on from call to call. Where
+the seventh number of `progress` is 2, the device keeps the curvature in single
+precision, and `values` are one damping for each network. Where it is 3, the
+processor keeps it in double precision, as a damping under 0.001 needs, and
+`values` are, for each network, its damping, its factors and their inverses.
+`ranges` are what a trajectory keeps between steps, as pairs of a first number of
+the trainer's state and a count. `settled`, one number, receives how the backend
 took the last blocks, as its `BlockHost::Passes` says.
 
 The status is `elisa_learn_blocks_train`'s. After 12 everything was trained, and
 a loss is not a number. After 20 no inverse was found for the curvature of a
 network, and the block that needed it took no step. After 21 the trainer is not
 to be used, and `message` says why.
+
+`elisa_learn_curvature_fold`, `elisa_learn_curvature_invert` and
+`elisa_learn_curvature_divide` take the steps of such a curvature one at a time,
+for a caller who looks at a gradient before it moves the weights. A gradient has
+each layer's weights and then its biases, and FACTORS and INVERSES have
+`elisa_learn_curvature_values` numbers each. `fold` takes a gradient into the
+factors, which keep DECAY of themselves and, unless BLOCK is zero, only their
+diagonal blocks of about that many rows. `invert` divides the factors by
+CORRECTION, which is 1 - DECAY^folds, damps and inverts them, and answers 20
+where there is no inverse. `divide` turns a gradient into the step, each layer's
+scaled down to a root mean square of BOUND unless that is zero.
 """
 include "./blocks.elisa"
 
@@ -38,14 +52,19 @@ extend BlockInterface:
             inputs: darray[f32]
             targets: darray[f32]
             cells: darray[f32]
+            held: darray[f32]
+            shapes: darray[HostFactors::Shape]
 
-        def room_of(counts: view[u64], networks: usize, length: usize, cells: usize) -> LiveRoom can[Abort.Panic, Memory.Allocate]:
+        # HELD is how many numbers of a gradient each network needs room for.
+        def room_of(counts: view[u64], networks: usize, length: usize, cells: usize, held: usize) -> LiveRoom can[Abort.Panic, Memory.Allocate]:
             rows = networks * length * counts[0].usize() if networks > 1 else 0
             LiveRoom{
                 losses: [0.0 for _ in 0..<networks],
                 inputs: [0.0 for _ in 0..<rows * NetworkLayout::width(counts, 0).usize()],
                 targets: [0.0 for _ in 0..<rows * NetworkLayout::width(counts, NetworkLayout::layers(counts)).usize()],
-                cells: [0.0 for _ in 0..<cells]
+                cells: [0.0 for _ in 0..<cells],
+                held: [0.0 for _ in 0..<networks * held],
+                shapes: HostFactors::shapes(counts)
             }
 
         # How many steps the lessons have, or none where they do not fit the networks.
@@ -61,11 +80,16 @@ extend BlockInterface:
                 _: NetworkLayout::learns_weights_alone(counts)
                 error _: false
 
-        # Whether a learner that follows RULE has its counts, and nothing on this side but its dampings.
-        def fits(learner: BlockLearner, rule: BlockRule) -> bool can[Abort.Panic]:
-            return false if learner.progress.len != BlockProgress::Count or learner.progress[BlockProgress::Curved] != BlockProgress::Apart or learner.values.len == 0
-            return false if not described(learner.network.counts)
-            BlockRules::valid(rule) and BlockRules::divides(rule.curvature) and rule.sequence == 0
+        # Whether the device keeps the curvature of a learner.
+        def apart(learner: BlockLearner) -> bool can[Abort.Panic]:
+            learner.progress[BlockProgress::Curved] == BlockProgress::Apart
+
+        # How many networks a learner that follows RULE has, or none where its counts and values do not fit.
+        def networks_of(learner: BlockLearner, rule: BlockRule) -> usize can[Abort.Panic]:
+            return 0 if learner.progress.len != BlockProgress::Count or (not apart(learner) and learner.progress[BlockProgress::Curved] != BlockProgress::Beside)
+            return 0 if not described(learner.network.counts) or not BlockRules::valid(rule) or not BlockRules::divides(rule.curvature) or rule.sequence != 0
+            each = BlockLearners::member_width(learner)
+            learner.values.len / each if learner.values.len % each == 0 else 0
 
         # The caller's layers, which the backend may read but no one else may move.
         def layers_at(address: u64, count: usize) -> darray[Layout::LayerLayout] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
@@ -77,27 +101,51 @@ extend BlockInterface:
             settings[0]
 
         # Take every block of the lessons, which last STEPS steps.
-        def trained(live: ElisaLearnLiveTrainer&, learner: BlockLearner, network_rule: NetworkRule, rule: BlockRule, lessons: BlockLessons, steps: usize, ranges: view[u32], losses: mutable view[f64], settled: mutable view[u32], message: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, Cancellation]:
-            networks = learner.values.len
-            room: mutable LiveRoom = room_of(learner.network.counts, networks, rule.length if rule.length < steps else steps, live.cells.usize() if rule.curvature.trust else 0)
+        def trained(live: ElisaLearnLiveTrainer&, learner: BlockLearner, network_rule: NetworkRule, rule: BlockRule, lessons: BlockLessons, networks: usize, steps: usize, ranges: view[u32], losses: mutable view[f64], settled: mutable view[u32], message: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, Cancellation]:
+            room: mutable LiveRoom = room_of(learner.network.counts, networks, rule.length if rule.length < steps else steps, live.cells.usize() if rule.curvature.trust else 0, 0 if apart(learner) else HostLayers::parameters(learner.network.counts))
             layout: mutable darray[Layout::LayerLayout] = layers_at(live.layout, NetworkLayout::layers(learner.network.counts))
             seconds: mutable f64[2] = []
-            unseen: darray[HostLayers::Layer] = []
             device: mutable GpuDevice = GpuDevice{library: SharedLibraryHandle{handle: live.library.uintptr().cast[mutable heap void&]}, compiled: 0, training_kernels: 0, block_kernels: 0} can Unsafe.PointerCast
-            stopped(GpuWork{device: (&device).cast[uintptr], trainer: live.trainer.uintptr(), learner: BlockLearner{network: DenseNetwork{counts: learner.network.counts, cells: room.cells[:]}, progress: learner.progress, values: learner.values}, rule: rule, settings: settings_at(live.settings), network_rule: network_rule, lessons: lessons, networks: networks, curves: true, layers: unseen[:], layout: layout[:], ranges: ranges, losses: room.losses[:], inputs: room.inputs[:], targets: room.targets[:], held: room.losses[0:0], settled: settled, seconds: seconds[:], message: message}, steps, losses)
+            stopped(GpuWork{device: (&device).cast[uintptr], trainer: live.trainer.uintptr(), learner: BlockLearner{network: DenseNetwork{counts: learner.network.counts, cells: room.cells[:]}, progress: learner.progress, values: learner.values}, rule: rule, settings: settings_at(live.settings), network_rule: network_rule, lessons: lessons, networks: networks, curves: apart(learner), shapes: room.shapes[:], layout: layout[:], ranges: ranges, losses: room.losses[:], inputs: room.inputs[:], targets: room.targets[:], held: room.held[:], settled: settled, seconds: seconds[:], message: message}, steps, losses)
 
     public:
-        def follow(live: ElisaLearnLiveTrainer&, counts: mutable view[u64], progress: mutable view[u64], dampings: mutable view[f64], ranges: view[u32], rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, inputs: view[f32], targets: view[f32], losses: mutable view[f64], settled: mutable view[u32], message: mutable view[u8], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+        def follow(live: ElisaLearnLiveTrainer&, counts: mutable view[u64], progress: mutable view[u64], values: mutable view[f64], ranges: view[u32], rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, inputs: view[f32], targets: view[f32], losses: mutable view[f64], settled: mutable view[u32], message: mutable view[u8], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             return Shape if live.library == 0 or live.trainer == 0 or live.layout == 0 or live.settings == 0
             asked = rule_of(plan, rule.dt)
             unseen: mutable f32[1] = []
-            learner = BlockLearner{network: DenseNetwork{counts: counts, cells: unseen[0:0]}, progress: progress, values: dampings}
-            return Shape if not fits(learner, asked) or losses.len != dampings.len or settled.len != 1 or not Views::ranges_fit(ranges, live.cells.u32())
+            learner = BlockLearner{network: DenseNetwork{counts: counts, cells: unseen[0:0]}, progress: progress, values: values}
+            networks = networks_of(learner, asked)
+            return Shape if networks == 0 or losses.len != networks or settled.len != 1 or not Views::ranges_fit(ranges, live.cells.u32())
             rates: f64[1] = [rule.eta]
             lessons = BlockLessons{rates: rates[:], inputs: inputs, targets: targets}
-            steps = steps_of(counts, dampings.len, lessons)
+            steps = steps_of(counts, networks, lessons)
             return Shape if steps == 0
             can Cancellation with Flagged(cancelled):
-                trained(live, learner, NetworkSettings::rule_of(rule), asked, lessons, steps, ranges, losses, settled, message)
+                trained(live, learner, NetworkSettings::rule_of(rule), asked, lessons, networks, steps, ranges, losses, settled, message)
 
-export fn elisa_learn_blocks_follow(live: ElisaLearnLiveTrainer&, counts: mutable view[u64], progress: mutable view[u64], dampings: mutable view[f64], ranges: view[u32], rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, inputs: view[f32], targets: view[f32], losses: mutable view[f64], settled: mutable view[u32], message: mutable view[u8], cancelled: u32&?) -> i32 = BlockInterface::follow
+        # How many numbers one network's factors take, or none for counts that describe no network.
+        def factor_values(counts: view[u64]) -> u64 can[Abort.Panic]:
+            HostFactors::count(counts).u64() if described(counts) else 0
+
+        def fold(counts: view[u64], factors: mutable view[f64], gradient: view[f32], decay: f64, block: u32) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if not described(counts) or factors.len != HostFactors::count(counts) or gradient.len != HostLayers::parameters(counts)
+            return Setting if not (decay >= 0.0 and decay < 1.0)
+            HostFactors::fold(HostFactors::shapes(counts)[:], gradient, factors, decay, block)
+            Success
+
+        def invert(counts: view[u64], factors: view[f64], inverses: mutable view[f64], damping: f64, correction: f64, block: u32) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if not described(counts) or factors.len != HostFactors::count(counts) or inverses.len != factors.len
+            return Setting if not (damping >= 0.0 and correction > 0.0 and correction <= 1.0)
+            Success if HostFactors::invert(HostFactors::shapes(counts)[:], factors, inverses, damping, correction, block) else Unsolved
+
+        def divide(counts: view[u64], inverses: view[f64], gradient: view[f32], step: mutable view[f32], bound: f64) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if not described(counts) or inverses.len != HostFactors::count(counts) or gradient.len != HostLayers::parameters(counts) or step.len != gradient.len
+            return Setting if not (bound >= 0.0)
+            HostFactors::divide(HostFactors::shapes(counts)[:], gradient, inverses, step, bound)
+            Success
+
+export fn elisa_learn_blocks_follow(live: ElisaLearnLiveTrainer&, counts: mutable view[u64], progress: mutable view[u64], values: mutable view[f64], ranges: view[u32], rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, inputs: view[f32], targets: view[f32], losses: mutable view[f64], settled: mutable view[u32], message: mutable view[u8], cancelled: u32&?) -> i32 = BlockInterface::follow
+export fn elisa_learn_curvature_values(counts: view[u64]) -> u64 = BlockInterface::factor_values
+export fn elisa_learn_curvature_fold(counts: view[u64], factors: mutable view[f64], gradient: view[f32], decay: f64, block: u32) -> i32 = BlockInterface::fold
+export fn elisa_learn_curvature_invert(counts: view[u64], factors: view[f64], inverses: mutable view[f64], damping: f64, correction: f64, block: u32) -> i32 = BlockInterface::invert
+export fn elisa_learn_curvature_divide(counts: view[u64], inverses: view[f64], gradient: view[f32], step: mutable view[f32], bound: f64) -> i32 = BlockInterface::divide

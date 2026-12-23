@@ -207,16 +207,20 @@ module HostBlocks:
                 HostPhases::reverse(phases, HostReverse::Shown.Probe(draw), false)
                 HostPhases::gather(phases, lesson(work, work.lessons.inputs, index, block))
 
+        # The layers of each network, as its factors see them.
+        def shapes_of(work: HostWork) -> darray[HostFactors::Shape] can[Abort.Panic, Memory.Allocate]:
+            HostFactors::shapes(work.learner.network.counts)
+
         def fold(work: HostWork) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             for index in 0..<work.networks:
-                HostFactors::fold(layers_of(work, index), share(work.gradients, work.networks, index), factors_of(work.learner, index), told(work.rule.curvature.decay), work.rule.curvature.block)
+                HostFactors::fold(shapes_of(work)[:], share(work.gradients, work.networks, index), factors_of(work.learner, index), told(work.rule.curvature.decay), work.rule.curvature.block)
 
         def invert(work: HostWork, correction: f64) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            all index in 0..<work.networks where HostFactors::invert(layers_of(work, index), factors_of(work.learner, index), inverses_of(work.learner, index), told(BlockLearners::member(work.learner, index)[BlockLearners::Damping]), told(correction), work.rule.curvature.block)
+            all index in 0..<work.networks where HostFactors::invert(shapes_of(work)[:], factors_of(work.learner, index), inverses_of(work.learner, index), told(BlockLearners::member(work.learner, index)[BlockLearners::Damping]), told(correction), work.rule.curvature.block)
 
         def divide(work: HostWork) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             for index in 0..<work.networks:
-                HostFactors::divide(layers_of(work, index), share(work.held, work.networks, index), inverses_of(work.learner, index), share(work.gradients, work.networks, index), told(work.rule.curvature.bound))
+                HostFactors::divide(shapes_of(work)[:], share(work.held, work.networks, index), inverses_of(work.learner, index), share(work.gradients, work.networks, index), told(work.rule.curvature.bound))
 
         def step(work: HostWork, eta: f64) -> void can[Abort.Panic]:
             for index in 0..<work.networks:

@@ -17,7 +17,7 @@ include "std:elisacore_runtime_clock.elisa"
 
 # The memory of a learner at work on a GPU.
 struct GpuRoom:
-    layers: darray[HostLayers::Layer]
+    shapes: darray[HostFactors::Shape]
     layout: darray[Layout::LayerLayout]
     # What a fresh state zeroes, as pairs of a first cell and a count.
     ranges: darray[u32]
@@ -41,7 +41,8 @@ struct GpuWork:
     networks: usize
     # Whether the device keeps the curvature.
     curves: bool
-    layers: view[HostLayers::Layer]
+    # The layers of each network, as the processor's factors see them.
+    shapes: view[HostFactors::Shape]
     layout: mutable view[Layout::LayerLayout]
     ranges: view[u32]
     losses: mutable view[f32]
@@ -211,7 +212,7 @@ module GpuBlocks:
         # A network's factors and their inverses, among the learner's values.
         def matrices(work: GpuWork, index: usize) -> mutable view[f64] can[Abort.Panic]:
             values = BlockLearners::member(work.learner, index)
-            values[BlockLearners::factors_start(counts(work)):values.len]
+            values[values.len - 2 * HostFactors::count(counts(work)):values.len]
 
         def lend_curvature(work: GpuWork) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             # Holding a gradient makes room for the matrices.
@@ -255,10 +256,6 @@ module GpuBlocks:
         def share(work: GpuWork, values: mutable view[f32], index: usize) -> mutable view[f32] can[Abort.Panic]:
             width = values.len / work.networks
             values[index * width:(index + 1) * width]
-
-        def network_layers(work: GpuWork, index: usize) -> view[HostLayers::Layer] can[Abort.Panic]:
-            width = work.layers.len / work.networks
-            work.layers[index * width:(index + 1) * width]
 
         def kept_apart(work: GpuWork) -> usize can[Abort.Panic]:
             parameters(work) + 3 * HostLayers::neurons(counts(work))
@@ -327,10 +324,9 @@ module GpuBlocks:
     public:
         def room(learner: BlockLearner, rule: BlockRule, networks: usize) -> GpuRoom can[Abort.Panic, Memory.Allocate]:
             counts = learner.network.counts
-            size = learner.network.cells.len / networks
             block = networks * rule.length * counts[0].usize() if networks > 1 else 0
             GpuRoom{
-                layers: [layer for index in 0..<networks for layer in HostLayers::of(DenseNetwork{counts: counts, cells: learner.network.cells[index * size:(index + 1) * size]})],
+                shapes: HostFactors::shapes(counts),
                 layout: DeviceLayouts::of(learner.network),
                 ranges: ranges_of(learner.network, networks),
                 losses: [0.0 for _ in 0..<networks],
@@ -351,7 +347,7 @@ module GpuBlocks:
 
         # SECONDS counts those in calls to the device, and then the device's own.
         def over(room: mutable GpuRoom&, learner: BlockLearner, network_rule: NetworkRule, rule: BlockRule, lessons: BlockLessons, networks: usize, handle: uintptr, trainer: uintptr, seconds: mutable view[f64], message: mutable view[u8]) -> GpuWork can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            GpuWork{device: handle, trainer: trainer, learner: learner, rule: rule, settings: settings_of(rule), network_rule: network_rule, lessons: lessons, networks: networks, curves: keeps_curvature((handle.cast[GpuDevice&] can Unsafe.PointerCast), trainer, rule.curvature), layers: room.layers[:], layout: room.layout[:], ranges: room.ranges[:], losses: room.losses[:], inputs: room.inputs[:], targets: room.targets[:], held: room.held[:], settled: room.settled[:], seconds: seconds, message: message}
+            GpuWork{device: handle, trainer: trainer, learner: learner, rule: rule, settings: settings_of(rule), network_rule: network_rule, lessons: lessons, networks: networks, curves: keeps_curvature((handle.cast[GpuDevice&] can Unsafe.PointerCast), trainer, rule.curvature), shapes: room.shapes[:], layout: room.layout[:], ranges: room.ranges[:], losses: room.losses[:], inputs: room.inputs[:], targets: room.targets[:], held: room.held[:], settled: room.settled[:], seconds: seconds, message: message}
 
         # What the device is told of every block that follows RULE.
         def settings_of(rule: BlockRule) -> BlockHost::Plan can[Abort.Panic]:
@@ -435,19 +431,19 @@ module GpuBlocks:
             gradient: mutable darray[f32] = [0.0 for _ in 0..<parameters(work)]
             for index in 0..<work.networks |gradient| -> true:
                 return false if not copy(work, "elisa_gpu_read_blocks", gradient[:], index * kept_apart(work))
-                HostFactors::fold(network_layers(work, index), gradient[:], matrices(work, index)[0:HostFactors::count(counts(work))], work.rule.curvature.decay, work.rule.curvature.block)
+                HostFactors::fold(work.shapes, gradient[:], matrices(work, index)[0:HostFactors::count(counts(work))], work.rule.curvature.decay, work.rule.curvature.block)
 
         def invert(work: GpuWork, correction: f64) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             return invert_all(work, correction) if work.curves
             count = HostFactors::count(counts(work))
-            all index in 0..<work.networks where HostFactors::invert(network_layers(work, index), matrices(work, index)[0:count], matrices(work, index)[count:2 * count], damping_of(work, index), correction, work.rule.curvature.block)
+            all index in 0..<work.networks where HostFactors::invert(work.shapes, matrices(work, index)[0:count], matrices(work, index)[count:2 * count], damping_of(work, index), correction, work.rule.curvature.block)
 
         def divide(work: GpuWork) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             return moved(work, NewtonAction.HalfStep if work.rule.halves else NewtonAction.Step, work.rule.curvature.bound) if work.curves
             count = HostFactors::count(counts(work))
             step: mutable darray[f32] = [0.0 for _ in 0..<parameters(work)]
             for index in 0..<work.networks |step| -> true:
-                HostFactors::divide(network_layers(work, index), share(work, work.held, index), matrices(work, index)[count:2 * count], step[:], work.rule.curvature.bound)
+                HostFactors::divide(work.shapes, share(work, work.held, index), matrices(work, index)[count:2 * count], step[:], work.rule.curvature.bound)
                 return false if not copy(work, "elisa_gpu_write_blocks", step[:], index * kept_apart(work))
 
         # Whether the backend takes a whole pass over sequences in one call: a block each, at the boundary that leaves out what lies after it.

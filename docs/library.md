@@ -183,8 +183,12 @@ backward weights.
 
 `elisa_learn_blocks_follow` takes curvature steps on a backend's own trainer, which
 its caller made and keeps, so that the networks and their curvature stay on the
-device between calls. Python's `train_blocks` uses it.
-[`live_blocks.elisa`](../src/interface/live_blocks.elisa) is the contract.
+device between calls. Python's `train_blocks` uses it. Metal computes in single
+precision, so where a `damping_floor` is below 0.001 the caller lends the curvature
+in double precision and the processor keeps and inverts it, while the device runs
+and credits the blocks. `elisa_learn_curvature_fold`, `_invert` and `_divide` take
+the steps of such a curvature one at a time, for a caller that has gradients of its
+own. [`live_blocks.elisa`](../src/interface/live_blocks.elisa) is the contract.
 
 `elisa_learn_network_fit_on` is `elisa_learn_network_fit` on such a device, for a
 network or a population, with the same choices: shuffled and repeated frames,

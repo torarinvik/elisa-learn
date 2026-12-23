@@ -92,6 +92,20 @@ def parameters(checkpoint):
     return [value for layer in checkpoint["layers"] for name in ("weights", "bias") for value in layer[name]]
 
 
+def factors_of(curvature):
+    """A curvature's factors: every layer's over its neurons, then every layer's over its inputs."""
+    import numpy
+    return [numpy.asarray(factor) for factor in curvature.left + curvature.right]
+
+
+def diagonal_blocks(rows, block):
+    """The first and last-plus-one row of each diagonal block of a factor kept as blocks of about `block` rows: at
+    most sixteen, the last with the rows left over. Zero keeps the factor whole."""
+    count = min(max(rows // block, 1), 16) if block > 0 else 1
+    each = rows // count
+    return [(part * each, rows if part == count - 1 else (part + 1) * each) for part in range(count)]
+
+
 # A pause has Python take the blocks one device call at a time, where these tests can watch the calls.
 WATCHED = dict(before_step=lambda pause: None)
 
@@ -208,7 +222,7 @@ class DeviceNewton(unittest.TestCase):
                     expected_losses, expected_weights, expected = trained(False, STEPS, widths, **options)
                     self.assert_close(losses, expected_losses, 5, "losses")
                     self.assert_close(weights, expected_weights, 4, "parameters")
-                    for kept, known in zip(curvature.left + curvature.right, expected.left + expected.right):
+                    for kept, known in zip(factors_of(curvature), factors_of(expected)):
                         self.assertLess(float(abs(kept - known).max()), 1e-4 * float(abs(known).max()))
 
     def test_the_solver_inverts_layers_that_share_their_sizes_as_the_host_does(self):
@@ -226,7 +240,7 @@ class DeviceNewton(unittest.TestCase):
         expected_losses, expected_weights, expected = trained(False, STEPS, SOLVED_WIDTHS, damping=1.0)
         self.assert_close(losses, expected_losses, 5, "losses")
         self.assert_close(weights, expected_weights, 4, "parameters")
-        for kept, known in zip(curvature.left + curvature.right, expected.left + expected.right):
+        for kept, known in zip(factors_of(curvature), factors_of(expected)):
             self.assertLess(float(abs(kept - known).max()), 1e-4 * float(abs(known).max()))
 
     def test_the_solver_inverts_factors_a_driver_decomposes_in_blocks_as_the_host_does(self):
@@ -247,7 +261,7 @@ class DeviceNewton(unittest.TestCase):
         expected_losses, expected_weights, expected = trained(False, STEPS, SPLIT_WIDTHS, calls=2, damping=1.0)
         self.assert_relatively_close(losses, expected_losses, "losses", WIDE_RELATIVE)
         self.assert_relatively_close(weights, expected_weights, "parameters", WIDE_RELATIVE)
-        for kept, known in zip(curvature.left + curvature.right, expected.left + expected.right):
+        for kept, known in zip(factors_of(curvature), factors_of(expected)):
             self.assertLess(float(abs(kept - known).max()), WIDE_FACTORS_RELATIVE * float(abs(known).max()))
 
     def test_the_device_inverts_diagonal_blocks_as_the_host_does(self):
@@ -271,7 +285,7 @@ class DeviceNewton(unittest.TestCase):
                 expected_losses, expected_weights, expected = trained(False, STEPS, widths, **options)
                 self.assert_close(losses, expected_losses, 5, "losses")
                 self.assert_close(weights, expected_weights, 4, "parameters")
-                for kept, known in zip(curvature.left + curvature.right, expected.left + expected.right):
+                for kept, known in zip(factors_of(curvature), factors_of(expected)):
                     self.assertLess(float(abs(kept - known).max()), 1e-4 * float(abs(known).max()))
                     self.assertEqual(int((known == 0).sum()), int((kept == 0).sum()))
 
@@ -347,7 +361,7 @@ class DeviceNewton(unittest.TestCase):
             damped = matrix / numpy.trace(matrix) if place % 2 == 0 else matrix
             raised = damped + numpy.diag(numpy.diag(damped)) * COVER_SHARE * size
             expected = numpy.zeros_like(raised)
-            for begin, end in _curvature.diagonal_blocks(size, block):
+            for begin, end in diagonal_blocks(size, block):
                 expected[begin:end, begin:end] = numpy.linalg.inv(raised[begin:end, begin:end])
             inverse = inverses[first:first + size * size].reshape(size, size)
             self.assertLess(float(abs(inverse - expected).max()), COVERED_RELATIVE * float(abs(expected).max()),
@@ -403,15 +417,18 @@ class DeviceNewton(unittest.TestCase):
         import numpy
         model = MultilayerGLE.from_widths(BATCH, WIDTHS, seed=0, device=BLOCK_DEVICE)
         model.train_blocks(inputs_of(), targets_of(), block=STEPS, **NEWTON, **INTEGRATION)
-        gradient = numpy.asarray(model._gpu.gradient(), dtype=numpy.float64)[None]
+        gradient, start = numpy.asarray(model._gpu.gradient()), 0
         model.train(inputs_of(), targets_of(), eta=.01, **INTEGRATION)
         model._gpu.newton(_curvature._HOLD)
         shapes = list(zip(WIDTHS[1:], WIDTHS[:-1]))
         first = 2 * sum(outputs * outputs + (inputs + 1) * (inputs + 1) for outputs, inputs in shapes)
-        for (outputs, inputs), matrix in zip(shapes, _curvature._layer_matrices(shapes, gradient)):
-            held = numpy.empty(outputs * (inputs + 1), dtype=numpy.float32)
-            model._gpu.read_curvature(held, first)
-            self.assertTrue(numpy.array_equal(held, matrix[0].ravel().astype(numpy.float32)), msg=f"{outputs} neurons")
+        for outputs, inputs in shapes:
+            held = numpy.empty((outputs, inputs + 1), dtype=numpy.float32)
+            model._gpu.read_curvature(held.reshape(-1), first)
+            bias = start + outputs * inputs
+            self.assertTrue(numpy.array_equal(held[:, :-1].ravel(), gradient[start:bias]), msg=f"{outputs} neurons")
+            self.assertTrue(numpy.array_equal(held[:, -1], gradient[bias:bias + outputs]), msg=f"{outputs} neurons")
+            start = bias + outputs
             first += 2 * (inputs + 1) * outputs + 2
 
     def test_the_curvature_shows_the_factors_the_device_keeps(self):
@@ -419,7 +436,7 @@ class DeviceNewton(unittest.TestCase):
             _, _, on_device = trained(True, STEPS, widths)
             _, _, on_host = trained(False, STEPS, widths)
             self.assertEqual(on_device.probes, on_host.probes)
-            for kept, expected in zip(on_device.left + on_device.right, on_host.left + on_host.right):
+            for kept, expected in zip(factors_of(on_device), factors_of(on_host)):
                 scale = float(abs(expected).max())
                 self.assertLess(float(abs(kept - expected).max()), 1e-4 * scale, msg=f"widths {widths}")
 

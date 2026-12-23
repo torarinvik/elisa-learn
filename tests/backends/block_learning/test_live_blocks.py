@@ -21,8 +21,9 @@ CALLS = 3
 
 def trained(whole, count, damping=None, native=None, **options):
     """What `CALLS` calls leave of `count` networks: the losses, the device's state, where their learner is, and
-    how much the device raised the factors it inverted last. A pause that does nothing has Python take the blocks
-    unless `whole`. Checks that the library took them then, or as `native` says."""
+    how much the device raised the factors it inverted last, or the factors themselves where the processor keeps them.
+    A pause that does nothing has Python take the blocks unless `whole`. Checks that the library took them then, or as
+    `native` says."""
     model = (GLEPopulation(members()[:count], device=BLOCK_DEVICE) if count > 1
              else MultilayerGLE.from_widths(BATCH, WIDTHS, seed=0, device=BLOCK_DEVICE))
     lessons = [[of(network) for network in range(count)] if count > 1 else of(0) for of in (inputs_of, targets_of)]
@@ -33,13 +34,16 @@ def trained(whole, count, damping=None, native=None, **options):
             losses.append(model.train_blocks(*lessons, eta=.5, block=5, **options, **pause, **INTEGRATION))
             if damping is not None and call == 0:
                 learner.curvatures[0].damping = damping
-    if not isinstance(learner._preconditioner, _curvature.DevicePreconditioner):
+    there = isinstance(learner._preconditioner, _curvature.DevicePreconditioner)
+    if not there and options.get("damping_floor", 1.0) >= _curvature.DEVICE_DAMPING_FLOOR:
         raise unittest.SkipTest(f"the {BLOCK_DEVICE} device does not keep the curvature")
     if calls.call_count != (CALLS if (whole if native is None else native) else 0):
         raise AssertionError(f"the library took {calls.call_count} of {CALLS} calls")
     counts = (learner.newton_counts, learner.accepted, learner.rejected, learner.continues)
-    dampings, covers = [each.damping for each in learner.curvatures], learner._preconditioner.covers(model._gpu)
-    return losses, model._gpu.raw_state().tobytes(), counts, dampings, covers
+    dampings = [each.damping for each in learner.curvatures]
+    kept = (learner._preconditioner.covers(model._gpu) if there
+            else [each.factors.tobytes() for each in learner.curvatures])
+    return losses, model._gpu.raw_state().tobytes(), counts, dampings, kept
 
 
 @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
@@ -53,6 +57,18 @@ class LiveBlocks(unittest.TestCase):
                 with self.subTest(networks=count, **options):
                     options = {"optimizer": "gauss_newton", "trust": True, **options}
                     self.assertEqual(trained(True, count, **options), trained(False, count, **options))
+
+    def test_the_processor_keeps_the_curvature_that_a_device_cannot(self):
+        """Under a damping floor of a thousandth the factors need double precision, in one call as in several."""
+        choices = ({}, {"trust": False, "boundary": "calibrated"}, {"probe_every": 1, "invert_every": 2, "curvature_block": 2},
+                   {"optimizer": "empirical_fisher", "step_bound": None, "damping": .1})
+        for count in (1, NETWORKS):
+            for options in choices:
+                with self.subTest(networks=count, **options):
+                    options = {"optimizer": "gauss_newton", "trust": True, "damping_floor": 0.0, "damping": 1e-4, **options}
+                    ended = trained(True, count, **options)
+                    self.assertEqual(ended, trained(False, count, **options))
+                    self.assertTrue(all(any(factors) for factors in ended[-1]))
 
     def test_a_damping_that_moves_and_comes_back_leaves_the_inverses_stale(self):
         """Where the trust region refuses a step and keeps the next two, a call ends at the damping it began with, but

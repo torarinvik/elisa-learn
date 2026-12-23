@@ -15,6 +15,25 @@ include "../matrices/double_products.elisa"
 
 module HostFactors:
     public:
+        # How many outputs and inputs a layer has, and where its parameters start in a gradient.
+        struct Shape:
+            outputs: usize
+            inputs: usize
+            first_parameter: usize
+
+        def shapes(counts: view[u64]) -> darray[Shape] can[Abort.Panic, Memory.Allocate]:
+            for layer in 0..<NetworkLayout::layers(counts) |found: darray[Shape] = [], parameters: usize = 0| -> found:
+                inputs = NetworkLayout::width(counts, layer).usize()
+                outputs = NetworkLayout::width(counts, layer + 1).usize()
+                found <- found.push(Shape{outputs: outputs, inputs: inputs, first_parameter: parameters})
+                parameters <- parameters + outputs * (inputs + 1)
+
+        # The same for layers whose parts lie where a device is told.
+        def shapes_laid(layout: view[Layout::LayerLayout]) -> darray[Shape] can[Abort.Panic, Memory.Allocate]:
+            for place in layout |found: darray[Shape] = [], parameters: usize = 0| -> found:
+                found <- found.push(Shape{outputs: place.outputs.usize(), inputs: place.inputs.usize(), first_parameter: parameters})
+                parameters <- parameters + place.outputs.usize() * (place.inputs.usize() + 1)
+
         # How many values the factors of all layers take, and their inverses as many again.
         def count(counts: view[u64]) -> usize can[Abort.Panic]:
             for layer in 0..<NetworkLayout::layers(counts) |total: mutable usize = 0| -> total:
@@ -23,7 +42,7 @@ module HostFactors:
                 total <- total + outputs * outputs + inputs * inputs
 
         # Take a gradient into the factors, which keep DECAY of themselves and only diagonal blocks of about BLOCK rows, where that is not zero.
-        def fold(layers: view[HostLayers::Layer], gradient: view[f32], factors: mutable view[f64], decay: f64, block: u32) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def fold(layers: view[Shape], gradient: view[f32], factors: mutable view[f64], decay: f64, block: u32) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             for layer in layers |factors, first: mutable usize = 0|:
                 _ = |factors|
                     between = first + layer.outputs * layer.outputs
@@ -38,7 +57,7 @@ module HostFactors:
         have, and damped relative to its mean diagonal. False where a damped
         factor has no inverse, with the inverses unfit for a step.
         """
-        def invert(layers: view[HostLayers::Layer], factors: view[f64], inverses: mutable view[f64], damping: f64, correction: f64, block: u32) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def invert(layers: view[Shape], factors: view[f64], inverses: mutable view[f64], damping: f64, correction: f64, block: u32) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             for layer in layers |inverses, first: mutable usize = 0| -> true:
                 last = first + inverse_count(layer)
                 _ = |inverses|
@@ -49,7 +68,7 @@ module HostFactors:
                 first <- last
 
         # Replace GRADIENT by the step of HELD, each layer's scaled down to a root mean square of BOUND where that is positive.
-        def divide(layers: view[HostLayers::Layer], held: view[f32], inverses: view[f64], gradient: mutable view[f32], bound: f64) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def divide(layers: view[Shape], held: view[f32], inverses: view[f64], gradient: mutable view[f32], bound: f64) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             for layer in layers |gradient, first: mutable usize = 0|:
                 step: darray[f64] = divided(layer, matrix_of(layer, held)[:], inverses[first:first + inverse_count(layer)])
                 first <- first + inverse_count(layer)
@@ -58,16 +77,16 @@ module HostFactors:
                     row = output * (layer.inputs + 1)
                     for input in 0..<layer.inputs |gradient|:
                         gradient[layer.first_parameter + output * layer.inputs + input] <- (step[row + input] * share).f32()
-                    gradient[layer.first_parameter + layer.weights.len + output] <- (step[row + layer.inputs] * share).f32()
+                    gradient[layer.first_parameter + layer.outputs * layer.inputs + output] <- (step[row + layer.inputs] * share).f32()
 
     private:
-        def inverse_count(layer: HostLayers::Layer) -> usize:
+        def inverse_count(layer: Shape) -> usize:
             layer.outputs * layer.outputs + (layer.inputs + 1) * (layer.inputs + 1)
 
         # A layer's part of a gradient, with the biases as one more input.
-        def matrix_of(layer: HostLayers::Layer, gradient: view[f32]) -> darray[f64] can[Abort.Panic, Memory.Allocate]:
+        def matrix_of(layer: Shape, gradient: view[f32]) -> darray[f64] can[Abort.Panic, Memory.Allocate]:
             columns = layer.inputs + 1
-            [gradient[layer.first_parameter + (layer.weights.len + place / columns if place % columns == layer.inputs else place / columns * layer.inputs + place % columns)].f64() for place in 0..<layer.outputs * columns]
+            [gradient[layer.first_parameter + (layer.outputs * layer.inputs + place / columns if place % columns == layer.inputs else place / columns * layer.inputs + place % columns)].f64() for place in 0..<layer.outputs * columns]
 
         # Fold a matrix's products of rows with each other where OVER_ROWS, or else of columns, into one factor of SIZE rows. The products sum TERMS terms.
         def fold_one(factor: mutable view[f64], size: usize, matrix: view[f64], terms: usize, over_rows: bool, decay: f64, block: u32) -> void can[Abort.Panic, Unsafe.PointerCast]:
@@ -94,7 +113,7 @@ module HostFactors:
                     inverse[(first + place / rows) * size + first + place % rows] <- scale * value
 
         # The product of the inverse over the neurons, the gradient, and the inverse over the inputs.
-        def divided(layer: HostLayers::Layer, matrix: view[f64], inverses: view[f64]) -> darray[f64] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def divided(layer: Shape, matrix: view[f64], inverses: view[f64]) -> darray[f64] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             columns = layer.inputs + 1
             half: darray[f64] = product(DoubleProducts::Factor{values: inverses, stride: layer.outputs, turned: false}, DoubleProducts::Factor{values: matrix, stride: columns, turned: false}, DoubleProducts::Size{rows: layer.outputs, columns: columns, terms: layer.outputs})
             product(DoubleProducts::Factor{values: half[:], stride: columns, turned: false}, DoubleProducts::Factor{values: inverses[layer.outputs * layer.outputs:inverses.len], stride: columns, turned: false}, DoubleProducts::Size{rows: layer.outputs, columns: columns, terms: columns})

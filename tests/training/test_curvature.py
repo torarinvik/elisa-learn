@@ -9,7 +9,7 @@ except ImportError:
     numpy = None
 
 from elisa_learn._gpu_training._blocks import BlockLearner
-from elisa_learn._gpu_training._curvature import Curvature, DevicePreconditioner, Preconditioner, diagonal_blocks
+from elisa_learn._gpu_training._curvature import Curvature, DevicePreconditioner, Preconditioner
 
 # Two layers, as (outputs, inputs): each gradient holds a layer's weights, then its biases.
 SHAPES = [(3, 2), (2, 3)]
@@ -51,7 +51,7 @@ def kronecker_steps(curvature, matrices, block=0):
     """Each layer's damped Kronecker step for its part of a gradient, each factor read as its diagonal blocks alone."""
     correction = 1 - curvature.decay ** curvature.probes
     for layer, matrix in enumerate(matrices):
-        left, right = curvature.left[layer] / correction, curvature.right[layer] / correction
+        left, right = (numpy.asarray(factors[layer]) / correction for factors in (curvature.left, curvature.right))
         scale = numpy.trace(left)
         left, right = (factor + curvature.damping * scale / len(factor) * numpy.eye(len(factor))
                        for factor in (left, right))
@@ -59,20 +59,16 @@ def kronecker_steps(curvature, matrices, block=0):
 
 
 class CurvatureSelectionTests(unittest.TestCase):
-    def test_unavailable_host_solver_leaves_selection_retryable(self):
-        model = mock.Mock()
-        model._gpu.networks = 1
-        model._gpu.keeps_curvature = True
-        model._gpu.least_damping_floor = .001
-        learner = BlockLearner(model)
-        settings = dict(shapes=SHAPES, damping=.5, curvature_decay=.9, damping_floor=0.,
-                        step_bound=None, curvature_block=0, invert_every=1)
-        with mock.patch.dict("sys.modules", {"numpy": None}):
-            with self.assertRaisesRegex(ModuleNotFoundError, "NumPy"):
-                learner.preconditioner(settings)
-            self.assertIsNone(learner.curvatures)
-            settings["damping_floor"] = .01
-            self.assertIsNotNone(learner.preconditioner(settings))
+    def test_the_damping_floor_and_the_device_say_where_the_steps_are_taken(self):
+        for keeps, floor, kind in ((True, .01, DevicePreconditioner), (True, 0., Preconditioner), (False, .01, Preconditioner)):
+            model = mock.Mock()
+            model._gpu.networks = 1
+            model._gpu.keeps_curvature = keeps
+            model._gpu.least_damping_floor = .001
+            settings = dict(shapes=SHAPES, damping=.5, curvature_decay=.9, damping_floor=floor,
+                            step_bound=None, curvature_block=0, invert_every=1)
+            with self.subTest(keeps=keeps, floor=floor), mock.patch.dict("sys.modules", {"numpy": None}):
+                self.assertIs(type(BlockLearner(model).preconditioner(settings)), kind)
 
 
 class NativeCurvatureTests(unittest.TestCase):
@@ -81,21 +77,6 @@ class NativeCurvatureTests(unittest.TestCase):
         values = array("f", [1, 0, 1, 0, 0, 0, 1, 1, 0, 0])
         self.assertTrue(invert_curvature(values, array("I", [1, 3]), 0, 0., 1.))
         self.assertEqual(list(values), [1, 0, 0, 1, 1, 0, 0, 0, 1, 0])
-
-    def test_wide_recovery_without_a_linked_library_or_numpy(self):
-        from elisa_learn import _cpu
-        solver = DevicePreconditioner([Curvature([(35, 1)], .1, .5)])
-        with mock.patch.object(_cpu, "prefer_native_curvature", return_value=False), \
-                mock.patch.dict("sys.modules", {"numpy": None}):
-            self.assertIs(solver._native_solver, _cpu.invert_curvature)
-
-    @unittest.skipUnless(numpy is not None, "requires the optional batched solver")
-    def test_wide_numpy_recovery_is_visible(self):
-        from elisa_learn import _cpu
-        solver = DevicePreconditioner([Curvature([(35, 1)], .1, .5)])
-        with mock.patch.object(_cpu, "prefer_native_curvature", return_value=False):
-            with self.assertWarnsRegex(RuntimeWarning, "NumPy"):
-                self.assertIsNone(solver._native_solver)
 
     def test_invalid_layout_or_singular_factor_never_publishes_an_inverse(self):
         from elisa_learn._cpu import invert_curvature
@@ -140,12 +121,11 @@ class NativeCurvatureTests(unittest.TestCase):
             numpy.testing.assert_allclose(values, numpy.concatenate(expected), rtol=1e-6, atol=1e-8)
 
 
-@unittest.skipUnless(numpy is not None, "the Gauss-Newton step needs NumPy")
+@unittest.skipUnless(numpy is not None, "NumPy supplies the comparison")
 class CurvatureTests(unittest.TestCase):
     def test_host_fallback_preserves_device_indices_and_refreshes_only_stale_factors(self):
         curvatures = [Curvature([(2, 1)], .1 * (index + 1), .5) for index in range(4)]
         solver = DevicePreconditioner(curvatures)
-        solver._native_solver = None  # Exercise the portable host solver.
         solver.drawn(1, False)
         gpu = mock.Mock()
         gpu.invert_curvature.side_effect = [True, False, True, False]
@@ -155,12 +135,12 @@ class CurvatureTests(unittest.TestCase):
             network, within = divmod(offset, solver._stride)
             self.assertEqual(within, 0)
             reads.append(network)
-            values.reshape(2, 2, 2)[:] = numpy.eye(2) * (network + 1)
+            numpy.asarray(values).reshape(2, 2, 2)[:] = numpy.eye(2) * (network + 1)
 
         def write(values, offset):
             network, within = divmod(offset, solver._stride)
             self.assertEqual(within, solver._factors)
-            writes[network] = values.reshape(2, 2, 2).copy()
+            writes[network] = numpy.array(values).reshape(2, 2, 2)
 
         gpu.read_curvature.side_effect = read
         gpu.write_curvature.side_effect = write
@@ -173,10 +153,10 @@ class CurvatureTests(unittest.TestCase):
             numpy.testing.assert_allclose(right, inverse / (2 * (network + 1)))
         solver.refresh(gpu)
         solver.refresh(gpu)
-        self.assertEqual(reads, [1, 3, 0, 2])
+        self.assertEqual(reads, [1, 3, 0, 1, 2, 3])
         curvatures[1].probes += 1
         solver.refresh(gpu)
-        self.assertEqual(reads, [1, 3, 0, 2, 1])
+        self.assertEqual(reads, [1, 3, 0, 1, 2, 3, 1])
 
     def test_the_step_is_the_damped_kronecker_step(self):
         curvature = probed()
@@ -192,7 +172,7 @@ class CurvatureTests(unittest.TestCase):
             with self.subTest(block=block):
                 curvature, whole = probed(block=block), probed()
                 for kept, full in zip(curvature.left + curvature.right, whole.left + whole.right):
-                    self.assertTrue(numpy.array_equal(kept, kept_blocks(full, block)))
+                    numpy.testing.assert_allclose(kept, kept_blocks(numpy.asarray(full), block), rtol=1e-14)
                 step = curvature.precondition(gradient(7))
                 wanted = kronecker_steps(curvature, layer_steps(gradient(7)), block)
                 for got, want in zip(layer_steps(step), wanted):
@@ -200,11 +180,22 @@ class CurvatureTests(unittest.TestCase):
                 self.assertGreater(numpy.abs(numpy.asarray(step) - probed().precondition(gradient(7))).max(), 1e-3)
 
     def test_a_factor_splits_into_at_most_sixteen_blocks_the_last_taking_the_rows_left_over(self):
-        self.assertEqual(diagonal_blocks(10, 3), [(0, 3), (3, 6), (6, 10)])
-        self.assertEqual(diagonal_blocks(5, 8), [(0, 5)])
-        self.assertEqual(diagonal_blocks(5, 0), [(0, 5)])
-        many = diagonal_blocks(100, 2)
-        self.assertEqual((len(many), many[0], many[-1]), (16, (0, 6), (90, 100)))
+        for rows, block in ((10, 3), (5, 8), (100, 2)):
+            values = numpy.random.default_rng(rows).standard_normal(2 * rows).astype(numpy.float32)
+            blocked, whole = (Curvature([(rows, 1)], .1, .5, block=each) for each in (block, 0))
+            for curvature in (blocked, whole):
+                curvature.probe(values)
+            kept = kept_blocks(numpy.asarray(whole.left[0]), block)
+            numpy.testing.assert_allclose(blocked.left[0], kept, rtol=1e-13)
+            self.assertLessEqual(numpy.count_nonzero(kept[0]), max(rows // 16, block))
+
+    def test_a_factor_without_an_inverse_is_refused(self):
+        curvature = Curvature([(2, 1)], damping=0.0, decay=.5)
+        curvature.probe(array("f", [1, 1, 1, 1]))
+        with self.assertRaisesRegex(ArithmeticError, "Cannot invert"):
+            curvature.precondition(array("f", [1, 1, 1, 1]))
+        with self.assertRaises(ValueError):
+            curvature.probe(array("f", [1, 1, 1]))
 
     def test_the_step_follows_each_new_probe_and_damping(self):
         """A curvature that has stepped before takes the step a fresh one with the same probes and damping takes."""

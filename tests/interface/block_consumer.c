@@ -63,6 +63,39 @@ static void trained(Learner *learner, size_t passes, uint64_t device, double *lo
     REQUIRE(status == 0);
 }
 
+/* One step at a time along a curvature that this program keeps. A gradient of ones in a layer of n neurons and m inputs,
+   the bias among them, gives factors of ones, whose damped step is 1 / ((n + damping) (m + damping)) everywhere. */
+static void stepped(void) {
+    enum { PARAMETERS = HIDDEN * (INPUTS + 1) + OUTPUTS * (HIDDEN + 1), FIRST = HIDDEN * (INPUTS + 1) };
+    const double damping = 0.5, decay = 0.9;
+    Learner learner = begun();
+    const size_t values = (size_t)elisa_learn_curvature_values(learner.counts, learner.length);
+    REQUIRE(values == HIDDEN * HIDDEN + 9 + 1 + (HIDDEN + 1) * (HIDDEN + 1));
+    double *factors = calloc(2 * values, sizeof *factors), *inverses = factors + values;
+    float gradient[PARAMETERS], step[PARAMETERS];
+    REQUIRE(factors != NULL);
+    REQUIRE(elisa_learn_curvature_invert(learner.counts, learner.length, factors, values, inverses, values, 0.0, 1.0, 0) == 20);
+    for (int index = 0; index < PARAMETERS; index++) gradient[index] = 1.0f;
+    for (int fold = 0; fold < 2; fold++)
+        REQUIRE(elisa_learn_curvature_fold(learner.counts, learner.length, factors, values, gradient, PARAMETERS, decay, 0) == 0);
+    REQUIRE(elisa_learn_curvature_invert(learner.counts, learner.length, factors, values, inverses, values, damping,
+                                         1.0 - decay * decay, 0) == 0);
+    REQUIRE(elisa_learn_curvature_divide(learner.counts, learner.length, inverses, values, gradient, PARAMETERS, step, PARAMETERS,
+                                         0.0) == 0);
+    for (int index = 0; index < PARAMETERS; index++) {
+        const double neurons = index < FIRST ? HIDDEN : OUTPUTS, terms = index < FIRST ? INPUTS + 1 : HIDDEN + 1;
+        REQUIRE(fabs(step[index] * (neurons + damping) * (terms + damping) - 1.0) < 1e-6);
+    }
+    /* A bound scales the step down to its root mean square. */
+    REQUIRE(elisa_learn_curvature_divide(learner.counts, learner.length, inverses, values, gradient, PARAMETERS, step, PARAMETERS,
+                                         0.001) == 0);
+    REQUIRE(fabs(step[0] - 0.001) < 1e-9);
+    REQUIRE(elisa_learn_curvature_fold(learner.counts, learner.length, factors, values, gradient, PARAMETERS - 1, decay, 0) == 1);
+    REQUIRE(elisa_learn_curvature_fold(learner.counts, learner.length, factors, values, gradient, PARAMETERS, 1.0, 0) == 11);
+    free(factors);
+    released(&learner);
+}
+
 int main(int count, char **arguments) {
     static const float rows[BATCH][INPUTS] = {{0, 0}, {0, 1}, {1, 0}, {1, 1}}, answers[BATCH] = {0, 1, 1, 0};
     double losses[PASSES], seconds[4], again[PASSES];
@@ -72,6 +105,8 @@ int main(int count, char **arguments) {
         memcpy(targets + step * BATCH, answers, sizeof answers);
     }
     for (size_t pass = 0; pass < PASSES; pass++) rates[pass] = 1.0;
+
+    stepped();
 
     /* Half the passes, a checkpoint, and the rest end where all of them in one call do. */
     Learner whole = begun(), half = begun(), resumed = begun();

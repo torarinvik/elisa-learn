@@ -8,14 +8,34 @@ running means of G G^T and G^T G, and its step for a layer is
 s (L + d s/n I)^-1 G (R + d s/m I)^-1, with s the factors' common trace and
 d the damping.
 
-A backend that keeps the matrices on its device takes the products there:
-the device folds each probe into the factors and steps the gradients, and
-the host only inverts the damped factors when they change. For wide layers
-the device's solver inverts them too.
+A backend that keeps the matrices on its device takes the products there, in
+single precision. Under a damping floor too small for that, and on a backend
+without the kernels, the library takes them on the processor in double
+precision.
 """
+
+from __future__ import annotations
+
 from array import array
-from functools import cached_property
-from warnings import warn
+from ctypes import POINTER, c_double, c_int32, c_size_t, c_uint32, c_uint64
+from functools import cached_property, lru_cache
+from typing import TYPE_CHECKING, Any, Final
+
+from .._layers import _cpu_backend
+from .._library_binding import explained, functions, lent
+from ..networks._dense_network import (
+    _CELLS,
+    _COUNTS,
+    _REALS,
+    _frames,
+    _reals,
+    described_counts,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Buffer, Iterable, Sequence
+
+    from ._gpu import GPUTraining
 
 # The damping's range under the trust region.
 _LEAST_DAMPING, _MOST_DAMPING = 1e-8, 1e4
@@ -33,45 +53,29 @@ DEVICE_DAMPING_FLOOR = 1e-3
 # values a layer's solver reports take, its `NewtonStatuses::A_LAYER`: four runs of one report a block.
 _MOST_BLOCKS = 16
 _REPORTS_A_LAYER = 4 * _MOST_BLOCKS
+_UNSOLVED: Final = 20
+_SIGNATURES: Final = {"fold": (*_COUNTS, *_REALS, *_CELLS, c_double, c_uint32),
+                      "invert": (*_COUNTS, *_REALS, *_REALS, c_double, c_double, c_uint32),
+                      "divide": (*_COUNTS, *_REALS, *_CELLS, *_CELLS, c_double)}
 
 
-def diagonal_blocks(rows, block):
-    """The first and last-plus-one row of each diagonal block of a factor of `rows` rows kept as blocks of about
-    `block` rows, as the backend splits it: rows // block blocks, at least one and at most _MOST_BLOCKS, each of
-    rows divided by the count of blocks, the last also the rows left over. Zero keeps the factor whole."""
-    count = min(max(rows // block, 1), _MOST_BLOCKS) if block > 0 else 1
-    each = rows // count
-    return [(part * each, rows if part == count - 1 else (part + 1) * each) for part in range(count)]
+@lru_cache(maxsize=1)
+def _steps() -> dict[str, Any]:
+    return functions("curvature_", _SIGNATURES, c_int32)
 
 
-def _blockwise_inverse(numpy, matrices):
-    """The inverses of matrices that are block-diagonal, all of one shape, block by block: `matrices` is a pair of
-    the stacked matrices and their factor's diagonal blocks."""
-    stacked, blocks = matrices
-    inverses = numpy.zeros_like(stacked)
-    for first, last in blocks:
-        inverses[:, first:last, first:last] = numpy.linalg.inv(stacked[:, first:last, first:last])
-    return inverses
+@lru_cache(maxsize=1)
+def _count() -> Any:
+    return functions("curvature_", {"values": (POINTER(c_uint64), c_size_t)}, c_uint64)["values"]
 
 
-def _layer_matrices(shapes, values):
-    """Each layer's part of every network's values, as networks by outputs by inputs and one: the weights', then
-    the biases'. `values` holds one row per network."""
-    import numpy
-    first = 0
-    for outputs, inputs in shapes:
-        weights = values[:, first:first + outputs * inputs].reshape(-1, outputs, inputs)
-        bias = values[:, first + outputs * inputs:first + outputs * (inputs + 1)]
-        yield numpy.concatenate([weights, bias[:, :, None]], axis=2)
-        first += outputs * (inputs + 1)
-
-
-def _products(numpy):
-    """Where matrix products are taken. Some BLAS libraries, Apple's Accelerate among them, leave
-    floating-point flags raised by products of finite matrices, which NumPy would report as overflow or
-    division by zero; the flags are ignored there, and a product that is not finite still shows in the
-    step it gives."""
-    return numpy.errstate(divide="ignore", over="ignore", invalid="ignore")
+def _call(name: str, *arguments: Any) -> None:
+    """Take one of the library's steps of a curvature on the processor."""
+    status = _steps()[name](*arguments)
+    if status == _UNSOLVED:
+        raise ArithmeticError("Cannot invert the damped curvature of a network")
+    if status:
+        raise ValueError(explained(status))
 
 
 class Curvature:
@@ -80,174 +84,185 @@ class Curvature:
     The damping, relative to the mean curvature, never falls below
     `damping_floor`, and a layer's step whose root mean square exceeds
     `step_bound` is scaled down to it. With a positive `block`, each factor
-    keeps its diagonal blocks of about that many rows alone, as
-    `diagonal_blocks` splits it, and zeroes elsewhere, and the step inverts
-    it block by block. The factors are inverted anew after the first probe
-    and after every `invert_every`th probe from it, and after every change
-    of damping; the steps between keep the inverses taken last.
+    keeps its diagonal blocks of about that many rows alone and zeroes
+    elsewhere, and the step inverts it block by block. The factors are
+    inverted anew after the first probe and after every `invert_every`th
+    probe from it, and after every change of damping; the steps between
+    keep the inverses taken last.
     """
 
-    def __init__(self, shapes, damping, decay, damping_floor=0.0, step_bound=None, block=0, invert_every=1):
+    def __init__(self, shapes: Sequence[tuple[int, int]], damping: float, decay: float, damping_floor: float = 0.0,
+                 step_bound: float | None = None, block: int = 0, invert_every: int = 1) -> None:
         self.shapes, self.block, self.invert_every = shapes, block, invert_every
         self.damping_floor, self.step_bound = damping_floor, step_bound
         self.damping, self.decay, self.probes, self._damping_changes = max(damping, damping_floor), decay, 0, 0
-        # The step of this network alone, for precondition().
-        self._alone = None
-
-    # Device training needs only the shape and damping metadata. Materialize
-    # host matrices on the first host probe, inspection or solver fallback.
-    @cached_property
-    def _numpy(self):
-        try:
-            import numpy
-        except ModuleNotFoundError as error:
-            if error.name != "numpy":
-                raise
-            raise ModuleNotFoundError("Host curvature computation and factor inspection require NumPy",
-                                      name="numpy") from error
-        return numpy
 
     @cached_property
-    def left(self):
-        return [self._numpy.zeros((outputs, outputs)) for outputs, _ in self.shapes]
+    def counts(self) -> array[int]:
+        """The network as the library describes it. The curvature is the same for every batch and activation."""
+        outputs, inputs = zip(*self.shapes)
+        return described_counts(1, [inputs[0], *outputs], [0] * len(outputs))
+
+    # Training on a device needs only the shapes and the damping. The host has factors from its first probe, or once
+    # they are looked at.
+    @cached_property
+    def factors(self) -> memoryview:
+        """Every layer's two factors, in double precision: over its neurons, and over its inputs and the bias."""
+        return memoryview(array("d", bytes(8 * self.values)))
 
     @cached_property
-    def right(self):
-        return [self._numpy.zeros((inputs + 1, inputs + 1)) for _, inputs in self.shapes]
+    def values(self) -> int:
+        """How many numbers the factors take."""
+        return _count()(*lent(self.counts, c_uint64, "Q"))
 
     @property
-    def version(self):
+    def left(self) -> list[memoryview]:
+        """Each layer's factor over its neurons."""
+        return self._matrices()[::2]
+
+    @property
+    def right(self) -> list[memoryview]:
+        """Each layer's factor over its inputs and the bias."""
+        return self._matrices()[1::2]
+
+    def _matrices(self) -> list[memoryview]:
+        found, first = [], 0
+        for size in _sizes(self.shapes):
+            found.append(self.factors[first:first + size * size].cast("B").cast("d", (size, size)))
+            first += size * size
+        return found
+
+    @property
+    def version(self) -> int:
         """Counts the changes of the factors and the damping, so that factors read from a device are kept between
         them."""
         return self.probes + self._damping_changes
 
     @property
-    def inversions(self):
+    def inversions(self) -> int:
         """Counts the changes after which the factors are inverted anew: the first probe and every invert_every-th
         probe from it, and every change of damping. Inverted factors are kept between them."""
         return -(-self.probes // self.invert_every) + self._damping_changes
 
-    def probe(self, gradient):
+    @property
+    def correction(self) -> float:
+        """The share of their final weight that the factors' running means have."""
+        return 1 - self.decay ** self.probes
+
+    def probe(self, gradient: Buffer) -> None:
         """Take one probe's gradient into the factors."""
         self.probes += 1
-        values = self._numpy.asarray(gradient, dtype=self._numpy.float64)[None]
-        for layer, matrix in enumerate(_layer_matrices(self.shapes, values)):
-            matrix = matrix[0]
-            with _products(self._numpy):
-                self.left[layer] = self.decay * self.left[layer] + (1 - self.decay) * self._kept(matrix @ matrix.T)
-                self.right[layer] = self.decay * self.right[layer] + (1 - self.decay) * self._kept(matrix.T @ matrix)
+        _call("fold", *lent(self.counts, c_uint64, "Q"), *_reals(self.factors), *_frames(gradient), self.decay, self.block)
 
-    def _kept(self, factor):
-        """What a factor keeps of a probe's product: its diagonal blocks alone where the factors are kept as such."""
-        if self.block <= 0:
-            return factor
-        kept = self._numpy.zeros_like(factor)
-        for first, last in diagonal_blocks(len(factor), self.block):
-            kept[first:last, first:last] = factor[first:last, first:last]
-        return kept
-
-    def precondition(self, gradient):
+    def precondition(self, gradient: Buffer) -> array[float]:
         """The damped Gauss-Newton step for every parameter, in the order the gradient lists them."""
-        if self._alone is None:
-            self._alone = Preconditioner([self])
         return self._alone.steps([gradient])[0]
 
-    def kept(self):
+    @cached_property
+    def _alone(self) -> Preconditioner:
+        """The step of this network alone."""
+        return Preconditioner([self])
+
+    def kept(self) -> None:
         """A step lowered its block's loss: trust the curvature more, down to the floor."""
         self._damped(max(self.damping / 2, self.damping_floor, _LEAST_DAMPING))
 
-    def refused(self):
+    def refused(self) -> None:
         """A step raised its block's loss: trust the curvature less."""
         self._damped(min(self.damping * 4, _MOST_DAMPING))
 
-    def _damped(self, damping):
+    def _damped(self, damping: float) -> None:
         """Take a new damping."""
         if damping != self.damping:
             self.damping = damping
             self._damping_changes += 1
 
 
+def _sizes(shapes: Iterable[tuple[int, int]]) -> list[int]:
+    """The rows of every layer's two factors."""
+    return [size for outputs, inputs in shapes for size in (outputs, inputs + 1)]
+
+
 class Preconditioner:
-    """Every network's damped Gauss-Newton step, each layer's products taken for all networks at once.
+    """Every network's damped Gauss-Newton step, taken by the library on the processor in double precision.
 
     The networks share their layers' shapes, their step bound and how often
     their factors are inverted. The inverted factors are kept until a
     network's curvature counts an inversion more.
     """
 
-    def __init__(self, curvatures):
+    def __init__(self, curvatures: Sequence[Curvature]) -> None:
         self.curvatures = curvatures
         # The curvatures' counts of inversions when their factors were last inverted.
-        self._inverted_at, self._inverses = None, None
+        self._inverted_at: list[int] | None = None
         # Every network's gradient from the last block, kept for the step.
-        self._held = None
+        self._held: list[array[float]] = []
 
-    def hold(self, gpu):
+    @cached_property
+    def values(self) -> array[float]:
+        """Each network's damping, its factors, which the curvatures share, and their inverses, as the library's
+        block learner keeps them where a device has the rest."""
+        count = self.curvatures[0].values
+        values = array("d", bytes(8 * len(self.curvatures) * (1 + 2 * count)))
+        for network, curvature in enumerate(self.curvatures):
+            first = network * (1 + 2 * count) + 1
+            memoryview(values)[first:first + count] = curvature.factors
+            curvature.factors = memoryview(values)[first:first + count]
+        return values
+
+    def _inverses(self, network: int) -> memoryview:
+        count = self.curvatures[0].values
+        last = (network + 1) * (1 + 2 * count)
+        return memoryview(self.values)[last - count:last]
+
+    def hold(self, gpu: GPUTraining) -> None:
         """Keep every network's gradient from the last block for the step."""
         self._held = [gpu.gradient(network) for network in range(gpu.networks)]
 
-    def probe(self, gpu, products=0):
+    def probe(self, gpu: GPUTraining, products: int = 0) -> None:
         """Take every network's gradient, as a probe left it, into its curvature. The host takes the products in
         double precision whatever `products`, the precision a span's products take."""
         for network, curvature in enumerate(self.curvatures):
             curvature.probe(gpu.gradient(network))
 
-    def step(self, gpu, products=0):
+    def step(self, gpu: GPUTraining, products: int = 0) -> None:
         """Replace every network's gradient on the device by the step of the gradient held. The host takes the
         products in double precision whatever `products`, the precision a span's products take."""
         for network, step in enumerate(self.steps(self._held)):
             gpu.set_gradient(step, network)
 
-    def refresh(self, gpu):
+    def refresh(self, gpu: GPUTraining) -> None:
         """Bring the curvatures' factors up to date; the host's always are."""
 
-    def steps(self, gradients):
+    def steps(self, gradients: Sequence[Buffer]) -> list[array[float]]:
         """Each network's step for every parameter, in the order its gradient lists them."""
-        numpy, curvature = self.curvatures[0]._numpy, self.curvatures[0]
-        if self.stale:
-            self._inverted_at, self._inverses = self._inversions(), self._inverted(self.curvatures)
-        values = numpy.stack([numpy.asarray(gradient, dtype=numpy.float64) for gradient in gradients])
-        pieces = []
-        for (scale, left, right), matrices in zip(self._inverses, _layer_matrices(curvature.shapes, values)):
-            with _products(numpy):
-                step = self._bounded(scale * left @ matrices @ right, curvature.step_bound)
-            pieces.extend((step[:, :, :-1].reshape(len(values), -1), step[:, :, -1]))
-        return [array("f", row.tobytes()) for row in numpy.concatenate(pieces, axis=1).astype(numpy.float32)]
+        found = []
+        for network, (curvature, gradient) in enumerate(zip(self.curvatures, gradients)):
+            inverses, step = self._inverses(network), array("f", bytes(4 * len(gradient)))
+            if self.stale:
+                _call("invert", *lent(curvature.counts, c_uint64, "Q"), *_reals(curvature.factors), *_reals(inverses),
+                      curvature.damping, curvature.correction, curvature.block)
+            _call("divide", *lent(curvature.counts, c_uint64, "Q"), *_reals(inverses), *_frames(gradient), *_frames(step),
+                  curvature.step_bound or 0.0)
+            found.append(step)
+        self._inverted_at = self._inversions()
+        return found
 
     @property
-    def stale(self):
+    def stale(self) -> bool:
         """Whether a curvature counted an inversion since its factors were last inverted."""
         return self._inversions() != self._inverted_at
 
-    def _inversions(self):
+    def drawn(self, probes: int, inverted: bool) -> None:
+        """Count `probes` probes that a call drew and folded on its own, and take the inverses it left after them as
+        current where `inverted`, and else as stale, whatever the counts say."""
+        for curvature in self.curvatures:
+            curvature.probes += probes
+        self._inverted_at = self._inversions() if inverted else None
+
+    def _inversions(self) -> list[int]:
         """Every curvature's count of inversions."""
         return [each.inversions for each in self.curvatures]
-
-    @staticmethod
-    def _inverted(curvatures):
-        """Each layer's scales, the factors' common traces, and its damped factors inverted, network by network, block
-        by block where the curvatures keep the factors block-diagonal."""
-        numpy, inverses = curvatures[0]._numpy, []
-        corrections = numpy.array([1 - each.decay ** each.probes for each in curvatures])[:, None, None]
-        dampings = numpy.array([each.damping for each in curvatures])[:, None, None]
-        block = curvatures[0].block
-        for layer in range(len(curvatures[0].shapes)):
-            left = numpy.stack([each.left[layer] for each in curvatures]) / corrections
-            right = numpy.stack([each.right[layer] for each in curvatures]) / corrections
-            scale = numpy.trace(left, axis1=1, axis2=2)[:, None, None]
-            damped = [factor + dampings * scale / factor.shape[1] * numpy.eye(factor.shape[1])
-                      for factor in (left, right)]
-            inverses.append((scale, *(_blockwise_inverse(numpy, (each, diagonal_blocks(each.shape[1], block)))
-                                      for each in damped)))
-        return inverses
-
-    def _bounded(self, steps, bound):
-        """Each network's step for a layer, scaled down to a root mean square of `bound` where it is larger."""
-        if bound is None:
-            return steps
-        numpy = self.curvatures[0]._numpy
-        sizes = numpy.sqrt(numpy.mean(steps * steps, axis=(1, 2), keepdims=True))
-        return numpy.where(sizes > bound, steps * (bound / numpy.maximum(sizes, 1e-30)), steps)
 
 
 class DevicePreconditioner(Preconditioner):
@@ -272,48 +287,47 @@ class DevicePreconditioner(Preconditioner):
     `refresh`.
     """
 
-    def __init__(self, curvatures):
+    def __init__(self, curvatures: Sequence[Curvature]) -> None:
         super().__init__(curvatures)
         shapes = curvatures[0].shapes
-        self._factors = sum(outputs * outputs + (inputs + 1) * (inputs + 1) for outputs, inputs in shapes)
+        self._factor_sizes = array("I", _sizes(shapes))
+        self._factors = sum(size * size for size in self._factor_sizes)
         # A layer's two working matrices, its step's summed squares and a trace, and the solver's reports; and the
         # network's cover, just before its reports.
         self._reports = _REPORTS_A_LAYER * len(shapes)
         self._stride = 2 * self._factors + 1 + sum(2 * (inputs + 1) * outputs + 2 + _REPORTS_A_LAYER
                                                    for outputs, inputs in shapes)
         # The curvatures' versions when their factors were last read from the device.
-        self._read = [None] * len(curvatures)
+        self._read: list[int | None] = [None] * len(curvatures)
 
-    def hold(self, gpu):
+    def hold(self, gpu: GPUTraining) -> None:
         gpu.newton(_HOLD)
 
-    def probe(self, gpu, products=0):
+    def probe(self, gpu: GPUTraining, products: int = 0) -> None:
         for curvature in self.curvatures:
             curvature.probes += 1
         gpu.newton(_FOLD_OF_PRECISION[products], self.curvatures[0].decay, self.curvatures[0].block)
 
-    def step(self, gpu, products=0):
+    def step(self, gpu: GPUTraining, products: int = 0) -> None:
         if self.stale:
             self.invert(gpu)
         gpu.newton(_STEP_OF_PRECISION[products], self.curvatures[0].step_bound or 0.0, self.curvatures[0].block)
 
-    def drawn(self, probes, inverted):
-        """Count `probes` probes that the device drew and folded on its own, and take the inverses it left after
-        them as current where `inverted`, and else as stale, whatever the counts say."""
-        for curvature in self.curvatures:
-            curvature.probes += probes
-        self._inverted_at = self._inversions() if inverted else None
-
-    def invert(self, gpu):
+    def invert(self, gpu: GPUTraining) -> None:
         """Take every network's inverses anew, on the device and, where it refuses a network's, on the host."""
-        self._invert(gpu)
+        refused = [network for network, each in enumerate(self.curvatures)
+                   if not gpu.invert_curvature(network, each.damping, each.correction, each.block)]
+        self._recover(gpu, refused)
         self._inverted_at = self._inversions()
 
-    def refresh(self, gpu):
+    def refresh(self, gpu: GPUTraining) -> None:
         """Take each network's factors from the device where they changed since they were last taken."""
-        self._read_factors(gpu, range(len(self.curvatures)))
+        for network, curvature in enumerate(self.curvatures):
+            if self._read[network] != curvature.version:
+                curvature.factors[:] = memoryview(array("d", self._factors_of(gpu, network)))
+                self._read[network] = curvature.version
 
-    def covers(self, gpu):
+    def covers(self, gpu: GPUTraining) -> list[float]:
         """The share of itself by which every diagonal value of a damped factor of n rows was raised, times n, when
         the device last inverted each network's factors: zero where the solver took them as they were, and the last
         share tried where the host inverted them."""
@@ -324,90 +338,26 @@ class DevicePreconditioner(Preconditioner):
             found.append(float(cover[0]))
         return found
 
-    def _invert(self, gpu):
-        """Leave every network's inverted factors on the device: the device takes them, and the host those of a
-        network whose damped factors the device finds not positive definite in single precision."""
-        for_host = [network for network, each in enumerate(self.curvatures)
-                    if not gpu.invert_curvature(network, each.damping, 1 - each.decay ** each.probes, each.block)]
-        if not for_host:
-            return
-        if self._native_solver is not None:
-            self._recover(gpu, for_host)
-        else:
-            self._read_factors(gpu, for_host)
-            selected = [self.curvatures[network] for network in for_host]
-            self._write_inverses(gpu, self._inverted(selected), for_host)
+    def _factors_of(self, gpu: GPUTraining, network: int) -> array[float]:
+        values = array("f", bytes(4 * self._factors))
+        gpu.read_curvature(values, network * self._stride)
+        return values
 
-    @cached_property
-    def _native_solver(self):
-        try:
-            from .._cpu import invert_curvature, prefer_native_curvature
-        except ImportError:
-            warn("Rebuild the Learn CPU extension for native curvature recovery. Using NumPy.",
-                 RuntimeWarning, stacklevel=3)
-            return None
-        if not prefer_native_curvature(self._factor_sizes, self.curvatures[0].block):
-            try:
-                _ = self.curvatures[0]._numpy
-            except ModuleNotFoundError as error:
-                if error.name != "numpy":
-                    raise
-            else:
-                warn("Using NumPy for wide curvature recovery without a linked native LAPACK.",
-                     RuntimeWarning, stacklevel=3)
-                return None
-        return invert_curvature
-
-    @cached_property
-    def _factor_sizes(self):
-        return array("I", (size for outputs, inputs in self.curvatures[0].shapes for size in (outputs, inputs + 1)))
-
-    def _recover(self, gpu, networks):
-        """Stage the refused inverses before writing any of them back."""
-        solved = []
-        for network in networks:
+    def _recover(self, gpu: GPUTraining, networks: Sequence[int]) -> None:
+        """Invert the factors of `networks` on the host, and write none of the inverses back before all are found."""
+        solved = [self._factors_of(gpu, network) for network in networks]
+        for network, values in zip(networks, solved):
             curvature = self.curvatures[network]
-            values = array("f", [0.0]) * self._factors
-            gpu.read_curvature(values, network * self._stride)
-            correction = 1 - curvature.decay ** curvature.probes
-            if not self._native_solver(values, self._factor_sizes, curvature.block, curvature.damping, correction):
-                raise ArithmeticError("Cannot invert the damped curvature of network %d" % network)
-            solved.append((network, values))
-        for network, values in solved:
+            if not _cpu_backend().invert_curvature(values, self._factor_sizes, curvature.block, curvature.damping,
+                                                   curvature.correction):
+                raise ArithmeticError(f"Cannot invert the damped curvature of network {network}")
+        for network, values in zip(networks, solved):
             gpu.write_curvature(values, network * self._stride + self._factors)
 
-    def _read_factors(self, gpu, networks):
-        """Read only stale factors, keeping their original device indices."""
-        for network in networks:
-            curvature = self.curvatures[network]
-            version = curvature.version
-            if self._read[network] == version:
-                continue
-            numpy = curvature._numpy
-            values, first = numpy.empty(self._factors, dtype=numpy.float32), 0
-            gpu.read_curvature(values, network * self._stride)
-            for layer, (outputs, inputs) in enumerate(curvature.shapes):
-                for factors, size in ((curvature.left, outputs), (curvature.right, inputs + 1)):
-                    factors[layer] = values[first:first + size * size].reshape(size, size).astype(numpy.float64)
-                    first += size * size
-            self._read[network] = version
 
-    def _write_inverses(self, gpu, inverses, networks):
-        """Give the device the inverted factors of each of `networks`, the scale within the one over a layer's
-        neurons."""
-        numpy = self.curvatures[0]._numpy
-        for row, network in enumerate(networks):
-            pieces = [piece.ravel() for scale, left, right in inverses
-                      for piece in (scale[row] * left[row], right[row])]
-            gpu.write_curvature(numpy.concatenate(pieces).astype(numpy.float32), network * self._stride + self._factors)
-
-
-def preconditioner_for(curvatures, gpu, on_device=True):
+def preconditioner_for(curvatures: Sequence[Curvature], gpu: GPUTraining, on_device: bool = True) -> Preconditioner:
     """The steps of networks on `gpu`: on the device, inverses included, where `on_device` allows it, the backend
     keeps the matrices there and the damping never falls under the least the device's precision covers; else on
     the host."""
-    curvature = curvatures[0]
-    if not (on_device and gpu.keeps_curvature and curvature.damping_floor >= gpu.least_damping_floor):
-        _ = curvature._numpy  # Check the host dependency before training changes any state.
-        return Preconditioner(curvatures)
-    return DevicePreconditioner(curvatures)
+    kept_there = on_device and gpu.keeps_curvature and curvatures[0].damping_floor >= gpu.least_damping_floor
+    return DevicePreconditioner(curvatures) if kept_there else Preconditioner(curvatures)

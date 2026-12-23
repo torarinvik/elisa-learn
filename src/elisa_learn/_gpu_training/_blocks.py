@@ -12,7 +12,7 @@ from operator import index
 from .._arguments import _finite_fp32, _step_parameters, _weight_keep
 from .._descent import _descent, _wanted_moments
 from .._layers import _sequence_buffer
-from ._curvature import Curvature, DevicePreconditioner, preconditioner_for
+from ._curvature import Curvature, preconditioner_for
 from ._gpu import BlockPlan
 from ._live_blocks import LearnerCounts, Lessons, follow, watched
 from ._pause import paused
@@ -217,7 +217,7 @@ class BlockLearner:
         return take(self._model._gpu, frames, targets, batch, steps, integration, settings, newton)
 
     def _newton_one_by_one(self, gpu, frames, targets, batch, steps, integration, settings, newton):
-        """`train_gauss_newton` a device call at a time, for blocks that pause or whose steps the host takes."""
+        """`train_gauss_newton` a device call at a time, for blocks that pause."""
         length = settings["length"]
         totals = [0.0] * gpu.networks
         for number, first in enumerate(range(0, steps, length)):
@@ -228,14 +228,15 @@ class BlockLearner:
         return _chunk_losses(totals, steps, gpu.networks)
 
     def _goes_on_in_one_call(self, settings, newton):
-        """Whether the library takes the call's blocks: nothing looks at them on the way, the device keeps the
-        curvature, no earlier pause cut a probe off before the curvature took it, and the library has the settings:
-        its counts are of 32 bits, its decays shares below one and its dampings numbers. A processor's trainer is
-        no backend that the library could open."""
-        steps, first = self.preconditioner(newton), self.curvatures[0]
+        """Whether the library takes the call's blocks: nothing looks at them on the way, no earlier pause cut a
+        probe off before the curvature took it, and the library has the settings: its counts are of 32 bits, its
+        decays shares below one and its dampings numbers. A processor's trainer is no backend that the library
+        could open."""
+        self.preconditioner(newton)
+        first = self.curvatures[0]
         held = max(settings["length"], newton["probe_every"]) < _COUNTER_RANGE and 0 <= first.decay < 1
         return (held and self._model._gpu.is_a_backend and first.damping == first.damping and first.probes == self._probes
-                and newton.get("before_step") is None and isinstance(steps, DevicePreconditioner))
+                and newton.get("before_step") is None)
 
     def _follow(self, gpu, frames, targets, batch, steps, integration, settings, newton):
         """`train_gauss_newton` in one call of the library, block after block."""

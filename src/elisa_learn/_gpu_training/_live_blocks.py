@@ -34,11 +34,12 @@ from ..networks._dense_network import (
     described_counts,
 )
 from ..networks._native_fit import _interruptible
+from ._curvature import DevicePreconditioner
 
 if TYPE_CHECKING:
     from collections.abc import Buffer, Callable, Sequence
 
-    from ._curvature import DevicePreconditioner
+    from ._curvature import Preconditioner
     from ._gpu import BlockPlan as DevicePlan
     from ._gpu import GPUTraining
 
@@ -46,8 +47,10 @@ Losses = TypeVar("Losses")
 _UNSOLVED: Final = 20
 # The seconds that a call may keep Ctrl-C waiting.
 _BRIEF: Final = 0.1
-# What the library's count after those of `LearnerCounts` and the inverses' says of a learner whose device keeps its boundary and its curvature.
+# What the library's count after those of `LearnerCounts` and the inverses' says of a learner whose device keeps its
+# boundary, and either its curvature too or not.
 _APART: Final = 2
+_BESIDE: Final = 3
 _COUNTER_RANGE: Final = 2**32
 
 
@@ -85,7 +88,7 @@ def _follow() -> Any:
 
 
 def follow(gpu: GPUTraining, lessons: Lessons, integration: Sequence[float], settings: DevicePlan,
-           newton: dict[str, Any], steps: DevicePreconditioner, counts: LearnerCounts,
+           newton: dict[str, Any], steps: Preconditioner, counts: LearnerCounts,
            cancelled: Cancellation | None) -> tuple[LearnerCounts, Callable[[], array[float] | None]]:
     """Take every block of the lessons, and move the curvatures' dampings and probes on.
 
@@ -103,8 +106,14 @@ def follow(gpu: GPUTraining, lessons: Lessons, integration: Sequence[float], set
                      probe_every=newton["probe_every"], probe_seed=newton["seed"] % _COUNTER_RANGE,
                      trust=bool(newton["trust"]), damping_floor=first.damping_floor, curvature_decay=first.decay,
                      step_bound=first.step_bound or 0.0, invert_every=first.invert_every, curvature_block=first.block)
-    kept = array("Q", (*counts, not steps.stale, _APART, first.block))
-    dampings, losses = array("d", (each.damping for each in steps.curvatures)), array("d", bytes(8 * gpu.networks))
+    apart = isinstance(steps, DevicePreconditioner)
+    kept = array("Q", (*counts, not steps.stale, _APART if apart else _BESIDE, first.block))
+    # Each network's damping comes first among its values, and is the only one that the host keeps of a device's.
+    values = array("d", bytes(8 * gpu.networks)) if apart else steps.values
+    dampings = memoryview(values)[::len(values) // gpu.networks]
+    for network, curvature in enumerate(steps.curvatures):
+        dampings[network] = curvature.damping
+    losses = array("d", bytes(8 * gpu.networks))
     settled, message = (c_uint32 * 1)(), create_string_buffer(1024)
     with gpu._lock:
         gpu._check_state()
@@ -112,7 +121,7 @@ def follow(gpu: GPUTraining, lessons: Lessons, integration: Sequence[float], set
         gpu._set_descent(0.0, False, _QUIET_ADAM)
         gpu._set_time_rate(0.0)
         live = _LiveTrainer(gpu._library._handle, gpu._handle, addressof(gpu._layout), addressof(settings), gpu._count)
-        status = _follow()(byref(live), *lent(described, c_uint64, "Q"), *lent(kept, c_uint64, "Q"), *_reals(dampings),
+        status = _follow()(byref(live), *lent(described, c_uint64, "Q"), *lent(kept, c_uint64, "Q"), *_reals(values),
                            gpu._dynamic, len(gpu._dynamic), byref(rule), byref(plan), *_frames(lessons.inputs),
                            *_frames(lessons.targets), *_reals(losses), settled, 1, message, len(message),
                            flag(cancelled))

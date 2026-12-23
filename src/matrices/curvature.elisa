@@ -8,14 +8,6 @@ static if ELISA_TARGET_OS_MACOS:
 
 module HostCurvature:
     public:
-        # Choose once per training session. Without a linked LAPACK,
-        # prefer the portable kernel where it beats a batched host solve.
-        def preferred(sizes: view[u32], block: u32) -> bool:
-            static if ELISA_TARGET_OS_MACOS:
-                return true
-            static else:
-                return all rows in sizes where narrow(rows, block)
-
         # Each layer supplies two square sizes, including the bias.
         # Only publish the network's scratch buffer after success.
         def invert(values: mutable view[f32], sizes: view[u32], block: u32, damping: f64, correction: f64) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
@@ -46,11 +38,6 @@ module HostCurvature:
                 matrix[index] <- value
 
     private:
-        def narrow(rows: u32, block: u32) -> bool:
-            parts: u32 = NewtonLayout::block_count(rows, block)
-            return false if parts == 0
-            NewtonLayout::block_rows(rows, block, parts - 1) <= 16
-
         def fits(length: usize, sizes: view[u32]) -> bool:
             rest: usize =
                 for size in sizes |remaining: mutable usize = length| -> remaining:

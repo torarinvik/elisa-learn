@@ -118,7 +118,7 @@ module Processor:
         def invert(handle: uintptr, layer_count: u32, network_count: u32, network: u32, damping: f32, correction: f32, block: u32, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Abort.Panic, Memory.Allocate]:
             trainer = trainer_of(handle)
             return refused(message, NeedsHold) if network_count != 1 or network != 0 or trainer.layout.count != layer_count.usize() or trainer.curvature.count == 0 or not (correction > 0.0)
-            layers = layers_of(trainer)
+            layers = HostFactors::shapes_laid(places(trainer.layout))
             1 if HostFactors::invert(layers[:], factors_of(trainer), inverses_of(trainer), damping.f64(), correction.f64(), block) else 2
 
         """
@@ -397,7 +397,7 @@ module Processor:
         def fold(trainer: Trainer&, decay: f32, block: u32, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Abort.Panic, Memory.Allocate]:
             return refused(message, NeedsHold) if trainer.curvature.count == 0
             _ =
-                layers = layers_of(trainer)
+                layers = HostFactors::shapes_laid(places(trainer.layout))
                 HostFactors::fold(layers[:], gradient_of(trainer), factors_of(trainer), decay.f64(), block)
             1
 
@@ -405,7 +405,7 @@ module Processor:
         def divide(trainer: Trainer&, bound: f32, message: mutable view[u8]) -> i32 can[Unsafe.PointerCast, Abort.Panic, Memory.Allocate]:
             return refused(message, NeedsHold) if trainer.curvature.count == 0
             _ =
-                layers = layers_of(trainer)
+                layers = HostFactors::shapes_laid(places(trainer.layout))
                 HostFactors::divide(layers[:], singles(trainer.held), inverses_of(trainer), gradient_of(trainer), bound.f64())
             1
 

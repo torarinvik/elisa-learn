@@ -125,26 +125,21 @@ class Sequences(unittest.TestCase):
     def test_adam_counts_a_step_per_sequence(self):
         self.check_rule(eta=.01, optimizer="adam", weight_decay=.1)
 
-    @unittest.skipUnless(HAS_NUMPY, "Gauss-Newton steps need NumPy")
     def test_gauss_newton_probes_and_inverts_on_schedule(self):
         for probe_every in (1, 2, 4):
             self.check_rule(eta=[1.0, .8, .6, .4, .2], optimizer="gauss_newton", probe_every=probe_every)
 
-    @unittest.skipUnless(HAS_NUMPY, "Gauss-Newton steps need NumPy")
     def test_gauss_newton_inverts_after_every_invert_every_probes(self):
         for probe_every, invert_every in ((1, 2), (1, 3), (2, 2)):
             self.check_rule(eta=[1.0, .8, .6, .4, .2], optimizer="gauss_newton", probe_every=probe_every,
                             invert_every=invert_every)
 
-    @unittest.skipUnless(HAS_NUMPY, "Gauss-Newton steps need NumPy")
     def test_gauss_newton_inverts_diagonal_blocks_on_schedule(self):
         self.check_rule(eta=[1.0, .8, .6, .4, .2], optimizer="gauss_newton", probe_every=2, curvature_block=2)
 
-    @unittest.skipUnless(HAS_NUMPY, "Gauss-Newton steps need NumPy")
     def test_gauss_newton_with_half_precision_products_steps_as_a_call_per_sequence_does(self):
         self.check_rule(eta=[1.0, .8, .6, .4, .2], optimizer="gauss_newton", probe_every=2, matrix_precision="half")
 
-    @unittest.skipUnless(HAS_NUMPY, "curvature steps need NumPy")
     def test_the_empirical_fisher_folds_the_blocks_own_gradient_on_schedule(self):
         """The block's own gradient makes factors of low rank at first, whose inverses under a small damping magnify
         the rounding by which one call's products differ from a call per sequence's; a damping of .1 keeps that
@@ -153,7 +148,6 @@ class Sequences(unittest.TestCase):
             self.check_rule(eta=[1.0, .8, .6, .4, .2], optimizer="empirical_fisher", damping=.1,
                             probe_every=probe_every, invert_every=invert_every)
 
-    @unittest.skipUnless(HAS_NUMPY, "curvature steps need NumPy")
     def test_the_device_refuses_a_curvature_it_does_not_know(self):
         model = MultilayerGLE.from_widths(BATCH, WIDTHS, seed=0, device=BLOCK_DEVICE)
         inputs, targets = sequences_of(30, WIDTHS[0], .7), sequences_of(30, WIDTHS[-1], -.4)
@@ -176,7 +170,6 @@ class Sequences(unittest.TestCase):
                 losses, _ = trained(STEP_COUNTS[1], True, **options)
                 self.assertEqual((calls.call_count, len(losses)), (1, SEQUENCES))
 
-    @unittest.skipUnless(HAS_NUMPY, "Gauss-Newton steps need NumPy")
     def test_the_host_inverts_what_the_device_refuses_and_the_device_goes_on(self):
         # A negative damping leaves no damped factor positive definite, so the device refuses every inversion.
         made = Curvature.__init__
@@ -204,7 +197,6 @@ class Sequences(unittest.TestCase):
         self.assertEqual(list(losses), list(listed[0]))
         self.assertEqual(parameters(model.state_dict()), listed[1])
 
-    @unittest.skipUnless(HAS_NUMPY, "Gauss-Newton steps need NumPy")
     def test_each_network_of_a_population_trains_as_it_would_alone(self):
         steps = STEP_COUNTS[0]
         for options in (dict(eta=.01, optimizer="adam"),

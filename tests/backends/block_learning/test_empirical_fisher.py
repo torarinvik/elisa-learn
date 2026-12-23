@@ -45,7 +45,7 @@ def layer_gradients():
 
 
 @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
-@unittest.skipIf(importlib.util.find_spec("numpy") is None, "curvature steps need NumPy")
+@unittest.skipIf(importlib.util.find_spec("numpy") is None, "NumPy supplies the comparison")
 class EmpiricalFisher(unittest.TestCase):
     def assert_proportional(self, factor, product, message):
         import numpy
@@ -88,7 +88,8 @@ class EmpiricalFisher(unittest.TestCase):
             model.reset_state()
             model.train_blocks(INPUTS, TARGETS, block=STEPS, probe_every=1, before_step=before_step, **FISHER,
                                **INTEGRATION)
-            return model._block_learner.curvature.left + model._block_learner.curvature.right
+            curvature = model._block_learner.curvature
+            return [numpy.array(factor) for factor in (*curvature.left, *curvature.right)]
 
         def doubled(pause):
             if pause.kind == "gradient":
