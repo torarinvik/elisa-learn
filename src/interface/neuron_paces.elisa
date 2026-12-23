@@ -15,16 +15,13 @@ it had never stopped; the network keeps its shares itself.
 Status 40 says that a setting is outside its range.
 """
 include "./owned_learners.elisa"
+include "./signal_statuses.elisa"
 include "../plasticity/neuron_checkpoints.elisa"
 
 module NeuronPaceInterface:
     private:
         const Success: i32 = 0
         const Shape: i32 = 1
-        const Setting: i32 = 40
-
-        def refused(reason: SignalError) -> i32:
-            Setting if reason == SignalError.Setting else Shape
 
         def shaped(network: DenseNetwork) -> bool can[Abort.Panic]:
             catch DenseNetworks::shaped(network):
@@ -36,7 +33,7 @@ module NeuronPaceInterface:
             return Shape if handle.len != 1
             catch NeuronPaces::for_neurons(neurons.usize(), parameters.usize(), NeuronRule{rate: rate, least: least, full: full}):
                 pace: return OwnedLearners::keep[NeuronPace](move pace, handle)
-                error reason: refused(reason)
+                error reason: SignalStatuses::refused(reason)
 
         def neurons(pace: u64) -> u64 can[Unsafe.PointerCast]:
             return 0 if pace == 0
@@ -51,7 +48,7 @@ module NeuronPaceInterface:
             return Shape if pace == 0 or not shaped(network)
             catch NeuronPaces::weigh(Handles::at[NeuronPace](pace), network, gradients):
                 _: Success
-                error reason: refused(reason)
+                error reason: SignalStatuses::refused(reason)
 
         def save(pace: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             return Shape if pace == 0

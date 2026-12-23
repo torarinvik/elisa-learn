@@ -54,6 +54,15 @@ Checkpoints and pickles from before can be read, and go on as they would have.
 | Several experts that `wake` calls for came to the router in the order of the dict | They come in the order of the experts. |
 | An `ExpertTeam` that was pickled before | Not readable. Make it again around its experts and router. |
 
+## Plasticity
+
+| Before | Now |
+| --- | --- |
+| `Protection.importance` was a live array that could be written | It is a new array each time. Give `consolidate` the numbers you want. |
+| `consolidate` took importance below zero | Refused, as is a negative `keep`. Pass zero for a weight that may move freely. |
+| `Controls.trial()` shared the importance of its `Protection` with the original | Each has its own from then on. |
+| `copy` and `pickle` took a `Protection`, a `PathImportance` or an `AdaptiveCapacity` | Refused. Use `save(path)` and `load(path, trainer)`. |
+
 ## Objectives
 
 | Before | Now |

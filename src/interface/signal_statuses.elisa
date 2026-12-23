@@ -1,0 +1,13 @@
+"""
+The statuses with which the C functions of whatever stands before a trainer of
+`credit/signal_trainer.elisa` say what they refuse.
+"""
+include "../credit/signal_trainer.elisa"
+
+module SignalStatuses:
+    public:
+        const Shape: i32 = 1
+        const Setting: i32 = 40
+
+        def refused(reason: SignalError) -> i32:
+            Setting if reason == SignalError.Setting else Shape
