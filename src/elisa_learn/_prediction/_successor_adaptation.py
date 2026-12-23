@@ -20,6 +20,8 @@ from .._layers import _cpu_backend
 from ._successor import _action_coefficients
 
 if TYPE_CHECKING:
+    from typing_extensions import Buffer
+
     from ._successor import SuccessorPredictor
 
 _EMPTY: Final = array("d")
@@ -100,8 +102,8 @@ class _Correction:
         if status:
             _checked(status)
 
-    def forecast_one(self, hidden: array[float], rates: array[float], action: int, means: array[float],
-                     variance: array[float]) -> None:
+    def forecast_one(self, hidden: array[float], rates: array[float], action: int, means: Buffer,
+                     variance: Buffer) -> None:
         if hidden.typecode == "f":
             hidden, rates = array("d", hidden), array("d", rates)
         status = _cpu_backend().correction_predict_one(self.counts, self.values, hidden, rates, action, means, variance)
@@ -260,7 +262,7 @@ class SuccessorAdapter:
         if actions is None:
             return self._all_actions
         try:
-            return array("Q", actions)
+            return array("Q", actions)  # type: ignore[arg-type]  # an array takes what has an index
         except OverflowError as error:
             raise ValueError("action index is outside the adapter's catalog") from error
 

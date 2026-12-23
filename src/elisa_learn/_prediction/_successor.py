@@ -1,9 +1,12 @@
 """Action-conditioned successor prediction with the exact EVLE block reverse."""
 
+from __future__ import annotations
+
 from array import array
 from math import isfinite
 from operator import index
 from struct import iter_unpack
+from typing import TYPE_CHECKING, Literal, SupportsIndex
 
 from .._arguments import _matrix, _step_parameters
 from .._gpu_training._prediction import train_prediction
@@ -11,6 +14,15 @@ from .._gpu_training._prediction_replay import keep_replay, release_targets, rep
 from .._layers import DenseGLE, _cpu_backend, _frozen_rates, _sequence_buffer
 from .._network import MultilayerGLE
 from ._indexed_training import _executed_actions, train_indexed
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Sequence
+
+    from typing_extensions import Self
+
+    from .._gpu_training._prediction_replay import ReplayBatches, SuccessorReplay
+    from .._types import (Actions, Batches, Codes, Device, Dynamics, EventSchema, Examples, Floats, Matrix,
+                          MatrixPrecision, NetworkFrames, Optimizer)
 
 # The library's status for an action there is none of.
 _NO_ACTION = 24
@@ -25,14 +37,16 @@ class SuccessorPredictor:
     Both forms learn from the executed action through EVLE's block reverse.
     """
 
-    def __init__(self, batch, observation_width, hidden_widths, actions, feature_width, *,
-                 dt, tau_m, tau_r, seed=0, device="cpu", action_descriptors=None):
+    def __init__(self, batch: SupportsIndex, observation_width: SupportsIndex, hidden_widths: Iterable[SupportsIndex],
+                 actions: SupportsIndex, feature_width: SupportsIndex, *, dt: float, tau_m: float, tau_r: float,
+                 seed: int = 0, device: Device = "cpu",
+                 action_descriptors: Iterable[Iterable[float]] | None = None) -> None:
         batch, observation_width, actions, feature_width = map(index, (batch, observation_width, actions, feature_width))
-        hidden_widths = tuple(map(index, hidden_widths))
-        if not hidden_widths or min(batch, observation_width, actions, feature_width, *hidden_widths) < 1:
+        hidden = tuple(map(index, hidden_widths))
+        if not hidden or min(batch, observation_width, actions, feature_width, *hidden) < 1:
             raise ValueError("predictor dimensions must be positive and include at least one hidden layer")
         _, dt, tau_m, tau_r, _ = _step_parameters(1, dt, tau_m, tau_r, 0.0)
-        widths = (observation_width, *hidden_widths)
+        widths = (observation_width, *hidden)
         layers = [DenseGLE.initialized(batch, inputs, outputs, activation="tanh", seed=seed + layer)
                   for layer, (inputs, outputs) in enumerate(zip(widths, widths[1:]))]
         coefficients = None if action_descriptors is None else _action_coefficients(action_descriptors)
@@ -44,29 +58,34 @@ class SuccessorPredictor:
         layers.append(DenseGLE.initialized(batch, widths[-1], output_width, seed=seed + len(layers),
                                            tau_m=immediate, tau_r=immediate, activation="linear"))
         self._network = MultilayerGLE(layers, device=device)
-        self._timing = dict(dt=dt, tau_m=tau_m, tau_r=tau_r)
+        self._timing: Dynamics = {"dt": dt, "tau_m": tau_m, "tau_r": tau_r}
         self._actions = actions
         self._feature_width = feature_width
         self._coefficients = coefficients
         self._catalog = array("f", (value for row in coefficients or () for value in row))
         self._wide_catalog = array("d", self._catalog)
-        self._head = None
+        # The readout's weights and biases, once a forecast has asked for them.
+        self._head: tuple[Floats, Floats] | None = None
+        # Buffers that uploads and training calls leave for the next one, and the last rate with its step in FP32.
+        self._replay_staging: Floats
+        self._replay_input_staging: list[bytearray | None]
+        self._stepped: tuple[float, tuple[float, ...]]
 
     @property
-    def network(self):
+    def network(self) -> MultilayerGLE:
         """The network supplying hidden activity, usable with ActorCritic's normal API."""
         return self._network
 
     @property
-    def action_descriptors(self):
+    def action_descriptors(self) -> tuple[tuple[float, ...], ...] | None:
         """The action catalog as finite FP32 tuples, or None for independent heads."""
         return None if self._coefficients is None else tuple(row[1:] for row in self._coefficients)
 
-    def reset_state(self):
+    def reset_state(self) -> None:
         """Start fresh trajectories for all batch rows."""
         self._network.reset_state()
 
-    def with_batch(self, batch, *, device=None):
+    def with_batch(self, batch: SupportsIndex, *, device: Device | None = None) -> Self:
         """Copy the learned parameters to a new batch starting from rest, optionally on a different device."""
         result = object.__new__(type(self))
         result._network = self._network.with_batch(batch, device=device)
@@ -79,15 +98,16 @@ class SuccessorPredictor:
         result._head = None
         return result
 
-    def observe(self, observations):
+    def observe(self, observations: NetworkFrames) -> None:
         """Advance the predictor without allocating a hidden activity trajectory."""
         _frozen_rates(self._network, observations, None, **self._timing)
 
-    def encode(self, observations):
+    def encode(self, observations: NetworkFrames) -> memoryview[float]:
         """Advance once per supplied observation and return the last hidden layer's rates."""
         return _frozen_rates(self._network, observations, -2, **self._timing)
 
-    def predict(self, hidden, *, actions=None):
+    def predict(self, hidden: Matrix, *,
+                actions: Iterable[SupportsIndex] | None = None) -> tuple[tuple[float, ...], ...]:
         """Read selected successors from one hidden vector without stepping the network.
 
         The return order follows actions, or all actions in index order when omitted.
@@ -96,14 +116,16 @@ class SuccessorPredictor:
         chosen = range(self._actions) if actions is None else tuple(map(index, actions))
         return self._readout(hidden, chosen, self._wide_catalog)
 
-    def predict_descriptors(self, hidden, action_descriptors):
+    def predict_descriptors(self, hidden: Matrix,
+                            action_descriptors: Iterable[Iterable[float]]) -> tuple[tuple[float, ...], ...]:
         """Compose effects for descriptors, including ones outside the training catalog."""
         if self._coefficients is None:
             raise ValueError("predict_descriptors requires a predictor with action_descriptors")
         rows = _action_coefficients(action_descriptors, len(self._coefficients[0]) - 1)
         return self._readout(hidden, range(len(rows)), array("d", (value for row in rows for value in row)))
 
-    def _effects_from_rates(self, rates, actions, catalog=None):
+    def _effects_from_rates(self, rates: Sequence[float] | Floats, actions: Sequence[int],
+                            catalog: array[float] | None = None) -> tuple[tuple[float, ...], ...]:
         """Read forecasts that the observation's forward pass already computed."""
         width = self._feature_width
         catalog = self._wide_catalog if catalog is None else catalog
@@ -113,7 +135,7 @@ class SuccessorPredictor:
         _read(_cpu_backend().successor_effects(rates, catalog, width, _menu(actions), effects))
         return tuple(iter_unpack(f"={width}d", effects))
 
-    def _readout(self, hidden, actions, catalog):
+    def _readout(self, hidden: Matrix, actions: Sequence[int], catalog: array[float]) -> tuple[tuple[float, ...], ...]:
         hidden = _matrix(hidden, 1, self._network._layers[-1].inputs, "hidden", borrow=True)
         if self._head is None:
             if self._network.device == "cpu":
@@ -127,13 +149,17 @@ class SuccessorPredictor:
         _read(_cpu_backend().successor_read(*self._head, hidden, catalog, width, _menu(actions), effects))
         return tuple(iter_unpack(f"={width}d", effects))
 
-    def action_features(self, hidden, actions):
+    def action_features(self, hidden: Matrix, actions: Iterable[SupportsIndex]) -> tuple[tuple[float, ...], ...]:
         """Adapter for scoring the predictor's successor features with ActorCritic."""
         return self.predict(hidden, actions=actions)
 
-    def train_blocks(self, observations, actions, next_features, *, block, eta, optimizer="adam",
-                     matrix_precision="single", start=False, checkpoint_steps=None, temporal_credit="reverse",
-                     reset_each_block=False, passes=1, precision=None, encoded_actions=False):
+    def train_blocks(self, observations: NetworkFrames, actions: Actions, next_features: NetworkFrames, *,
+                     block: SupportsIndex, eta: float, optimizer: Optimizer = "adam",
+                     matrix_precision: MatrixPrecision = "single", start: bool = False,
+                     checkpoint_steps: SupportsIndex | None = None,
+                     temporal_credit: Literal["reverse", "forward"] = "reverse", reset_each_block: bool = False,
+                     passes: SupportsIndex = 1, precision: Iterable[float] | None = None,
+                     encoded_actions: bool = False) -> float:
         """Train one update per EVLE block on aligned transitions.
 
         Each step has a batch of current observations, executed action indices,
@@ -164,9 +190,12 @@ class SuccessorPredictor:
                                   reset_each_block=reset_each_block, passes=passes, precision=precision,
                                   encoded_actions=encoded_actions)
 
-    def _train_blocks(self, observations, actions, next_features, events, *, block, eta, optimizer,
-                      matrix_precision, start, checkpoint_steps, temporal_credit, reset_each_block, passes,
-                      precision=None, encoded_actions=False, event_schema=None):
+    def _train_blocks(self, observations: NetworkFrames, actions: Actions, next_features: NetworkFrames,
+                      events: Codes | None, *, block: SupportsIndex, eta: float, optimizer: str,
+                      matrix_precision: MatrixPrecision, start: bool, checkpoint_steps: SupportsIndex | None,
+                      temporal_credit: str, reset_each_block: bool, passes: SupportsIndex,
+                      precision: Iterable[float] | None = None, encoded_actions: bool = False,
+                      event_schema: EventSchema | None = None) -> float:
         if temporal_credit not in ("reverse", "forward"):
             raise ValueError("temporal_credit must be 'reverse' or 'forward'")
         forward = temporal_credit == "forward"
@@ -219,15 +248,16 @@ class SuccessorPredictor:
         self._head = None
         return loss
 
-    def _feature_precision(self, precision):
+    def _feature_precision(self, precision: Iterable[float] | None) -> array[float]:
         values = array("f", () if precision is None else precision)
         if precision is not None and (len(values) != self._feature_width
                                       or not all(isfinite(value) and value >= 0.0 for value in values)):
             raise ValueError("precision must give every feature a finite weight of at least zero")
         return values
 
-    def _train_trusted(self, frames, targets, count, precision, steps, block, eta, optimizer, matrix_precision,
-                       start):
+    def _train_trusted(self, frames: Floats, targets: Floats, count: int, precision: array[float],
+                       steps: int, block: int, eta: float, optimizer: Optimizer, matrix_precision: MatrixPrecision,
+                       start: bool) -> float:
         """On a GPU, aim each output at its rate plus its trusted share of the error."""
         if not start or steps > block or self._coefficients is not None:
             raise ValueError("precision on a GPU needs one block with start=True and no action_descriptors")
@@ -241,7 +271,8 @@ class SuccessorPredictor:
         self._head = None
         return squared / (self._feature_width * count)
 
-    def keep_replay(self, observations, actions, next_features, *, encoded_actions=False):
+    def keep_replay(self, observations: Examples, actions: Actions, next_features: Examples, *,
+                    encoded_actions: bool = False) -> SuccessorReplay:
         """Upload equal-length logged histories as compact GPU replay examples.
 
         With encoded_actions=True, supply a contiguous uint32 (examples, steps)
@@ -249,15 +280,17 @@ class SuccessorPredictor:
         """
         return keep_replay(self, observations, actions, next_features, encoded_actions=encoded_actions)
 
-    def replay_batches(self, replay, batches):
+    def replay_batches(self, replay: SuccessorReplay, batches: Batches) -> ReplayBatches:
         """Check replay batches once against a kept history, so training on them repeats no per-example work."""
         return replay_batches(self, replay, batches)
 
-    def train_replay(self, replay, batches, *, eta, optimizer="adam", matrix_precision="single", max_batches=None):
+    def train_replay(self, replay: SuccessorReplay, batches: Batches | ReplayBatches, *, eta: float,
+                     optimizer: Optimizer = "adam", matrix_precision: MatrixPrecision = "single",
+                     max_batches: SupportsIndex | None = None) -> tuple[float, ...]:
         """Replay indexed GPU histories, with one update per batch and a loss per batch."""
         return train_replay(self, replay, batches, eta, optimizer, matrix_precision, max_batches)
 
-    def _check_forward_credit(self, checkpoint_steps):
+    def _check_forward_credit(self, checkpoint_steps: SupportsIndex | None) -> None:
         layers = self._network._layers
         if self._network.device != "cpu" or len(layers) != 2 or checkpoint_steps is not None:
             raise ValueError("forward temporal credit needs one hidden layer on CPU and no checkpoint_steps")
@@ -270,30 +303,33 @@ class SuccessorPredictor:
                        for values, default in times)):
             raise ValueError("forward temporal credit requires shared hidden timing and an instantaneous linear readout")
 
-    def _targets(self, actions, features, steps, batch, encoded_actions=False, scratch=None, events=None, *,
-                 event_schema=None):
+    def _targets(self, actions: Actions, features: Floats, steps: int, batch: int, encoded_actions: bool = False,
+                 scratch: Floats | None = None, events: Codes | None = None, *,
+                 event_schema: EventSchema | None = None) -> tuple[Floats, int]:
         """Write the final device layout directly, including any basis coefficients."""
         if events is None:
             codes = _executed_actions(actions, steps, batch, self._actions, encoded_actions=encoded_actions)
-        elif len(actions) != len(events):
-            raise ValueError("actions and events must have the same shape")
+        else:
+            codes: Codes = actions  # type: ignore[assignment]  # codes come with codes
+            if len(codes) != len(events):
+                raise ValueError("actions and events must have the same shape")
         stride = (self._feature_width * self._actions if self._coefficients is None
                   else self._feature_width + len(self._coefficients[0]))
         length = steps * batch * stride
         backend = _cpu_backend()
         try:
             if events is None and (scratch is None or len(scratch) < length):
-                result = []
+                result: list[bytearray] = []
                 count = backend.fresh_prediction_targets(codes, features, self._actions, self._catalog, length, result)
                 return memoryview(result[0]).cast("f"), count
             targets = target_buffer(length, scratch)
             if events is None:
                 count = backend.expand_prediction_targets(codes, features, self._actions, self._catalog, targets)
             elif event_schema is None:
-                count = backend.prediction_event_codes(actions, events, self._actions, self._catalog,
+                count = backend.prediction_event_codes(codes, events, self._actions, self._catalog,
                                                         self._feature_width, targets)
             else:
-                count = backend.schema_prediction_event_codes(actions, events, self._actions, self._catalog,
+                count = backend.schema_prediction_event_codes(codes, events, self._actions, self._catalog,
                                                                self._feature_width, *event_schema, targets)
         except backend.ReplayTargetError as error:
             messages = {
@@ -303,24 +339,25 @@ class SuccessorPredictor:
                 "Shape": "targets must match the predictor dimensions",
                 "Schema": "observed event is outside the action's event schema",
             }
-            raise ValueError(messages[error.variant]) from error
+            raise ValueError(messages[error.variant]) from error  # type: ignore[index]  # each refusal says which it is
         return targets, count
 
 
-def _menu(actions):
+def _menu(actions: Iterable[int]) -> array[int]:
     try:
         return array("Q", actions)
     except OverflowError as error:
         raise ValueError("actions contains an index outside the predictor") from error
 
 
-def _read(status):
+def _read(status: int) -> None:
     if status:
         raise ValueError("actions contains an index outside the predictor" if status == _NO_ACTION
                          else "activity and descriptors must match the predictor")
 
 
-def _action_coefficients(descriptors, width=None):
+def _action_coefficients(descriptors: Iterable[Iterable[float]],
+                         width: int | None = None) -> tuple[tuple[float, ...], ...]:
     """Prepare FP32 coefficients with a shared intercept at position zero."""
     rows = tuple(array("f", row) for row in descriptors)
     if width is None:

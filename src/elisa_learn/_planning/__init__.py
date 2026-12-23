@@ -1,16 +1,32 @@
 """Bounded search through a successor predictor's imagined observations."""
 
+from __future__ import annotations
+
 from array import array
 from contextlib import nullcontext
 from itertools import islice
 from operator import index
 from threading import Lock
+from typing import TYPE_CHECKING, Literal, SupportsIndex, Union
 
 from .._prediction._successor import _action_coefficients
 from ..networks._native_fit import dense_network_of
 from ._contingent import (ContingentDecision, ContingentPlan, ContingentSuccessorPlanner, ObservationBranch,
                           ObservationOutcome)
 from ._paths import Judge, PlannedSuccessor, best_path
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Hashable, Iterable
+
+    from .._prediction._successor import SuccessorPredictor
+    from .._prediction._successor_adaptation import SuccessorAdapter
+    from .._types import Widths
+
+    # The actions to choose from, or how to tell them from what is seen and the path so far.
+    Choose = Callable[[tuple[float, ...], tuple[int, ...]], Iterable[SupportsIndex]]
+    Menu = Union[Iterable[SupportsIndex], Choose]
+    Score = Callable[[tuple[float, ...], tuple[int, ...]], float]
+    Terminal = Callable[[tuple[float, ...], tuple[int, ...]], object]
 
 _EMPTY = array("Q"), array("d")
 # More steps or candidates than any search takes.
@@ -25,8 +41,11 @@ class SuccessorPlanner:
     Each depth advances the surviving, nonterminal branches in one batch.
     """
 
-    def __init__(self, predictor, *, beam_width=4, to_observation=None, state_key=None, action_descriptors=None,
-                 adapter=None):
+    def __init__(self, predictor: SuccessorPredictor, *, beam_width: SupportsIndex = 4,
+                 to_observation: Callable[[tuple[float, ...]], Iterable[float]] | None = None,
+                 state_key: Callable[[tuple[float, ...]], Hashable] | None = None,
+                 action_descriptors: Iterable[Iterable[float]] | None = None,
+                 adapter: SuccessorAdapter | None = None) -> None:
         width = index(beam_width)
         if width < 1:
             raise ValueError("beam_width must be positive")
@@ -62,7 +81,9 @@ class SuccessorPlanner:
         self._shapes = self._layer_shapes()
         self._lock = Lock()
 
-    def plan(self, observation, actions, score, *, horizon, terminal=None, max_evaluations=None, search="beam"):
+    def plan(self, observation: Iterable[float], actions: Menu, score: Score, *, horizon: SupportsIndex,
+             terminal: Terminal | None = None, max_evaluations: SupportsIndex | None = None,
+             search: Literal["beam", "graph"] = "beam") -> PlannedSuccessor | None:
         """Search after the live predictor has consumed observation.
 
         actions is a collection of action indices or a function of predicted
@@ -88,7 +109,8 @@ class SuccessorPlanner:
         finally:
             self._lock.release()
 
-    def _search(self, observed, available, score, terminal, steps, budget, queueing):
+    def _search(self, observed: tuple[float, ...], available: tuple[int, ...] | Choose, score: Score,
+                terminal: Terminal | None, steps: int, budget: int, queueing: bool) -> PlannedSuccessor | None:
         model, adapter = self._predictor.network, self._adapter
         if self._layer_shapes() != self._shapes:
             raise RuntimeError("predictor layer shapes changed; make a new planner")
@@ -107,10 +129,10 @@ class SuccessorPlanner:
                          width=self._width, horizon=steps, budget=budget, queueing=queueing,
                          meeting=self._state_key is not None)
 
-    def _layer_shapes(self):
+    def _layer_shapes(self) -> tuple[Widths, ...]:
         return tuple((layer.inputs, layer.outputs) for layer in self._predictor.network._layers)
 
-    def _menu(self, actions):
+    def _menu(self, actions: Iterable[SupportsIndex]) -> tuple[int, ...]:
         count = self._actions
         options = tuple(map(index, islice(actions, count + 1)))
         if len(set(options)) != len(options) or any(not 0 <= action < count for action in options):

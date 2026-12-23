@@ -21,7 +21,7 @@ from itertools import islice
 from math import isfinite
 from operator import index
 from threading import Lock
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, SupportsIndex, TypeVar, Union
 
 from .._library_binding import explained, functions, lent
 from ._rollout import _RolloutBatch
@@ -56,7 +56,7 @@ class ContingentDecision(NamedTuple):
     expected_reward: float
     branches: tuple[ObservationBranch, ...]
 
-    def after(self, observation, *, terminal=False):
+    def after(self, observation: Iterable[float], *, terminal: bool = False) -> ObservationBranch | None:
         """Find the branch for an actual observation, or return None for an unmodeled outcome."""
         observed = tuple(observation)
         return next((branch for branch in self.branches
@@ -100,6 +100,22 @@ class _Planned(Structure):
 
 _NUMBERS = POINTER(c_uint64)
 
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable
+    from ctypes import _Pointer, Array
+
+    from .._prediction._successor import SuccessorPredictor
+    from ._rollout import Imagined
+
+    # The actions to choose from, or how to tell them from what is seen.
+    Choose = Callable[[tuple[float, ...]], Iterable[SupportsIndex]]
+    Menu = Union[Iterable[SupportsIndex], Choose]
+    Choosing = Union[tuple[int, ...], Choose]
+    # What a hypothesis, an action and its forecast may lead to.
+    Decoder = Callable[[int, int, tuple[float, ...]], Iterable["ObservationOutcome"]]
+
+Thing = TypeVar("Thing")
+
 
 class _Callbacks(Structure):
     """`ElisaLearnForesight`."""
@@ -111,19 +127,23 @@ class _Callbacks(Structure):
                 ("planned", CFUNCTYPE(None, c_void_p, POINTER(_Planned)))]
 
 
+# The callbacks after the context that they are handed.
+_KINDS: Any = _Callbacks._fields_[1:]
+
+
 class _Rule(Structure):
     """`ElisaLearnContingentRule`."""
 
     _fields_ = [(name, c_uint64) for name in ("actions", "outcomes", "horizon", "budget")] + [("discount", c_double)]
 
 
-class _Numbered(dict):
+class _Numbered(dict[Thing, int]):
     """Numbers things from zero in the order they are first asked for, equal ones alike."""
 
     def __init__(self) -> None:
-        self.things: list[Any] = []
+        self.things: list[Thing] = []
 
-    def __missing__(self, thing: Any) -> int:
+    def __missing__(self, thing: Thing) -> int:
         self.things.append(thing)
         self[thing] = number = len(self.things) - 1
         return number
@@ -133,16 +153,20 @@ class _Foresight:
     """Answers what the library's search asks: what predictors foresee, which stay as they are, and what a caller's own
     functions make of it. What one of those raises ends the search."""
 
-    def __init__(self, planner, menu, outcomes) -> None:
+    def __init__(self, planner: ContingentSuccessorPlanner, menu: Choosing, outcomes: Decoder) -> None:
         self._planner, self._menu, self._decode = planner, menu, outcomes
-        self.observations, self.states = _Numbered(), _Numbered()
-        self._forecasts, self._transitions = {}, {}
-        self._imagined, self.error, self.plan = 0, None, None
+        self.observations: _Numbered[tuple[float, ...]] = _Numbered()
+        self.states: _Numbered[Imagined] = _Numbered()
+        self._forecasts: dict[tuple[int, tuple[float, ...], int], Array[_Outcome]] = {}
+        self._transitions: dict[tuple[int, int, tuple[float, ...]], int] = {}
+        self._imagined = 0
+        self.error: BaseException | None = None
+        self.plan: ContingentPlan | None = None
         self.callbacks = _Callbacks(None, *(kind(self._careful(work)) for (_, kind), work in zip(
-            _Callbacks._fields_[1:], (self._possible, self._outcomes, self._advance, self._planned))))
+            _KINDS, (self._possible, self._outcomes, self._advance, self._planned))))
 
-    def _careful(self, work):
-        def called(_, *arguments):
+    def _careful(self, work: Callable[..., int | None]) -> Callable[..., int | None]:
+        def called(_: int | None, *arguments: object) -> int | None:
             try:
                 return work(*arguments)
             except BaseException as error:  # noqa: BLE001 - raised again once the search has ended
@@ -151,14 +175,14 @@ class _Foresight:
 
         return called
 
-    def _possible(self, observation, actions):
+    def _possible(self, observation: int, actions: _Pointer[c_uint64]) -> int:
         menu = self._menu
         if callable(menu):
             menu = self._planner._menu(menu(self.observations.things[observation]))
         memmove(actions, array("Q", menu).tobytes(), 8 * len(menu))
         return len(menu)
 
-    def _outcomes(self, slot, state, action, found):
+    def _outcomes(self, slot: int, state: int, action: int, found: _Pointer[_Outcome]) -> int:
         planner, rates = self._planner, self.states.things[state].activity
         # Two states can give the same forecast.
         key = slot, rates, action
@@ -176,7 +200,8 @@ class _Foresight:
         memmove(found, outcomes, sizeof(outcomes))
         return len(outcomes)
 
-    def _advance(self, slot, state, observations, count, states):
+    def _advance(self, slot: int, state: int, observations: _Pointer[c_uint64], count: int,
+                 states: _Pointer[c_uint64]) -> int:
         encode, parent = self._planner._observation, self.states.things[state].state
         visible = [self.observations.things[number] for number in observations[:count]]
         # Two observations can look the same to a predictor.
@@ -189,23 +214,26 @@ class _Foresight:
         memmove(states, array("Q", [self._transitions[slot, state, inputs] for inputs in requested]).tobytes(), 8 * count)
         return 0
 
-    def _planned(self, plan):
-        plan, slots, decisions = plan.contents, len(self._planner._predictors), {}
+    def _planned(self, plan: _Pointer[_Planned]) -> None:
+        made, slots = plan.contents, len(self._planner._predictors)
+        decisions: dict[int, ContingentDecision] = {}
 
-        def branch(place):
-            found = plan.branches[place]
-            posterior = tuple(plan.posteriors[place * slots:(place + 1) * slots])
+        def branch(place: int) -> ObservationBranch:
+            found = made.branches[place]
+            posterior = tuple(made.posteriors[place * slots:(place + 1) * slots])
             return ObservationBranch(self.observations.things[found.observation], found.probability, posterior,
                                      bool(found.terminal), decision(found.decision))
 
-        def decision(number):
+        def decision(number: int) -> ContingentDecision | None:
             if number != _NOTHING and number not in decisions:
-                found = plan.decisions[number]
+                found = made.decisions[number]
                 decisions[number] = ContingentDecision(
                     found.action, found.expected, tuple(map(branch, range(found.first, found.first + found.count))))
             return decisions.get(number)
 
-        self.plan = ContingentPlan(decision(plan.root), plan.depth, plan.evaluations, self._imagined, len(self._forecasts))
+        root = decision(made.root)
+        assert root is not None  # as a plan has a decision to start with
+        self.plan = ContingentPlan(root, made.depth, made.evaluations, self._imagined, len(self._forecasts))
 
 
 class ContingentSuccessorPlanner:
@@ -218,7 +246,8 @@ class ContingentSuccessorPlanner:
     continuation after each visible result. It never advances a live predictor.
     """
 
-    def __init__(self, predictors, *, max_outcomes=4, to_observation=None):
+    def __init__(self, predictors: Iterable[SuccessorPredictor], *, max_outcomes: SupportsIndex = 4,
+                 to_observation: Callable[[int, tuple[float, ...]], Iterable[float]] | None = None) -> None:
         self._predictors = tuple(predictors)
         limit = index(max_outcomes)
         if not self._predictors or limit < 1:
@@ -239,7 +268,8 @@ class ContingentSuccessorPlanner:
                                for model, predictor in zip(models, self._predictors))
         self._lock = Lock()
 
-    def plan(self, observation, probabilities, actions, outcomes, *, horizon, max_evaluations, discount=1.0):
+    def plan(self, observation: Iterable[float], probabilities: Iterable[float], actions: Menu, outcomes: Decoder, *,
+             horizon: SupportsIndex, max_evaluations: SupportsIndex, discount: float = 1.0) -> ContingentPlan | None:
         """Build the best policy at the deepest fully evaluated horizon.
 
         actions is a collection of action IDs or a function of the visible
@@ -275,7 +305,7 @@ class ContingentSuccessorPlanner:
         finally:
             self._lock.release()
 
-    def _menu(self, actions):
+    def _menu(self, actions: Iterable[SupportsIndex]) -> tuple[int, ...]:
         options = tuple(map(index, islice(actions, self._actions + 1)))
         if len(set(options)) != len(options) or any(not 0 <= value < self._actions for value in options):
             raise ValueError("each action menu must contain distinct valid action indices")
@@ -287,12 +317,12 @@ _REFUSALS = {2: "outcomes require finite rewards and probabilities in [0, 1]",
 
 
 @lru_cache(maxsize=1)
-def _library():
+def _library() -> dict[str, Callable[..., int]]:
     views = POINTER(c_uint64), c_uint64, POINTER(c_double), c_uint64
     return functions("contingent_", {"plan": (POINTER(_Rule), POINTER(_Callbacks), c_uint64, *views)}, c_int32)
 
 
-def _finite_vector(observation):
+def _finite_vector(observation: Iterable[float]) -> tuple[float, ...]:
     values = tuple(observation)
     if not all(map(isfinite, values)):
         raise ValueError("observations must contain finite values")
