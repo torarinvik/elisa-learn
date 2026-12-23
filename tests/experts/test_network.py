@@ -1,46 +1,55 @@
 """Networks of experts: what runs, what learns, and what it costs."""
+
+from __future__ import annotations
+
 from array import array
 from math import isnan
 from random import Random
+from typing import TYPE_CHECKING, Any
 import unittest
 from unittest.mock import patch
 
 from elisa_learn import MultilayerGLE, RowTrainer, _cpu
 from elisa_learn.experts import ExpertNetwork
 
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator, Sequence
+
+    from elisa_learn._types import Floats
+
 ROWS, INPUTS, OUTPUTS = 12, 3, 2
 
 
-def network(*widths, batch=4, seed=0, **options):
+def network(*widths: int, batch: int = 4, seed: int = 0, **options: Any) -> MultilayerGLE:
     return MultilayerGLE.from_widths(batch, widths, seed=seed, **options)
 
 
-def noise(count, seed=1):
+def noise(count: int, seed: int = 1) -> array[float]:
     generator = Random(seed)
     return array("f", (generator.gauss(0, 1) for _ in range(count)))
 
 
-def team(keep=2, count=3, seed=5, **options):
+def team(keep: int = 2, count: int = 3, seed: int = 5, **options: Any) -> ExpertNetwork:
     return ExpertNetwork([network(INPUTS, 4, OUTPUTS, seed=seed + place) for place in range(count)],
                          network(INPUTS, 5, count, seed=seed + 50), keep=keep, **options)
 
 
-def every_network(experts):
+def every_network(experts: ExpertNetwork) -> Iterator[MultilayerGLE]:
     """The networks in an ExpertNetwork and those in it."""
     for expert in (*experts.experts, experts.router):
         yield from every_network(expert) if isinstance(expert, ExpertNetwork) else (expert.network,)
 
 
-def parameters(experts):
+def parameters(experts: ExpertNetwork) -> list[Floats]:
     return [buffer for model in every_network(experts) for layer in model.layers
             for buffer in (layer.weights, layer.bias)]
 
 
 class NativeRejectionTests(unittest.TestCase):
-    def nested(self):
+    def nested(self) -> ExpertNetwork:
         return ExpertNetwork([team(), network(INPUTS, OUTPUTS)], network(INPUTS, 2), keep=2)
 
-    def test_rejected_route_cannot_reuse_an_earlier_forward(self):
+    def test_rejected_route_cannot_reuse_an_earlier_forward(self) -> None:
         inputs, nothing = noise(ROWS * INPUTS), {"active": 0, "nested": 0, "rates": 0}
         for experts, operation, answer in ((team(), "route_experts", nothing), (team(), "answer_experts", False),
                                            (self.nested(), "mix_answers", False)):
@@ -51,7 +60,7 @@ class NativeRejectionTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "forward"):
                     experts.backward()
 
-    def test_backward_reports_rejected_native_credit(self):
+    def test_backward_reports_rejected_native_credit(self) -> None:
         for experts, operation in ((team(), "teach_experts"), (team(), "add_scaled"), (self.nested(), "credit_answers"),
                                    (self.nested(), "reverse_experts"), (self.nested(), "settle_experts")):
             with self.subTest(operation=operation):
@@ -59,7 +68,7 @@ class NativeRejectionTests(unittest.TestCase):
                 with patch.object(_cpu, operation, return_value=False), self.assertRaises(ValueError):
                     experts.backward(noise(ROWS * OUTPUTS), input_signals=True)
 
-    def test_failed_reward_gather_does_not_teach_the_child(self):
+    def test_failed_reward_gather_does_not_teach_the_child(self) -> None:
         child = team()
         parent = ExpertNetwork([child, network(INPUTS, OUTPUTS)], network(INPUTS, 2))
         parent.sleep(1)
@@ -72,7 +81,7 @@ class NativeRejectionTests(unittest.TestCase):
 
 
 class NestedForwardTests(unittest.TestCase):
-    def test_only_gradient_steps_advance_adam_and_consume_the_forward_pass(self):
+    def test_only_gradient_steps_advance_adam_and_consume_the_forward_pass(self) -> None:
         experts = team(optimizer="adam")
         inputs, signals = noise(ROWS * INPUTS), noise(ROWS * OUTPUTS, seed=2)
         experts.rows(inputs)
@@ -93,7 +102,7 @@ class NestedForwardTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "forward"):
             experts.reward(noise(ROWS))
 
-    def test_nested_routes_skip_dense_work_until_a_leaf_receives_credit(self):
+    def test_nested_routes_skip_dense_work_until_a_leaf_receives_credit(self) -> None:
         child = team(optimizer="adam")
         parent = ExpertNetwork([child, network(INPUTS, OUTPUTS)], network(INPUTS, 2), optimizer="adam")
         inputs, signals = noise(ROWS * INPUTS), noise(ROWS * OUTPUTS, 2)
@@ -122,7 +131,7 @@ class NestedForwardTests(unittest.TestCase):
         self.assertEqual(parent.experts[1].network._adam_steps, 1)
         self.assertEqual(child.router.network._adam_steps, 3)
 
-    def test_reward_only_steps_follow_the_original_router_across_inference(self):
+    def test_reward_only_steps_follow_the_original_router_across_inference(self) -> None:
         child, idle = team(optimizer="adam"), team(optimizer="adam")
         parent = ExpertNetwork([child, idle], network(INPUTS, 2), optimizer="adam")
         parent.sleep(1)
@@ -137,7 +146,7 @@ class NestedForwardTests(unittest.TestCase):
         self.assertTrue(all(member.network._adam_steps == 0 for member in child.experts))
         self.assertTrue(all(model._adam_steps == 0 for model in every_network(idle)))
 
-    def test_router_and_leaf_credit_on_the_same_child_step_once(self):
+    def test_router_and_leaf_credit_on_the_same_child_step_once(self) -> None:
         child = team(optimizer="adam")
         parent = ExpertNetwork([child], network(INPUTS, 1), optimizer="adam")
         inputs = noise(ROWS * INPUTS)
@@ -150,7 +159,7 @@ class NestedForwardTests(unittest.TestCase):
         self.assertEqual([member.network._adam_steps for member in child.experts],
                          [int(i in child._ran) for i in range(len(child.experts))])
 
-    def test_independent_child_step_invalidates_parent_tape(self):
+    def test_independent_child_step_invalidates_parent_tape(self) -> None:
         child = team(optimizer="adam")
         parent = ExpertNetwork([child], network(INPUTS, 1))
         parent.rows(noise(ROWS * INPUTS))
@@ -159,7 +168,7 @@ class NestedForwardTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "forward"):
             parent.backward()
 
-    def test_reused_grandchild_rejects_training_before_touching_siblings(self):
+    def test_reused_grandchild_rejects_training_before_touching_siblings(self) -> None:
         child, sibling = team(), team()
         inner = ExpertNetwork([child], network(INPUTS, 1))
         parent = ExpertNetwork([sibling, inner], network(INPUTS, 2), keep=2)
@@ -177,7 +186,7 @@ class NestedForwardTests(unittest.TestCase):
         parent.backward(noise(ROWS * OUTPUTS))
         parent.reward(noise(ROWS))
 
-    def test_failed_or_replaced_child_invalidates_forward(self):
+    def test_failed_or_replaced_child_invalidates_forward(self) -> None:
         child = team()
         parent = ExpertNetwork([child], network(INPUTS, 1))
         inputs = noise(ROWS * INPUTS)
@@ -193,7 +202,7 @@ class NestedForwardTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "forward"):
             parent.backward()
 
-    def test_replacement_never_consumes_another_childs_update(self):
+    def test_replacement_never_consumes_another_childs_update(self) -> None:
         inputs = noise(ROWS * INPUTS)
         signals = noise(ROWS * OUTPUTS, seed=3)
         for mode in ("direct", "accumulated", "reward"):
@@ -227,7 +236,7 @@ class NestedForwardTests(unittest.TestCase):
                 parent.step(0.01)
                 self.assertEqual(replacement.router.network._adam_steps, 2)
 
-    def test_idle_child_can_run_independently(self):
+    def test_idle_child_can_run_independently(self) -> None:
         idle = team()
         parent = ExpertNetwork([team(), idle], network(INPUTS, 2))
         parent.sleep(1)
@@ -238,7 +247,7 @@ class NestedForwardTests(unittest.TestCase):
 
 
 class SparseBindingTests(unittest.TestCase):
-    def test_public_credit_validates_all_rows_before_writing(self):
+    def test_public_credit_validates_all_rows_before_writing(self) -> None:
         scores = array("f", [1, 2, 3, 4])
         rewards = array("f", [1, 2])
         lesson = dict(awake=array("I", [1, 1]), costs=array("f", [0, 0]), baseline=0.0, entropy=0.0)
@@ -253,14 +262,14 @@ class SparseBindingTests(unittest.TestCase):
                 self.assertTrue(isnan(_cpu.credit_rewards(scores, choice, rewards, lesson, signals)))
                 self.assertEqual(signals, scores)
 
-    def test_share_credit_requires_one_share_per_choice(self):
+    def test_share_credit_requires_one_share_per_choice(self) -> None:
         choice = dict(chosen=array("I", [0, 1]), kept=2, shares=array("f", [0.5]),
                       starts=array("I"), places=array("I"))
         signals = array("f", [1, 2])
         self.assertFalse(_cpu.credit_shares(choice, array("f", [3]), signals, 2))
         self.assertEqual(list(signals), [1, 2])
 
-    def test_partial_final_row_rejected_even_when_only_first_row_is_selected(self):
+    def test_partial_final_row_rejected_even_when_only_first_row_is_selected(self) -> None:
         places = array("I", [0])
         shares = array("f", [1])
         values = array("f", [1, 2, 3])
@@ -275,7 +284,7 @@ class SparseBindingTests(unittest.TestCase):
         self.assertEqual(list(own), [5, 6])
         self.assertEqual(list(worth), [7])
 
-    def test_share_indices_checked_before_any_write(self):
+    def test_share_indices_checked_before_any_write(self) -> None:
         places = array("I", [0, 3])
         rows = array("f", [2, 4])
         total = array("f", [5, 6])
@@ -290,7 +299,7 @@ class SparseBindingTests(unittest.TestCase):
         self.assertTrue(_cpu.put_back_rows(rows, places, 2, array("f"), total))
         self.assertEqual(list(total), [7, 10])
 
-    def test_nearly_full_schedule_preserves_idle_adam_state(self):
+    def test_nearly_full_schedule_preserves_idle_adam_state(self) -> None:
         experts = team(count=5, keep=4, optimizer="adam")
         experts.sleep(4)
         idle = experts.experts[4].network
@@ -306,7 +315,7 @@ class SparseBindingTests(unittest.TestCase):
         self.assertEqual(idle.layers[0].weights, before)
         self.assertFalse(any(experts._gradients))
 
-    def test_pending_records_exclude_idle_and_inference_only_layers(self):
+    def test_pending_records_exclude_idle_and_inference_only_layers(self) -> None:
         experts = team(count=8, keep=1)
         for chosen in (2, 6, 2, 4):
             experts.wake(chosen)
@@ -322,7 +331,7 @@ class SparseBindingTests(unittest.TestCase):
         self.assertFalse(any(experts._gradients))
 
 
-    def test_split_passes_reject_incomplete_rows_before_writing(self):
+    def test_split_passes_reject_incomplete_rows_before_writing(self) -> None:
         experts = team(keep=2)
         experts.sleep(1)
         experts.rows(noise(ROWS * INPUTS))
@@ -354,7 +363,7 @@ class SparseBindingTests(unittest.TestCase):
                 self.assertEqual(signals, original)
                 self.assertEqual(below, array("f", [11]) * capacity)
 
-    def test_selected_layers_keep_their_original_gradient_slots(self):
+    def test_selected_layers_keep_their_original_gradient_slots(self) -> None:
         models = [network(INPUTS, 4, OUTPUTS), network(INPUTS, OUTPUTS), network(INPUTS, 7, OUTPUTS)]
         experts = ExpertNetwork(models, network(INPUTS, 3), keep=2)
         experts.sleep(1)
@@ -371,7 +380,7 @@ class SparseBindingTests(unittest.TestCase):
         experts.step(0.01)
         self.assertFalse(any(experts._gradients))
 
-    def test_invalid_gradient_partition_is_rejected_before_writes(self):
+    def test_invalid_gradient_partition_is_rejected_before_writes(self) -> None:
         experts = team()
         experts.sleep(1)
         experts.rows(noise(ROWS * INPUTS))
@@ -388,7 +397,7 @@ class SparseBindingTests(unittest.TestCase):
 
 
 class RunningTests(unittest.TestCase):
-    def test_the_best_experts_answer_and_the_rest_do_not_run(self):
+    def test_the_best_experts_answer_and_the_rest_do_not_run(self) -> None:
         experts = team(keep=1)
         inputs = noise(ROWS * INPUTS)
         answers = experts.rows(inputs)
@@ -406,7 +415,7 @@ class RunningTests(unittest.TestCase):
             for own, other in zip(alone, answers[row * OUTPUTS:(row + 1) * OUTPUTS]):
                 self.assertAlmostEqual(own, other, places=5)
 
-    def test_exploring_draws_by_the_scores(self):
+    def test_exploring_draws_by_the_scores(self) -> None:
         experts = team(keep=1)
         experts.router.network.layers[-1].weights[:] = array("f", [0.0] * 15)
         experts.router.network.layers[-1].bias[:] = array("f", [0.0, 1.0, 2.0])
@@ -415,7 +424,7 @@ class RunningTests(unittest.TestCase):
         for share, expected in zip(experts.usage, (0.0900, 0.2447, 0.6652)):
             self.assertAlmostEqual(share / (ROWS * 10 * 50), expected, delta=0.02)
 
-    def test_sleeping_experts_are_not_chosen(self):
+    def test_sleeping_experts_are_not_chosen(self) -> None:
         experts = team(keep=2)
         experts.sleep(1)
         experts.rows(noise(ROWS * INPUTS), explore=True)
@@ -426,7 +435,7 @@ class RunningTests(unittest.TestCase):
         experts.rows(noise(ROWS * 10 * INPUTS), explore=True)
         self.assertGreater(experts.usage[1], 0)
 
-    def test_exploration_reuses_rankings_and_matches_seeded_selection(self):
+    def test_exploration_reuses_rankings_and_matches_seeded_selection(self) -> None:
         experts = team()
         experts.rows(noise(ROWS * INPUTS))
         self.assertNotIn("routing", experts._kept._kept)
@@ -453,7 +462,7 @@ class RunningTests(unittest.TestCase):
             for key, values in observed.items():
                 self.assertEqual(list(reference[key]), values)
 
-    def test_ranking_keeps_earlier_ties_and_skips_sleeping_experts(self):
+    def test_ranking_keeps_earlier_ties_and_skips_sleeping_experts(self) -> None:
         awake = array("I", [1, 0, 2, 1, 1])
         scores = array("f", [1, 99, 1, 1, 1, -5, 99, -2, -2, -1, 2, 99, 3, 4, 3])
         rankings = ((0, 2, 3, 4), (4, 2, 3, 0), (3, 2, 4, 0))
@@ -464,7 +473,7 @@ class RunningTests(unittest.TestCase):
             self.assertTrue(_cpu.choose_experts(scores, awake, choice, False, 0, 0))
             self.assertEqual(list(choice["chosen"]), [i for row in rankings for i in row[:keep]])
 
-    def test_awake_mask_counts_each_available_expert_once(self):
+    def test_awake_mask_counts_each_available_expert_once(self) -> None:
         experts = team(keep=2)
         experts.rows(noise(ROWS * INPUTS))
         selected = experts.chosen
@@ -472,7 +481,7 @@ class RunningTests(unittest.TestCase):
         self.assertFalse(_cpu.choose_experts(experts._scores, awake, experts._choice, False, 0, 0))
         self.assertEqual(experts.chosen, selected)
 
-    def test_short_schedule_buffers_are_rejected_before_routing(self):
+    def test_short_schedule_buffers_are_rejected_before_routing(self) -> None:
         experts = team()
         experts.rows(noise(ROWS * INPUTS))
         selected = experts.chosen
@@ -484,7 +493,7 @@ class RunningTests(unittest.TestCase):
             self.assertEqual(result, dict(active=0, nested=0, rates=0))
             self.assertEqual(experts.chosen, selected)
 
-    def test_nested_selection_and_adam_steps_follow_only_this_batch(self):
+    def test_nested_selection_and_adam_steps_follow_only_this_batch(self) -> None:
         inner = team(optimizer="adam")
         left, right = network(INPUTS, OUTPUTS), network(INPUTS, 5, OUTPUTS)
         experts = ExpertNetwork([left, inner, right], network(INPUTS, 3), keep=2, optimizer="adam")
@@ -501,7 +510,7 @@ class RunningTests(unittest.TestCase):
         self.assertEqual((left._adam_steps, right._adam_steps), (3, 3))
         self.assertEqual(sum(inner.usage), 2 * 19)
 
-    def test_step_uses_all_backward_batches_once_even_after_inference(self):
+    def test_step_uses_all_backward_batches_once_even_after_inference(self) -> None:
         for nested in (False, True):
             with self.subTest(nested=nested):
                 left, right, idle = [network(INPUTS, OUTPUTS, seed=i) for i in range(3)]
@@ -529,7 +538,7 @@ class RunningTests(unittest.TestCase):
                 experts.learn(0.01, signals)
                 self.assertEqual([model._adam_steps for model in (left, right, idle)], [1, 1, 1])
 
-    def test_disjoint_routes_match_one_update_per_expert_across_steps(self):
+    def test_disjoint_routes_match_one_update_per_expert_across_steps(self) -> None:
 
         models = [network(INPUTS, OUTPUTS, seed=i) for i in range(3)]
         references = [RowTrainer(model.copy()) for model in models]
@@ -555,7 +564,7 @@ class RunningTests(unittest.TestCase):
                     for value, target in zip(actual, expected):
                         self.assertAlmostEqual(value, target, places=6)
 
-    def test_shapes_are_checked(self):
+    def test_shapes_are_checked(self) -> None:
         good = [network(INPUTS, OUTPUTS) for _ in range(2)]
         for experts, router, keep in ((good, network(INPUTS, 3), 1), (good, network(2, 2), 1),
                                       (good, network(INPUTS, 2), 3),
@@ -565,10 +574,10 @@ class RunningTests(unittest.TestCase):
 
 
 class GradientTests(unittest.TestCase):
-    def check(self, build):
+    def check(self, build: Callable[..., Any]) -> None:
         inputs, signals = noise(ROWS * INPUTS), noise(ROWS * OUTPUTS, 2)
 
-        def total(experts, values=inputs):
+        def total(experts: ExpertNetwork, values: array[float] = inputs) -> float:
             return sum(map(float.__mul__, experts.rows(values), signals)) / ROWS
 
         experts = build()
@@ -595,15 +604,15 @@ class GradientTests(unittest.TestCase):
                 totals.append(total(nudged, values))
             self.assertAlmostEqual(below[place] / ROWS, (totals[0] - totals[1]) / 2e-2, delta=2e-3)
 
-    def test_one_answer(self):
+    def test_one_answer(self) -> None:
         self.check(lambda: team(keep=1))
 
-    def test_mixed_answers(self):
+    def test_mixed_answers(self) -> None:
         self.check(lambda: team(keep=2))
         self.check(lambda: team(keep=3))
 
-    def test_sleeping_layers_keep_their_slots_between_active_and_nested_members(self):
-        def build():
+    def test_sleeping_layers_keep_their_slots_between_active_and_nested_members(self) -> None:
+        def build() -> ExpertNetwork:
             members = [network(INPUTS, OUTPUTS, seed=1), network(INPUTS, 5, 4, OUTPUTS, seed=2),
                        team(seed=3), network(INPUTS, 3, OUTPUTS, seed=4)]
             experts = ExpertNetwork(members, network(INPUTS, len(members), seed=6), keep=3)
@@ -612,13 +621,14 @@ class GradientTests(unittest.TestCase):
 
         self.check(build)
 
-    def test_networks_of_networks(self):
+    def test_networks_of_networks(self) -> None:
         self.check(lambda: ExpertNetwork([team(seed=1), network(INPUTS, 4, OUTPUTS, seed=20), team(seed=30)],
                                          network(INPUTS, 3, seed=40), keep=2))
 
 
 class RewardTests(unittest.TestCase):
-    def train(self, experts, updates, target, rewards=None, eta=0.02, size=ROWS * 2):
+    def train(self, experts: ExpertNetwork, updates: int, target: Callable[..., Any], rewards: Sequence[float] | None = None,
+              eta: float = 0.02, size: int = ROWS * 2) -> float:
         generator = Random(3)
         for _ in range(updates):
             rows = [[generator.uniform(-1, 1) for _ in range(INPUTS)] for _ in range(size)]
@@ -629,7 +639,7 @@ class RewardTests(unittest.TestCase):
             experts.learn(eta, misses, rewards=earned)
         return sum(earned) / size
 
-    def test_the_router_learns_who_knows(self):
+    def test_the_router_learns_who_knows(self) -> None:
         """Two experts already know one half of the world each; only the rewards say which."""
         experts = ExpertNetwork([network(INPUTS, OUTPUTS, seed=place) for place in range(2)], network(INPUTS, 8, 2),
                                 optimizer="adam")
@@ -638,14 +648,14 @@ class RewardTests(unittest.TestCase):
             expert.network.layers[0].bias[:] = array("f", [0.0, 0.0])
             expert.network.set_eta_scale(0, 0.0)
 
-        def target(row):
+        def target(row: list[float]) -> tuple[float, float]:
             return (row[1], row[2]) if row[0] > 0 else (-row[1], -row[2])
 
         self.train(experts, 600, target)
         experts.rows(array("f", [0.8, 0.5, 0.5, -0.8, 0.5, 0.5]))
         self.assertEqual(experts.chosen, [[0], [1]])
 
-    def test_costly_experts_are_kept_for_what_needs_them(self):
+    def test_costly_experts_are_kept_for_what_needs_them(self) -> None:
         """Both could answer, but the large one costs more."""
         used = []
         for price in (0.0, 0.3):
@@ -658,7 +668,7 @@ class RewardTests(unittest.TestCase):
         self.assertLess(used[1], 0.1)
         self.assertLess(used[1], used[0])
 
-    def test_indecision_can_be_kept_up(self):
+    def test_indecision_can_be_kept_up(self) -> None:
         chances = []
         for entropy in (0.0, 1.0):
             experts = team(keep=1, optimizer="adam", entropy=entropy)
@@ -673,7 +683,7 @@ class RewardTests(unittest.TestCase):
         self.assertLess(chances[1], 0.9)
         self.assertGreater(chances[1], 0.4)
 
-    def test_rewards_reach_the_routers_below(self):
+    def test_rewards_reach_the_routers_below(self) -> None:
         """Only one expert, two routers down, is ever rewarded."""
         inner = ExpertNetwork([network(INPUTS, OUTPUTS, seed=place) for place in range(2)], network(INPUTS, 2),
                               optimizer="adam")

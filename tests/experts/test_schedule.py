@@ -1,15 +1,24 @@
 """Update scheduling across dense and nested expert routes."""
+
+from __future__ import annotations
+
 from array import array
+from typing import TYPE_CHECKING, Any
 import unittest
 from unittest.mock import patch
 
 from elisa_learn import _cpu
 from elisa_learn.experts import PackedTrainingRoutes
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from elisa_learn.experts import TrainingRoute
+
 
 class ScheduleTests(unittest.TestCase):
-    def test_rate_snapshot_checks_fp32_encodings_before_dispatch(self):
-        def schedule(last):
+    def test_rate_snapshot_checks_fp32_encodings_before_dispatch(self) -> None:
+        def schedule(last: int) -> PackedTrainingRoutes:
             rates = array("f")
             rates.frombytes(array("I", [0x3F800000, last]).tobytes())
             return PackedTrainingRoutes([0.0], [0.0], [0, 0], batch_size=1, rates=rates)
@@ -21,11 +30,11 @@ class ScheduleTests(unittest.TestCase):
             with self.subTest(word=word):
                 self.assertEqual(schedule(word)._rates.tobytes(), array("I", [0x3F800000, word]).tobytes())
 
-    def test_training_keeps_the_exact_snapshot_checked_by_elisa(self):
+    def test_training_keeps_the_exact_snapshot_checked_by_elisa(self) -> None:
         rates = array("f", [0.25])
         validate = _cpu.finite_fp32_bits
 
-        def check(words):
+        def check(words: memoryview[int]) -> bool:
             self.assertTrue(words.readonly)
             rates[0] = float("nan")
             return validate(words)
@@ -36,7 +45,7 @@ class ScheduleTests(unittest.TestCase):
         self.assertIs(schedule._rates.obj, checker.call_args.args[0].obj)
         self.assertEqual(list(schedule._rates), [0.25])
 
-    def test_prefix_and_mask_schedules_agree_across_routes_and_reset(self):
+    def test_prefix_and_mask_schedules_agree_across_routes_and_reset(self) -> None:
         depths = array("I", [1, 0, 2, 1, 0])
         mask, prefix = array("I", [0]) * 5, array("I", [0]) * 6
         active, nested = array("I", [0]) * 5, array("I", [0]) * 5
@@ -52,7 +61,7 @@ class ScheduleTests(unittest.TestCase):
                 self.assertEqual(list(nested[:counts["nested"]]), [i for i in expected if not depths[i]])
             self.assertEqual(list(mask), [b - a for a, b in zip(prefix, prefix[1:])])
 
-    def test_reward_preserves_prior_gradients_and_only_adds_routers(self):
+    def test_reward_preserves_prior_gradients_and_only_adds_routers(self) -> None:
         depths = array("I", [1, 0, 2, 0])
         prefix = array("I", [0]) * 5
         active, nested = array("I", [0]) * 4, array("I", [0]) * 4
@@ -69,7 +78,7 @@ class ScheduleTests(unittest.TestCase):
             self.assertEqual(list(nested[:counts["nested"]]), [i for i in expected if not depths[i]])
             self.assertEqual(list(prefix), [sum(i < end for i in expected) for end in range(5)])
 
-    def test_short_buffers_leave_the_previous_schedule_intact(self):
+    def test_short_buffers_leave_the_previous_schedule_intact(self) -> None:
         for index in (1, 3, 4, 5):
             args = [array("I", [0, 1]), array("I", [0, 2, 3]), True,
                     array("I", [0, 0, 1]), array("I", [1, 1]), array("I", [1, 1])]
@@ -78,7 +87,7 @@ class ScheduleTests(unittest.TestCase):
             self.assertEqual(_cpu.schedule_routers(*args), dict(active=0, nested=0))
             self.assertEqual(args[3:], before)
 
-    def test_cold_route_binding_preserves_existing_adam_storage(self):
+    def test_cold_route_binding_preserves_existing_adam_storage(self) -> None:
         from elisa_learn import MultilayerGLE
         from elisa_learn.experts import ExpertNetwork
 
@@ -107,7 +116,7 @@ class ScheduleTests(unittest.TestCase):
                 self.assertIs(records[0][kept], existing)
                 self.assertEqual(records[0][missing], array("f", [0]) * size)
 
-    def test_mixed_depth_moment_edits_publish_together_after_validation(self):
+    def test_mixed_depth_moment_edits_publish_together_after_validation(self) -> None:
         from elisa_learn.experts import ExpertNetwork
         from .test_network import INPUTS, OUTPUTS, network
 
@@ -133,7 +142,7 @@ class ScheduleTests(unittest.TestCase):
                     self.assertIs(old, saved)
                     self.assertIs(current, wanted)
 
-    def test_replacing_a_bound_network_repositions_later_experts(self):
+    def test_replacing_a_bound_network_repositions_later_experts(self) -> None:
         from .test_network import INPUTS, OUTPUTS, network, team
 
         model = team()
@@ -152,7 +161,7 @@ class ScheduleTests(unittest.TestCase):
         self.assertIs(refreshed[5]["weights"], last.weights)
         self.assertIs(refreshed[4], records[4])
 
-    def test_cleared_moments_only_restart_affected_experts(self):
+    def test_cleared_moments_only_restart_affected_experts(self) -> None:
         from unittest.mock import patch
 
         from elisa_learn.experts import ExpertNetwork
@@ -176,7 +185,7 @@ class ScheduleTests(unittest.TestCase):
             self.assertIsNot(records[index][name], before[index][name])
         self.assertIs(model._bound(names)[0], records)
 
-    def test_reallocated_moments_do_not_invalidate_their_own_binding(self):
+    def test_reallocated_moments_do_not_invalidate_their_own_binding(self) -> None:
         from .test_network import team
 
         for names in (("velocity",), ("velocity", "second_moment")):
@@ -198,7 +207,7 @@ class ScheduleTests(unittest.TestCase):
                 refreshed, _, _ = model._bound(names, defer_models=True)
                 self.assertIs(refreshed[-1]["velocity"], last.velocity)
 
-    def test_router_reuses_only_cleared_gradients_after_a_complete_sequence(self):
+    def test_router_reuses_only_cleared_gradients_after_a_complete_sequence(self) -> None:
         from unittest.mock import patch
 
         from elisa_learn.experts import TrainingRoute
@@ -215,7 +224,7 @@ class ScheduleTests(unittest.TestCase):
             self.assertIs(model._router_gradients, first)
             self.assertFalse(any(first))
 
-            def interrupt(*args):
+            def interrupt(*args: object) -> bool:
                 self.assertIs(args[8]["gradients"], first)
                 first[0] = 42
                 if failure:
@@ -229,7 +238,7 @@ class ScheduleTests(unittest.TestCase):
             self.assertEqual(model.train_routes([route], eta=0.001), reference.train_routes([route], eta=0.001))
             self.assertIsNot(model._router_gradients, first)
 
-    def test_failed_routes_discard_partial_expert_gradients_before_retry(self):
+    def test_failed_routes_discard_partial_expert_gradients_before_retry(self) -> None:
         from unittest.mock import patch
 
         from elisa_learn.experts import TrainingRoute
@@ -246,7 +255,7 @@ class ScheduleTests(unittest.TestCase):
                         trainer.sleep(2)
                         trainer.train_routes([route], eta=0.001)
 
-                    def partial(*args):
+                    def partial(*args: object) -> bool:
                         gradients = args[7]["gradients"]
                         gradients[0] = 42
                         gradients[-1] = 13
@@ -262,7 +271,7 @@ class ScheduleTests(unittest.TestCase):
                     self.assertEqual(parameters(model), parameters(reference))
                     self.assertFalse(any(model._gradients))
 
-    def test_native_adam_reserves_only_awake_update_slots(self):
+    def test_native_adam_reserves_only_awake_update_slots(self) -> None:
         from unittest.mock import patch
 
         from elisa_learn.experts import TrainingRoute
@@ -273,7 +282,7 @@ class ScheduleTests(unittest.TestCase):
         train = _cpu.train_moment_routes
         maximum = 2**32 - 1
 
-        def near_limit(*args):
+        def near_limit(*args: Any) -> bool:
             steps = args[7]["steps"]
             steps[:] = array("I", [maximum - 1, maximum, maximum])
             self.assertFalse(train(*args))
@@ -295,7 +304,7 @@ class ScheduleTests(unittest.TestCase):
         with patch.object(_cpu, "train_moment_routes", side_effect=near_limit):
             model.train_routes([accumulate, route, route], eta=0.001)
 
-    def test_rejected_sequence_preserves_published_adam_clocks(self):
+    def test_rejected_sequence_preserves_published_adam_clocks(self) -> None:
         from unittest.mock import patch
 
         from .test_routes import single_awake_route
@@ -306,7 +315,7 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(list(committed), [1, 0, 0])
         model.experts[1].network._adam_steps = 2**40
 
-        def reject(*args):
+        def reject(*args: object) -> bool:
             steps = args[7]["steps"]
             self.assertEqual(list(steps), [1, 2**31, 0])
             steps[0] += 1
@@ -322,7 +331,7 @@ class ScheduleTests(unittest.TestCase):
         model.train_routes([route], eta=0.001)
         self.assertEqual([expert.network._adam_steps for expert in model.experts], [1, 2**40 + 1, 0])
 
-    def test_sequence_reserves_rates_before_a_wider_expert_can_be_selected(self):
+    def test_sequence_reserves_rates_before_a_wider_expert_can_be_selected(self) -> None:
         from unittest.mock import patch
 
         from elisa_learn.experts import ExpertNetwork, TrainingRoute
@@ -333,7 +342,7 @@ class ScheduleTests(unittest.TestCase):
         routes = [TrainingRoute(noise(INPUTS, seed), noise(OUTPUTS)) for seed in (0, 1)]
         train = _cpu.train_moment_routes
 
-        def limited(*args):
+        def limited(*args: Any) -> bool:
             args[7]["rates"] = array("f", [0]) * (4 + OUTPUTS)
             return train(*args)
 
@@ -348,7 +357,7 @@ class ScheduleTests(unittest.TestCase):
             model.train_routes(routes, eta=0.001)
             self.assertEqual(model.usage, [0, 0, 2])
 
-    def test_compact_rate_capacity_uses_widest_distinct_awake_members(self):
+    def test_compact_rate_capacity_uses_widest_distinct_awake_members(self) -> None:
         from unittest.mock import patch
 
         from elisa_learn.experts import ExpertNetwork, TrainingRoute
@@ -361,7 +370,7 @@ class ScheduleTests(unittest.TestCase):
         train = _cpu.train_sgd_routes
         required = ROWS * (9 + 5 + 2 * OUTPUTS)
 
-        def limited(*args):
+        def limited(*args: Any) -> bool:
             args[7]["rates"] = array("f", [0]) * size
             if short_gradients:
                 args[8]["gradients"] = array("f")
@@ -376,14 +385,14 @@ class ScheduleTests(unittest.TestCase):
             model.train_routes([route, route], eta=0.001)
             self.assertEqual(sum(model.usage), 4 * ROWS)
 
-    def test_route_matrix_borrows_are_independent_of_strided_snapshots(self):
+    def test_route_matrix_borrows_are_independent_of_strided_snapshots(self) -> None:
         from elisa_learn.experts._routes import TrainingRoute, _pack
 
         matrix = memoryview(array("f", range(6))).cast("B").cast("f", (2, 3))
         strided = memoryview(array("f", range(8)))[::2]
         route = TrainingRoute(matrix, strided)
 
-        def repeated(inputs, signals):
+        def repeated(inputs: memoryview[Any], signals: memoryview[Any]) -> Iterator[TrainingRoute]:
             yield TrainingRoute(inputs, signals)
             strided[0] += 1
             yield TrainingRoute(inputs, signals)
@@ -398,7 +407,7 @@ class ScheduleTests(unittest.TestCase):
             self.assertEqual(first[copied][0], before)
             self.assertEqual(last[copied][0], before + 1)
 
-        def released():
+        def released() -> Iterator[TrainingRoute]:
             yield route
             matrix.release()
             yield route
@@ -406,11 +415,11 @@ class ScheduleTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             _pack(released(), 3, 2)
 
-    def test_streamed_routes_pin_flat_arrays_before_optimizer_preparation(self):
+    def test_streamed_routes_pin_flat_arrays_before_optimizer_preparation(self) -> None:
         from elisa_learn.experts import TrainingRoute
         from .test_network import INPUTS, OUTPUTS, ROWS, noise, team
 
-        def batches():
+        def batches() -> Iterator[TrainingRoute]:
             yield route
             buffer.pop()
 
@@ -427,11 +436,11 @@ class ScheduleTests(unittest.TestCase):
                 self.assertEqual(model._step, 0)
                 buffer.append(0)
 
-    def test_invalid_route_flags_do_not_prepare_adam_or_train_earlier_batches(self):
+    def test_invalid_route_flags_do_not_prepare_adam_or_train_earlier_batches(self) -> None:
         from elisa_learn.experts import TrainingRoute
         from .test_network import INPUTS, OUTPUTS, ROWS, noise, team
 
-        def batches(field, value):
+        def batches(field: str, value: object) -> Iterator[TrainingRoute]:
             yield route
             yield TrainingRoute(route.inputs, route.signals, **{field: value})
 

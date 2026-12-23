@@ -1,48 +1,59 @@
 """Learners that take turns, sleep, wake, and still learn from rewards that come late."""
+
+from __future__ import annotations
+
 from array import array
 from random import Random
+from typing import TYPE_CHECKING, Any
 import unittest
 
 from elisa_learn import ActorCritic, MultilayerGLE
 from elisa_learn.experts import ExpertTeam
 from reinforcement.reference_actor import critic, critic_traces, policy
 
-TIMING = dict(dt=0.1, tau_m=0.1, tau_r=0.1)
-SLOW = dict(dt=0.1, tau_m=1.0, tau_r=1.0)
+if TYPE_CHECKING:
+    from elisa_learn import ActionDecision
+    from elisa_learn._types import Dynamics
+
+TIMING: Dynamics = {"dt": 0.1, "tau_m": 0.1, "tau_r": 0.1}
+SLOW: Dynamics = {"dt": 0.1, "tau_m": 1.0, "tau_r": 1.0}
 
 
-def learner(inputs, actions, *, seed=0, width=8, timing=TIMING, **options):
+def learner(inputs: int, actions: int, *, seed: int = 0, width: int = 8, timing: Dynamics = TIMING,
+            **options: Any) -> ActorCritic:
     settings = dict(actor_learning_rate=0.2, critic_learning_rate=0.2, gamma=0.9)
     return ActorCritic(MultilayerGLE.from_widths(1, [inputs, width, 1], seed=seed), actions, seed=seed, **timing,
                        **{**settings, **options})
 
 
-def frame(*values):
+def frame(*values: float) -> list[list[list[float]]]:
     return [[list(map(float, values))]]
 
 
 class Forced:
     """A router that does as it is told."""
 
-    def __init__(self, turns, count=2):
+    def __init__(self, turns: list[int], count: int = 2) -> None:
         self.choices, self._turns, self.errors = count, iter(turns), {}
         self.rewards = []
 
-    def select_action(self, inputs=None, *, available_actions=None, environment=0):
+    def select_action(self, inputs: list[list[list[float]]] | None = None, *,
+                      available_actions: list[int] | None = None, environment: int = 0) -> Any:  # noqa: ANN401 - has an action
         self.offered = available_actions
         choice = type("Choice", (), {})()
         choice.action = next(self._turns) if available_actions is None else available_actions[0]
         return choice
 
-    def report_reward(self, reward, next_inputs=None, **options):
+    def report_reward(self, reward: float, next_inputs: list[list[list[float]]] | None = None,
+                      **options: object) -> None:
         self.rewards.append(reward)
 
-    def rest(self, *, environment=0):
+    def rest(self, *, environment: int = 0) -> None:
         pass
 
 
 class SleepTests(unittest.TestCase):
-    def activity(self, way, **options):
+    def activity(self, way: str, **options: Any) -> tuple[list[float], list[float], ExpertTeam]:
         """Expert zero's activity when it falls asleep, and when it wakes three steps later."""
         experts = [learner(2, 2, seed=place, timing=SLOW) for place in range(2)]
         team = ExpertTeam(experts, Forced([0, 0, 1, 1, 1, 0]), sleep=way, **options)
@@ -50,7 +61,7 @@ class SleepTests(unittest.TestCase):
         seen = []
         expected = experts[0].select_action
 
-        def spy(inputs=None, **rest):
+        def spy(inputs: list[list[list[float]]] | None = None, **rest: Any) -> ActionDecision:
             seen.append(list(soma))
             return expected(inputs, **rest)
 
@@ -63,7 +74,7 @@ class SleepTests(unittest.TestCase):
             team.select_action()
         return before, seen[-1], team
 
-    def test_an_expert_wakes_as_its_sleep_says(self):
+    def test_an_expert_wakes_as_its_sleep_says(self) -> None:
         before, after, team = self.activity("freeze")
         self.assertEqual(after, before)
         self.assertEqual(team.usage, [3, 3])
@@ -76,7 +87,7 @@ class SleepTests(unittest.TestCase):
         before, after, _ = self.activity("slow", slowdown=4)
         self.assertEqual(after, before)
 
-    def test_an_event_wakes_an_expert(self):
+    def test_an_event_wakes_an_expert(self) -> None:
         experts, router = [learner(2, 2, seed=place) for place in range(2)], Forced([0] * 3)
         team = ExpertTeam(experts, router, wake={1: lambda seen: seen[0][0][0] > 0.5})
         team.select_action(frame(0, 0))
@@ -89,7 +100,7 @@ class SleepTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "select"):
             team.report_reward(0.0, terminated=True)
 
-    def test_a_late_reward_finds_an_expert_that_sleeps(self):
+    def test_a_late_reward_finds_an_expert_that_sleeps(self) -> None:
         """The first expert's choice is paid for two steps after it went to sleep, as if it had stayed awake."""
         changes = []
         for turns in ([0, 1, 1], [0, 0, 0]):
@@ -113,7 +124,7 @@ class SleepTests(unittest.TestCase):
             self.assertGreater(asleep, 0.2 * awake)
         self.assertGreater(changes[0][1], 0.0)
 
-    def test_learning_from_errors_is_one_step_of_the_rule(self):
+    def test_learning_from_errors_is_one_step_of_the_rule(self) -> None:
         one = learner(2, 2, lambda_actor=0.5, lambda_critic=0.5, gamma=0.9)
         one.select_action(frame(1, 0))
         one.report_reward(0.0, frame(0, 1))
@@ -134,7 +145,7 @@ class SleepTests(unittest.TestCase):
 class LearningTests(unittest.TestCase):
     """Two rooms want opposite answers, and each expert starts out able to learn only what one head can hold."""
 
-    def play(self, agent, episodes, generator):
+    def play(self, agent: ExpertTeam, episodes: int, generator: Random) -> float:
         earned = []
         for _ in range(episodes):
             room, cue = generator.randrange(2), generator.choice((-1.0, 1.0))
@@ -145,12 +156,12 @@ class LearningTests(unittest.TestCase):
             earned.append(reward)
         return sum(earned[-200:]) / 200
 
-    def test_a_team_learns_to_share_the_work(self):
+    def test_a_team_learns_to_share_the_work(self) -> None:
         experts = [learner(3, 2, seed=place, width=2) for place in (1, 2)]
         team = ExpertTeam(experts, learner(3, 2, seed=3, width=8))
         self.assertGreater(self.play(team, 3000, Random(1)), 0.75)
 
-    def test_teams_of_teams(self):
+    def test_teams_of_teams(self) -> None:
         earned = []
         for seed in (0, 10, 20):
             inner = ExpertTeam([learner(3, 2, seed=seed + place, width=2) for place in (1, 2)],
@@ -161,7 +172,7 @@ class LearningTests(unittest.TestCase):
             self.assertEqual(sum(inner.usage), team.usage[0])
         self.assertGreater(sorted(earned)[1], 0.9)
 
-    def test_a_dear_expert_is_left_alone(self):
+    def test_a_dear_expert_is_left_alone(self) -> None:
         team = ExpertTeam([learner(3, 2, seed=1), learner(3, 2, seed=2)], learner(3, 2, seed=3), price=0.5,
                           costs=[1.0, 0.0])
         self.play(team, 1500, Random(3))
@@ -169,8 +180,9 @@ class LearningTests(unittest.TestCase):
         self.play(team, 200, Random(4))
         self.assertLess(team.usage[0] - before, 40)
 
-    def test_bad_teams_are_refused(self):
+    def test_bad_teams_are_refused(self) -> None:
         experts = [learner(3, 2), learner(3, 2)]
+        wrong: dict[str, Any]
         for wrong in (dict(sleep="deeply"), dict(sleep=["reset"]), dict(half_life=0.0), dict(costs=[1.0])):
             with self.assertRaises(ValueError):
                 ExpertTeam(experts, learner(3, 2), **wrong)

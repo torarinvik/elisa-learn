@@ -1,5 +1,7 @@
 """Expert networks that learn from many examples in one call, against the same lessons one by one."""
 
+from __future__ import annotations
+
 import signal
 import threading
 import unittest
@@ -19,7 +21,7 @@ class FitTest(unittest.TestCase):
     def setUp(self) -> None:
         self.draw = Random(4)
 
-    def normal(self, count: int) -> array:
+    def normal(self, count: int) -> array[float]:
         return array("f", (self.draw.gauss(0, 1) for _ in range(count)))
 
     @staticmethod
@@ -34,7 +36,7 @@ class FitTest(unittest.TestCase):
         return ([[list(getattr(layer, name)) for layer in network.layers for name in KEPT] for network in networks],
                 [(network._steps, network._adam_steps) for network in networks], list(team.usage), team._step, list(team._memory))
 
-    def lesson(self, team: ExpertNetwork, inputs: array, targets: array, explore: bool) -> None:
+    def lesson(self, team: ExpertNetwork, inputs: array[float], targets: array[float], explore: bool) -> None:
         answers = team.rows(inputs, explore=explore)
         signals = array("f", (wanted - answer for wanted, answer in zip(targets, answers)))
         rewards = [-sum(signal * signal for signal in signals[row:row + OUTPUTS]) / 2 for row in range(0, len(signals), OUTPUTS)]
@@ -43,6 +45,7 @@ class FitTest(unittest.TestCase):
     def test_a_fit_is_what_its_lessons_would_be(self) -> None:
         inputs, targets = self.normal(2 * ROWS * INPUTS), self.normal(2 * ROWS * OUTPUTS)
         cases: list[dict[str, Any]] = [{}, {"momentum": 0.5}, {"optimizer": "adam", "weight_decay": 0.01}]
+        settings: dict[str, Any]
         for settings in cases:
             for keep, explore in ((1, False), (1, True), (2, True)):
                 with self.subTest(settings=settings, keep=keep, explore=explore):
@@ -60,7 +63,7 @@ class FitTest(unittest.TestCase):
                     # The rewards here are sums of doubles, so what the router learns from them may differ in the last digit.
                     self.assert_close(self.state(fitted), self.state(taught))
 
-    def assert_close(self, found: Any, wanted: Any) -> None:
+    def assert_close(self, found: Any, wanted: Any) -> None:  # noqa: ANN401 - numbers, or lists of them
         if isinstance(found, float):
             self.assertAlmostEqual(found, wanted, places=5)
         elif isinstance(found, int):
