@@ -21,8 +21,7 @@ module GoalRoutes:
                 leaders[before] <- place.u32() if before < leaders.len
 
         def copied[Number](source: view[Number], copy: mutable view[Number]) -> void can[Abort.Panic]:
-            for place, value in source.enumerate() |copy|:
-                copy[place] <- value
+            copy[0:source.len] <- source
 
         def pairs[Number](codes: view[f32], width: usize, actions: view[Number], each: usize, horizon: usize, read: mutable view[f32], taken: mutable view[Number]) -> bool can[Abort.Panic]:
             return false if width == 0 or each == 0 or actions.len % each != 0

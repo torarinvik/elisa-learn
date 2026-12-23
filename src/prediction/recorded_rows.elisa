@@ -18,8 +18,6 @@ module Recordings:
         # Copy the row at INDEX into ROW, whose length is the width of all of them.
         def read(rows: RecordedRows, index: usize, row: mutable view[f64]) -> void can[Abort.Panic]:
             if rows.singles.len != 0:
-                for place, value in rows.singles[index * row.len:(index + 1) * row.len].enumerate() |row|:
-                    row[place] <- value.f64()
+                row[:] <- [value.f64() for value in rows.singles[index * row.len:(index + 1) * row.len]]
             else:
-                for place, value in rows.doubles[index * row.len:(index + 1) * row.len].enumerate() |row|:
-                    row[place] <- value
+                row[:] <- rows.doubles[index * row.len:(index + 1) * row.len]

@@ -77,8 +77,7 @@ module Corrections:
             value > 0.0 and finite(value)
 
         def copied(source: view[f64], copy: mutable view[f64]) -> void can[Abort.Panic]:
-            for index, value in source.enumerate() |copy|:
-                copy[index] <- value
+            copy[0:source.len] <- source
 
         def composed(correction: Correction) -> bool can[Abort.Panic]:
             correction.counts[CorrectionCount::Groups] != 0
@@ -102,8 +101,7 @@ module Corrections:
 
         # A diagonal of the square root of the precision, and no evidence.
         def prior(upper: mutable view[f64], width: usize, precision: f64) -> void can[Abort.Panic]:
-            for index in 0..<upper.len |upper|:
-                upper[index] <- 0.0
+            upper[:] <- [0.0 for _ in upper]
             for row in 0..<width |upper, offset: usize = 0|:
                 upper[offset] <- sqrt(precision)
                 offset <- offset + (width - row)
@@ -168,8 +166,7 @@ module Corrections:
             head = try shared_head(correction, means.len != 0)
             basis = CorrectionLayout::basis(correction)
             if means.len != 0:
-                for place in 0..<basis.len |basis|:
-                    basis[place] <- Activity.rate(place)
+                basis[:] <- [Activity.rate(place) for place in 0..<basis.len]
             catch SquareRootRidge::forecast(head.upper, head.weights, correction.values[0], point, CorrectionLayout::catalog(correction), actions, basis, CorrectionLayout::design(correction), means, variances):
                 _:
                     pass
@@ -184,8 +181,7 @@ module Corrections:
                         pass
                     error reason:
                         raise translated(reason)
-                for output in 0..<means.len |means|:
-                    means[output] <- baseline(correction, action, output) + means[output]
+                means[:] <- [baseline(correction, action, output) + means[output] for output in 0..<means.len]
             if variance.len != 0:
                 variance[0] <-
                     catch SquareRootRidge::variance(CorrectionLayout::head(correction, index).upper, design):
@@ -208,8 +204,8 @@ module Corrections:
                     raise CorrectionError.Shape if index.u64() > heads
                     if index == 0:
                         variances[row] <- unlearned if width != 0
-                        for output in 0..<outputs |means|:
-                            means[row * outputs + output] <- baseline(correction, action.usize(), output)
+                        means[row * outputs:(row + 1) * outputs] <-
+                            [baseline(correction, action.usize(), output) for output in 0..<outputs]
                     else:
                         copied(point, design)
                         try forecast_learned(correction, design, action.usize(), index - 1, means[row * outputs:(row + 1) * outputs], variances[row * width:(row + 1) * width])
@@ -229,8 +225,7 @@ module Corrections:
                     try forecast_learned(correction, design, action.usize(), index - 1, means, variance)
                 else:
                     variance[0] <- prior_variance(design, correction.values[0]) if variance.len != 0
-                    for output in 0..<means.len |means|:
-                        means[output] <- baseline(correction, action.usize(), output)
+                    means[:] <- [baseline(correction, action.usize(), output) for output in 0..<means.len]
             raise CorrectionError.Nonfinite if (any mean in means where not finite(mean)) or (any value in variance where not finite(value))
 
         def forecast(correction: Correction, hidden: usize, rates: usize, actions: view[u64], means: mutable view[f64], variances: mutable view[f64]) -> void error[CorrectionError] can[Abort.Panic, Activity]:
@@ -250,8 +245,7 @@ module Corrections:
         def designed(correction: Correction, point: view[f64], action: usize, design: mutable view[f64]) -> void can[Abort.Panic]:
             if composed(correction):
                 for group, coefficient in described(correction, action).enumerate() |design|:
-                    for column, value in point.enumerate() |design|:
-                        design[group * point.len + column] <- coefficient * value
+                    design[group * point.len:(group + 1) * point.len] <- [coefficient * value for value in point]
             else:
                 copied(point, design)
 
@@ -344,8 +338,7 @@ module Corrections:
         # Fill in the counts of a correction with room for ROOM heads that reads these of the hidden rates.
         def describe(counts: mutable view[u64], hidden: u64, selected: view[u64], groups: u64, actions: u64, outputs: u64, room: u64) -> void error[CorrectionError] can[Abort.Panic]:
             raise CorrectionError.Shape if counts.len == 0 or counts.len != CorrectionLayout::counts_length(selected.len.u64(), actions if groups == 0 else 1, room)
-            for index in 0..<counts.len |counts|:
-                counts[index] <- 0
+            counts[:] <- [0 for _ in counts]
             for index, value in fixed[:].enumerate() |counts, fixed: u64[6] = [hidden, selected.len.u64(), groups, actions, outputs, room]|:
                 counts[index] <- value
             _ = try values(counts)
@@ -377,8 +370,7 @@ module Corrections:
             try checked(correction)
             raise CorrectionError.Setting if not positive(rule.precision) or not positive(rule.noise) or (any coefficient in catalog where not finite(coefficient))
             raise CorrectionError.Shape if catalog.len != CorrectionLayout::catalog(correction).len
-            for index in 0..<correction.values.len |correction|:
-                correction.values[index] <- 0.0
+            correction.values[:] <- [0.0 for _ in correction.values]
             correction.values[0] <- rule.precision
             correction.values[1] <- rule.noise
             copied(catalog, CorrectionLayout::catalog(correction))
@@ -471,8 +463,8 @@ module Corrections:
         def grow(source: Correction, target: Correction) -> void error[CorrectionError] can[Abort.Panic]:
             try checked(source)
             raise CorrectionError.Shape if target.counts.len < source.counts.len
-            for index in 0..<target.counts.len |target|:
-                target.counts[index] <- source.counts[index] if index < CorrectionCount::Room else 0
+            target.counts[:] <-
+                [source.counts[index] if index < CorrectionCount::Room else 0 for index in 0..<target.counts.len]
             target.counts[CorrectionCount::Room] <- source.counts[CorrectionCount::Room] + (target.counts.len - source.counts.len).u64()
             try Corrections::move(source, target)
 

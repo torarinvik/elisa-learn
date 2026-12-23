@@ -314,8 +314,7 @@ module WorldModels:
         def begin(model: WorldModel, rule: WorldRule) -> void error[WorldError] can[Abort.Panic]:
             raise WorldError.Setting if not valid(rule.shape) or not (rule.withhold >= 0.0 and rule.withhold < 1.0)
             raise WorldError.Shape if memory(model.network.counts, rule.shape) != model.memory.len
-            for place in 0..<model.memory.len:
-                model.memory[place] <- 0.0
+            model.memory[:] <- [0.0 for _ in model.memory]
             model.memory[WorldCell::Features] <- rule.shape.features.f64()
             model.memory[WorldCell::State] <- rule.shape.state.f64()
             model.memory[WorldCell::Actions] <- rule.shape.actions.f64()
@@ -342,8 +341,7 @@ module WorldModels:
             _ = try checked(model)
             model.memory[WorldCell::Said] <- 0.0
             model.memory[WorldCell::Observed] <- 0.0
-            for place in WorldCell::Fixed..<model.memory.len:
-                model.memory[place] <- 0.0
+            model.memory[WorldCell::Fixed:model.memory.len] <- [0.0 for _ in WorldCell::Fixed..<model.memory.len]
 
         # Move on in the world by one action that takes LENGTH.
         def predict(model: WorldModel, rule: NetworkRule, action: WorldActions, length: f64) -> void error[WorldError] can[Abort.Panic, Memory.Allocate]:
