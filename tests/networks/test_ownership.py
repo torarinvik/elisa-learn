@@ -12,7 +12,7 @@ from typing import Any
 import unittest
 from weakref import ref
 
-from elisa_learn import MultilayerGLE
+from elisa_learn import GLEPopulation, MultilayerGLE
 
 BEFORE = Path(__file__).with_name("before_ownership")
 TIMING = {"dt": 0.1, "tau_m": 1.0, "tau_r": 1.0}
@@ -172,6 +172,30 @@ class OwnershipTests(unittest.TestCase):
         self.assertNotEqual(seen[0], seen[1])
         self.assertIs(model._owned, owned)
         self.assertEqual(model.state_dict()["layers"], reference.state_dict()["layers"])
+
+    def test_a_checkpoint_without_moments_starts_them_again(self) -> None:
+        saved = network().state_dict()
+        settings: dict[str, Any] = {"eta": 0.1, "momentum": 0.9, "reset_each_epoch": False, **TIMING}
+        frames = [values(6, 1)] * 3, [values(4, 2)] * 3
+        model = MultilayerGLE.from_state_dict(saved)
+        losses = list(model.fit(*frames, epochs=3, callback=lambda epoch, _: model.load_state_dict(saved), **settings))
+        self.assertEqual(losses, losses[:1] * 3)
+
+    def test_the_networks_of_a_population_learn_as_each_would_alone(self) -> None:
+        settings: dict[str, Any] = {"eta": 0.1, "momentum": 0.9, "epochs": 3, **TIMING}
+        frames = [values(6, 1)] * 3, [values(4, 2)] * 3
+        members = [MultilayerGLE.from_widths(2, (3, 4, 2), seed=seed) for seed in (1, 2, 3)]
+        alone = [member.copy() for member in members]
+        views = [member.layers[0].weights for member in members]
+        members[1].set_eta_scale(0, 0.5)
+        alone[1].set_eta_scale(0, 0.5)
+        seen: list[int] = []
+        GLEPopulation(members).fit([frames[0]] * 3, [frames[1]] * 3, callback=lambda epoch, _: seen.append(epoch), **settings)
+        self.assertEqual(seen, [0, 1, 2])
+        for member, one, view in zip(members, alone, views):
+            one.fit(*frames, **settings)
+            self.assertEqual(member.state_dict(), one.state_dict())
+            self.assertNotEqual(list(member.layers[0].weights), list(view))
 
     def test_a_part_and_moments_gained_together_lie_apart(self) -> None:
         for names in (("velocity",), ("velocity", "second_moment")):
