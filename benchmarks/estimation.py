@@ -99,9 +99,9 @@ CONTROLS = (
     *((f"categorical smoothing, {states} states x 16,384 steps", "smooth_belief",
        partial(categorical_smoothing, states)) for states in (2, 16)),
     ("mixture trust, 4 members x 8,192 steps", "combine_sequence", mixture),
-    ("UCB, 16,384 steps", "ucb_batch", partial(bandit, UCB)),
-    ("Thompson sampling, 16,384 steps", "thompson_batch", partial(bandit, ThompsonSampling)),
-    ("linear bandit, 4,096 steps", "linear_batch", partial(bandit, LinearBandit, steps=4096, arms=8)),
+    ("UCB, 16,384 steps", "bandit_play", partial(bandit, UCB)),
+    ("Thompson sampling, 16,384 steps", "bandit_play", partial(bandit, ThompsonSampling)),
+    ("linear bandit, 4,096 steps", "bandit_play", partial(bandit, LinearBandit, steps=4096, arms=8)),
 )
 
 

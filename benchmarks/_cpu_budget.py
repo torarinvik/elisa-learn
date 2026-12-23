@@ -161,7 +161,7 @@ def load_binding(directory: FilePath, obj: Path, source_text: str, module: str, 
         if module == "_cpu":
             link += ["-framework", "Accelerate"]
     subprocess.run(["cc", "-O2", "-fPIC", *link, "-I", sysconfig.get_path("include"), wrapper, obj,
-                    os.environ["ELISA_RUNTIME_OBJ"], "-lm", "-o", binary], check=True, timeout=35)
+                    os.environ["ELISA_RUNTIME_OBJ"], "-lm", "-o", binary], check=True, timeout=180)
     spec = spec_from_file_location(module, binary)
     extension = module_from_spec(spec)
     spec.loader.exec_module(extension)
