@@ -382,6 +382,8 @@ LIBRARY_TESTS := build/ridge_direct \
 	build/neuron_consumer \
 	build/adapter_consumer \
 	build/contingency_consumer
+# The GPU backend built here, if any, and its folder: the C callers train on it too.
+BUILT_GPU = $(patsubst %,% src/elisa_learn,$(firstword $(foreach gpu,metal cuda rocm,$(if $(wildcard src/elisa_learn/_$(gpu).dylib src/elisa_learn/_$(gpu).so),$(gpu)))))
 # The Elisa and C callers need no Python: `make test-library PYTHON=` tests them alone. The last line compares
 # the Python binding with both.
 test-library: library $(LIBRARY_TESTS)
@@ -394,14 +396,14 @@ test-library: library $(LIBRARY_TESTS)
 	./build/table_consumer build/library_test/flowers.csv
 	./build/network_consumer build/library_test/network
 	./build/observed_fit_consumer build/library_test/best build/library_test/fit
-	./build/block_consumer build/library_test/block $(if $(wildcard src/elisa_learn/_metal.dylib),metal src/elisa_learn)
-	./build/device_fit_consumer $(if $(wildcard src/elisa_learn/_metal.dylib),metal src/elisa_learn)
-	./build/credit_consumer $(if $(wildcard src/elisa_learn/_metal.dylib),metal src/elisa_learn)
+	./build/block_consumer build/library_test/block $(BUILT_GPU)
+	./build/device_fit_consumer $(BUILT_GPU)
+	./build/credit_consumer $(BUILT_GPU)
 	./build/protection_consumer
 	./build/policy_consumer build/library_test/policy
 	./build/actor_consumer build/library_test/actor
 	./build/quantile_consumer
-	./build/rollout_consumer build/library_test/acting build/library_test/rollout $(if $(wildcard src/elisa_learn/_metal.dylib),metal src/elisa_learn)
+	./build/rollout_consumer build/library_test/acting build/library_test/rollout $(BUILT_GPU)
 	./build/exploration_consumer build/library_test/exploration
 	./build/estimation_consumer
 	./build/mixture_consumer build/library_test/mixture

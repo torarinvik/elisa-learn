@@ -1,4 +1,4 @@
-"""The library's block learning against `MultilayerGLE.train_blocks`: bit for bit on Metal, within rounding on the CPU."""
+"""The library's block learning against `MultilayerGLE.train_blocks`: bit for bit on a GPU, within rounding on the CPU."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from pathlib import Path
 from random import Random
 from typing import TYPE_CHECKING, Any
 
-from elisa_learn import GLEPopulation, MultilayerGLE
+from elisa_learn import GLEPopulation, MultilayerGLE, available_devices
 from elisa_learn.networks import (
     BlockLearner,
     Cancellation,
@@ -43,12 +43,8 @@ CASES: tuple[tuple[dict[str, Any], float, str, dict[str, Any]], ...] = (
 )
 
 
-def metal() -> bool:
-    try:
-        MultilayerGLE.from_widths(1, [1, 1], device="metal")
-    except (RuntimeError, OSError):
-        return False
-    return True
+# The GPU that networks train on here. Without one, the tests that need it are skipped.
+GPU = next((device for device in available_devices() if device != "cpu"), "")
 
 
 def frames(seed: int, count: int) -> array[float]:
@@ -83,42 +79,42 @@ class BlockLearnerTests(unittest.TestCase):
         self.assertEqual(len(ours), len(theirs))
         self.assertLess(max(abs(a - b) for a, b in zip(ours, theirs)), scale)
 
-    @unittest.skipUnless(metal(), "needs Metal")
+    @unittest.skipUnless(GPU, "needs a GPU: build the Metal, CUDA or ROCm backend")
     def test_a_network_learns_as_multilayer_gle_does(self) -> None:
         inputs, targets = lessons(1)
         rule: dict[str, Any]
         settings: dict[str, Any]
         for number, (settings, eta, optimizer, rule) in enumerate(CASES):
             reference = MultilayerGLE.from_widths(BATCH, WIDTHS, activation=ACTIVATIONS[0], output_activation=ACTIVATIONS[1],
-                                                  seed=number, device="metal")
+                                                  seed=number, device=GPU)
             expected = [reference.train_blocks(shaped(inputs, STEPS, BATCH, WIDTHS[0]), shaped(targets, STEPS, BATCH, WIDTHS[-1]),
                                                block=6, eta=eta, **referred(settings, optimizer, rule)) for _ in range(4)]
             layers = reference.state_dict()["layers"]
-            for device in ("metal", "cpu"):
+            for device in (GPU, "cpu"):
                 with self.subTest(case=number, device=device):
                     network = DenseNetwork(BATCH, WIDTHS, ACTIVATIONS, seed=number, optimizer=optimizer)
                     learner = BlockLearner(network, block=6, device=device, **settings)
                     losses = learner.train(inputs, targets, rates=[eta] * 4, **TIMING, **rule).losses
                     for place, layer in enumerate(layers):
                         for part in ("weights", "bias"):
-                            if device == "metal":
+                            if device == GPU:
                                 self.assertEqual(list(network.part(place, part)), list(layer[part]))
                             else:
                                 self.assert_close(network.part(place, part), layer[part], 1e-4)
-                    self.assert_close(losses, expected, 1e-12 if device == "metal" else 1e-5)
+                    self.assert_close(losses, expected, 1e-12 if device == GPU else 1e-5)
 
-    @unittest.skipUnless(metal(), "needs Metal")
+    @unittest.skipUnless(GPU, "needs a GPU: build the Metal, CUDA or ROCm backend")
     def test_a_population_learns_as_gle_population_does(self) -> None:
         inputs, targets = lessons(3, networks=3)
         rule: dict[str, Any]
         settings: dict[str, Any]
         for number, (settings, eta, optimizer, rule) in enumerate(CASES):
             reference = GLEPopulation.from_widths(3, BATCH, WIDTHS, activation=ACTIVATIONS[0], output_activation=ACTIVATIONS[1],
-                                                  seed=number, device="metal")
+                                                  seed=number, device=GPU)
             expected = [reference.train_blocks(shaped(inputs, 3, STEPS, BATCH, WIDTHS[0]),
                                                shaped(targets, 3, STEPS, BATCH, WIDTHS[-1]), block=6, eta=eta,
                                                **referred(settings, optimizer, rule)) for _ in range(3)]
-            for device, tolerance in (("metal", 1e-12), ("cpu", 1e-5)):
+            for device, tolerance in ((GPU, 1e-12), ("cpu", 1e-5)):
                 with self.subTest(case=number, device=device):
                     population = DensePopulation(3, BATCH, WIDTHS, ACTIVATIONS, seed=number, optimizer=optimizer)
                     learner = BlockLearner(population, block=6, device=device, **settings)
@@ -126,7 +122,7 @@ class BlockLearnerTests(unittest.TestCase):
                     for ours, theirs in zip(losses, expected):
                         self.assert_close(ours, theirs, tolerance)
 
-    @unittest.skipUnless(metal(), "needs Metal")
+    @unittest.skipUnless(GPU, "needs a GPU: build the Metal, CUDA or ROCm backend")
     def test_sequences_learn_as_train_sequences_does(self) -> None:
         inputs, targets = lessons(5, steps=30)
         rule: dict[str, Any]
@@ -135,14 +131,14 @@ class BlockLearnerTests(unittest.TestCase):
             if settings["boundary"] != "zero" or settings.get("trust"):
                 continue
             reference = MultilayerGLE.from_widths(BATCH, WIDTHS, activation=ACTIVATIONS[0], output_activation=ACTIVATIONS[1],
-                                                  seed=number, device="metal")
+                                                  seed=number, device=GPU)
             options = referred(settings, optimizer, rule)
             del options["boundary"]
             for _ in range(3):
                 reference.train_sequences(shaped(inputs, 5, 6, BATCH, WIDTHS[0]), shaped(targets, 5, 6, BATCH, WIDTHS[-1]),
                                           eta=eta, **options)
             layers = reference.state_dict()["layers"]
-            for device, tolerance in (("metal", 1e-9), ("cpu", 1e-4)):
+            for device, tolerance in ((GPU, 1e-9), ("cpu", 1e-4)):
                 with self.subTest(case=number, device=device):
                     network = DenseNetwork(BATCH, WIDTHS, ACTIVATIONS, seed=number, optimizer=optimizer)
                     learner = BlockLearner(network, block=6, sequence=6, device=device, **settings)
@@ -153,7 +149,7 @@ class BlockLearnerTests(unittest.TestCase):
     def test_calls_and_checkpoints_split_a_training_anywhere(self) -> None:
         inputs, targets = lessons(7, networks=2)
         with tempfile.TemporaryDirectory() as folder:
-            for device in ("cpu", "metal") if metal() else ("cpu",):
+            for device in ("cpu", GPU) if GPU else ("cpu",):
                 rule: dict[str, Any]
                 settings: dict[str, Any]
                 for number, (settings, eta, optimizer, rule) in enumerate(CASES):
