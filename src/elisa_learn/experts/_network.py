@@ -97,10 +97,8 @@ class ExpertNetwork:
         self._route_pending = array("I", [0]) * count
         self._taken = array("I", [0]) * count
         self._ran, self._inner_ran, self._kept = (), (), Workspace()
-        self._over, self._router_taught = 1, False
-        self._pending = None
-        self._rewarded = False
-        self._taught = False
+        self._over, self._pending = 1, None
+        self._router_taught = self._rewarded = self._taught = False
         self._networks = {place: expert.network for place, expert in enumerate(self.experts)
                           if isinstance(expert, RowTrainer)}
         self._forward_valid = False

@@ -60,7 +60,7 @@
 16 61 src/elisa_learn/experts/_fit.py
 9 35 src/elisa_learn/experts/_flat_storage.py
 4 34 src/elisa_learn/experts/_growth.py
-40 327 src/elisa_learn/experts/_network.py
+40 325 src/elisa_learn/experts/_network.py
 16 261 src/elisa_learn/experts/_routes.py
 12 67 src/elisa_learn/experts/_team.py
 2 8 src/elisa_learn/exploration/_bandits.py
@@ -74,7 +74,7 @@
 15 79 src/elisa_learn/models/_world_model.py
 3 21 src/elisa_learn/networks/_between_passes.py
 1 8 src/elisa_learn/networks/_competing_mixture.py
-9 25 src/elisa_learn/networks/_dense_network.py
+9 26 src/elisa_learn/networks/_dense_network.py
 6 15 src/elisa_learn/networks/_dense_team.py
 4 22 src/elisa_learn/networks/_mixture_learner.py
 45 166 src/elisa_learn/networks/_native_fit.py

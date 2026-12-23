@@ -36,7 +36,10 @@ every plan before the second, and leaves the model where it stands: `means` and
 `ended`, the chance that the episode is over, a number.
 
 `plan` takes rounds of a search that `elisa_learn_plans_begin` started, and
-scores its plans as `elisa_learn_plans_score` does.
+scores its plans as `elisa_learn_plans_score` does. `plan_with` plans with as many
+models as `trust` has numbers, each trusted that much, and `curiosity` rewards what
+they disagree about. The arrays of the models follow each other in `counts`, `cells`
+and `memory`.
 """
 include "../prediction/world_checkpoint.elisa"
 include "../prediction/world_planning.elisa"
@@ -156,10 +159,18 @@ module WorldInterface:
                 error reason: refused(reason)
 
         def plan(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], rule: ElisaLearnWorldRule&, state: mutable view[f64], random: mutable view[f64], rounds: u64, gamma: f64, caution: f64) -> i32 can[Abort.Panic, Memory.Allocate]:
-            return Shape if memory.len <= WorldCell::Fixed
-            catch WorldPlanning::plan(model_of(counts, cells, memory), ruled(rule), state, random, rounds.usize(), Planning::PlanScoring{gamma: gamma, caution: caution, curiosity: 0.0, width: memory[WorldCell::Features].usize()}):
-                _: Success
-                error reason: refused(reason)
+            trust: f64[1] = [1.0]
+            plan_with(counts, cells, memory, trust[:], rule, state, random, rounds, gamma, caution, 0.0)
+
+        def plan_with(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], trust: view[f64], rule: ElisaLearnWorldRule&, state: mutable view[f64], random: mutable view[f64], rounds: u64, gamma: f64, caution: f64, curiosity: f64) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch WorldModels::standing_in_turn(model_of(counts, cells, memory), trust.len, ruled(rule)):
+                stands:
+                    return Shape if stands.count == 0
+                    catch WorldPlanning::plan(&stands, trust, state, random, rounds.usize(), Planning::PlanScoring{gamma: gamma, caution: caution, curiosity: curiosity, width: stands[0].shape.features}):
+                        _: Success
+                        error reason: refused(reason)
+                error reason:
+                    refused(reason)
 
         def save(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             catch WorldCheckpoints::save(model_of(counts, cells, memory), path):
@@ -181,5 +192,6 @@ export fn elisa_learn_world_correct(counts: mutable view[u64], cells: mutable vi
 export fn elisa_learn_world_belief(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], means: mutable view[f64], variances: mutable view[f64]) -> i32 = WorldInterface::belief
 export fn elisa_learn_world_imagine(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], rule: ElisaLearnWorldRule&, plans: u64, choices: view[u32], vectors: view[f32], means: mutable view[f32], variances: mutable view[f32], rewards: mutable view[f32], ended: mutable view[f32]) -> i32 = WorldInterface::imagine
 export fn elisa_learn_world_plan(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], rule: ElisaLearnWorldRule&, state: mutable view[f64], random: mutable view[f64], rounds: u64, gamma: f64, caution: f64) -> i32 = WorldInterface::plan
+export fn elisa_learn_world_plan_with(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], trust: view[f64], rule: ElisaLearnWorldRule&, state: mutable view[f64], random: mutable view[f64], rounds: u64, gamma: f64, caution: f64, curiosity: f64) -> i32 = WorldInterface::plan_with
 export fn elisa_learn_world_save(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], path: cstr) -> i32 = WorldInterface::save
 export fn elisa_learn_world_load(counts: mutable view[u64], cells: mutable view[f32], memory: mutable view[f64], path: cstr) -> i32 = WorldInterface::load

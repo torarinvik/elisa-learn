@@ -147,6 +147,13 @@ class WorldModel(Estimator):
             self._acting_at = self._learned
         return self._acting
 
+    def _standing(self):
+        """The layers of the network that follows the world, how they integrate, and what else a native search reads."""
+        own = self._actor()
+        layers, configured = own.network._cpu_bindings(self._timing["dt"])
+        return layers, configured, {"layers": len(layers), "settings": len(configured), "shape": self._shape,
+                                    "observed": self._pending(1), "pace": {**self._timing, "threads": own._threads}}
+
     def _planner(self, rows):
         """A trainer to follow so many plans with, kept for the next ones until some layer is made or set differently."""
         if self._ahead_at != _latest_change[0] or len(self._ahead) > 3:

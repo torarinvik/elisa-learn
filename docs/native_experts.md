@@ -181,6 +181,13 @@ selected layers. Choice and scratch contents may change on failure.
 
 ## Many batches in one call
 
+A program that keeps its experts as an `ExpertMixture` learns from many examples with
+`ExpertMixtures::practise_until` in
+[`mixture_practice.elisa`](../src/experts/mixture_practice.elisa), by any aim that
+compares rows. With `ExpertMixtures::contend` the experts compete for them, and the
+call returns whenever they should change. An installed `Cancellation` handler ends
+either between two batches.
+
 For a sequence of equally sized batches, include `src/experts/training.elisa`
 and call `Routing::train_routes` (also exposed as `_cpu.train_routes`).
 

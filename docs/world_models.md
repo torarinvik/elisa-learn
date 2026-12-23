@@ -76,9 +76,9 @@ print(plan.actions)               # [1, 1, 1]: on to the right
 `BeliefPlanner` tries many plans in the model and returns the one that
 should bring the most reward. `caution=` avoids what the model is unsure
 of. Give it several models, trained apart, and `curiosity=` seeks out what
-they disagree about, where there is something to learn. Elisa draws the plans
-and scores them. A model of your own, or a `score=`, is called from Python
-once in each round.
+they disagree about, where there is something to learn. The whole search is one
+native call, which Ctrl-C ends between two rounds. With a model of your own, or a
+`score=`, Python calls it once in each round.
 
 [Programs without Python](library.md#predictions-from-c) can train such a model,
 follow a world with it and plan.

@@ -143,6 +143,51 @@ static void planned(World world) {
     free(stood);
 }
 
+/* Several models plan together, each as far as it is trusted: in one call as when the caller joins the parts. */
+static void agreed(World world) {
+    enum { MODELS = 2, SEEN = AHEAD * PLANS };
+    ElisaLearnPlanRule search = {.steps = AHEAD, .width = ACTIONS, .candidates = PLANS, .elite = 3, .choosing = 1};
+    ElisaLearnPlanWorth worth = {.gamma = 0.9, .caution = 0.1, .curiosity = 0.5, .features = FEATURES};
+    const double trust[MODELS] = {0.75, 0.25};
+    const size_t cells = (size_t)elisa_learn_plans_cells(&search);
+    double *state = calloc(2 * cells, sizeof *state), *random = calloc(2 * 627, sizeof *random), scores[PLANS];
+    uint32_t choices[SEEN];
+    float means[MODELS * SEEN], variances[MODELS * SEEN], rewards[MODELS * SEEN], over[MODELS * SEEN];
+    World all = {.counts = malloc(MODELS * world.length * sizeof *all.counts), .cells = malloc(MODELS * world.size * sizeof *all.cells),
+                 .memory = malloc(MODELS * world.remembered * sizeof *all.memory), .length = MODELS * world.length,
+                 .size = MODELS * world.size, .remembered = MODELS * world.remembered};
+    REQUIRE(state != NULL && random != NULL && all.counts != NULL && all.cells != NULL && all.memory != NULL);
+    for (int model = 0; model < MODELS; ++model) {
+        memcpy(all.counts + model * world.length, world.counts, world.length * sizeof *all.counts);
+        memcpy(all.cells + model * world.size, world.cells, world.size * sizeof *all.cells);
+        memcpy(all.memory + model * world.remembered, world.memory, world.remembered * sizeof *all.memory);
+    }
+    /* The second believes something else: its first weights are smaller. */
+    for (int weight = 0; weight < HIDDEN; ++weight) all.cells[world.size + weight] *= 0.5f;
+    for (int own = 0; own < 2; ++own)
+        REQUIRE(elisa_learn_plans_seed(random + own * 627, 627, 4) == 0 && elisa_learn_plans_begin(state + own * cells, cells, &search) == 0);
+    REQUIRE(elisa_learn_world_plan_with(WHOLE(all), trust, MODELS, &rule, state, cells, random, 627, 3, 0.9, 0.1, 0.5) == 0);
+    for (int round = 0; round < 3; ++round) {
+        REQUIRE(elisa_learn_plans_draw(state + cells, cells, random + 627, 627, choices, SEEN, NOTHING) == 0);
+        for (int model = 0; model < MODELS; ++model)
+            REQUIRE(elisa_learn_world_imagine(all.counts + model * world.length, world.length, all.cells + model * world.size, world.size,
+                                              all.memory + model * world.remembered, world.remembered, &rule, PLANS, choices, SEEN, NOTHING,
+                                              means + model * SEEN, SEEN, variances + model * SEEN, SEEN, rewards + model * SEEN, SEEN,
+                                              over + model * SEEN, SEEN) == 0);
+        REQUIRE(elisa_learn_plans_score(&worth, trust, MODELS, means, MODELS * SEEN, variances, MODELS * SEEN, rewards, MODELS * SEEN,
+                                        over, MODELS * SEEN, NOTHING, scores, PLANS) == 0);
+        REQUIRE(elisa_learn_plans_learn(state + cells, cells, choices, SEEN, NOTHING, scores, PLANS) == 0);
+    }
+    REQUIRE(memcmp(state, state + cells, cells * sizeof *state) == 0);
+    for (int wrong = 0; wrong < 2; ++wrong)
+        REQUIRE(elisa_learn_world_plan_with(WHOLE(all), trust, wrong, &rule, state, cells, random, 627, 1, 0.9, 0, 0) == SHAPE);
+    all.memory[world.remembered] = 1e300;
+    REQUIRE(elisa_learn_world_plan_with(WHOLE(all), trust, MODELS, &rule, state, cells, random, 627, 1, 0.9, 0, 0) == SHAPE);
+    ended(all);
+    free(state);
+    free(random);
+}
+
 /* Vectors: the caller scores each plan by how near its numbers come to a line. */
 static void aimed(void) {
     ElisaLearnPlanRule search = {.steps = 2, .width = 2, .candidates = 40, .elite = 6};
@@ -258,6 +303,7 @@ int main(int count, char **arguments) {
     REQUIRE(late[0] < early[0] - 1 && late[1] < 0.2 * early[1] && late[2] < 0.1 * early[2]);
     followed(world);
     planned(world);
+    agreed(world);
     kept(world, arguments[1]);
     refused(world);
     ended(world);

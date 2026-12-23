@@ -1,7 +1,10 @@
 """World models that go on from what they last saw, and planning with them."""
 from array import array
+from functools import partial
 from math import sin
 from random import Random
+import signal
+import time
 import unittest
 
 from elisa_learn import _cpu
@@ -194,6 +197,42 @@ class ChoosingTests(unittest.TestCase):
             planner.predict(plan.actions[0])
             planner.correct([1.0])
             self.assertAlmostEqual(sum(planner.belief.trust), 1.0)
+
+    def test_a_search_in_one_call_finds_what_calls_for_every_round_do(self):
+        for settings in ({"actions": 3}, {"action_width": 2}, {"actions": 2, "futures": 2, "timed": True}):
+            models = [WorldModel(2, state=3, hidden=hidden, batch=2, seed=3, dt=0.5, **settings) for hidden in ((5,), ())]
+            action = 1 if "actions" in settings else [0.5, -1.0]
+            found = []
+            for called in (False, True):
+                planner = BeliefPlanner(models, caution=0.2, curiosity=0.5, seed=6)
+                for model in models:
+                    model.reset()
+                    # A model with an imagine() of its own is asked in every round.
+                    if called:
+                        model.imagine = partial(WorldModel.imagine, model)
+                planner.predict(action)
+                for seen in ([0.5, None], None):
+                    planner.correct(seen)
+                    found.append(planner.plan(4, candidates=9, rounds=3))
+                    planner.predict(action)
+            self.assertEqual(found[:2], found[2:])
+        with self.assertRaises(ValueError):
+            BeliefPlanner([WorldModel(1, actions=2), WorldModel(2, actions=2)]).plan(2)
+
+    @unittest.skipUnless(hasattr(signal, "setitimer"), "needs a timer that sends signals")
+    def test_a_signal_ends_a_search_between_its_rounds(self):
+        def stop(number, frame):
+            raise KeyboardInterrupt
+
+        # The call keeps the interpreter to itself, so the system sends the signal rather than a thread.
+        planner, before = BeliefPlanner(self.models, seed=2), signal.signal(signal.SIGALRM, stop)
+        self.addCleanup(signal.signal, signal.SIGALRM, before)
+        began = time.process_time()
+        signal.setitimer(signal.ITIMER_REAL, 0.1)
+        with self.assertRaises(KeyboardInterrupt):
+            planner.plan(3, rounds=10**6)
+        self.assertLess(time.process_time() - began, 5)
+        self.assertEqual(len(planner.plan(3).actions), 3)
 
     def test_curiosity_prefers_what_the_models_disagree_on(self):
         stranger = WorldModel(1, actions=2, state=4, hidden=(24,), batch=BATCH, seed=9)

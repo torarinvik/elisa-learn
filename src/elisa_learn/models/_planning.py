@@ -13,6 +13,8 @@ from ._world_model import WorldModel
 
 # Where the native search keeps how good its best plan looks.
 _SCORE = 6
+# What a native search answers where a plan's score is not a number.
+_NOT_A_NUMBER = 2
 
 
 class Plan(NamedTuple):
@@ -61,19 +63,41 @@ class BeliefPlanner:
             raise ValueError("a plan needs at least one step, one candidate and one round")
         rule = {"steps": steps, "width": kind.width, "choosing": kind.discrete, "candidates": candidates,
                 "elite": max(1, round(candidates * keep))}
-        state, totals = array("d", bytes(8 * backend.plan_search_cells(rule))), array("d", bytes(8 * candidates))
-        drawn = _Drawn(kind, steps, candidates)
+        state = array("d", bytes(8 * backend.plan_search_cells(rule)))
         backend.plan_search_begin(state, rule)
-        for _ in range(rounds):
-            backend.plan_search_draw(state, self._random, drawn.round)
-            self._value([drawn.imagined(model) for model in self.models], totals)
-            if not backend.plan_search_learn(state, drawn.round, totals):
-                raise ValueError("a plan's score is not a number")
+        if self._score is None and all(getattr(model.imagine, "__func__", None) is WorldModel.imagine for model in self.models):
+            self._search(state, rounds)
+        else:
+            self._search_by_calls(state, rounds, _Drawn(kind, steps, candidates))
         found = state[-steps * (1 if kind.discrete else kind.width):].tolist()
         actions = [int(choice) - 1 for choice in found] if kind.discrete else [
             found[first:first + kind.width] for first in range(0, len(found), kind.width)]
         expected = [[tuple(row[0]) for row in model.imagine([actions]).observations.tolist()] for model in self.models]
         return Plan(actions, state[_SCORE], expected)
+
+    def _search(self, state, rounds):
+        """Take the rounds of a search in one native call, by models of this library and the reward they expect."""
+        layers, configured, worlds = [], [], []
+        for model in self.models:
+            own, settings, world = model._standing()
+            layers += own
+            configured += settings
+            worlds.append(world)
+        aim = {"gamma": self.gamma, "caution": self.caution, "curiosity": self.curiosity,
+               "width": self.models[0].observation_width}
+        outcome = _cpu_backend().search_worlds(layers, configured, worlds, self.belief._trust, state, self._random, rounds, aim)
+        if outcome:
+            raise ValueError("a plan's score is not a number" if outcome == _NOT_A_NUMBER
+                             else "models must agree on forecast dimensions")
+
+    def _search_by_calls(self, state, rounds, drawn):
+        """The same where the caller scores the plans, or has a model of another kind."""
+        backend, totals = _cpu_backend(), array("d", bytes(8 * drawn.candidates))
+        for _ in range(rounds):
+            backend.plan_search_draw(state, self._random, drawn.round)
+            self._value([drawn.imagined(model) for model in self.models], totals)
+            if not backend.plan_search_learn(state, drawn.round, totals):
+                raise ValueError("a plan's score is not a number")
 
     def scores(self, plans) -> list[float]:
         """How good each plan looks."""
@@ -122,7 +146,7 @@ class _Drawn:
     """The plans of one round, as the native search draws them, and what models expect of them."""
 
     def __init__(self, kind, steps, candidates):
-        self._kind, self._steps, self._candidates = kind, steps, candidates
+        self._kind, self._steps, self.candidates = kind, steps, candidates
         size = steps * candidates
         self.round = {"choices": array("I", bytes(4 * size if kind.discrete else 0)),
                       "vectors": array("d", bytes(0 if kind.discrete else 8 * size * kind.width))}
@@ -132,7 +156,7 @@ class _Drawn:
         if getattr(model.imagine, "__func__", None) is not WorldModel.imagine:
             return model.imagine(self._lists())
         taken = {"choices": self.round["choices"], "vectors": array("f", self.round["vectors"])}
-        return model._imagined(taken, self._candidates, self._steps)
+        return model._imagined(taken, self.candidates, self._steps)
 
     def _lists(self):
         if self._kind.discrete:
@@ -140,4 +164,4 @@ class _Drawn:
         else:
             values, width = self.round["vectors"].tolist(), self._kind.width
             taken = [values[first:first + width] for first in range(0, len(values), width)]
-        return [taken[plan::self._candidates] for plan in range(self._candidates)]
+        return [taken[plan::self.candidates] for plan in range(self.candidates)]
