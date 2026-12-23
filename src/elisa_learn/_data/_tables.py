@@ -6,17 +6,35 @@ from array import array
 from ctypes import POINTER, Structure, byref, c_double, c_int32, c_int64, c_size_t, c_ubyte, c_uint32, c_uint64
 from functools import lru_cache
 from operator import index
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final, SupportsIndex, TypeVar, overload
 
 from .. import _library_binding
 from ._library_samples import rows_of, zeros
 
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable
+
+    from .._types import FilePath
+
+    Label = TypeVar("Label")
+
 
 class _Format(Structure):
+    delimiter: int
+    header: int
+    labelled: int
+    label_column: int
     _fields_ = [("delimiter", c_uint32), ("header", c_uint32), ("labelled", c_uint32), ("label_column", c_int64)]
 
 
 class _Table(Structure):
+    rows: int
+    features: int
+    label_bytes: int
+    row: int
+    columns: int
+    start: int
+    end: int
     _fields_ = [(name, c_uint64) for name in ("rows", "features", "label_bytes", "row", "columns", "start", "end")]
 
 
@@ -30,11 +48,11 @@ _RAGGED, _NOT_A_NUMBER, _NO_COLUMN = 14, 15, 16
 
 
 @lru_cache(maxsize=1)
-def _functions() -> dict[str, Any]:
+def _functions() -> dict[str, Callable[..., int]]:
     return _library_binding.functions("table_", _SIGNATURES, c_int32)
 
 
-def _checked(status, table, text, column):
+def _checked(status: int, table: _Table, text: bytes, column: int | None) -> None:
     """Say in which line a table is at fault, and why."""
     line = f"line {table.row}: "
     if status == _RAGGED:
@@ -50,11 +68,11 @@ def _checked(status, table, text, column):
         raise ValueError(_library_binding.explained(status))
 
 
-def _labels(texts, ends, lines, label_type):
+def _labels(texts: memoryview, ends: array[int], lines: array[int], label_type: Callable[[str], Label]) -> list[Label]:
     """What the caller makes of each label's text."""
     names = [str(texts[first:end], "utf-8") for first, end in zip((0, *ends), ends)]
     if label_type is str:
-        return names
+        return names  # type: ignore[return-value]  # a label is its own text
     labels = []
     for line, name in zip(lines, names):
         try:
@@ -64,7 +82,17 @@ def _labels(texts, ends, lines, label_type):
     return labels
 
 
-def read_csv(path, *, label_column=-1, label_type=str, header=False, delimiter=","):
+@overload
+def read_csv(path: FilePath, *, label_column: None, label_type: Callable[[str], object] = ..., header: bool = False,
+             delimiter: str = ",") -> tuple[list[list[float]], None]: ...
+@overload
+def read_csv(path: FilePath, *, label_column: SupportsIndex = -1, header: bool = False,
+             delimiter: str = ",") -> tuple[list[list[float]], list[str]]: ...
+@overload
+def read_csv(path: FilePath, *, label_column: SupportsIndex = -1, label_type: Callable[[str], Label],
+             header: bool = False, delimiter: str = ",") -> tuple[list[list[float]], list[Label]]: ...
+def read_csv(path: FilePath, *, label_column: SupportsIndex | None = -1, label_type: Callable[[str], object] = str,
+             header: bool = False, delimiter: str = ",") -> tuple[list[list[float]], list[Any] | None]:
     """Read a UTF-8 file of numeric features and one label column; return (samples, labels).
 
     Each row that is not blank gives one sample, the floats of every column
@@ -100,7 +128,7 @@ def read_csv(path, *, label_column=-1, label_type=str, header=False, delimiter="
             None if column is None else _labels(memoryview(texts), ends, lines, label_type))
 
 
-def encode_labels(labels, classes=None):
+def encode_labels(labels: Iterable[Label], classes: Iterable[Label] | None = None) -> tuple[list[int], list[Label]]:
     """Number each label by its class; return (codes, classes).
 
     Without `classes`, the classes are the distinct labels in sorted order.
@@ -108,7 +136,8 @@ def encode_labels(labels, classes=None):
     way; a label outside them raises ValueError.
     """
     labels = list(labels)
-    classes = sorted(set(labels)) if classes is None else list(classes)
+    classes = (sorted(set(labels)) if classes is None  # type: ignore[type-var]  # a TypeError says that they have no order
+               else list(classes))
     if len(set(classes)) != len(classes):
         raise ValueError("classes must not repeat")
     numbers = {name: number for number, name in enumerate(classes)}

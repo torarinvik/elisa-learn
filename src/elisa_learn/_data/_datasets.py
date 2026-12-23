@@ -2,13 +2,28 @@
 
 The library does the arithmetic, in `src/samples`.
 """
+
+from __future__ import annotations
+
 from array import array
+from collections.abc import Iterable
 from operator import index
+from typing import TYPE_CHECKING, SupportsIndex, TypeVar
 
 from ._library_samples import call, flattened, generator_state, rows_of, zeros
 
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
-def _rows(samples, name):
+    from .._types import RateFrames, Seed
+
+    Sample = TypeVar("Sample")
+    Label = TypeVar("Label")
+    # The samples and the labels to train on, and those held out.
+    Parts = tuple[list[Sample], list[Label], list[Sample], list[Label]]
+
+
+def _rows(samples: Iterable[Iterable[float]], name: str) -> list[list[float]]:
     rows = [list(row) for row in samples]
     if not rows:
         raise ValueError(f"{name} must hold at least one sample")
@@ -18,14 +33,15 @@ def _rows(samples, name):
     return rows
 
 
-def _positive(value, name):
+def _positive(value: SupportsIndex, name: str) -> int:
     value = index(value)
     if value < 1:
         raise ValueError(f"{name} must be at least 1")
     return value
 
 
-def present(samples, batch, steps, *, drop_last=False):
+def present(samples: Iterable[Iterable[float]], batch: SupportsIndex, steps: SupportsIndex, *,
+            drop_last: bool = False) -> memoryview[float]:
     """Frames that hold each batch of samples for `steps` steps, shaped (frames, batch, width).
 
     The samples fill the batch's rows in order, one batch after another. A
@@ -43,7 +59,8 @@ def present(samples, batch, steps, *, drop_last=False):
     return memoryview(values).cast("B").cast("f", (rounds * steps, batch, width))
 
 
-def sequence_batches(sequences, batch, *, drop_last=False):
+def sequence_batches(sequences: Iterable[Iterable[float | Iterable[float]]], batch: SupportsIndex, *,
+                     drop_last: bool = False) -> list[memoryview[float]]:
     """Sequences of equal length as frames, one (steps, batch, width) buffer per batch.
 
     Each sequence is a list of steps, and each step a number or a list of
@@ -51,7 +68,7 @@ def sequence_batches(sequences, batch, *, drop_last=False):
     step. A last batch with fewer sequences than rows is filled from the
     first sequences again, or left out with drop_last=True.
     """
-    tracks = [[[float(value)] if not hasattr(value, "__iter__") else [float(item) for item in value]
+    tracks = [[[float(item) for item in value] if isinstance(value, Iterable) else [float(value)]
                for value in sequence] for sequence in sequences]
     if not tracks or not tracks[0] or not tracks[0][0]:
         raise ValueError("sequences must hold at least one sequence of at least one non-empty step")
@@ -69,7 +86,7 @@ def sequence_batches(sequences, batch, *, drop_last=False):
     return [packed[first:first + size].cast("f", (steps, batch, width)) for first in range(0, len(packed), size)]
 
 
-def mean_rates(rates):
+def mean_rates(rates: RateFrames) -> list[list[float]]:
     """Each row's rates averaged over every step of a (steps, batch, width) result such as `predict` returns."""
     if not isinstance(rates, memoryview):
         frames = [[list(row) for row in frame] for frame in rates]
@@ -78,9 +95,9 @@ def mean_rates(rates):
             raise ValueError("every step of rates must hold the same number of rows of one width")
         given = flattened("d", (row for frame in frames for row in frame))
     else:
-        rows, width = rates.shape[1:]
-        given = array("d", rates.cast("B").cast(rates.format) if rates.c_contiguous else memoryview(rates.tobytes()).cast(
-            rates.format))
+        rows, width = rates.shape[1:]  # type: ignore[index]  # every view has a shape
+        packed = rates.cast("B") if rates.c_contiguous else memoryview(rates.tobytes())
+        given = array("d", packed.cast(rates.format))  # type: ignore[call-overload]  # a format of FP32 or FP64 numbers
     if not rows or not given and width:
         raise ValueError("rates must hold at least one step of at least one row")
     if not width:
@@ -90,21 +107,23 @@ def mean_rates(rates):
     return rows_of(means, width)
 
 
-def final_rates(rates, steps, count=None):
+def final_rates(rates: RateFrames, steps: SupportsIndex, count: SupportsIndex | None = None) -> list[list[float]]:
     """Each sample's rates at the last step it was held, in the order `present` took the samples.
 
     `rates` has the shape `predict` returns. `count` keeps the first that
     many rows, dropping those a last, filled batch repeated.
     """
     steps = _positive(steps, "steps")
-    frames = rates.tolist() if isinstance(rates, memoryview) else [[list(row) for row in frame] for frame in rates]
+    frames: list[list[list[float]]] = (
+        rates.tolist() if isinstance(rates, memoryview)  # type: ignore[assignment]  # nested, as the view has three dimensions
+        else [[list(row) for row in frame] for frame in rates])
     if not frames or len(frames) % steps:
         raise ValueError("rates must hold a whole number of held batches")
     rows = [row for last in range(steps - 1, len(frames), steps) for row in frames[last]]
     return rows if count is None else rows[:index(count)]
 
 
-def _reference(rows, reference):
+def _reference(rows: list[list[float]], reference: Iterable[Iterable[float]] | None) -> array[float]:
     """The features of `reference`, the rows themselves when it is None, as one flat array."""
     basis = rows if reference is None else _rows(reference, "reference")
     if len(basis[0]) != len(rows[0]):
@@ -112,14 +131,16 @@ def _reference(rows, reference):
     return flattened("d", basis)
 
 
-def _measured(name, rows, reference, *settings):
+def _measured(name: str, rows: list[list[float]], reference: Iterable[Iterable[float]] | None,
+              *settings: float) -> tuple[array[float], array[float]]:
     """What the library finds in each feature of the reference: two numbers per feature."""
     first, second = zeros("d", len(rows[0])), zeros("d", len(rows[0]))
     call(name, _reference(rows, reference), *settings, first, second)
     return first, second
 
 
-def standardize(samples, reference=None):
+def standardize(samples: Iterable[Iterable[float]],
+                reference: Iterable[Iterable[float]] | None = None) -> list[list[float]]:
     """Each feature of the samples less its mean and divided by its standard deviation over `reference`.
 
     reference defaults to the samples themselves. Pass the training samples
@@ -133,7 +154,7 @@ def standardize(samples, reference=None):
     return rows_of(values, len(means))
 
 
-def unstandardize(samples, reference):
+def unstandardize(samples: Iterable[Iterable[float]], reference: Iterable[Iterable[float]]) -> list[list[float]]:
     """Undo `standardize(..., reference)`: each feature times its standard deviation over reference, plus its mean.
 
     A network trained on standardized targets predicts in their scaled
@@ -147,7 +168,8 @@ def unstandardize(samples, reference):
     return rows_of(values, len(means))
 
 
-def rescale(samples, reference=None, *, low=0.0, high=1.0):
+def rescale(samples: Iterable[Iterable[float]], reference: Iterable[Iterable[float]] | None = None, *, low: float = 0.0,
+            high: float = 1.0) -> list[list[float]]:
     """Each feature mapped linearly so its smallest value over `reference` becomes `low` and its largest `high`.
 
     reference defaults to the samples themselves; samples outside its range
@@ -164,7 +186,7 @@ def rescale(samples, reference=None, *, low=0.0, high=1.0):
     return rows_of(values, width)
 
 
-def _order(labels, seed, stratify):
+def _order(labels: Sequence[object], seed: Seed, stratify: bool) -> list[int]:
     """Every position in a shuffled order; with stratify, each class spread evenly through it."""
     order = zeros("Q", len(labels))
     call("draw_order", generator_state(seed), order)
@@ -177,7 +199,8 @@ def _order(labels, seed, stratify):
     return order.tolist()
 
 
-def split(samples, labels, fraction, *, seed=0, stratify=False):
+def split(samples: Iterable[Sample], labels: Iterable[Label], fraction: float, *, seed: Seed = 0,
+          stratify: bool = False) -> Parts[Sample, Label]:
     """Shuffled (train_samples, train_labels, held_samples, held_labels) with `fraction` of the samples held out.
 
     The order comes from `random.Random(seed)`, so a split repeats. At
@@ -198,7 +221,8 @@ def split(samples, labels, fraction, *, seed=0, stratify=False):
             [samples[position] for position in taken], [labels[position] for position in taken])
 
 
-def folds(samples, labels, count, *, seed=0, stratify=False):
+def folds(samples: Iterable[Sample], labels: Iterable[Label], count: SupportsIndex, *, seed: Seed = 0,
+          stratify: bool = False) -> list[Parts[Sample, Label]]:
     """`count` shuffled (train_samples, train_labels, held_samples, held_labels) splits for cross-validation.
 
     Every sample is held out in exactly one split. The order comes from

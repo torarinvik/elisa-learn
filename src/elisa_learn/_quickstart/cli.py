@@ -1,5 +1,7 @@
 """Command line entry points for the first Elisa Learn experiment."""
 
+from __future__ import annotations
+
 import argparse
 import json
 from pathlib import Path
@@ -7,7 +9,7 @@ from pathlib import Path
 from .delayed_reward import Settings, compare
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(prog="elisa-learn", description="Try learning from delayed rewards.")
     commands = parser.add_subparsers(dest="command", required=True)
     demo = commands.add_parser("demo", help="Compare two learners on the same delayed-reward task.")
