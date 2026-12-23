@@ -1,0 +1,101 @@
+"""
+Following a state step by step and looking back, as part of `elisa_learn_estimation.elisa`.
+
+A track is an array of as many doubles as `elisa_learn_track_cells` answers for how
+many numbers the state has and how many steps there is room for. From
+ELISA_LEARN_TRACK_BELIEF = 3 on it holds what is believed now, as `following.elisa`
+describes a belief, and before that ELISA_LEARN_TRACK_STEPS = 2 holds the steps so far.
+`begin` takes the belief to start from, and `restart` goes back to it.
+
+`predict` moves the belief on by `transition`, plus `control` times `action` where
+there is one. `follow` moves it to `mean`, which is where the caller found that it goes,
+and `transition` says how each number of that changes with each number of the state.
+`noise` is the covariance that a unit of time adds, and `elapsed` how long the step is.
+
+`correct` takes in one row of `readings`, where one that is not a number is missing, and
+writes its log likelihood. Each row of `seen` says how a reading weighs the state, or
+how it changes with the state where `expected` says what the readings should have been.
+`filter` moves and corrects once for each number of `scores`, all by the same matrices.
+
+`smooth` writes what the state was at the start and after each step, given everything
+seen before and after it: the means, and then the covariances.
+
+A call that is refused changes nothing. Status 23 says that there is no room for the
+steps: `move` copies the track into a longer array. Status 43 says that a covariance is
+not one.
+"""
+include "../estimation/track.elisa"
+
+module TrackInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Full: i32 = 23
+        const Impossible: i32 = 43
+
+        def refused(reason: TrackError) -> i32:
+            match reason:
+                TrackError.Shape: Shape
+                TrackError.Full: Full
+                TrackError.Impossible: Impossible
+
+        def whole(cells: mutable view[f64]) -> StateTrack:
+            StateTrack{cells: cells}
+
+    public:
+        def cells(numbers: u64, room: u64) -> u64:
+            StateTracks::length(numbers, room)
+
+        def begin(track: mutable view[f64], room: u64, mean: mutable view[f64], covariance: mutable view[f64]) -> i32 can[Abort.Panic]:
+            catch StateTracks::begin(whole(track), room, Kalman::Gaussian{mean: mean, covariance: covariance}):
+                _: Success
+                error reason: refused(reason)
+
+        def restart(track: mutable view[f64]) -> i32 can[Abort.Panic]:
+            catch StateTracks::restart(whole(track)):
+                _: Success
+                error reason: refused(reason)
+
+        def predict(track: mutable view[f64], transition: view[f64], noise: view[f64], elapsed: f64, control: view[f64], action: view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch StateTracks::predict(whole(track), TrackMove{transition: transition, noise: noise, elapsed: elapsed}, control, action):
+                _: Success
+                error reason: refused(reason)
+
+        def follow(track: mutable view[f64], mean: view[f64], transition: view[f64], noise: view[f64], elapsed: f64) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch StateTracks::follow(whole(track), mean, TrackMove{transition: transition, noise: noise, elapsed: elapsed}):
+                _: Success
+                error reason: refused(reason)
+
+        def correct(track: mutable view[f64], seen: view[f64], noise: view[f64], readings: view[f64], expected: view[f64], score: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Shape if score.len != 1
+            catch StateTracks::correct(whole(track), seen, noise, readings, expected):
+                found:
+                    score[0] <- found
+                    Success
+                error reason:
+                    refused(reason)
+
+        def filter(track: mutable view[f64], transition: view[f64], noise: view[f64], elapsed: f64, control: view[f64], seen: view[f64], reading_noise: view[f64], actions: view[f64], readings: view[f64], scores: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch StateTracks::filter(whole(track), TrackMove{transition: transition, noise: noise, elapsed: elapsed}, control, seen, reading_noise, actions, readings, scores):
+                _: Success
+                error reason: refused(reason)
+
+        def smooth(track: mutable view[f64], means: mutable view[f64], covariances: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch StateTracks::smooth(whole(track), means, covariances):
+                _: Success
+                error reason: refused(reason)
+
+        def move(track: mutable view[f64], larger: mutable view[f64], room: u64) -> i32 can[Abort.Panic]:
+            catch StateTracks::enlarge(whole(track), whole(larger), room):
+                _: Success
+                error reason: refused(reason)
+
+export fn elisa_learn_track_cells(numbers: u64, room: u64) -> u64 = TrackInterface::cells
+export fn elisa_learn_track_begin(track: mutable view[f64], room: u64, mean: mutable view[f64], covariance: mutable view[f64]) -> i32 = TrackInterface::begin
+export fn elisa_learn_track_restart(track: mutable view[f64]) -> i32 = TrackInterface::restart
+export fn elisa_learn_track_predict(track: mutable view[f64], transition: view[f64], noise: view[f64], elapsed: f64, control: view[f64], action: view[f64]) -> i32 = TrackInterface::predict
+export fn elisa_learn_track_follow(track: mutable view[f64], mean: view[f64], transition: view[f64], noise: view[f64], elapsed: f64) -> i32 = TrackInterface::follow
+export fn elisa_learn_track_correct(track: mutable view[f64], seen: view[f64], noise: view[f64], readings: view[f64], expected: view[f64], score: mutable view[f64]) -> i32 = TrackInterface::correct
+export fn elisa_learn_track_filter(track: mutable view[f64], transition: view[f64], noise: view[f64], elapsed: f64, control: view[f64], seen: view[f64], reading_noise: view[f64], actions: view[f64], readings: view[f64], scores: mutable view[f64]) -> i32 = TrackInterface::filter
+export fn elisa_learn_track_smooth(track: mutable view[f64], means: mutable view[f64], covariances: mutable view[f64]) -> i32 = TrackInterface::smooth
+export fn elisa_learn_track_move(track: mutable view[f64], larger: mutable view[f64], room: u64) -> i32 = TrackInterface::move

@@ -263,6 +263,26 @@ module Beliefs:
                 scores[0] <- combine_step(prior, chance, likelihoods, block, 0, posterior)
                 scores[0] == scores[0] and combine_rows(scratch, posterior, chance, likelihoods, scores, block, 1)
 
+        # What guesses expected together, and whether they are to be drawn anew.
+        struct Weighed:
+            score: f64
+            renewed: bool
+
+        """
+        Weigh guesses by the log likelihood that each gave to what was seen. Once only the share
+        `renew` of them still counts, `chosen` says which guess each place is to have, and all count
+        alike again. Where nothing allows what was seen the score is no number, and the weights stay.
+        """
+        def weigh_guesses(weights: mutable view[f64], evidence: mutable view[f64], renew: f64, draw: f64, chosen: mutable view[u32]) -> Weighed:
+            score = combine_evidence(weights, evidence)
+            return Weighed{score: score, renewed: false} if score != score
+            for place, weight in evidence.enumerate():
+                weights[place] <- weight
+            renewed = resample(weights, draw, chosen) < renew * weights.len.f64()
+            for place in 0..<(weights.len if renewed else 0):
+                weights[place] <- 1.0 / weights.len.f64()
+            Weighed{score: score, renewed: renewed}
+
         # Keep the prior intact until every estimator has supplied its evidence.
         def combine_evidence(trust: view[f64], evidence: mutable view[f64]) -> f64:
             return 0.0 / 0.0 if evidence.len != trust.len

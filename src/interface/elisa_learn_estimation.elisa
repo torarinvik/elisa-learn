@@ -7,3 +7,4 @@ threads and compatibility hold here too.
 include "std:elisacore_runtime_prelude.elisa"
 include "./watching.elisa"
 include "./following.elisa"
+include "./tracking.elisa"

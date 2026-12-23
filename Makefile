@@ -246,7 +246,7 @@ EXPLORATION_SOURCES := src/interface/elisa_learn_exploration.elisa src/interface
 	$(wildcard src/exploration/*.elisa) $(wildcard src/checkpoints/*.elisa) \
 	$(patsubst %,src/estimation/%.elisa,bandits beliefs kalman linear progress)
 ESTIMATION_SOURCES := src/interface/elisa_learn_estimation.elisa src/interface/watching.elisa src/interface/following.elisa \
-	$(patsubst %,src/estimation/%.elisa,averages beliefs calibration kalman least_squares linear pooling)
+	src/interface/tracking.elisa $(patsubst %,src/estimation/%.elisa,averages beliefs calibration kalman least_squares linear pooling track)
 MIXTURE_SOURCES := src/interface/elisa_learn_mixtures.elisa src/interface/specialists.elisa src/interface/turns.elisa \
 	$(wildcard src/experts/*.elisa) $(wildcard src/checkpoints/*.elisa) $(wildcard src/credit/*.elisa) \
 	src/estimation/linear.elisa src/estimation/progress.elisa src/exploration/random_numbers.elisa src/objectives/outcomes.elisa \

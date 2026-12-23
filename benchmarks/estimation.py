@@ -101,7 +101,7 @@ def bandit(kind, steps=16384, arms=16, features=4):
 # Specify its name, the native entry it must cross into exactly once,
 # and a builder of the call and of the state that call leaves behind.
 CONTROLS = (
-    *((f"Kalman filtering, width {width} x 2,048 steps", "kalman_filter_sequence", partial(kalman, width))
+    *((f"Kalman filtering, width {width} x 2,048 steps", "track_filter", partial(kalman, width))
       for width in (2, 8)),
     *((f"particle walk, 1,024 particles x 512 steps, renew {renew}", "particle_walk", partial(particles, renew))
       for renew in (0.5, 1.0)),

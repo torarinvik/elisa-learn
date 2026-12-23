@@ -215,8 +215,8 @@ the same arrays with the same code.
 
 `elisa_learn_estimation.h` follows states that cannot be seen outright: which of a
 few situations one is in, numbers that move in nearly straight lines (one step
-or a whole sequence at a time, and smoothing), weighted guesses, and the trust
-in several estimators. It also has noise estimates, change detection,
+or a whole sequence at a time), weighted guesses, and the trust in several
+estimators. It also has noise estimates, change detection,
 calibration and least squares of least norm. A belief is an array of doubles:
 
 ```c
@@ -228,8 +228,21 @@ elisa_learn_kalman_predict(belief, 6, transition, 4, noise, 4, NULL, 0, NULL, 0)
 elisa_learn_kalman_correct(belief, 6, observation, 2, doubt, 1, &reading, 1, &score, 1);
 ```
 
+A track keeps every step beside the belief, so that `elisa_learn_track_smooth`
+can say what each state was given all that came after it. Its steps may differ
+in length and matrices, and the caller may move the state itself:
+
+```c
+uint64_t length = elisa_learn_track_cells(2, 1000);     /* room for 1000 steps */
+double *track = calloc(length, sizeof *track);
+elisa_learn_track_begin(track, length, 1000, mean, 2, covariance, 4);
+elisa_learn_track_predict(track, length, transition, 4, noise, 4, elapsed, NULL, 0, NULL, 0);
+elisa_learn_track_correct(track, length, observation, 2, doubt, 1, &reading, 1, NULL, 0, &score, 1);
+```
+
 A call that is refused leaves the belief as it was. The contracts are
-[`following.elisa`](../src/interface/following.elisa) and
+[`following.elisa`](../src/interface/following.elisa),
+[`tracking.elisa`](../src/interface/tracking.elisa) and
 [`watching.elisa`](../src/interface/watching.elisa), and
 [`estimation_consumer.c`](../tests/interface/estimation_consumer.c) is a complete
 program.

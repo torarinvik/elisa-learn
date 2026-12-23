@@ -1,0 +1,243 @@
+"""
+Follow a state that cannot be seen, and keep every step for looking back.
+
+A track is one array its owner can lend, enlarge and copy. It holds what is
+believed now, what was believed at the start, and for each step what `Kalman`
+needs to smooth the whole of it: the belief before the move, the one after it,
+and the move itself.
+"""
+include "./linear.elisa"
+include "./kalman.elisa"
+
+# The size of the state, for how many steps there is room, and how many there have been. The belief follows them:
+# the mean, and then the covariance row by row.
+const module TrackCell:
+    Size: usize = 0
+    Room: usize = 1
+    Steps: usize = 2
+    Belief: usize = 3
+
+struct StateTrack:
+    cells: mutable view[f64]
+
+error TrackError:
+    # The arrays do not fit the track or each other.
+    Shape
+    # There is no room for so many steps.
+    Full
+    # Something is no covariance.
+    Impossible
+
+# How the state moves over a while. The noise is that of one unit of time.
+struct TrackMove:
+    transition: view[f64]
+    noise: view[f64]
+    elapsed: f64
+
+module StateTracks:
+    private:
+        const MostNumbers: u64 = 65535
+        const MostSteps: u64 = 0xffffffff
+        # Past this many a double does not count every cell.
+        const MostCells: f64 = 9007199254740992.0
+
+        # What was believed before each of some moves and after it, and the moves.
+        struct Steps:
+            filtered: Kalman::Gaussian
+            expected: Kalman::Gaussian
+            moves: mutable view[f64]
+
+        def size(track: StateTrack) -> usize can[Abort.Panic]:
+            track.cells[TrackCell::Size].usize()
+
+        def room(track: StateTrack) -> usize can[Abort.Panic]:
+            track.cells[TrackCell::Room].usize()
+
+        def square(numbers: usize) -> usize:
+            numbers * numbers
+
+        def belief_length(numbers: usize) -> usize:
+            numbers + square(numbers)
+
+        # ROWS of the beliefs whose means begin at FIRST, one for each of ROOM moments, and the covariances after them.
+        def beliefs(track: StateTrack, first: usize, room: usize, skipped: usize, rows: usize) -> Kalman::Gaussian can[Abort.Panic]:
+            numbers = size(track)
+            spreads = first + room * numbers
+            Kalman::Gaussian{mean: track.cells[first + skipped * numbers:first + (skipped + rows) * numbers], covariance: track.cells[spreads + skipped * square(numbers):spreads + (skipped + rows) * square(numbers)]}
+
+        def start_of(track: StateTrack) -> Kalman::Gaussian can[Abort.Panic]:
+            beliefs(track, TrackCell::Belief + belief_length(size(track)), 1, 0, 1)
+
+        # What was believed before each of COUNT moves from FIRST on.
+        def before_moves(track: StateTrack, first: usize, count: usize) -> Kalman::Gaussian can[Abort.Panic]:
+            beliefs(track, TrackCell::Belief + 2 * belief_length(size(track)), room(track), first, count)
+
+        # The moves that led to COUNT moments from FIRST on, and what was believed after them. None led to the start,
+        # whose row only smoothing reads, without looking at what it holds.
+        def moments(track: StateTrack, first: usize, count: usize) -> (expected: Kalman::Gaussian, moves: mutable view[f64]) can[Abort.Panic]:
+            numbers = size(track)
+            expected = TrackCell::Belief + (2 + room(track)) * belief_length(numbers)
+            moves = expected + (room(track) + 1) * belief_length(numbers) + first * square(numbers)
+            (expected: beliefs(track, expected, room(track) + 1, first, count), moves: track.cells[moves:moves + count * square(numbers)])
+
+        def steps(track: StateTrack, first: usize, count: usize) -> Steps can[Abort.Panic]:
+            after = moments(track, first + 1, count)
+            Steps{filtered: before_moves(track, first, count), expected: after.expected, moves: after.moves}
+
+        def copied(source: view[f64], destination: mutable view[f64]) -> void:
+            requires source.len == destination.len
+            for place, value in source.enumerate():
+                destination[place] <- value
+
+        def copy_belief(source: Kalman::Gaussian, destination: Kalman::Gaussian) -> void:
+            requires source.mean.len == destination.mean.len and source.covariance.len == destination.covariance.len
+            copied(source.mean, destination.mean)
+            copied(source.covariance, destination.covariance)
+
+        def scaled(noise: view[f64], elapsed: f64) -> darray[f64] can[Memory.Allocate]:
+            [value * elapsed for value in noise]
+
+        def checked(track: StateTrack) -> void error[TrackError] can[Abort.Panic]:
+            raise TrackError.Shape if track.cells.len < TrackCell::Belief or not (track.cells[TrackCell::Size] >= 1.0 and track.cells[TrackCell::Size] <= MostNumbers.f64())
+            raise TrackError.Shape if:
+                not (track.cells[TrackCell::Room] >= 0.0 and track.cells[TrackCell::Room] <= MostSteps.f64())
+                not (track.cells[TrackCell::Steps] >= 0.0 and track.cells[TrackCell::Steps] <= track.cells[TrackCell::Room])
+                track.cells.len != length(size(track).u64(), room(track).u64()).usize()
+
+        def room_for(track: StateTrack, more: usize) -> void error[TrackError] can[Abort.Panic]:
+            raise TrackError.Full if more > room(track) - taken(track)
+
+        def gaussian_copy(source: Kalman::Gaussian, arena: mutable view[f64]) -> Kalman::Gaussian:
+            requires arena.len == source.mean.len + source.covariance.len
+            copy = Kalman::Gaussian{mean: arena[0:source.mean.len], covariance: arena[source.mean.len:arena.len]}
+            copy_belief(source, copy)
+            copy
+
+    public:
+        # How many cells a track of so many numbers has with room for so many steps, or nought where there is no such track.
+        def length(numbers: u64, room: u64) -> u64:
+            return 0 if numbers == 0 or numbers > MostNumbers or room > MostSteps
+            return 0 if (2.0 * numbers.f64() + 3.0 * numbers.f64() * numbers.f64()) * (room.f64() + 2.0) > MostCells
+            (2 + room) * (numbers + numbers * numbers) + (room + 1) * (numbers + 2 * numbers * numbers) + TrackCell::Belief.u64()
+
+        # What is believed now.
+        def belief(track: StateTrack) -> Kalman::Gaussian can[Abort.Panic]:
+            beliefs(track, TrackCell::Belief, 1, 0, 1)
+
+        def taken(track: StateTrack) -> usize can[Abort.Panic]:
+            track.cells[TrackCell::Steps].usize()
+
+        # A track that starts from START.
+        def begin(track: StateTrack, room: u64, start: Kalman::Gaussian) -> void error[TrackError] can[Abort.Panic]:
+            raise TrackError.Shape if start.mean.len == 0 or start.covariance.len / start.mean.len != start.mean.len or start.covariance.len % start.mean.len != 0
+            raise TrackError.Shape if track.cells.len == 0 or track.cells.len.u64() != length(start.mean.len.u64(), room)
+            track.cells[TrackCell::Size] <- start.mean.len.f64()
+            track.cells[TrackCell::Room] <- room.f64()
+            copy_belief(start, start_of(track))
+            try restart(track)
+
+        # Go back to the start, and forget every step.
+        def restart(track: StateTrack) -> void error[TrackError] can[Abort.Panic]:
+            track.cells[TrackCell::Steps] <- 0.0 if track.cells.len > TrackCell::Steps
+            try checked(track)
+            copy_belief(start_of(track), belief(track))
+
+        # Move the belief on by a matrix, and by CONTROL times the action where there is one.
+        def predict(track: StateTrack, motion: TrackMove, control: view[f64], action: view[f64]) -> void error[TrackError] can[Abort.Panic, Memory.Allocate]:
+            try movable(track, motion)
+            raise TrackError.Shape if control.len / size(track) != action.len or control.len % size(track) != 0
+            own = steps(track, taken(track), 1)
+            copy_belief(belief(track), own.filtered)
+            _ =
+                noise = scaled(motion.noise, motion.elapsed)
+                raise TrackError.Shape if not Kalman::predict_linear(belief(track), motion.transition, control, action, noise[:])
+            keep_move(track, own, motion)
+
+        # Move the belief to where the caller found that it goes, by a matrix of how each number of that changes with each before.
+        def follow(track: StateTrack, mean: view[f64], motion: TrackMove) -> void error[TrackError] can[Abort.Panic, Memory.Allocate]:
+            try movable(track, motion)
+            raise TrackError.Shape if mean.len != size(track)
+            own = steps(track, taken(track), 1)
+            copy_belief(belief(track), own.filtered)
+            _ =
+                noise = scaled(motion.noise, motion.elapsed)
+                raise TrackError.Shape if not Kalman::spread(belief(track), motion.transition, noise[:])
+            copied(mean, belief(track).mean)
+            keep_move(track, own, motion)
+
+        # Take in readings of what each row of SEEN weighs the state by, or with EXPECTED what the caller expected them to be.
+        # Answers their log likelihood. A reading that is no number is missing.
+        def correct(track: StateTrack, seen: view[f64], noise: view[f64], readings: view[f64], expected: view[f64]) -> f64 error[TrackError] can[Abort.Panic, Memory.Allocate]:
+            try checked(track)
+            raise TrackError.Shape if:
+                readings.len == 0 or seen.len / readings.len != size(track) or seen.len % readings.len != 0
+                noise.len / readings.len != readings.len or noise.len % readings.len != 0 or (expected.len != 0 and expected.len != readings.len)
+            arena: mutable darray[f64] = [0.0 for _ in 0..<belief_length(size(track))]
+            now = gaussian_copy(belief(track), arena[:])
+            score =
+                if expected.len == 0:
+                    Kalman::correct_linear(now, seen, readings, noise)
+                else:
+                    missed: darray[f64] = [reading - expected[place] for place, reading in readings.enumerate()]
+                    Kalman::correct(now, missed[:], seen, noise)
+            raise TrackError.Impossible if score != score
+            copy_belief(now, belief(track))
+            score
+
+        # Move by one matrix and take in a row of readings, once for each of SCORES. All of it happens or nothing.
+        def filter(track: StateTrack, motion: TrackMove, control: view[f64], seen: view[f64], reading_noise: view[f64], actions: view[f64], readings: view[f64], scores: mutable view[f64]) -> void error[TrackError] can[Abort.Panic, Memory.Allocate]:
+            try checked(track)
+            return if scores.len == 0 and readings.len == 0 and actions.len == 0
+            raise TrackError.Shape if scores.len == 0 or readings.len % scores.len != 0 or actions.len % scores.len != 0 or not moves_by(track, motion)
+            try room_for(track, scores.len)
+            own = steps(track, taken(track), scores.len)
+            arena: mutable darray[f64] = [0.0 for _ in 0..<belief_length(size(track))]
+            now = gaussian_copy(belief(track), arena[:])
+            _ =
+                noise = scaled(motion.noise, motion.elapsed)
+                model = Kalman::LinearModel{transition: motion.transition, control: control, noise: noise[:], observation: seen, observation_noise: reading_noise}
+                raise TrackError.Shape if not Kalman::linear_fits(now, model, actions.len / scores.len, readings.len / scores.len, scores.len, own.filtered, own.expected)
+                can Kalman::Filtering:
+                    raise TrackError.Impossible if not Kalman::filter_sequence(now, model, actions, readings, own.filtered, own.expected, scores)
+            for step in 0..<scores.len |moves: mutable view[f64] = own.moves, width: usize = motion.transition.len|:
+                copied(motion.transition, moves[step * width:(step + 1) * width])
+            copy_belief(now, belief(track))
+            track.cells[TrackCell::Steps] <- track.cells[TrackCell::Steps] + scores.len.f64()
+
+        # What the state was at the start and after each step, given everything seen before and after it.
+        def smooth(track: StateTrack, means: mutable view[f64], covariances: mutable view[f64]) -> void error[TrackError] can[Abort.Panic, Memory.Allocate]:
+            try checked(track)
+            raise TrackError.Shape if means.len != (taken(track) + 1) * size(track) or covariances.len != means.len * size(track)
+            all = moments(track, 0, taken(track) + 1)
+            raise TrackError.Impossible if not Kalman::smooth_into(seen_state(before_moves(track, 0, taken(track))), seen_state(belief(track)), all.expected, all.moves, means, covariances)
+
+        # Copy a track into the cells of one with more room.
+        def enlarge(track: StateTrack, larger: StateTrack, room: u64) -> void error[TrackError] can[Abort.Panic]:
+            try checked(track)
+            raise TrackError.Full if room < taken(track).u64()
+            raise TrackError.Shape if larger.cells.len == 0 or larger.cells.len.u64() != length(size(track).u64(), room)
+            _ =
+                head = TrackCell::Belief + 2 * belief_length(size(track))
+                copied(track.cells[0:head], larger.cells[0:head])
+            larger.cells[TrackCell::Room] <- room.f64()
+            before, after = steps(track, 0, taken(track)), steps(larger, 0, taken(track))
+            copy_belief(before.filtered, after.filtered)
+            copy_belief(before.expected, after.expected)
+            copied(before.moves, after.moves)
+
+    private:
+        def moves_by(track: StateTrack, motion: TrackMove) -> bool can[Abort.Panic]:
+            motion.transition.len == square(size(track)) and motion.noise.len == square(size(track))
+
+        def movable(track: StateTrack, motion: TrackMove) -> void error[TrackError] can[Abort.Panic]:
+            try checked(track)
+            raise TrackError.Shape if not moves_by(track, motion)
+            try room_for(track, 1)
+
+        def keep_move(track: StateTrack, own: Steps, motion: TrackMove) -> void can[Abort.Panic]:
+            copy_belief(belief(track), own.expected)
+            copied(motion.transition, own.moves)
+            track.cells[TrackCell::Steps] <- track.cells[TrackCell::Steps] + 1.0
+
+        def seen_state(state: Kalman::Gaussian) -> Kalman::Filtered:
+            Kalman::Filtered{mean: state.mean, covariance: state.covariance}

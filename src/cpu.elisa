@@ -29,9 +29,9 @@ include "./interface/successors.elisa"
 include "./prediction/world_frames.elisa"
 include "./prediction/plan_search.elisa"
 include "./prediction/goal_routes.elisa"
-include "./estimation/kalman.elisa"
+include "./interface/tracking.elisa"
 include "./estimation/calibration.elisa"
-include "./estimation/pooling.elisa"
+include "./interface/following.elisa"
 include "./estimation/bandits.elisa"
 include "./exploration/bandit_calls.elisa"
 include "./exploration/exploration_rate.elisa"
@@ -459,13 +459,15 @@ export pymodule _cpu:
     fn watch_changes = Averages::watch
     fn calibrate = Calibrations::followed
     fn pool_beliefs = Pooling::pool
-    fn kalman_predict = Kalman::predict_linear
-    fn kalman_observe = Kalman::correct_linear
-    fn kalman_filter_sequence = Kalman::filter_sequence
-    fn kalman_spread = Kalman::spread
-    fn kalman_correct = Kalman::correct
-    fn kalman_smooth_into = Kalman::smooth_into
-    fn kalman_smooth = Kalman::smooth
+    fn track_cells = TrackInterface::cells
+    fn track_begin = TrackInterface::begin
+    fn track_restart = TrackInterface::restart
+    fn track_predict = TrackInterface::predict
+    fn track_follow = TrackInterface::follow
+    fn track_correct = TrackInterface::correct
+    fn track_filter = TrackInterface::filter
+    fn track_smooth = TrackInterface::smooth
+    fn track_move = TrackInterface::move
     fn least_squares = LeastSquares::solve
     fn ridge_update = SquareRootRidge::update
     fn ridge_coefficients = SquareRootRidge::coefficients
@@ -505,7 +507,7 @@ export pymodule _cpu:
     fn belief_entropy = Beliefs::entropy
     fn expected_information = Beliefs::information
     fn foreseen_information = Beliefs::foresight
-    fn resample_guesses = Beliefs::resample
+    fn weigh_guesses = FollowingInterface::weigh_guesses
     fn particle_walk = Beliefs::particle_walk
     fn switch_trust = Beliefs::switch_trust
     fn combine_evidence = Beliefs::combine_evidence

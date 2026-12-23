@@ -7,7 +7,9 @@
 #include "elisa_learn.h"
 #include "elisa_learn_estimation.h"
 
-enum { STEPS = 200, SHAPE = 1, SETTING = 41, UNSOLVED = 42, IMPOSSIBLE = 43 };
+/* Where a track counts its steps, and where its belief begins. */
+enum { TAKEN = 2, BELIEF = 3 };
+enum { STEPS = 200, SHAPE = 1, FULL = 23, SETTING = 41, UNSOLVED = 42, IMPOSSIBLE = 43 };
 
 #define REQUIRE(condition)                                            \
     do {                                                              \
@@ -86,6 +88,73 @@ static void lines(void) {
     free(covariances);
 }
 
+/* The same state in a track, which keeps its own record and grows, and one that the caller moves. */
+static void tracks(void) {
+    enum { SIZE = 2, ROOM = 4 };
+    double transition[] = {1, 1, 0, 1}, drift[] = {1e-4, 0, 0, 1e-4}, observation[] = {1, 0}, doubt[] = {0.25};
+    double start[] = {0, 0}, spread[] = {10, 0, 0, 10}, readings[STEPS], scores[STEPS], score;
+    uint32_t random = 5;
+    for (int step = 0; step < STEPS; step++) readings[step] = 0.5 * (step + 1) + 0.5 * noise(&random);
+    REQUIRE(elisa_learn_track_cells(0, 1) == 0);
+    uint64_t length = elisa_learn_track_cells(SIZE, ROOM), more = elisa_learn_track_cells(SIZE, STEPS);
+    double *track = calloc(length, sizeof *track), *larger = calloc(more, sizeof *larger), *once = calloc(more, sizeof *once);
+    REQUIRE(elisa_learn_track_begin(track, length - 1, ROOM, start, 2, spread, 4) == SHAPE);
+    REQUIRE(elisa_learn_track_begin(track, length, ROOM, start, 2, spread, 4) == 0);
+    REQUIRE(elisa_learn_track_begin(once, more, STEPS, start, 2, spread, 4) == 0);
+    for (int step = 0; step < STEPS; step++) {
+        int32_t status = elisa_learn_track_predict(track, length, transition, 4, drift, 4, 1, NULL, 0, NULL, 0);
+        if (step == ROOM) {
+            REQUIRE(status == FULL && track[TAKEN] == ROOM);
+            REQUIRE(elisa_learn_track_move(track, length, larger, more, STEPS) == 0);
+            free(track);
+            track = larger, length = more;
+            status = elisa_learn_track_predict(track, length, transition, 4, drift, 4, 1, NULL, 0, NULL, 0);
+        }
+        REQUIRE(status == 0);
+        REQUIRE(elisa_learn_track_correct(track, length, observation, 2, doubt, 1, &readings[step], 1, NULL, 0, &score, 1) == 0);
+        scores[step] = score;
+    }
+    double totals[STEPS], means[(STEPS + 1) * SIZE], again[(STEPS + 1) * SIZE];
+    static double spreads[(STEPS + 1) * SIZE * SIZE];
+    REQUIRE(elisa_learn_track_filter(once, more, transition, 4, drift, 4, 1, NULL, 0, observation, 2, doubt, 1, NULL, 0, readings,
+                                     STEPS, totals, STEPS) == 0);
+    REQUIRE(elisa_learn_track_filter(once, more, transition, 4, drift, 4, 1, NULL, 0, observation, 2, doubt, 1, NULL, 0, readings,
+                                     1, totals, 1) == FULL);
+    REQUIRE(elisa_learn_track_smooth(track, length, means, (STEPS + 1) * SIZE, spreads, (STEPS + 1) * SIZE * SIZE) == 0);
+    REQUIRE(elisa_learn_track_smooth(once, more, again, (STEPS + 1) * SIZE, spreads, (STEPS + 1) * SIZE * SIZE) == 0);
+    for (int step = 0; step < STEPS; step++) REQUIRE(NEAR(means[2 * step], again[2 * step]));
+    for (int step = 1; step < STEPS; step++) REQUIRE(NEAR(totals[step], scores[step]));
+    REQUIRE(means[STEPS * SIZE] == track[BELIEF] && fabs(means[1] - 0.5) < 0.05);
+
+    /* The caller says where the state goes, and what is to be read there. */
+    REQUIRE(elisa_learn_track_restart(track, length) == 0 && track[TAKEN] == 0 && track[BELIEF + 2] == 10);
+    double moved[] = {3, 4}, expected[] = {2}, reading[] = {2};
+    REQUIRE(elisa_learn_track_follow(track, length, moved, 2, transition, 4, drift, 4, 0.5) == 0);
+    REQUIRE(track[BELIEF] == 3 && NEAR(track[BELIEF + 2], 20 + 0.5e-4));
+    REQUIRE(elisa_learn_track_correct(track, length, observation, 2, doubt, 1, reading, 1, expected, 1, &score, 1) == 0);
+    REQUIRE(track[BELIEF] == 3 && track[BELIEF + 2] < 0.25);
+    doubt[0] = -1e6;
+    REQUIRE(elisa_learn_track_correct(track, length, observation, 2, doubt, 1, reading, 1, NULL, 0, &score, 1) == IMPOSSIBLE);
+    REQUIRE(track[BELIEF] == 3);
+    free(track);
+    free(once);
+}
+
+/* Guesses that the caller moves and judges. */
+static void clouds(void) {
+    enum { COUNT = 4 };
+    double weights[] = {0.25, 0.25, 0.25, 0.25}, even[] = {-1, -1, -1, -1}, sharp[] = {0, -50, -50, -50}, outcome[2];
+    double never[] = {-INFINITY, -INFINITY, -INFINITY, -INFINITY};
+    uint32_t chosen[COUNT];
+    REQUIRE(elisa_learn_particle_weigh(weights, COUNT, even, COUNT, 0.5, 0.5, chosen, COUNT, outcome, 2) == 0);
+    REQUIRE(NEAR(outcome[0], -1) && outcome[1] == 0 && NEAR(weights[2], 0.25));
+    REQUIRE(elisa_learn_particle_weigh(weights, COUNT, sharp, COUNT, 0.5, 0.5, chosen, COUNT, outcome, 2) == 0);
+    REQUIRE(outcome[1] == 1 && chosen[0] == 0 && chosen[3] == 0 && weights[3] == 0.25);
+    REQUIRE(elisa_learn_particle_weigh(weights, COUNT, never, COUNT, 0.5, 0.5, chosen, COUNT, outcome, 2) == IMPOSSIBLE);
+    REQUIRE(elisa_learn_particle_weigh(weights, COUNT, even, COUNT, 0.5, 1, chosen, COUNT, outcome, 2) == SETTING);
+    REQUIRE(weights[0] == 0.25);
+}
+
 static void guesses(void) {
     enum { COUNT = 50 };
     static double states[COUNT], weights[COUNT], increments[STEPS * COUNT], readings[STEPS], draws[STEPS], scores[STEPS];
@@ -145,6 +214,8 @@ int main(void) {
     REQUIRE(strstr(elisa_learn_status_text(IMPOSSIBLE), "observed") != NULL && elisa_learn_status_text(UNSOLVED) != NULL);
     situations();
     lines();
+    tracks();
+    clouds();
     guesses();
     watching();
     return 0;

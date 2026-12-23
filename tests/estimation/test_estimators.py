@@ -1,5 +1,6 @@
 """Estimators of hidden states against what they should find."""
 from array import array
+from copy import deepcopy
 from math import log, pi, sqrt
 from random import Random
 import unittest
@@ -20,13 +21,12 @@ class LinearSequenceTests(unittest.TestCase):
         model = kalman()
         scores = array("d", [0.0]) * 4
         model.filter_into(array("d", [1, 2, 3, 4]), scores)
-        stored = model._filtered, model._expected, model._moves
+        stored = model._track
         model.reset()
         model.correct([4.0])
         observations = array("d", [-1, 5, 0, 3])
         model.filter_into(observations, scores, dt=0.25)
-        for old, new in zip(stored, (model._filtered, model._expected, model._moves)):
-            self.assertIs(old, new)
+        self.assertIs(stored, model._track)
         reference = kalman()
         reference.correct([4.0])
         for value, score in zip(observations, scores):
@@ -154,52 +154,53 @@ class KalmanTests(unittest.TestCase):
         model.reset()
         self.assertEqual(model.smooth(), [model.belief()])
 
-    def test_native_smoothing_checks_the_entire_history_before_writing(self):
-        from array import array
+    def test_smoothing_rejects_a_track_that_does_not_fit(self):
         from elisa_learn import _cpu
 
         model = kalman()
         model.predict()
-        means, squares = array("d", [-1]) * 4, array("d", [-1]) * 8
-        for name in ("mean", "covariance"):
-            for source in (model._filtered, model._state, model._expected):
-                filtered, current, expected = model._filtered, model._state, model._expected
-                broken = dict(source)
-                broken[name] = source[name][:-1]
-                inputs = [broken if old is source else old for old in (filtered, current, expected)]
-                self.assertFalse(_cpu.kalman_smooth_into(*inputs, model._moves, means, squares))
-                self.assertEqual(list(means), [-1] * 4)
-                self.assertEqual(list(squares), [-1] * 8)
+        means, squares, shape = array("d", [-1]) * 4, array("d", [-1]) * 8, 1
+        broken = [model._track[:-1], model._track[:]]
+        broken[1][2] = 1e9
+        for track in broken:
+            self.assertEqual(_cpu.track_smooth(track, means, squares), shape)
+        self.assertEqual(_cpu.track_smooth(model._track, means[:-1], squares), shape)
+        self.assertEqual((list(means), list(squares)), ([-1] * 4, [-1] * 8))
 
     def test_smoothing_rejects_outputs_that_alias_the_live_filter(self):
-        from array import array
+        from elisa_learn import _cpu
 
         model = kalman()
         model.correct([1.0])
         before = model.belief()
         means = array("d", [-1.0, -1.0])
         with self.assertRaisesRegex(ValueError, "shares memory"):
-            model.smooth_into(means, model._state["covariance"])
+            _cpu.track_smooth(model._track, means, memoryview(model._track)[5:9])
         self.assertEqual(list(means), [-1.0, -1.0])
         self.assertEqual(model.belief(), before)
 
-    def test_native_smoothing_matches_in_place_with_multiple_corrections(self):
-        from array import array
-        from elisa_learn import _cpu
-
+    def test_smoothing_leaves_the_track_and_ends_at_the_belief(self):
         model = kalman()
         for step in range(12):
             model.predict(dt=0.5 + step % 2)
             model.correct([step])
             model.correct([step + 0.5])
-        saved = {name: values[:] for name, values in model._filtered.items()}
-        history = {name: values + model._state[name] for name, values in saved.items()}
-        self.assertTrue(_cpu.kalman_smooth(history, model._expected, model._moves, 2))
-        means, squares = array("d", [0]) * 26, array("d", [0]) * 52
-        model.smooth_into(means, squares)
-        self.assertEqual(means, history["mean"])
-        self.assertEqual(squares, history["covariance"])
-        self.assertEqual(model._filtered, saved)
+        saved = model._track[:]
+        smoothed = model.smooth()
+        self.assertEqual((len(smoothed), smoothed[-1]), (13, model.belief()))
+        self.assertLess(smoothed[6].variance, kalman().belief().variance)
+        self.assertEqual(model._track, saved)
+
+    def test_a_copy_of_a_filter_goes_its_own_way(self):
+        model = kalman()
+        model.predict()
+        other = deepcopy(model)
+        for one in (model, other):
+            one.predict()
+            one.correct([3.0])
+        self.assertEqual(model.smooth(), other.smooth())
+        other.correct([1.0])
+        self.assertNotEqual(model.belief(), other.belief())
 
     def test_invalid_move_does_not_append_a_phantom_step(self):
         model = ExtendedKalmanFilter(lambda state, action, dt: ([], [[1.0]]), lambda state: (state, [[1.0]]),

@@ -22,7 +22,10 @@ Smoothing writes a belief for the start and one after each step.
 
 Guesses. `elisa_learn_particle_walk` follows a scalar random walk with weighted
 guesses, one row of `increments` and one of `draws` in [0, 1) for each reading. Guesses
-are drawn anew once only the share `renew` of them still counts.
+are drawn anew once only the share `renew` of them still counts. Guesses of any shape are
+the caller's: `elisa_learn_particle_weigh` takes the log likelihood that each gives to what
+was seen, which it overwrites, and one draw. `outcome` receives the log likelihood of it
+all, and 1 where the guess in each place is to become that of the place that `chosen` names.
 
 Trust. Several estimators of one thing are trusted by how well each expected what
 came: `elisa_learn_trust_combine` takes one row of log likelihoods for each
@@ -55,13 +58,13 @@ module FollowingInterface:
             size != 0 and cells.len / size == size and cells.len % size == 0
 
         # What a filter keeps of `steps` steps: each state before it moved, and the start and each state before its correction.
-        struct Record:
+        struct FilterRecord:
             filtered: Kalman::Gaussian
             expected: Kalman::Gaussian
 
-        def parted(cells: mutable view[f64], steps: usize, size: usize) -> Record:
+        def parted(cells: mutable view[f64], steps: usize, size: usize) -> FilterRecord:
             requires cells.len == (2 * steps + 1) * (size + size * size)
-            Record{filtered: gaussian(cells, 0, steps, size), expected: gaussian(cells, steps * (size + size * size), steps + 1, size)}
+            FilterRecord{filtered: gaussian(cells, 0, steps, size), expected: gaussian(cells, steps * (size + size * size), steps + 1, size)}
 
         def after_first(states: Kalman::Gaussian, size: usize) -> Kalman::Gaussian:
             requires states.mean.len >= size and states.covariance.len >= size * size
@@ -165,6 +168,15 @@ module FollowingInterface:
             keep(weights, shares[:])
             Success
 
+        def weigh_guesses(weights: mutable view[f64], evidence: mutable view[f64], renew: f64, draw: f64, chosen: mutable view[u32], outcome: mutable view[f64]) -> i32 can[Abort.Panic]:
+            return Shape if weights.len == 0 or weights.len > 0xffffffff or evidence.len != weights.len or chosen.len != weights.len or outcome.len != 2
+            return Setting if not (renew >= 0.0 and renew <= 1.0) or not (draw >= 0.0 and draw < 1.0)
+            weighed = Beliefs::weigh_guesses(weights, evidence, renew, draw, chosen)
+            return Impossible if weighed.score != weighed.score
+            outcome[0] <- weighed.score
+            outcome[1] <- 1.0 if weighed.renewed else 0.0
+            Success
+
         def combine(trust: mutable view[f64], switching: f64, likelihoods: view[f64], scores: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
             return Setting if not (switching >= 0.0 and switching < 1.0)
             return Shape if trust.len == 0 or scores.len == 0 or likelihoods.len % trust.len != 0 or likelihoods.len / trust.len != scores.len
@@ -178,7 +190,7 @@ module FollowingInterface:
             Success if Pooling::pool(means, variances, weights, mean, variance) else Shape
 
     private:
-        def follow(belief: mutable view[f64], model: Kalman::LinearModel, actions: view[f64], readings: view[f64], scores: mutable view[f64], parts: Record) -> i32 can[Abort.Panic, Memory.Allocate]:
+        def follow(belief: mutable view[f64], model: Kalman::LinearModel, actions: view[f64], readings: view[f64], scores: mutable view[f64], parts: FilterRecord) -> i32 can[Abort.Panic, Memory.Allocate]:
             requires belief.len > model.transition.len and scores.len > 0
             now: mutable darray[f64] = [value for value in belief]
             state, expected =
@@ -209,5 +221,6 @@ export fn elisa_learn_kalman_predict(belief: mutable view[f64], transition: view
 export fn elisa_learn_kalman_correct(belief: mutable view[f64], observation: view[f64], observation_noise: view[f64], readings: view[f64], score: mutable view[f64]) -> i32 = FollowingInterface::correct
 export fn elisa_learn_kalman_smooth(belief: mutable view[f64], transition: view[f64], record: mutable view[f64], means: mutable view[f64], covariances: mutable view[f64]) -> i32 = FollowingInterface::smooth_lines
 export fn elisa_learn_particle_walk(guesses: mutable view[f64], weights: mutable view[f64], increments: view[f64], readings: view[f64], draws: view[f64], variance: f64, renew: f64, scores: mutable view[f64]) -> i32 = FollowingInterface::walk
+export fn elisa_learn_particle_weigh(weights: mutable view[f64], evidence: mutable view[f64], renew: f64, draw: f64, chosen: mutable view[u32], outcome: mutable view[f64]) -> i32 = FollowingInterface::weigh_guesses
 export fn elisa_learn_trust_combine(trust: mutable view[f64], switching: f64, likelihoods: view[f64], scores: mutable view[f64]) -> i32 = FollowingInterface::combine
 export fn elisa_learn_belief_pool(means: view[f64], variances: view[f64], weights: view[f64], mean: mutable view[f64], variance: mutable view[f64]) -> i32 = FollowingInterface::pool

@@ -20,6 +20,9 @@ if TYPE_CHECKING:
     Matrix = Sequence[Sequence[float]]
 
 _NOTHING = array("d")
+# Where a track says for how many steps it has room and how many there have been, and where its belief begins.
+_ROOM, _STEPS, _BELIEF = 1, 2, 3
+_LEAST_ROOM = 16
 
 
 class Belief(NamedTuple):
@@ -101,7 +104,6 @@ class CategoricalFilter(Estimator):
 
     def reset(self) -> None:
         self._belief = self._prior[:]
-        self._history = []
 
     def predict(self, action=None, dt: float = 1.0) -> None:
         if dt != int(dt) or dt < 0:
@@ -224,95 +226,86 @@ class ExtendedKalmanFilter(Estimator):
 
     def __init__(self, move, see, *, mean, covariance, noise, observation_noise):
         self._move, self._see = move, see
-        self._start = [float(value) for value in mean]
-        size = len(self._start)
-        self._start_covariance = _matrix(_diagonal(covariance), "covariance", size, size)
+        start = array("d", map(float, mean))
+        size = self._size = len(start)
         self._noise = _matrix(_diagonal(noise), "noise", size, size)
         self._observation_noise = _matrix(_diagonal(observation_noise), "observation_noise")
-        self.reset()
+        # The library keeps what it believed at every step in this array, which begins with the size of the state, how
+        # many steps there is room for, how many there have been, and what is believed now.
+        self._track = array("d", bytes(8 * _cpu_backend().track_cells(size, 0)))
+        if _cpu_backend().track_begin(self._track, 0, start, _matrix(_diagonal(covariance), "covariance", size, size)):
+            raise ValueError("mean and covariance must be those of a state")
 
     def reset(self) -> None:
-        self._state = dict(mean=array("d", self._start), covariance=self._start_covariance[:])
-        self._filtered = dict(mean=array("d"), covariance=array("d"))
-        self._expected = {name: values[:] for name, values in self._state.items()}
-        # Entry zero has no incoming transition.
-        self._moves = array("d", [0.0]) * len(self._start_covariance)
+        _cpu_backend().track_restart(self._track)
+
+    def _make_room(self, more):
+        """Move the track into a longer array where there is no room for so many more steps."""
+        steps, room = int(self._track[_STEPS]) + more, int(self._track[_ROOM])
+        if steps > room:
+            room = max(steps, 2 * room, _LEAST_ROOM)
+            larger = array("d", bytes(8 * _cpu_backend().track_cells(self._size, room)))
+            _cpu_backend().track_move(self._track, larger, room)
+            self._track = larger
 
     def predict(self, action=None, dt: float = 1.0) -> None:
-        size = len(self._start)
-        mean, transition, *noise = self._move(tuple(self._state["mean"]), action, dt)
-        moved = _matrix(transition, "transition", size, size)
-        growth = _matrix(_diagonal(noise[0]), "noise", size, size) if noise else (
-            self._noise if dt == 1.0 else array("d", (value * dt for value in self._noise)))
-        predicted = array("d", mean)
-        if len(predicted) != size:
+        size = self._size
+        mean, transition, *noise = self._move(self._mean(), action, dt)
+        growth, elapsed = (_matrix(_diagonal(noise[0]), "noise", size, size), 1.0) if noise else (self._noise, dt)
+        self._make_room(1)
+        if _cpu_backend().track_follow(self._track, array("d", mean), _matrix(transition, "transition", size, size),
+                                       growth, elapsed):
             raise ValueError("move must return the state's size")
-        for name in ("mean", "covariance"):
-            self._filtered[name].extend(self._state[name])
-        self._state["mean"] = predicted
-        if not _cpu_backend().kalman_spread(self._state, moved, growth):
-            raise ValueError("move must return the state's size")
-        self._moves.extend(moved)
-        for name in ("mean", "covariance"):
-            self._expected[name].extend(self._state[name])
 
     def correct(self, observation) -> float:
         if observation is None:
             return 0.0
-        expected, seen = self._see(tuple(self._state["mean"]))
-        wanted = [float("nan") if value is None else float(value) for value in observation]
-        if len(wanted) != len(expected):
+        expected, seen = self._see(self._mean())
+        readings = _readings(observation)
+        if len(readings) != len(expected):
             raise ValueError("an observation has the size that see returns")
-        miss = array("d", (value - guess for value, guess in zip(wanted, expected)))
-        found = _cpu_backend().kalman_correct(self._state, miss, _matrix(seen, "seen", len(miss), len(self._start)),
-                                              self._observation_noise)
-        if isnan(found):
+        return self._corrected(_matrix(seen, "seen", len(readings), self._size), readings, array("d", expected))
+
+    def _corrected(self, seen, readings, expected):
+        score = array("d", [0.0])
+        if _cpu_backend().track_correct(self._track, seen, self._observation_noise, readings, expected, score):
             raise ValueError("observation_noise must be a covariance of the observation's size")
-        return found
+        return score[0]
+
+    def _mean(self):
+        return tuple(self._track[_BELIEF:_BELIEF + self._size])
 
     def belief(self) -> Belief:
-        size, covariance = len(self._start), self._state["covariance"]
-        rows = tuple(tuple(covariance[row * size:(row + 1) * size]) for row in range(size))
-        return Belief(tuple(self._state["mean"]), tuple(rows[place][place] for place in range(size)),
-                      covariance=rows)
+        size, first = self._size, _BELIEF + self._size
+        return _believed(self._mean(), iter_unpack(f"{size}d", self._track[first:first + size * size]), size)
 
     def smooth_into(self, means, covariances) -> None:
         """Write one mean and row-major covariance per state, including the initial state."""
+        states = (int(self._track[_STEPS]) + 1) * self._size
         if (means is covariances or not isinstance(means, array) or not isinstance(covariances, array)
                 or means.typecode != "d" or covariances.typecode != "d"
-                or len(means) != len(self._expected["mean"]) or len(covariances) != len(self._expected["covariance"])):
+                or len(means) != states or len(covariances) != states * self._size):
             raise ValueError("provide separate double arrays for every mean and covariance since reset")
-        if not _cpu_backend().kalman_smooth_into(self._filtered, self._state, self._expected, self._moves,
-                                                means, covariances):
+        if _cpu_backend().track_smooth(self._track, means, covariances):
             raise ValueError("a step's covariance is not one, so its state cannot be smoothed")
 
     def smooth(self) -> list[Belief]:
         """What each state since reset() was, given everything seen before and after it."""
-        size = len(self._start)
-        means = array("d", [0.0]) * len(self._expected["mean"])
-        covariances = array("d", [0.0]) * len(self._expected["covariance"])
+        size, states = self._size, int(self._track[_STEPS]) + 1
+        means, covariances = array("d", bytes(8 * states * size)), array("d", bytes(8 * states * size * size))
         self.smooth_into(means, covariances)
         rows = iter_unpack(f"{size}d", covariances)
-        beliefs = []
-        for mean in iter_unpack(f"{size}d", means):
-            square = tuple(islice(rows, size))
-            beliefs.append(Belief(mean, tuple(row[i] for i, row in enumerate(square)), covariance=square))
-        return beliefs
+        return [_believed(mean, rows, size) for mean in iter_unpack(f"{size}d", means)]
 
 
-class _LinearHistory:
-    """Storage for one fixed trajectory, reusable after the filter resets."""
+def _believed(mean, rows, size):
+    """A belief of which the covariance is the next `size` of these rows."""
+    square = tuple(islice(rows, size))
+    return Belief(mean, tuple(row[place] for place, row in enumerate(square)), covariance=square)
 
-    def __init__(self, steps, transition, initial):
-        self.steps = steps
-        self.transition = transition.tobytes()
-        self.filtered = {name: array("d", [0.0]) * (steps * len(values)) for name, values in initial.items()}
-        self.expected = {name: values * (steps + 1) for name, values in initial.items()}
-        self.moves = transition * (steps + 1)
 
-    def matches(self, steps, transition):
-        # A caller may have mutated the original matrix between batches.
-        return self.steps == steps and self.transition == transition.tobytes()
+def _readings(observation):
+    return array("d", (nan if value is None else value for value in observation))
 
 
 class KalmanFilter(ExtendedKalmanFilter):
@@ -327,39 +320,31 @@ class KalmanFilter(ExtendedKalmanFilter):
         seen = [tuple(map(float, row)) for row in observation]
         self._transition, self._observation, self._control = transition, seen, control
         self._packed_observation = None
-        self._batch = None
 
         # The library multiplies the matrices, so no functions move or see the state.
         super().__init__(None, None, mean=mean, covariance=covariance, noise=noise, observation_noise=observation_noise)
 
     def predict(self, action=None, dt: float = 1.0) -> None:
-        self._batch = None
-        size = len(self._start)
+        size = self._size
         transition = _matrix(self._transition(dt) if callable(self._transition) else self._transition,
                              "transition", size, size)
         push = _NOTHING if action is None or self._control is None else array("d", action)
         control = _matrix(self._control, "control", size, len(push)) if push else _NOTHING
-        noise = self._noise if dt == 1.0 else array("d", (value * dt for value in self._noise))
-        for name, values in self._state.items():
-            self._filtered[name].extend(values)
-        _cpu_backend().kalman_predict(self._state, transition, control, push, noise)
-        self._moves.extend(transition)
-        for name, values in self._state.items():
-            self._expected[name].extend(values)
+        self._make_room(1)
+        _cpu_backend().track_predict(self._track, transition, self._noise, dt, control, push)
 
     def correct(self, observation) -> float:
         if observation is None:
             return 0.0
-        width = len(self._observation)
-        readings = array("d", (nan if value is None else value for value in observation))
-        if len(readings) != width:
+        readings = _readings(observation)
+        if len(readings) != len(self._observation):
             raise ValueError("an observation has the size that see returns")
+        return self._corrected(self._seen("seen"), readings, _NOTHING)
+
+    def _seen(self, name):
         if self._packed_observation is None:
-            self._packed_observation = _matrix(self._observation, "seen", width, len(self._start))
-        found = _cpu_backend().kalman_observe(self._state, self._packed_observation, readings, self._observation_noise)
-        if isnan(found):
-            raise ValueError("observation_noise must be a covariance of the observation's size")
-        return found
+            self._packed_observation = _matrix(self._observation, name, len(self._observation), self._size)
+        return self._packed_observation
 
     def filter_into(self, observations, likelihoods, *, actions=None, dt=1.0) -> None:
         """Predict and correct once per row using a fixed linear model.
@@ -370,7 +355,7 @@ class KalmanFilter(ExtendedKalmanFilter):
         """
         if callable(self._transition):
             raise ValueError("filter_into requires a fixed transition matrix")
-        steps, width, size = len(likelihoods), len(self._observation), len(self._start)
+        steps, width, size = len(likelihoods), len(self._observation), self._size
         if not width or len(observations) != steps * width:
             raise ValueError("provide one likelihood per observation row")
         if not steps:
@@ -379,45 +364,15 @@ class KalmanFilter(ExtendedKalmanFilter):
             return
         transition = _matrix(self._transition, "transition", size, size)
         if actions is None:
-            actions, control = array("d"), array("d")
+            actions = control = _NOTHING
         else:
             if self._control is None or not len(actions) or len(actions) % steps:
                 raise ValueError("provide one action per row and a control matrix")
             control = _matrix(self._control, "control", size, len(actions) // steps)
-        if self._packed_observation is None:
-            self._packed_observation = _matrix(self._observation, "observation", width, size)
-        model = dict(transition=transition, control=control, observation=self._packed_observation,
-                     noise=self._noise if dt == 1.0 else array("d", (value * dt for value in self._noise)),
-                     observation_noise=self._observation_noise)
-        # Publish the batch only after every correction succeeds.
-        state = {name: values[:] for name, values in self._state.items()}
-        first = not self._filtered["mean"]
-        if first:
-            if self._batch is None or not self._batch.matches(steps, transition):
-                self._batch = _LinearHistory(steps, transition, self._expected)
-            filtered = self._batch.filtered
-            expected = {name: memoryview(values)[len(state[name]):] for name, values in self._batch.expected.items()}
-        else:
-            filtered = {name: array("d", [0.0]) * (steps * len(values)) for name, values in state.items()}
-            expected = {name: values[:] for name, values in filtered.items()}
-        try:
-            if not _cpu_backend().kalman_filter_sequence(state, model, actions, observations, filtered, expected,
-                                                         likelihoods):
-                raise ValueError("invalid observation model or non-positive observation covariance")
-        finally:
-            # A retained traceback must not pin the history against future appends.
-            if first:
-                for view in expected.values():
-                    view.release()
-        if first:
-            self._filtered, self._expected, self._moves = filtered, self._batch.expected, self._batch.moves
-        else:
-            self._batch = None
-            for name in state:
-                self._filtered[name].extend(filtered[name])
-                self._expected[name].extend(expected[name])
-            self._moves.extend(transition * steps)
-        self._state = state
+        self._make_room(steps)
+        if _cpu_backend().track_filter(self._track, transition, self._noise, dt, control, self._seen("observation"),
+                                       self._observation_noise, actions, observations, likelihoods):
+            raise ValueError("invalid observation model or non-positive observation covariance")
 
 
 class ParticleWalk:
@@ -474,6 +429,7 @@ class ParticleFilter(Estimator):
         self._weights = array("d", [1.0 / len(self._guesses)]) * len(self._guesses)
         self._evidence = array("d", [0.0]) * len(self._guesses)
         self._chosen = array("I", [0]) * len(self._guesses)
+        self._outcome = array("d", [0.0, 0.0])
 
     def predict(self, action=None, dt: float = 1.0) -> None:
         self._guesses = [tuple(self._move(guess, action, dt, self._random)) for guess in self._guesses]
@@ -483,16 +439,13 @@ class ParticleFilter(Estimator):
             return 0.0
         for index, weight in enumerate(self._weights):
             self._evidence[index] = self._likelihood(observation, self._guesses[index]) if weight > 0.0 else 0.0
-        backend = _cpu_backend()
-        found = backend.combine_evidence(self._weights, self._evidence)
-        if isnan(found):
+        if _cpu_backend().weigh_guesses(self._weights, self._evidence, self._renew, self._random.random(), self._chosen,
+                                        self._outcome):
             raise ValueError("no guess allows this observation")
-        self._weights, self._evidence = self._evidence, self._weights
-        worth = backend.resample_guesses(self._weights, self._random.random(), self._chosen)
-        if worth < self._renew * len(self._weights):
+        score, renewed = self._outcome
+        if renewed:
             self._guesses = [self._guesses[place] for place in self._chosen]
-            self._weights = array("d", [1.0 / len(self._guesses)]) * len(self._guesses)
-        return found
+        return score
 
     def belief(self) -> Belief:
         return Belief(*pooled(self._guesses, [], self._weights))

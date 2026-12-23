@@ -29,7 +29,7 @@ def measure_filtering(model, steps, repeats):
     packed()
     if (scores, model.belief()) != expected:
         raise ValueError("batch filtering differs from single steps")
-    kernel = _cpu.kalman_filter_sequence
+    kernel = _cpu.track_filter
     calls = []
 
     def timed(*args):
@@ -39,7 +39,7 @@ def measure_filtering(model, steps, repeats):
         return result
 
     total = 0
-    with patch.object(_cpu, "kalman_filter_sequence", timed):
+    with patch.object(_cpu, "track_filter", timed):
         for _ in range(repeats):
             before = process_time_ns()
             model.reset()
@@ -100,7 +100,7 @@ def measure(width, steps=2048, repeats=12):
             list(squares) != [x for state in reference for row in state.covariance for x in row]):
         raise ValueError("packed smoothing differs from belief objects")
 
-    kernel = _cpu.kalman_smooth_into
+    kernel = _cpu.track_smooth
     calls = []
 
     def timed(*args):
@@ -112,7 +112,7 @@ def measure(width, steps=2048, repeats=12):
     for operation, arguments in ((model.smooth, ()), (model.smooth_into, (means, squares))):
         calls.clear()
         cpu, wall = [], []
-        with patch.object(_cpu, "kalman_smooth_into", timed):
+        with patch.object(_cpu, "track_smooth", timed):
             for _ in range(repeats):
                 start = perf_counter_ns()
                 before = process_time_ns()

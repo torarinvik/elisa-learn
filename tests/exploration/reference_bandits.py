@@ -25,7 +25,7 @@ class Reference:
         random = Random(seed)
         self.pick: Callable[[list[int]], int] = random.choice
         self.normal: Callable[[], float] = lambda: random.gauss(0.0, 1.0)
-        self.noise = array("d", [noise])
+        self.noise = noise
         self.lines = [{"mean": array("d", bytes(8 * features)),
                        "covariance": array("d", (prior * (row == column) for row in range(features)
                                                  for column in range(features)))} for _ in range(arms)]
@@ -50,8 +50,17 @@ class Reference:
             for other in self.lines:
                 for place in range(0, len(row) ** 2, len(row) + 1):
                     other["covariance"][place] += self.drift
-            missed = array("d", [reward - sum(map(float.__mul__, line["mean"], row))])
-            _cpu_backend().kalman_correct(line, missed, row, self.noise)
+            self.correct(line["mean"], line["covariance"], row, reward - sum(map(float.__mul__, line["mean"], row)))
+
+    def correct(self, mean: array, covariance: array, row: array, missed: float) -> None:
+        """Kalman's correction by one reading."""
+        size = len(row)
+        moved = [sum(covariance[place * size + other] * row[other] for other in range(size)) for place in range(size)]
+        spread = sum(map(float.__mul__, moved, row)) + self.noise
+        for place in range(size):
+            mean[place] += moved[place] * missed / spread
+        covariance[:] = array("d", (covariance[place * size + other] - moved[place] * moved[other] / spread
+                                    for place in range(size) for other in range(size)))
 
     def affordable(self, options: list[int]) -> list[int]:
         limit = self.cost_limit
