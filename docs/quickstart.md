@@ -316,8 +316,9 @@ is outside `/opt/rocm`. `make ridge-cuda` builds the
 `make cuda` leaves out. Use `make cross` with Zig to check cross-builds
 for Linux x86-64 and ARM64.
 
-With `ELISA_TEST_DEVICE=cuda`, `make ridge-cuda` built and a PyTorch that
-sees the card, the test suite skips 20 tests, for these reasons:
+The CUDA backend is tested on a GeForce RTX 4090 under Ubuntu 24.04. With
+`ELISA_TEST_DEVICE=cuda`, `make ridge-cuda` built and a PyTorch that sees the
+card, the whole test suite passes there. It skips 20 tests, for these reasons:
 
 - 17 are about what only the Metal backend does: it shares compiled kernels
   between trainers, inverts wide factors on the CPU, lets the CPU read its
