@@ -297,7 +297,8 @@ NETWORK_SOURCES := src/interface/elisa_learn_networks.elisa $(wildcard src/netwo
 POLICY_SOURCES := src/interface/elisa_learn_policies.elisa $(wildcard src/reward/*.elisa) $(wildcard src/credit/*.elisa) \
 	src/interface/rollouts.elisa src/interface/device_rollouts.elisa src/interface/actors.elisa src/interface/quantiles.elisa src/objectives/quantiles.elisa \
 	src/exploration/random_numbers.elisa src/plasticity/parameters.elisa src/objectives/outcomes.elisa $(NETWORK_SOURCES)
-CREDIT_SOURCES := src/interface/elisa_learn_credit.elisa src/interface/protection.elisa src/interface/device_signals.elisa \
+CREDIT_SOURCES := src/interface/elisa_learn_credit.elisa $(patsubst %,src/interface/%.elisa,protection device_signals trace_reaches owned_learners) src/handles/handles.elisa \
+	$(wildcard src/checkpoints/*.elisa) $(patsubst %,src/plasticity/%.elisa,neurons neuron_layers neuron_learning neuron_checkpoints) \
 	$(patsubst %,src/plasticity/%.elisa,parameters importance rehearsal feature_gates) $(wildcard src/credit/*.elisa) $(wildcard src/objectives/*.elisa) \
 	$(NETWORK_SOURCES)
 # Exploration fuses as the module Python loads does.
@@ -478,7 +479,7 @@ test-library: library $(LIBRARY_TESTS)
 	./build/processor_consumer
 	./build/world_consumer build/library_test/world
 	./build/hierarchy_consumer build/library_test/hierarchy build/library_test/capacity
-	./build/neuron_consumer
+	./build/neuron_consumer build/library_test/reach
 	./build/adapter_consumer
 	./build/contingency_consumer
 	./build/outcome_consumer

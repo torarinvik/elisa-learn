@@ -468,7 +468,6 @@ export pymodule _cpu:
     fn draw_signals = DenseLayer::draw_signals
     fn keep_examples = Rehearsal::keep
     fn draw_examples = Rehearsal::draw
-    fn choose_decays = Neurons::choose_decays
     fn see_hierarchy = PredictiveCoding::see
     fn learn_hierarchy = PredictiveCoding::learn
     fn draw_hierarchy = Hierarchies::draw

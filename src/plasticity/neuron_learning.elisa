@@ -67,9 +67,11 @@ module TraceReaches:
     public:
         # Choose among these decays for each neuron of networks like this one.
         def begin(network: DenseNetwork, candidates: view[f32], kept: f64) -> TraceReach error[SignalError] can[Abort.Panic, Memory.Allocate]:
-            nothing: darray[f64] =
-                neurons = (sum + width.usize() for width in widths(network) with sum: usize = 0)
-                [0.0 for _ in 0..<neurons * candidates.len]
+            try for_neurons((sum + width.usize() for width in widths(network) with sum: usize = 0), candidates, kept)
+
+        def for_neurons(count: usize, candidates: view[f32], kept: f64) -> TraceReach error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            raise SignalError.Shape if count == 0 or count > 0xffffffff or candidates.len > 0xffffff
+            nothing: darray[f64] = [0.0 for _ in 0..<count * candidates.len]
             try restored(candidates, kept, nothing[:], nothing[:])
 
         # The choice that remembers this.
@@ -82,11 +84,18 @@ module TraceReaches:
             own_squares: mutable darray[f64] @memory = squares.clone()
             TraceReach{memory: move memory, candidates: move own, kept: kept, products: move own_products, squares: move own_squares}
 
+        # How many neurons it chooses for.
+        def neurons(reach: TraceReach&) -> usize:
+            reach.products.count / reach.candidates.count
+
+        # Take in a block, and answer every neuron's best decay, the first layer's first. RATES and SIGNALS hold a layer's for all steps after those of the layer below it, WIDTHS how many neurons each layer has, and a step has so many ROWS.
+        def choose(reach: mutable TraceReach&, widths: view[u64], rows: usize, rates: view[f32], signals: view[f32]) -> darray[f32] error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            best: mutable darray[f32] = [0.0 for _ in 0..<neurons(reach)]
+            raise SignalError.Shape if rates.len == 0 or not Neurons::choose_decays(rates, signals, widths, rows, reach.candidates[:], DecayRecord{products: reach.products[:], squares: reach.squares[:]}, reach.kept, best[:])
+            best
+
         # Take in the trainer's latest block, whose signals have gone back, and let every neuron's traces fade by its best decay from now on.
         def update(reach: mutable TraceReach&, trainer: mutable SignalTrainer&, network: DenseNetwork) -> void error[SignalError] can[Abort.Panic, Memory.Allocate]:
             raise SignalError.Setting if trainer.decays.count == 0
             raise SignalError.Unrun if trainer.added == 0
-            trainer.decays <- |reach|
-                best: mutable darray[f32] = [0.0 for _ in 0..<reach.products.count / reach.candidates.count]
-                raise SignalError.Shape if not Neurons::choose_decays(trainer.rates[:], trainer.asked[:], widths(network)[:], trainer.rows, reach.candidates[:], DecayRecord{products: reach.products[:], squares: reach.squares[:]}, reach.kept, best[:])
-                best
+            trainer.decays <- try choose(reach, widths(network)[:], trainer.rows, trainer.rates[:], trainer.asked[:])
