@@ -30,6 +30,24 @@ elisa_learn_network_save(counts, 12, cells, size, "network.dense");
 A call may hold any number of steps, and the network carries on where the last
 one ended; `elisa_learn_network_rest` starts it from rest again.
 
+The library can also own the network. A program then holds a number for it and
+asks where the arrays are:
+
+```c
+uint64_t handle, former, found[4];
+elisa_learn_network_own(counts, 12, cells, size, &handle, 1);   /* copies both arrays */
+elisa_learn_network_lend(handle, found, 4);                     /* counts, their number, cells, their number */
+elisa_learn_network_remember(handle, 2, &former, 1);            /* moments for Adam from now on */
+elisa_learn_network_disown(former);                             /* where the cells were before */
+elisa_learn_network_disown(handle);
+```
+
+`remember` moves the cells, so ask again where they are. The former ones stay
+readable until `former` is disowned. Ask again too after the network has learned
+on a device: `lend` brings back what it learned there. In Elisa an `OwnedNetwork`
+of [`owned_network.elisa`](../src/networks/owned_network.elisa) owns the arrays
+itself, and is freed with the block that holds it.
+
 `elisa_learn_network_fit` takes many passes over the same frames in one call,
 each with its own learning rate. It can shuffle the frames, hold each for
 several steps, stop when the loss on held-out frames no longer falls and end

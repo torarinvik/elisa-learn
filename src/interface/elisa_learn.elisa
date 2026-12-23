@@ -97,6 +97,8 @@ module LearnInterface:
                 43: "nothing allows what was observed, or a covariance is not one"
                 50: "fewer experts are awake than answer a row"
                 51: "gradients still wait for a step: take it first"
+                52: "there is no memory for another network"
+                53: "a device still has a copy of the network: release the copy first"
                 _: "unknown status"
 
         # Nought where no learner can have these dimensions.
