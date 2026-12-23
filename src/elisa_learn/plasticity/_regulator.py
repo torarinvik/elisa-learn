@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from array import array
 from typing import TYPE_CHECKING
 
-from ..exploration._bandits import Decision, LinearBandit, Tuner
-from ..exploration._progress import LearningProgress
+from .._credit._buffers import flat
+from .._handles import Handle, done
+from .._library_calls import choice, lend, measuring, quick, real, whole
+from ..exploration._progress import SETTLE, LearningProgress
 
 if TYPE_CHECKING:
     from collections.abc import Hashable, Sequence
@@ -28,28 +31,31 @@ class PlasticityRegulator:
 
     def __init__(self, *, low: float, preserve: float = 0.05, doubt: float = 0.3, speed: float = 0.2,
                  progress: LearningProgress | None = None) -> None:
-        if not all(0.0 <= share <= 1.0 for share in (preserve, doubt)) or not 0.0 < speed <= 1.0:
-            raise ValueError("preserve and doubt must be in [0, 1] and speed in (0, 1]")
+        try:
+            self._handle = Handle("regulator", real(low), real(preserve), real(doubt), real(speed), whole(SETTLE))
+        except ValueError as error:
+            raise ValueError("preserve and doubt must be in [0, 1] and speed in (0, 1]") from error
         self.progress: LearningProgress = LearningProgress() if progress is None else progress
-        self._low, self._speed = low, speed
-        self._targets = {"learn": 1.0, "preserve": preserve, "doubt": doubt}
-        self._shares: dict[Hashable, float] = {}
+        self._low = low
 
     def observe(self, errors: float | Numbers, key: Hashable = None) -> float:
-        """Take in errors made before learning from what they were made on, and return the share of a step to take."""
-        self.progress.observe(errors, key)
-        self._shares[key] = self.progress._regulated(key, self._low, self._targets["preserve"], self._targets["doubt"],
-                                                     self._speed, self.share(key))
-        return self._shares[key]
+        """Take in the errors of one lesson, made before learning from it, and return the share of a step to take."""
+        values = array("f", [errors]) if isinstance(errors, (int, float)) else flat(errors)
+        share, progress = array("d", (0.0,)), self.progress
+        done(quick("regulator_lesson")(self._handle.number, progress._handle.number, progress._context(key),
+                                       *lend(values), *lend(share)))
+        return share[0]
 
     def observe_into(self, errors: Numbers, shares: Buffer, key: Hashable = None) -> None:
         """Record the learning share after each error in a contiguous double buffer."""
-        if type(self.progress) is not LearningProgress or type(self) is not PlasticityRegulator:
-            raise TypeError("native trajectories require the built-in regulator and LearningProgress")
-        last = self.progress._regulate_into(errors, shares, key, self._low, self._targets["preserve"],
-                                            self._targets["doubt"], self._speed, self.share(key))
-        if last is not None:
-            self._shares[key] = last
+        values, output = flat(errors, "errors"), memoryview(shares)
+        if output.format != "d" or output.readonly or not output.c_contiguous or output.ndim != 1:
+            raise ValueError("provide a writable contiguous double buffer")
+        if len(output) != len(values):
+            raise ValueError("provide one share per error")
+        progress = self.progress
+        done(quick("regulator_observe")(self._handle.number, progress._handle.number, progress._context(key),
+                                        *lend(values), *lend(output)))
 
     def verdict(self, key: Hashable = None) -> Verdict:
         """ "learn", "preserve" or "doubt", as LearningProgress.verdict() says."""
@@ -57,7 +63,26 @@ class PlasticityRegulator:
 
     def share(self, key: Hashable = None) -> float:
         """The share of a step to take in a context now."""
-        return self._shares.get(key, 1.0)
+        progress = self.progress
+        return measuring("regulator_share")(self._handle.number, progress._handle.number, progress._context(key))
+
+
+class ShareDecision:
+    """A share that was chosen, in `settings`, which waits for its score."""
+
+    __slots__ = ("settings", "_chooser", "_option", "_situation")
+
+    def __init__(self, chooser: Handle, option: int, chosen: array[float]) -> None:
+        self.settings: float = chosen[0]
+        self._chooser: Handle | None = chooser
+        self._option, self._situation = option, chosen[1:]
+
+    def report(self, score: float) -> None:
+        """Say once how well this choice turned out."""
+        chooser, self._chooser = self._chooser, None
+        if chooser is None:
+            raise RuntimeError("this decision has already received feedback")
+        done(quick("share_chooser_report")(chooser.number, choice(self._option), *lend(self._situation), real(score)))
 
 
 class LearnedPlasticity:
@@ -72,16 +97,15 @@ class LearnedPlasticity:
     def __init__(self, shares: Sequence[float] = (0.0, 0.1, 0.3, 1.0), *, progress: LearningProgress | None = None,
                  confidence: float = 1.0, seed: int = 0) -> None:
         self.progress: LearningProgress = LearningProgress() if progress is None else progress
-        self.tuner: Tuner[float, float] = Tuner({share: share for share in shares},
-                           LinearBandit(len(shares), 4, confidence=confidence, noise=0.1, seed=seed))
-        self._decision: Decision[float, float] | None = None
+        self._handle = Handle("share_chooser", *lend(array("d", shares)), real(confidence), whole(seed))
+        self._decision: ShareDecision | None = None
 
-    def decide(self, key: Hashable = None, *, changed: bool = False) -> Decision[float, float]:
-        """Return a share and its feedback destination for a delayed result."""
-        error, noise = self.progress.error(key), self.progress.noise(key)
-        scale = (error or 0.0) + noise or 1.0
-        context = (1.0, (error or 0.0) / scale, self.progress.progress(key) / scale, float(changed))
-        return self.tuner.decide(context)
+    def decide(self, key: Hashable = None, *, changed: bool = False) -> ShareDecision:
+        """Return a share that takes its own score, however late that comes."""
+        option, chosen, progress = array("I", [0]), array("d", bytes(40)), self.progress
+        done(quick("share_chooser_choose")(self._handle.number, progress._handle.number, progress._context(key),
+                                           choice(changed), *lend(option), *lend(chosen)))
+        return ShareDecision(self._handle, option[0], chosen)
 
     def choose(self, key: Hashable = None, *, changed: bool = False) -> float:
         """Choose a share for the next report, given the latest progress and any change."""

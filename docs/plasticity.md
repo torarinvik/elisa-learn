@@ -168,7 +168,6 @@ regulator.observe_into(errors, shares, key="task two")
 ```
 
 Use contiguous float32 errors and writable, contiguous float64 shares.
-The native trajectory requires the built-in regulator and progress model.
 Custom policies can use the interactive interface.
 
 `LearnedPlasticity` learns which share works best from feedback. For an

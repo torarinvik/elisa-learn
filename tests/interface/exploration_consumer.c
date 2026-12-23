@@ -130,11 +130,74 @@ static void curiosity(void) {
     REQUIRE(elisa_learn_curiosity_reward(cells, CURIOSITY, before, 1, NULL, 0, NULL, 0, NULL, 0, NULL, 0, 0, rewards, 2) == SHAPE);
 }
 
+/* Learners that the library owns: one record of errors serves curiosity, a regulator and a chooser. */
+static void contextual(void) {
+    uint64_t progress = 0, curious = 0, regulator = 0, chooser = 0;
+    double weights[6] = {1, 0, 0, 1, 0, 0}, failures[3] = {0.1, 0.01, 2.5}, offered[2] = {0, 1};
+    REQUIRE(elisa_learn_progress_open(0.1, 0.2, 1, &progress, 1) == SETTING && progress == 0);
+    REQUIRE(elisa_learn_progress_open(0.1, 0.01, 2.5, &progress, 1) == 0 && progress != 0);
+    REQUIRE(elisa_learn_curious_open(weights, 6, failures, 3, &curious, 1) == 0);
+    REQUIRE(elisa_learn_regulator_open(0.1, 0.05, 0.3, 0.2, 50, &regulator, 1) == 0);
+    REQUIRE(elisa_learn_share_chooser_open(offered, 2, 1, 5, &chooser, 1) == 0);
+    double steps[3] = {0.5, 0.5, 0.5}, rewards[3], parts[12], measures[4], share[1];
+    REQUIRE(elisa_learn_curious_reward(curious, progress, 7, steps, 3, NULL, 0, NULL, 0, NULL, 0, NULL, 0, rewards, 3) == 0);
+    REQUIRE(rewards[0] == 1 && fabs(rewards[2] - 1 / sqrt(3)) < 1e-12);
+    REQUIRE(elisa_learn_curious_reward(curious, progress, 7, steps, 2, NULL, 0, NULL, 0, NULL, 0, NULL, 0, rewards, 3) == SHAPE);
+    REQUIRE(elisa_learn_curious_parts(curious, parts, 12) == 0 && parts[3] == rewards[2]);
+    REQUIRE(fabs(parts[9] - rewards[0] - rewards[1] - rewards[2]) < 1e-12);
+    float low = 0.05f;
+    for (int step = 0; step < 300; step++)
+        REQUIRE(elisa_learn_regulator_observe(regulator, progress, 9, &low, 1, share, 1) == 0);
+    REQUIRE(fabs(share[0] - 0.05) < 1e-9 && elisa_learn_regulator_share(regulator, progress, 9) == share[0]);
+    REQUIRE(elisa_learn_regulator_share(regulator, progress, 7) == 1);
+    REQUIRE(elisa_learn_regulator_lesson(regulator, progress, 7, &low, 1, share, 1) == 0 && share[0] == 1);
+    REQUIRE(elisa_learn_progress_measure(progress, 9, measures, 4) == 0 && measures[3] == 300 && measures[0] == 0);
+    REQUIRE(elisa_learn_progress_measure(progress, 8, measures, 4) == 0 && isnan(measures[1]));
+    uint64_t seen[2];
+    uint32_t verdict;
+    REQUIRE(elisa_learn_progress_seen(progress) == 2);
+    REQUIRE(elisa_learn_progress_contexts(progress, seen, 2) == 0 && seen[0] == 7 && seen[1] == 9);
+    REQUIRE(elisa_learn_progress_judge(progress, 9, 0.1, 50, &verdict, 1) == 0 && verdict == 1);
+    uint32_t option = 0;
+    double chosen[5];
+    for (int turn = 0; turn < 60; turn++) {
+        REQUIRE(elisa_learn_share_chooser_choose(chooser, progress, 9, 0, &option, 1, chosen, 5) == 0 && chosen[0] == offered[option]);
+        REQUIRE(elisa_learn_share_chooser_report(chooser, option, chosen + 1, 4, chosen[0]) == 0);
+    }
+    REQUIRE(option == 1);
+    REQUIRE(elisa_learn_share_chooser_report(chooser, 2, chosen + 1, 4, 1) == SHAPE);
+    REQUIRE(elisa_learn_share_chooser_close(chooser) == 0 && elisa_learn_regulator_close(regulator) == 0);
+    REQUIRE(elisa_learn_curious_close(curious) == 0 && elisa_learn_progress_close(progress) == 0);
+    REQUIRE(elisa_learn_progress_close(0) == 0 && elisa_learn_progress_take(0, 1, &low, 1) == SHAPE);
+}
+
+/* A fair sample of examples of two parts, whose rows belong together. */
+static void rehearsed(void) {
+    enum { EMPTY = 30 };
+    uint64_t widths[2] = {2, 1}, rehearsal = 0;
+    float rows[12];
+    REQUIRE(elisa_learn_rehearsal_open(0, widths, 2, 1, &rehearsal, 1) == SETTING);
+    REQUIRE(elisa_learn_rehearsal_open(5, widths, 2, 1, &rehearsal, 1) == 0);
+    REQUIRE(elisa_learn_rehearsal_sample(rehearsal, 4, rows, 12) == EMPTY);
+    for (int example = 0; example < 40; example++) {
+        float one[3] = {(float)example, (float)-example, (float)(10 * example)};
+        REQUIRE(elisa_learn_rehearsal_add(rehearsal, 1, one, 3) == 0);
+    }
+    REQUIRE(elisa_learn_rehearsal_add(rehearsal, 2, rows, 3) == SHAPE);
+    REQUIRE(elisa_learn_rehearsal_count(rehearsal) == 5 && elisa_learn_rehearsal_seen(rehearsal) == 40);
+    REQUIRE(elisa_learn_rehearsal_sample(rehearsal, 4, rows, 12) == 0);
+    for (int row = 0; row < 4; row++)
+        REQUIRE(rows[2 * row + 1] == -rows[2 * row] && rows[8 + row] == 10 * rows[2 * row]);
+    REQUIRE(elisa_learn_rehearsal_close(rehearsal) == 0);
+}
+
 int main(int count, char **values) {
     REQUIRE(count == 2 && elisa_learn_abi_version() == 1);
     REQUIRE(strstr(elisa_learn_status_text(SETTING), "bandit") != NULL);
     bandits(values[1]);
     tables();
     curiosity();
+    contextual();
+    rehearsed();
     return 0;
 }

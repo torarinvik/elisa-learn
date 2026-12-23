@@ -91,6 +91,15 @@ module LearningOnTests:
                     return false if one[0] != wanted
                     try PlasticityRegulators::observe(&mixed, &progress, 99, errors[0:1], one[:])
 
+        # A lesson moves the share once, however many errors it has, and one of a single error is a step of a trajectory.
+        def lessons() -> bool error[PlasticityError, ProgressError] can[Abort.Panic, Memory.Allocate]:
+            regulator: mutable PlasticityRegulator = try PlasticityRegulators::begin(rule())
+            progress: mutable ContextualProgress = try followed()
+            low: f32[60] = [0.05 for _ in 0..<60]
+            return false if not near(PlasticityRegulators::lesson(&regulator, &progress, 1, low[:]), 1.0 + 0.2 * (0.05 - 1.0))
+            stepped = try after(&regulator, &progress, 1, 0.05, 1)
+            near(stepped, 0.81 + 0.2 * (0.05 - 0.81)) and ContextProgress::errors(&progress, 1) == 61
+
         # Errors that stay low, that stay high, and too few to tell.
         def settled_shares() -> bool error[PlasticityError, ProgressError] can[Abort.Panic, Memory.Allocate]:
             regulator: mutable PlasticityRegulator = try PlasticityRegulators::begin(rule())
@@ -155,6 +164,11 @@ module LearningOnTests:
                 good: good
                 error _: false
 
+        def lessons_hold() -> bool can[Abort.Panic, Memory.Allocate]:
+            catch lessons():
+                good: good
+                error _: false
+
         def choices_hold() -> bool can[Abort.Panic, Memory.Allocate]:
             catch learned_shares():
                 good: good
@@ -163,7 +177,7 @@ module LearningOnTests:
     public:
         # The number of the first test that fails, or 0.
         def run() -> i32 can[Abort.Panic, Memory.Allocate]:
-            for place, good in outcomes[:].enumerate() |outcomes: bool[8] = [store_holds(), draws_hold(), store_refuses(), contexts_hold(), shares_hold(), choices_hold(), rule_refusals(), choice_refusals()]| -> 0:
+            for place, good in outcomes[:].enumerate() |outcomes: bool[9] = [store_holds(), draws_hold(), store_refuses(), contexts_hold(), shares_hold(), lessons_hold(), choices_hold(), rule_refusals(), choice_refusals()]| -> 0:
                 return place.i32() + 1 if not good
 
 def main() -> i32 can[Abort.Panic, Memory.Allocate]:

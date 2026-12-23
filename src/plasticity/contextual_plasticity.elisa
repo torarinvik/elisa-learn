@@ -62,6 +62,16 @@ module PlasticityRegulators:
             rule = regulator.rule
             Progress::regulate(tracker.track, errors, shares, tracker.quick, tracker.slow, tracker.confidence, rule.settle, rule.low, rule.preserve, rule.doubt, rule.speed, share_at(regulator, own))
 
+        # One step from the share of the context whose number is OWN towards what its errors call for.
+        def moved(regulator: PlasticityRegulator&, tracker: Progress::Tracker, own: usize) -> f64 can[Abort.Panic]:
+            rule = regulator.rule
+            Progress::regulated(tracker.track, tracker.quick, tracker.slow, tracker.confidence, rule.settle.f64(), rule.low, rule.preserve, rule.doubt, rule.speed, share_at(regulator, own))
+
+        def keep(regulator: mutable PlasticityRegulator&, place: usize, share: f64) -> void can[Abort.Panic, Memory.Allocate]:
+            while regulator.shares.count <= place |regulator|:
+                regulator.shares <- regulator.shares.push(null)
+            regulator.shares[place] <- share
+
     public:
         # Learn freely everywhere until errors say otherwise.
         def begin(rule: RegulatorRule) -> PlasticityRegulator error[PlasticityError] can[Abort.Panic, Memory.Allocate]:
@@ -75,8 +85,15 @@ module PlasticityRegulators:
             own: usize = get ContextProgress::place(progress, context) else return 1.0
             share_at(regulator, own)
 
+        # Take in the errors of one lesson in a context, made before learning from it, and answer the share of a step to take now.
+        def lesson(regulator: mutable PlasticityRegulator&, progress: mutable ContextualProgress&, context: u64, errors: view[f32]) -> f64 can[Abort.Panic, Memory.Allocate]:
+            ContextProgress::observe(progress, context, errors)
+            own = ContextProgress::visited(progress, context)
+            keep(regulator, own, moved(regulator, ContextProgress::tracker(progress, own), own))
+            share_at(regulator, own)
+
         """
-        Take in a context's errors, each made before learning from what it was made on.
+        Take in the errors of many lessons in a row, one for each, made before learning from it.
         SHARES receives the share of a step to take after every one of them.
         """
         def observe(regulator: mutable PlasticityRegulator&, progress: mutable ContextualProgress&, context: u64, errors: view[f32], shares: mutable view[f64]) -> void error[PlasticityError] can[Abort.Panic, Memory.Allocate]:
@@ -84,15 +101,13 @@ module PlasticityRegulators:
             return if errors.len == 0
             own = ContextProgress::visited(progress, context)
             raise PlasticityError.Setting if not followed(regulator, ContextProgress::tracker(progress, own), own, errors, shares)
-            while regulator.shares.count <= own |regulator|:
-                regulator.shares <- regulator.shares.push(null)
-            regulator.shares[own] <- shares[shares.len - 1]
+            keep(regulator, own, shares[shares.len - 1])
 
 module PlasticityChoices:
     private:
         const Features: usize = 4
-        # How much scores vary by themselves.
-        const Noise: f64 = 0.1
+        # The variance of the scores of one share in one situation.
+        const Variance: f64 = 0.1
 
         def bandit(chooser: mutable PlasticityChooser&) -> BanditLearner can[Abort.Panic]:
             BanditLearner{cells: chooser.bandit[:]}
@@ -111,7 +126,7 @@ module PlasticityChoices:
             raise PlasticityError.Setting if shares.len == 0 or (any share in shares where not (share >= 0.0 and share <= 1.0)) or not (confidence >= 0.0 and confidence < 1.0 / 0.0)
             region memory(4096)
             cells: mutable darray[f64] @memory = [0.0 for _ in 0..<BanditLearners::cells(shares.len.u64(), Features.u64())]
-            catch BanditLearners::begin(BanditLearner{cells: cells[:]}, BanditRule{kind: BanditKind::Linear, arms: shares.len, features: Features, discount: 1.0, cost_limit: 1.0 / 0.0, confidence: confidence, variance: Noise * Noise, prior: 1.0, drift: 0.0}, seed):
+            catch BanditLearners::begin(BanditLearner{cells: cells[:]}, BanditRule{kind: BanditKind::Linear, arms: shares.len, features: Features, discount: 1.0, cost_limit: 1.0 / 0.0, confidence: confidence, variance: Variance, prior: 1.0, drift: 0.0}, seed):
                 _: pass
                 error _: raise PlasticityError.Setting
             own: darray[f64] @memory = shares.clone()

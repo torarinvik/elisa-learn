@@ -71,5 +71,5 @@ module RehearsalStores:
             raise RehearsalError.Shape if any part in 0..<parts.len where parts[part].len * store.widths[0] != parts[0].len * store.widths[part]
             # Another seed than the one that decides which examples stay.
             for part, rows in parts.enumerate() |store|:
-                _ = Rehearsal::draw(held(store, part), store.widths[part], count(store), store.seed ^ 1, store.drawn, rows)
+                _ = Rehearsal::draw(held(store, part), store.widths[part], count(store), (store.seed + 1) & 0xffffffff, store.drawn, rows)
             store.drawn <- store.drawn + 1

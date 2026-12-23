@@ -1,0 +1,275 @@
+"""
+Learners that tell apart any number of contexts and that the library owns, as part of
+`elisa_learn_exploration.elisa`. A program holds a number for each, which `open` writes
+and `close` gives back. A context is any 64-bit number of the caller's. One thread at a
+time uses a learner, and a record of progress that several learners share.
+
+`elisa_learn_progress_open` begins a record of how errors go in each context: `quick`
+and `slow` are the rates of two averages, 0 < slow < quick <= 1, and `confidence` says
+how many deviations of noise do not count as progress. `take` takes in errors in the
+order they came, where one that is not a number was not seen. `measure` writes how far
+the errors have fallen of late, the error now, the deviation of its noise and how many
+errors there were; the error is not a number before the first. `contexts` writes the
+contexts in the order they were first seen. `judge` answers 0 where a context is still
+being learned or fewer than `settle` errors were seen, 1 where its error is at most
+`low`, and 2 where it stays above.
+
+`elisa_learn_curious_open` begins rewards an agent gives itself, weighted and measured
+as `elisa_learn_curiosity_begin` describes. `failures` are the two rates and the
+confidence for failures. `reward` rewards steps in one context and takes their errors
+into the record `progress`, from which it also learns how others gain. `parts` writes
+what each source gave last, and the 6 numbers after them what it gave in all.
+
+`elisa_learn_regulator_open` begins a rule for how large a share of a step to take:
+`preserve` where the error is at most `low`, `doubt` where it stays above that, and 1
+elsewhere or before `settle` errors, approached by the part `speed` with each lesson.
+`lesson` takes the errors of one into the record and writes the share after it. `observe`
+takes many lessons of one error each and writes the share after each. `share` answers the
+share now.
+
+`elisa_learn_share_chooser_open` begins a learner that finds out which of `shares` serves
+best. `choose` writes the option, and 5 numbers: its share and the 4 it was chosen on.
+Hand the 4 back to `report` with the option's score, however much later.
+
+`elisa_learn_rehearsal_open` begins a fair sample of all examples seen, at most
+`capacity` of them, whose parts have the `widths`. `add` takes and `sample` fills
+`examples` rows of the first part, then as many of the second, and so on. `count` answers
+how many are kept, and `seen` how many there ever were.
+
+Status 30 says that there is no example yet, 40 that a setting is outside its range, and
+52 that there is no memory for another learner.
+"""
+include "../handles/handles.elisa"
+include "../exploration/contextual_curiosity.elisa"
+include "../plasticity/contextual_plasticity.elisa"
+include "../plasticity/rehearsal_store.elisa"
+
+module ContextualLearnerInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Empty: i32 = 30
+        const Setting: i32 = 40
+        const Memory: i32 = 52
+        const Sources: usize = 6
+
+        def rehearsing(reason: RehearsalError) -> i32:
+            match reason:
+                RehearsalError.Setting: Setting
+                RehearsalError.Shape: Shape
+                RehearsalError.Empty: Empty
+
+        def regulating(reason: PlasticityError) -> i32:
+            match reason:
+                PlasticityError.Setting: Setting
+                PlasticityError.Shape: Shape
+
+        def keep[Value](value: Value, handle: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            catch Handles::keep[Value](move value):
+                number:
+                    handle[0] <- number
+                    Success
+                error _:
+                    Memory
+
+        def close[Value](handle: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            return Success if handle == 0
+            Handles::release[Value](handle)
+            Success
+
+        def weights_of(numbers: view[f64]) -> Progress::Contributions can[Abort.Panic]:
+            Progress::Contributions{learning: numbers[0], competence: numbers[1], information: numbers[2], novelty: numbers[3], controllability: numbers[4], transfer: numbers[5]}
+
+        def written(numbers: mutable view[f64], parts: Progress::Contributions) -> void can[Abort.Panic]:
+            for place, part in every[:].enumerate() |numbers, every: f64[Sources] = [parts.learning, parts.competence, parts.information, parts.novelty, parts.controllability, parts.transfer]|:
+                numbers[place] <- part
+
+        def measured(record: ContextualProgress&, context: u64, measures: mutable view[f64]) -> void can[Abort.Panic]:
+            measures[0] <- ContextProgress::made(record, context)
+            measures[1] <- get ContextProgress::error_now(record, context) else 0.0 / 0.0
+            measures[2] <- ContextProgress::noise(record, context)
+            measures[3] <- ContextProgress::errors(record, context).f64()
+
+        def rows_before(store: RehearsalStore&, part: usize) -> usize can[Abort.Panic]:
+            (sum + width for width in store.widths[0:part] with sum: usize = 0)
+
+        # Whether ROWS holds so many examples, of all their parts.
+        def holds(store: RehearsalStore&, examples: u64, rows: usize) -> bool can[Abort.Panic]:
+            width = rows_before(store, store.widths.count)
+            rows % width == 0 and (rows / width).u64() == examples
+
+    public:
+        def open_progress(quick: f64, slow: f64, confidence: f64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch ContextProgress::begin(ProgressRule{quick: quick, slow: slow, confidence: confidence}):
+                progress: return keep[ContextualProgress](move progress, handle)
+                error _: Setting
+
+        def take(progress: u64, context: u64, errors: view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if progress == 0
+            ContextProgress::observe(Handles::at[ContextualProgress](progress), context, errors)
+            Success
+
+        def measure(progress: u64, context: u64, measures: mutable view[f64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if progress == 0 or measures.len != 4
+            measured(Handles::at[ContextualProgress](progress), context, measures)
+            Success
+
+        def judge(progress: u64, context: u64, low: f64, settle: u64, verdict: mutable view[u32]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if progress == 0 or verdict.len != 1
+            verdict[0] <- ContextProgress::verdict(Handles::at[ContextualProgress](progress), context, low, settle.usize())
+            Success
+
+        # How many contexts a record has seen.
+        def seen_contexts(progress: u64) -> u64 can[Unsafe.PointerCast]:
+            return 0 if progress == 0
+            ContextProgress::count(Handles::at[ContextualProgress](progress)).u64()
+
+        def contexts(progress: u64, found: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if progress == 0 or found.len.u64() != seen_contexts(progress)
+            for place, context in Handles::at[ContextualProgress](progress).contexts.keys.enumerate() |found|:
+                found[place] <- context
+            Success
+
+        def close_progress(progress: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            close[ContextualProgress](progress)
+
+        def open_curious(weights: view[f64], failures: view[f64], handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1 or weights.len != Sources or failures.len != 3
+            catch ContextProgress::begin(ProgressRule{quick: failures[0], slow: failures[1], confidence: failures[2]}):
+                followed:
+                    catch ContextualCuriosities::begin(weights_of(weights), move followed):
+                        curiosity: return keep[ContextualCuriosity](move curiosity, handle)
+                        error _: Setting
+                error _:
+                    Setting
+
+        def reward(curiosity: u64, progress: u64, context: u64, errors: view[f64], successes: view[f64], before: view[f64], after: view[f64], blind_errors: view[f64], rewards: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if curiosity == 0 or progress == 0
+            catch ContextualCuriosities::run(Handles::at[ContextualCuriosity](curiosity), Handles::at[ContextualProgress](progress), context, Progress::Observations{errors: errors, successes: successes, before: before, after: after, blind: blind_errors}, rewards):
+                _: Success
+                error _: Shape
+
+        def parts(curiosity: u64, found: mutable view[f64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if curiosity == 0 or found.len != 2 * Sources
+            written(found[0:Sources], Handles::at[ContextualCuriosity](curiosity).latest)
+            written(found[Sources:2 * Sources], Handles::at[ContextualCuriosity](curiosity).totals)
+            Success
+
+        def close_curious(curiosity: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            close[ContextualCuriosity](curiosity)
+
+        def open_regulator(low: f64, preserve: f64, doubt: f64, speed: f64, settle: u64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch PlasticityRegulators::begin(RegulatorRule{low: low, preserve: preserve, doubt: doubt, speed: speed, settle: settle.usize()}):
+                regulator: return keep[PlasticityRegulator](move regulator, handle)
+                error reason: regulating(reason)
+
+        def observe(regulator: u64, progress: u64, context: u64, errors: view[f32], shares: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if regulator == 0 or progress == 0
+            catch PlasticityRegulators::observe(Handles::at[PlasticityRegulator](regulator), Handles::at[ContextualProgress](progress), context, errors, shares):
+                _: Success
+                error reason: regulating(reason)
+
+        def lesson(regulator: u64, progress: u64, context: u64, errors: view[f32], share: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if regulator == 0 or progress == 0 or share.len != 1
+            share[0] <- PlasticityRegulators::lesson(Handles::at[PlasticityRegulator](regulator), Handles::at[ContextualProgress](progress), context, errors)
+            Success
+
+        # The share, or a number below 0 without a regulator or a record.
+        def share(regulator: u64, progress: u64, context: u64) -> f64 can[Abort.Panic, Unsafe.PointerCast]:
+            return -1.0 if regulator == 0 or progress == 0
+            PlasticityRegulators::share(Handles::at[PlasticityRegulator](regulator), Handles::at[ContextualProgress](progress), context)
+
+        def close_regulator(regulator: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            close[PlasticityRegulator](regulator)
+
+        def open_chooser(shares: view[f64], confidence: f64, seed: u64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch PlasticityChoices::begin(shares, confidence, seed):
+                chooser: return keep[PlasticityChooser](move chooser, handle)
+                error reason: regulating(reason)
+
+        def choose(chooser: u64, progress: u64, context: u64, changed: u32, option: mutable view[u32], chosen: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if chooser == 0 or progress == 0 or option.len != 1 or chosen.len != 5
+            catch PlasticityChoices::choose(Handles::at[PlasticityChooser](chooser), Handles::at[ContextualProgress](progress), context, changed != 0):
+                choice:
+                    option[0] <- choice.option
+                    chosen[0] <- choice.share
+                    for place, number in choice.situation.enumerate() |chosen|:
+                        chosen[place + 1] <- number
+                    Success
+                error reason:
+                    regulating(reason)
+
+        def report(chooser: u64, option: u32, situation: view[f64], score: f64) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if chooser == 0 or situation.len != 4
+            catch PlasticityChoices::report(Handles::at[PlasticityChooser](chooser), PlasticityChoice{option: option, share: 0.0, situation: [situation[0], situation[1], situation[2], situation[3]]}, score):
+                _: Success
+                error reason: regulating(reason)
+
+        def close_chooser(chooser: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            close[PlasticityChooser](chooser)
+
+        def open_rehearsal(capacity: u64, widths: view[u64], seed: u32, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            sizes: darray[usize] = [width.usize() for width in widths]
+            catch RehearsalStores::begin(capacity.usize(), sizes[:], seed):
+                store: return keep[RehearsalStore](move store, handle)
+                error reason: rehearsing(reason)
+
+        def add(rehearsal: u64, examples: u64, rows: view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if rehearsal == 0
+            store = Handles::at[RehearsalStore](rehearsal)
+            return Shape if not holds(store, examples, rows.len)
+            parts: darray[view[f32]] = [rows[examples.usize() * rows_before(store, part):examples.usize() * rows_before(store, part + 1)] for part in 0..<store.widths.count]
+            catch RehearsalStores::add(store, parts[:]):
+                _: Success
+                error reason: rehearsing(reason)
+
+        def sample(rehearsal: u64, examples: u64, rows: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if rehearsal == 0
+            store = Handles::at[RehearsalStore](rehearsal)
+            return Shape if not holds(store, examples, rows.len)
+            parts: darray[mutable view[f32]] = [rows[examples.usize() * rows_before(store, part):examples.usize() * rows_before(store, part + 1)] for part in 0..<store.widths.count]
+            catch RehearsalStores::sample(store, parts[:]):
+                _: Success
+                error reason: rehearsing(reason)
+
+        def kept(rehearsal: u64) -> u64 can[Unsafe.PointerCast]:
+            return 0 if rehearsal == 0
+            RehearsalStores::count(Handles::at[RehearsalStore](rehearsal)).u64()
+
+        def seen(rehearsal: u64) -> u64 can[Unsafe.PointerCast]:
+            return 0 if rehearsal == 0
+            Handles::at[RehearsalStore](rehearsal).seen.u64()
+
+        def close_rehearsal(rehearsal: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            close[RehearsalStore](rehearsal)
+
+export fn elisa_learn_progress_open(quick: f64, slow: f64, confidence: f64, handle: mutable view[u64]) -> i32 = ContextualLearnerInterface::open_progress
+export fn elisa_learn_progress_take(progress: u64, context: u64, errors: view[f32]) -> i32 = ContextualLearnerInterface::take
+export fn elisa_learn_progress_measure(progress: u64, context: u64, measures: mutable view[f64]) -> i32 = ContextualLearnerInterface::measure
+export fn elisa_learn_progress_judge(progress: u64, context: u64, low: f64, settle: u64, verdict: mutable view[u32]) -> i32 = ContextualLearnerInterface::judge
+export fn elisa_learn_progress_seen(progress: u64) -> u64 = ContextualLearnerInterface::seen_contexts
+export fn elisa_learn_progress_contexts(progress: u64, found: mutable view[u64]) -> i32 = ContextualLearnerInterface::contexts
+export fn elisa_learn_progress_close(progress: u64) -> i32 = ContextualLearnerInterface::close_progress
+export fn elisa_learn_curious_open(weights: view[f64], failures: view[f64], handle: mutable view[u64]) -> i32 = ContextualLearnerInterface::open_curious
+export fn elisa_learn_curious_reward(curiosity: u64, progress: u64, context: u64, errors: view[f64], successes: view[f64], before: view[f64], after: view[f64], blind_errors: view[f64], rewards: mutable view[f64]) -> i32 = ContextualLearnerInterface::reward
+export fn elisa_learn_curious_parts(curiosity: u64, found: mutable view[f64]) -> i32 = ContextualLearnerInterface::parts
+export fn elisa_learn_curious_close(curiosity: u64) -> i32 = ContextualLearnerInterface::close_curious
+export fn elisa_learn_regulator_open(low: f64, preserve: f64, doubt: f64, speed: f64, settle: u64, handle: mutable view[u64]) -> i32 = ContextualLearnerInterface::open_regulator
+export fn elisa_learn_regulator_observe(regulator: u64, progress: u64, context: u64, errors: view[f32], shares: mutable view[f64]) -> i32 = ContextualLearnerInterface::observe
+export fn elisa_learn_regulator_lesson(regulator: u64, progress: u64, context: u64, errors: view[f32], share: mutable view[f64]) -> i32 = ContextualLearnerInterface::lesson
+export fn elisa_learn_regulator_share(regulator: u64, progress: u64, context: u64) -> f64 = ContextualLearnerInterface::share
+export fn elisa_learn_regulator_close(regulator: u64) -> i32 = ContextualLearnerInterface::close_regulator
+export fn elisa_learn_share_chooser_open(shares: view[f64], confidence: f64, seed: u64, handle: mutable view[u64]) -> i32 = ContextualLearnerInterface::open_chooser
+export fn elisa_learn_share_chooser_choose(chooser: u64, progress: u64, context: u64, changed: u32, option: mutable view[u32], chosen: mutable view[f64]) -> i32 = ContextualLearnerInterface::choose
+export fn elisa_learn_share_chooser_report(chooser: u64, option: u32, situation: view[f64], score: f64) -> i32 = ContextualLearnerInterface::report
+export fn elisa_learn_share_chooser_close(chooser: u64) -> i32 = ContextualLearnerInterface::close_chooser
+export fn elisa_learn_rehearsal_open(capacity: u64, widths: view[u64], seed: u32, handle: mutable view[u64]) -> i32 = ContextualLearnerInterface::open_rehearsal
+export fn elisa_learn_rehearsal_add(rehearsal: u64, examples: u64, rows: view[f32]) -> i32 = ContextualLearnerInterface::add
+export fn elisa_learn_rehearsal_sample(rehearsal: u64, examples: u64, rows: mutable view[f32]) -> i32 = ContextualLearnerInterface::sample
+export fn elisa_learn_rehearsal_count(rehearsal: u64) -> u64 = ContextualLearnerInterface::kept
+export fn elisa_learn_rehearsal_seen(rehearsal: u64) -> u64 = ContextualLearnerInterface::seen
+export fn elisa_learn_rehearsal_close(rehearsal: u64) -> i32 = ContextualLearnerInterface::close_rehearsal

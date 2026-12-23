@@ -105,9 +105,8 @@ class ExplorationTest(unittest.TestCase):
 
     def test_intrinsic_rewards_are_those_of_the_library(self) -> None:
         curious = IntrinsicReward(**WEIGHTS)
-        progress = curious.progress
         cells = array("d", bytes(8 * 35))
-        self.call("curiosity_begin", *lent(cells), *(c_double(value) for value in (*progress._rates, progress._confidence)),
+        self.call("curiosity_begin", *lent(cells), *(c_double(value) for value in (0.1, 0.01, 2.5)),
                   *lent(array("d", (WEIGHTS[name] for name in IntrinsicReward.SOURCES))))
         for step in range(STEPS):
             error, success, before, after, blind = (self.draw.random() * 0.99**step for _ in range(5))

@@ -271,7 +271,9 @@ CREDIT_SOURCES := src/interface/elisa_learn_credit.elisa src/interface/protectio
 	$(NETWORK_SOURCES)
 # Exploration fuses as the module Python loads does.
 EXPLORATION_SOURCES := src/interface/elisa_learn_exploration.elisa src/interface/bandits.elisa src/interface/curiosity.elisa \
-	$(wildcard src/exploration/*.elisa) $(wildcard src/checkpoints/*.elisa) \
+	src/interface/contextual_learners.elisa $(wildcard src/exploration/*.elisa) $(wildcard src/checkpoints/*.elisa) \
+	src/handles/handles.elisa $(patsubst %,src/plasticity/%.elisa,contextual_plasticity rehearsal rehearsal_store) \
+	src/prediction/key_tables.elisa src/matrices/rows.elisa src/noise.elisa \
 	$(patsubst %,src/estimation/%.elisa,bandits beliefs kalman linear progress)
 ESTIMATION_SOURCES := src/interface/elisa_learn_estimation.elisa src/interface/watching.elisa src/interface/following.elisa \
 	src/interface/tracking.elisa $(patsubst %,src/estimation/%.elisa,averages beliefs calibration kalman least_squares linear pooling track)
