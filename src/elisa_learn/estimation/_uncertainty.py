@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 from array import array
+from ctypes import c_double
 from typing import TYPE_CHECKING
 
-from .._layers import _cpu_backend
 from .._credit._buffers import flat
+from .._library_calls import lend, quick
+from ._saved import named, settled
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
+    from typing_extensions import Self
 
-    from .._types import LentRecord, Numbers
+    from .._types import FilePath, Numbers
 
 KINDS = ("state", "model", "sensor", "context", "forecast")
 
@@ -24,23 +27,45 @@ class Calibration:
     share of errors within twice the calibrated standard deviation, which is
     0.95 for normal errors.
     """
-    scale: float
-    coverage: float
-    count: int
-
     def __init__(self, *, rate: float = 0.02) -> None:
-        if not 0.0 < rate <= 1.0:
-            raise ValueError("rate must be in (0, 1]")
-        self.rate: float = float(rate)
-        self.scale, self.coverage, self.count = 1.0, 1.0, 0
+        self._cells = array("d", bytes(32))
+        settled(quick("calibration_begin")(*lend(self._cells), c_double(rate)), "rate must be in (0, 1]")
+
+    @property
+    def scale(self) -> float:
+        """What squared errors were over what was predicted."""
+        return self._cells[0]
+
+    @property
+    def coverage(self) -> float:
+        """The share of errors within twice the calibrated standard deviation."""
+        return self._cells[1]
+
+    @property
+    def count(self) -> int:
+        """How many errors there were."""
+        return int(self._cells[2])
+
+    @property
+    def rate(self) -> float:
+        """How fast old errors are forgotten."""
+        return self._cells[3]
 
     def observe(self, variance: float, error: float) -> None:
         """Take in a variance that was predicted and the error that followed."""
-        if not variance > 0.0:
-            raise ValueError("a predicted variance is positive")
-        self.count += 1
-        found = _cpu_backend().calibrate(self.scale, self.coverage, self.count, self.rate, variance, error)
-        self.scale, self.coverage = found["scale"], found["coverage"]
+        settled(quick("calibration_observe")(*lend(self._cells), c_double(variance), c_double(error)), "a predicted variance is positive")
+
+    def save(self, path: FilePath) -> None:
+        """Write a checkpoint to `path`, replacing the file only once it is complete."""
+        settled(quick("calibration_save")(*lend(self._cells), named(path)))
+
+    @classmethod
+    def load(cls, path: FilePath) -> Self:
+        """The calibration that `save` wrote, or a program in Elisa or C."""
+        calibration = cls.__new__(cls)
+        calibration._cells = array("d", bytes(32))
+        settled(quick("calibration_load")(*lend(calibration._cells), named(path)))
+        return calibration
 
     def calibrated(self, variance: float) -> float:
         """The variance that experience says a predicted one means."""
@@ -106,6 +131,6 @@ def disagreement(predictions: Iterable[Numbers]) -> tuple[array[float], array[fl
     joined = array("f")
     for row in rows:
         joined.extend(row)
-    running: LentRecord = {name: array("d", bytes(8 * len(rows[0]))) for name in ("mean", "variance", "count")}
-    _cpu_backend().follow_averages(running, joined, 0.0)
-    return running["mean"], running["variance"]
+    cells = array("d", bytes(24 * len(rows[0])))
+    settled(quick("noise_observe")(*lend(cells), *lend(joined), c_double(0.0)))
+    return cells[:len(rows[0])], cells[len(rows[0]):2 * len(rows[0])]

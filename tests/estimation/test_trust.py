@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from array import array
+from pathlib import Path
 from random import Random
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 import unittest
 
@@ -52,6 +54,61 @@ class NoiseTests(unittest.TestCase):
             noise.precision(floor=0.0)
         with self.assertRaises(ValueError):
             noise.observe([1.0])
+
+
+class CheckpointTests(unittest.TestCase):
+    """What is saved and loaded goes on as if it had never stopped."""
+
+    def setUp(self) -> None:
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "kept"
+        self.values = array("f", (Random(8).gauss(0, 1) for _ in range(300)))
+
+    def test_a_noise_estimate(self) -> None:
+        noise = NoiseEstimate(3, rate=0.25)
+        noise.observe(self.values)
+        noise.save(self.path)
+        again = NoiseEstimate.load(self.path)
+        for one in (noise, again):
+            one.observe(self.values[:30])
+        self.assertEqual((again.rate, again.mean, again.variance, again.count), (noise.rate, noise.mean, noise.variance, noise.count))
+
+    def test_a_change_detector(self) -> None:
+        detector = ChangeDetector(2, slack=0.6, limit=12.0)
+        # Numbers that always stray alike are usual for sure.
+        detector.observe([0.5, -0.5, -0.5, 0.5] * 100)
+        detector.save(self.path)
+        again = ChangeDetector.load(self.path)
+        moved = [0.5, 3.5, -0.5, 4.5] * 20
+        found = detector.observe(moved)
+        self.assertEqual(found.features, {1: "size"})
+        self.assertEqual((again.observe(moved), again.usual), (found, detector.usual))
+
+    def test_a_calibration(self) -> None:
+        calibration = Calibration(rate=0.05)
+        calibration.observe(1.0, 3.0)
+        calibration.save(self.path)
+        again = Calibration.load(self.path)
+        for one in (calibration, again):
+            one.observe(2.0, 1.0)
+        self.assertEqual((again.scale, again.coverage, again.count, again.rate),
+                         (calibration.scale, calibration.coverage, 2, 0.05))
+
+    def test_other_files_are_refused(self) -> None:
+        with self.assertRaises(OSError):
+            Calibration.load(self.path)
+        NoiseEstimate(1).save(self.path)
+        for kind in (Calibration, ChangeDetector):
+            with self.assertRaises(ValueError):
+                kind.load(self.path)
+
+    def test_what_was_read_stays(self) -> None:
+        noise = NoiseEstimate(1)
+        noise.observe([1.0, 3.0])
+        before = noise.mean
+        noise.observe([100.0])
+        self.assertEqual(list(before), [2.0])
 
 
 class PrecisionTests(unittest.TestCase):

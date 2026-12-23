@@ -9,7 +9,8 @@
 
 /* Where a track counts its steps, and where its belief begins. */
 enum { TAKEN = 2, BELIEF = 3 };
-enum { STEPS = 200, SHAPE = 1, FULL = 23, SETTING = 41, UNSOLVED = 42, IMPOSSIBLE = 43 };
+#define SAVED "build/estimate.checkpoint"
+enum { STEPS = 200, SHAPE = 1, STORAGE = 6, FORMAT = 7, FULL = 23, SETTING = 41, UNSOLVED = 42, IMPOSSIBLE = 43 };
 
 #define REQUIRE(condition)                                            \
     do {                                                              \
@@ -188,12 +189,22 @@ static void watching(void) {
     REQUIRE(known[0] == 3 && known[1] == 20 && known[4] == 3 && known[5] == 2);
     REQUIRE(elisa_learn_noise_precision(known, 6, 1e-3, 1, trust, 2) == 0 && fabsf(trust[0] + trust[1] - 2) < 1e-5f);
     REQUIRE(elisa_learn_noise_observe(known, 6, values, 5, 0) == SHAPE);
+    double kept[6] = {0}, rate = -1;
+    uint64_t cells;
+    REQUIRE(elisa_learn_noise_save(known, 6, 0.25, SAVED) == 0 && elisa_learn_noise_saved(SAVED, &cells, 1) == 0 && cells == 6);
+    REQUIRE(elisa_learn_noise_load(kept, 6, &rate, 1, SAVED) == 0 && rate == 0.25 && memcmp(kept, known, sizeof kept) == 0);
+    REQUIRE(elisa_learn_noise_load(kept, 3, &rate, 1, SAVED) == FORMAT && elisa_learn_changes_saved(SAVED, &cells, 1) == FORMAT);
+    REQUIRE(elisa_learn_noise_saved("build/no such file", &cells, 1) == STORAGE);
 
     ElisaLearnChangeRule rule = {.rate = 0.005, .settle = 50, .slack = 0.5, .limit = 10, .spike = 3};
     uint32_t random = 3, changed;
     uint64_t row;
     for (int step = 0; step < STEPS; step++) steps[step] = (float)(noise(&random) + (step >= 120 ? 4 : 0));
     REQUIRE(elisa_learn_changes_watch(watch, 8, steps, 120, &rule, &changed, 1, &row, 1) == 0 && row == 0);
+    ElisaLearnChangeRule same = {0};
+    double saved[8];
+    REQUIRE(elisa_learn_changes_save(watch, 8, &rule, SAVED) == 0 && elisa_learn_changes_load(saved, 8, &same, SAVED) == 0);
+    REQUIRE(memcmp(saved, watch, sizeof watch) == 0 && memcmp(&same, &rule, sizeof rule) == 0);
     REQUIRE(elisa_learn_changes_watch(watch, 8, steps + 120, STEPS - 120, &rule, &changed, 1, &row, 1) == 0);
     REQUIRE(row > 1 && row < 10 && changed == 1);
     rule.spike = 20;
@@ -203,6 +214,8 @@ static void watching(void) {
     for (int step = 0; step < 2000; step++) REQUIRE(elisa_learn_calibration_observe(calibration, 4, 1, 3 * noise(&random)) == 0);
     REQUIRE(calibration[0] > 2 && calibration[0] < 4 && calibration[1] > 0.95 && calibration[2] == 2000);
     REQUIRE(elisa_learn_calibration_observe(calibration, 4, 0, 1) == SETTING);
+    REQUIRE(elisa_learn_calibration_save(calibration, 4, SAVED) == 0 && elisa_learn_calibration_load(saved, 4, SAVED) == 0);
+    REQUIRE(memcmp(saved, calibration, sizeof calibration) == 0 && remove(SAVED) == 0);
 
     double design[] = {1, 0, 1, 1, 1, 2}, targets[] = {1, 3, 5}, solution[2];
     REQUIRE(elisa_learn_least_squares(design, 6, targets, 3, 2, 1e-12, solution, 2, &row, 1) == 0);

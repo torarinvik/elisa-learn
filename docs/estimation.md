@@ -255,6 +255,22 @@ for step in range(400):
   there is something left to learn. Where they agree and are all wrong,
   it was chance.
 
+`NoiseEstimate`, `ChangeDetector` and `Calibration` have `save(path)` and
+`load(path)`, and go on from a file as if they had never stopped. In Elisa they are
+`NoiseEstimates`, `ChangeDetectors` and `Calibrations`, whose values a program
+keeps in an array of its own:
+
+```elisa
+include "src/estimation/estimate_checkpoints.elisa"
+
+cells: mutable darray[f64] = [0.0 for _ in 0..<NoiseEstimates::cells(2)]
+noise = NoiseEstimate{rate: 0.01, cells: cells[:]}
+try NoiseEstimates::observe(noise, errors)
+try EstimateCheckpoints::save_noise(noise, "noise.checkpoint")
+```
+
+[`watching.elisa`](../tests/estimation/watching.elisa) is a complete program.
+
 Four questions are easy to mix up, and each has a setting of its own.
 *Can I trust it?* is precision. *Should I change?* is
 [plasticity](plasticity.md). *Is it worth working out?* is an expert

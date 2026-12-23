@@ -30,6 +30,13 @@ another in Python is two to three times slower than it was with an array.
 
 Checkpoints and pickles from before can be read, and go on as they would have.
 
+## Estimation
+
+| Before | Now |
+| --- | --- |
+| `NoiseEstimate.mean`, `.variance`, `.count` and `ChangeDetector.usual` went on changing with later values | They are copies. Read them again after `observe`. |
+| `Calibration.scale`, `.coverage`, `.count` and `.rate` could be assigned | They can only be read. Make a new `Calibration`, or `load` a saved one. |
+
 ## Experts
 
 | Before | Now |

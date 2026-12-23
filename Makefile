@@ -19,6 +19,8 @@ test-native-estimation:
 	mkdir -p build
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_estimation tests/estimation/extended.elisa
 	./build/test_estimation
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_watching tests/estimation/watching.elisa
+	./build/test_watching
 	"$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit exe -o build/test_centered_fit tests/estimation/centered_fit.elisa
 	./build/test_centered_fit
 	"$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit exe -o build/test_prototypes tests/estimation/prototypes.elisa
@@ -266,7 +268,8 @@ EXPLORATION_SOURCES := src/interface/elisa_learn_exploration.elisa src/interface
 	$(wildcard src/exploration/*.elisa) $(wildcard src/checkpoints/*.elisa) \
 	$(patsubst %,src/estimation/%.elisa,bandits beliefs kalman linear progress)
 ESTIMATION_SOURCES := src/interface/elisa_learn_estimation.elisa src/interface/watching.elisa src/interface/following.elisa \
-	src/interface/tracking.elisa $(patsubst %,src/estimation/%.elisa,averages beliefs calibration kalman least_squares linear pooling track)
+	src/interface/tracking.elisa $(patsubst %,src/estimation/%.elisa,averages beliefs calibration estimate_checkpoints kalman least_squares linear pooling track watching) \
+	src/checkpoints/doubles.elisa src/checkpoints/files.elisa
 MIXTURE_SOURCES := src/interface/elisa_learn_mixtures.elisa src/interface/expert_networks.elisa src/interface/specialists.elisa \
 	src/interface/turns.elisa \
 	$(wildcard src/experts/*.elisa) $(wildcard src/experts/mixtures/*.elisa) $(wildcard src/checkpoints/*.elisa) $(wildcard src/credit/*.elisa) \
