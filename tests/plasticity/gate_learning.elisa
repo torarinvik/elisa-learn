@@ -1,0 +1,97 @@
+"""
+Gates that learn from what a network's rows ask of them: the values that matter stay
+open, the idle ones shut, and gates from a file go on as the first do.
+"""
+include "../../src/dense.elisa"
+include "../../src/plasticity/gate_checkpoints.elisa"
+
+module GateTests:
+    private:
+        const Values: usize = 4
+        const Rows: usize = 32
+        const Path: cstr = "build/test_gate_learning.checkpoint"
+
+        # What a row asks of a gate that lets through something of use, or of an idle one, which asks for nothing.
+        def asked() -> darray[f32] can[Memory.Allocate]:
+            [0.3 if place % Values < 2 else 0.0 for place in 0..<Rows * Values]
+
+        def begun(price: f64) -> LearnedGates error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            try GateLearning::begin(Values, 1.0, GateRule{price: price, spread: 0.5, seed: 3})
+
+        def practised(gates: mutable LearnedGates, lessons: usize) -> LearnedGates error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            _ = |gates|
+                drawn: mutable darray[f32] = [0.0 for _ in 0..<Rows * Values]
+                signals = asked()
+                for _ in 0..<lessons |gates, drawn|:
+                    try GateLearning::draw(&gates, drawn[:])
+                    try GateLearning::learn(&gates, drawn[:], signals[:], 0.5)
+            move gates
+
+        def settled(gates: LearnedGates&) -> darray[f32] error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            values: mutable darray[f32] = [0.0 for _ in 0..<Values]
+            try GateLearning::settle(gates, values[:])
+            values
+
+        def idle_ones_shut() -> bool error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            open =
+                gates = try practised(try begun(0.05), 200)
+                try settled(&gates)
+            open[0] > 0.9 and open[1] > 0.9 and open[2] == 0.0 and open[3] == 0.0
+
+        # Without a price nothing shuts.
+        def free_ones_stay() -> bool error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            open =
+                gates =
+                    free: mutable LearnedGates = try begun(0.05)
+                    try GateLearning::reprice(&free, 0.0)
+                    try practised(move free, 200)
+                try settled(&gates)
+            open[2] == 1.0 and open[3] == 1.0
+
+        def goes_on() -> bool error[SignalError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            _ =
+                first = try practised(try begun(0.05), 7)
+                try GateCheckpoints::save(&first, Path)
+            others = try practised(try GateCheckpoints::load(Path), 9)
+            gates = try practised(try begun(0.05), 16)
+            others.draws == 16 and not any place, score in gates.scores.enumerate() where score != others.scores[place]
+
+        def begin_refused(count: usize, rule: GateRule) -> bool can[Abort.Panic, Memory.Allocate]:
+            catch GateLearning::begin(count, 1.0, rule):
+                _: false
+                error _: true
+
+        # A signal that is no number is refused and changes no score.
+        def signal_refused() -> bool error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            gates: mutable LearnedGates = try begun(0.05)
+            drawn: darray[f32] = [0.5 for _ in 0..<Values]
+            wrong: darray[f32] = [0.0 / 0.0 for _ in 0..<Values]
+            catch GateLearning::learn(&gates, drawn[:], wrong[:], 0.5):
+                _: false
+                error reason: reason == SignalError.Setting and not any score in gates.scores where score != 1.0
+
+        def refuses() -> bool error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            return false if not begin_refused(0, GateRule{price: 0.0, spread: 0.5, seed: 0}) or not begin_refused(2, GateRule{price: -1.0, spread: 0.5, seed: 0})
+            begin_refused(2, GateRule{price: 0.0, spread: 0.0, seed: 0}) and try signal_refused()
+
+        def tried(number: i32) -> bool error[SignalError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            match number:
+                1: try idle_ones_shut()
+                2: try free_ones_stay()
+                3: try goes_on()
+                _: try refuses()
+
+        def passes(number: i32) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch tried(number):
+                good: good
+                error _: false
+
+    public:
+        # The number of the first test that fails, or 0.
+        def run() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            for number in 1..<5:
+                return number if not passes(number)
+            0
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    GateTests::run()

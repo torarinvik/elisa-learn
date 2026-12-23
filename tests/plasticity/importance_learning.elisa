@@ -1,0 +1,108 @@
+"""
+What matters to a network that reads two inputs of three: by drawn answers, by the length
+of its outputs and by signals from elsewhere, and from a file as if nothing had stopped.
+"""
+include "../../src/dense.elisa"
+include "../../src/networks/owned_network.elisa"
+include "../../src/plasticity/importance_checkpoint.elisa"
+
+module ImportanceTests:
+    private:
+        const Rows: usize = 8
+        const Inputs: usize = 3
+        # Nothing, cut from something.
+        const Some: f32[1] = [0.0]
+        const Path: cstr = "build/test_importance_learning.checkpoint"
+
+        # One linear neuron.
+        def made() -> OwnedNetwork error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            layers: LayerPlan[1] = [LayerPlan{outputs: 1}]
+            try DenseNetworks::made(Rows, Inputs, layers[:], Descent.Plain, 7)
+
+        # The first input is twice as loud as the second, and the third is silent.
+        def shown() -> darray[f32] can[Memory.Allocate]:
+            [(1.0 if (place / Inputs) % 2 == 0 else -1.0) * (2.0 - (place % Inputs).f32()) for place in 0..<Rows * Inputs]
+
+        def ran(network: DenseNetwork) -> SignalTrainer error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            trainer: mutable SignalTrainer = try SignalTrainers::begin(network, DenseNetworks::rule_for_rows(0.1, Descent.Plain), Some[0:0])
+            _ = |trainer|
+                rows = shown()
+                try SignalTrainers::forward(&trainer, network, SignalBlock{inputs: rows[:], rows: 0, elapsed: Some[0:0], gates: Some[0:0], fresh: true})
+            trainer
+
+        # What a network's weights and bias come to after the same block so many times.
+        def taken_in(found: mutable FoundImportance, network: DenseNetwork, signals: view[f32], blocks: usize) -> FoundImportance error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            _ = |found|
+                trainer = try ran(network)
+                for _ in 0..<blocks |found|:
+                    try ImportanceLearning::observe(&found, &trainer, network, signals)
+            move found
+
+        def averaged(found: FoundImportance&) -> darray[f32] error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            values: mutable darray[f32] = [0.0 for _ in found.total]
+            try ImportanceLearning::average(found, values[:])
+            values
+
+        def after(network: DenseNetwork, rule: ImportanceRule, signals: view[f32]) -> darray[f32] error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            found = try taken_in(try ImportanceLearning::begin(Inputs + 1, rule), network, signals, 3)
+            try averaged(&found)
+
+        def near(left: f32, right: f32) -> bool:
+            fabs((left - right).f64()) < 1e-5
+
+        # A signal of one asks of each weight what its input is, whose square counts. Drawn answers ask one or minus one.
+        def squares(network: DenseNetwork) -> bool error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            given =
+                ones: darray[f32] = [1.0 for _ in 0..<Rows]
+                try after(network, ImportanceRule{lengths: false, choices: false, seed: 1}, ones[:])
+            drawn = try after(network, ImportanceRule{lengths: false, choices: false, seed: 1}, Some[0:0])
+            near(given[0], 4.0) and near(given[1], 1.0) and given[2] == 0.0 and near(given[3], 1.0) and not any place, value in given.enumerate() where not near(value, drawn[place])
+
+        def lengths(network: DenseNetwork) -> bool error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            moved = try after(network, ImportanceRule{lengths: true, choices: false, seed: 1}, Some[0:0])
+            moved[0] > 0.0 and near(moved[0], 2.0 * moved[1]) and moved[2] == 0.0 and near(moved[1], moved[3])
+
+        # Drawn choices, of which nothing is known yet.
+        def unknown() -> FoundImportance error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            try ImportanceLearning::begin(Inputs + 1, ImportanceRule{lengths: false, choices: true, seed: 5})
+
+        def goes_on(network: DenseNetwork) -> bool error[SignalError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            _ =
+                first = try taken_in(try unknown(), network, Some[0:0], 2)
+                try ImportanceCheckpoints::save(&first, Path)
+            loaded = try taken_in(try ImportanceCheckpoints::load(Path), network, Some[0:0], 3)
+            whole = try taken_in(try unknown(), network, Some[0:0], 5)
+            loaded.rows == 5 * Rows.u64() and loaded.blocks == 5 and not any place, value in whole.total.enumerate() where value != loaded.total[place]
+
+        # Signals that do not fit are refused, and nothing is taken in.
+        def refuses(network: DenseNetwork) -> bool error[SignalError] can[Abort.Panic, Memory.Allocate]:
+            found: mutable FoundImportance = try ImportanceLearning::begin(Inputs + 1, ImportanceRule{lengths: false, choices: false, seed: 1})
+            trainer = try ran(network)
+            wrong: darray[f32] = [1.0 for _ in 0..<Rows - 1]
+            catch ImportanceLearning::observe(&found, &trainer, network, wrong[:]):
+                _: false
+                error reason: reason == SignalError.Shape and found.rows == 0 and not any value in found.total where value != 0.0
+
+        def tried(number: i32) -> bool error[SignalError, NetworkError, CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            owned: mutable OwnedNetwork = try made()
+            network = DenseNetworks::views(&owned)
+            match number:
+                1: try squares(network)
+                2: try lengths(network)
+                3: try goes_on(network)
+                _: try refuses(network)
+
+        def passes(number: i32) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch tried(number):
+                good: good
+                error _: false
+
+    public:
+        # The number of the first test that fails, or 0.
+        def run() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            for number in 1..<5:
+                return number if not passes(number)
+            0
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    ImportanceTests::run()

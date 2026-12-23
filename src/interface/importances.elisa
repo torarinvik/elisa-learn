@@ -1,0 +1,83 @@
+"""
+How much every weight and bias of a network matters for what it knows, as part of
+`elisa_learn_credit.elisa`. The library owns what was found out, for which a program holds
+a number that `open` or `load` writes and `close` gives back. One thread at a time uses it.
+
+`elisa_learn_weighing_open` begins for a network whose counts it takes. `kind` is 0 to ask
+what answers drawn from the network's own predictions depend on, which makes up its Fisher
+information, and 1 for how far each weight moves the outputs' length. With `choices` the
+outputs are scores to choose by, and else means of unit variance. `seed` picks the draws.
+
+`observe` takes in a `block` that `elisa_learn_credit_run` ran, with the inputs it showed,
+how long its steps lasted, or nothing where all last `dt`, and every layer's rates.
+`signals` has one number for each of the last layer's rates, or is empty for those that
+`kind` says. A block with gates is not to be taken in. `values` writes the averages over
+all samples so far, laid out as gradients are. `parameters` answers for how many weights
+and biases it is. `save` keeps it in a file, which `load` opens.
+"""
+include "./owned_learners.elisa"
+include "./signal_statuses.elisa"
+include "../plasticity/importance_checkpoint.elisa"
+
+extend CreditInterface:
+    private:
+        def weighing_at(weighing: u64) -> mutable FoundImportance& can[Unsafe.PointerCast]:
+            Handles::at[FoundImportance](weighing)
+
+        def parameters_of(counts: view[u64]) -> usize can[Abort.Panic]:
+            (sum + (NetworkLayout::width(counts, layer) + 1).usize() * NetworkLayout::width(counts, layer + 1).usize() for layer in 0..<NetworkLayout::layers(counts) with sum: usize = 0)
+
+    public:
+        def open_weighing(counts: view[u64], kind: u32, choices: u32, seed: u64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            return Setting if kind > 1
+            catch DenseNetworks::cells(counts):
+                _: pass
+                error reason: return refused(reason)
+            catch ImportanceLearning::begin(parameters_of(counts), ImportanceRule{lengths: kind == 1, choices: choices != 0, seed: seed}):
+                found: return OwnedLearners::keep[FoundImportance](move found, handle)
+                error reason: SignalStatuses::refused(reason)
+
+        def observe_weighing(weighing: u64, counts: mutable view[u64], cells: mutable view[f32], block: ElisaLearnCreditBlock&, inputs: view[f32], elapsed: view[f32], rates: view[f32], signals: view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if weighing == 0
+            return Setting if not lasting(elapsed)
+            catch lent(counts, cells, block):
+                own:
+                    catch ImportanceLearning::weigh(weighing_at(weighing), own.layers, own.models, ImportanceBlock{inputs: inputs, rates: rates, timing: timing(counts, block, elapsed, inputs[0:0])}, signals):
+                        _: Success
+                        error reason: SignalStatuses::refused(reason)
+                error reason:
+                    refused(reason)
+
+        def weighing_values(weighing: u64, values: mutable view[f32]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if weighing == 0
+            catch ImportanceLearning::average(weighing_at(weighing), values):
+                _: Success
+                error reason: SignalStatuses::refused(reason)
+
+        def weighing_parameters(weighing: u64) -> u64 can[Unsafe.PointerCast]:
+            return 0 if weighing == 0
+            weighing_at(weighing).total.count.u64()
+
+        def save_weighing(weighing: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if weighing == 0
+            catch ImportanceCheckpoints::save(weighing_at(weighing), path):
+                _: Success
+                error reason: OwnedLearners::keeping(reason)
+
+        def load_weighing(path: cstr, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch ImportanceCheckpoints::load(path):
+                loaded: return OwnedLearners::keep[FoundImportance](move loaded, handle)
+                error reason: OwnedLearners::keeping(reason)
+
+        def close_weighing(weighing: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            OwnedLearners::close[FoundImportance](weighing)
+
+export fn elisa_learn_weighing_open(counts: view[u64], kind: u32, choices: u32, seed: u64, handle: mutable view[u64]) -> i32 = CreditInterface::open_weighing
+export fn elisa_learn_weighing_observe(weighing: u64, counts: mutable view[u64], cells: mutable view[f32], block: ElisaLearnCreditBlock&, inputs: view[f32], elapsed: view[f32], rates: view[f32], signals: view[f32]) -> i32 = CreditInterface::observe_weighing
+export fn elisa_learn_weighing_values(weighing: u64, values: mutable view[f32]) -> i32 = CreditInterface::weighing_values
+export fn elisa_learn_weighing_parameters(weighing: u64) -> u64 = CreditInterface::weighing_parameters
+export fn elisa_learn_weighing_save(weighing: u64, path: cstr) -> i32 = CreditInterface::save_weighing
+export fn elisa_learn_weighing_load(path: cstr, handle: mutable view[u64]) -> i32 = CreditInterface::load_weighing
+export fn elisa_learn_weighing_close(weighing: u64) -> i32 = CreditInterface::close_weighing

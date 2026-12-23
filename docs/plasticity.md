@@ -77,8 +77,8 @@ protection.pull(0.003)
 ```
 
 `protection.shield()` instead makes important weights harder to move by
-any step. `Protection` and `PathImportance` have `save(path)` and
-`load(path, trainer)`. Save the network beside them.
+any step. `Importance`, `Protection` and `PathImportance` have
+`save(path)` and `load(path, trainer)`. Save the network beside them.
 
 ### Give each situation its own gates
 
@@ -86,6 +86,7 @@ any step. `Protection` and `PathImportance` have `save(path)` and
 network reads. The weights stay shared, so a new situation costs only a
 few numbers, and learning it leaves the others alone. `FeatureGates`
 learns which inputs are worth reading at all, and shuts out the rest.
+Its `save(path)` and `load(path)` let that go on another day.
 
 ```python
 from elisa_learn.plasticity import ContextAdapters

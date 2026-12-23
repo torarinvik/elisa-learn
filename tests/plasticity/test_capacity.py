@@ -77,6 +77,25 @@ class FeatureGateTests(unittest.TestCase):
         gates.draw(2)
         with self.assertRaisesRegex(ValueError, "drawn"):
             gates.learn(0.1, [0.0] * 3)
+        with self.assertRaisesRegex(ValueError, "rows"):
+            gates.draw(0)
+
+    def test_gates_from_a_file_go_on(self) -> None:
+        gates = FeatureGates(3, price=0.1, seed=4)
+
+        def lesson(gates: FeatureGates, seed: int) -> tuple[list[float], list[float]]:
+            drawn = list(gates.draw(4))
+            gates.learn(0.2, noise(12, seed))
+            return drawn, list(gates.scores)
+
+        lesson(gates, 1)
+        gates.price = 0.2
+        with TemporaryDirectory() as folder:
+            gates.save(Path(folder) / "gates")
+            others = FeatureGates.load(Path(folder) / "gates")
+        self.assertEqual(others.price, 0.2)
+        for seed in range(5):
+            self.assertEqual(lesson(others, seed), lesson(gates, seed))
 
 
 class ResizingTests(unittest.TestCase):

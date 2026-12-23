@@ -71,6 +71,10 @@ test-native-estimation:
 	./build/test_learning_on
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_learning_on_checkpoints tests/plasticity/learning_on_checkpoints.elisa
 	./build/test_learning_on_checkpoints
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_gate_learning tests/plasticity/gate_learning.elisa
+	./build/test_gate_learning
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_importance_learning tests/plasticity/importance_learning.elisa
+	./build/test_importance_learning
 
 .PHONY: test-native-matrices
 test-native-matrices:
@@ -324,8 +328,8 @@ POLICY_SOURCES := src/interface/elisa_learn_policies.elisa $(wildcard src/reward
 	src/interface/rollouts.elisa src/interface/device_rollouts.elisa src/interface/actors.elisa src/interface/quantiles.elisa src/objectives/quantiles.elisa \
 	src/exploration/random_numbers.elisa src/plasticity/parameters.elisa src/objectives/outcomes.elisa \
 	src/interface/owned_learners.elisa src/checkpoints/words.elisa src/handles/handles.elisa $(NETWORK_SOURCES)
-CREDIT_SOURCES := src/interface/elisa_learn_credit.elisa $(patsubst %,src/interface/%.elisa,protection device_signals teaching neuron_paces trace_reaches guards growths signal_statuses owned_learners) src/handles/handles.elisa \
-	$(wildcard src/checkpoints/*.elisa) $(patsubst %,src/plasticity/%.elisa,neurons neuron_layers neuron_learning neuron_checkpoints guarded_steps guard_checkpoint adaptive_capacity capacity_checkpoint capacity picking) \
+CREDIT_SOURCES := src/interface/elisa_learn_credit.elisa $(patsubst %,src/interface/%.elisa,protection device_signals teaching neuron_paces trace_reaches guards growths gatings importances signal_statuses owned_learners) src/handles/handles.elisa \
+	$(wildcard src/checkpoints/*.elisa) $(patsubst %,src/plasticity/%.elisa,neurons neuron_layers neuron_learning neuron_checkpoints guarded_steps guard_checkpoint adaptive_capacity capacity_checkpoint capacity picking gate_learning gate_checkpoints importance_learning importance_checkpoint) \
 	$(patsubst %,src/plasticity/%.elisa,parameters importance rehearsal feature_gates) $(wildcard src/credit/*.elisa) $(wildcard src/objectives/*.elisa) \
 	$(NETWORK_SOURCES)
 # Exploration fuses as the module Python loads does.

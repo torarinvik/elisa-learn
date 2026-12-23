@@ -1,0 +1,34 @@
+"""
+Checkpoints of learned gates, in the format of `checkpoints/words.elisa`. The network
+behind them has a checkpoint of its own. What is resumed draws and learns as if it had
+never stopped.
+"""
+include "../checkpoints/words.elisa"
+include "./gate_learning.elisa"
+
+module GateCheckpoints:
+    private:
+        def magic() -> sview:
+            "ELGATES1"
+
+        def taken(left: mutable WordsLeft&) -> LearnedGates error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            seed = try WordFiles::one(left)
+            draws = try WordFiles::one(left)
+            rule = try WordFiles::numbers(left, 2)
+            scores = try WordFiles::singles(left)
+            catch GateLearning::restored(scores[:], GateRule{price: rule[0], spread: rule[1], seed: seed}, draws):
+                gates: return move gates
+                error _: raise CheckpointError.Format
+
+    public:
+        def save(gates: LearnedGates&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            words: darray[u64] =
+                rule: f64[2] = [gates.rule.price, gates.rule.spread]
+                WordFiles::with_singles(WordFiles::with_numbers([gates.rule.seed, gates.draws], rule[:]), gates.scores[:])
+            try WordFiles::save(words[:], magic(), path)
+
+        def load(path: cstr) -> LearnedGates error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            left: mutable WordsLeft = try WordFiles::load(magic(), path)
+            gates = try taken(&left)
+            try WordFiles::finish(&left)
+            move gates

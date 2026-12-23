@@ -1,0 +1,99 @@
+"""
+Gates that learn which values are worth reading, as part of `elisa_learn_credit.elisa`.
+The library owns their scores, for which a program holds a number that `open` or `load`
+writes and `close` gives back. One thread at a time uses it.
+
+`elisa_learn_gating_open` begins with `count` gates that all have the score `start`: at 0
+a gate is shut, and at 1 wide open. `price` is what one that is likely to be open costs, 0
+or more, and `reprice` changes it. `spread`, above 0, is the deviation of the noise that
+`draw` puts on the scores, from `seed`, for as many rows of gates as `drawn` has room for.
+Give these gates to `elisa_learn_credit_run`, and what they were asked for to `learn`,
+with `eta` for how fast. `settle` writes one row of gates without noise.
+
+`lend` writes where the scores are and how many there are; they stay there until `close`.
+`price` answers what a gate costs, and less than 0 for no gates. `save` keeps the gates in
+a file, which `load` opens.
+
+Status 40 says that a setting is outside its range, or a signal is no number.
+"""
+include "./owned_learners.elisa"
+include "./signal_statuses.elisa"
+include "../plasticity/gate_checkpoints.elisa"
+
+module GatingInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+
+        def at(gating: u64) -> mutable LearnedGates& can[Unsafe.PointerCast]:
+            Handles::at[LearnedGates](gating)
+
+        def address_of(numbers: view[f32]) -> u64 can[Abort.Panic, Unsafe.PointerCast]:
+            (&numbers[0]).uintptr().u64()
+
+    public:
+        def open(count: u64, start: f64, price: f64, spread: f64, seed: u64, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch GateLearning::begin(count.usize(), start, GateRule{price: price, spread: spread, seed: seed}):
+                gates: return OwnedLearners::keep[LearnedGates](move gates, handle)
+                error reason: SignalStatuses::refused(reason)
+
+        def lend(gating: u64, found_at: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if gating == 0 or found_at.len != 2
+            found_at[0] <- address_of(at(gating).scores[:])
+            found_at[1] <- at(gating).scores.count.u64()
+            Success
+
+        def price(gating: u64) -> f64 can[Unsafe.PointerCast]:
+            return -1.0 if gating == 0
+            at(gating).rule.price
+
+        def reprice(gating: u64, price: f64) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if gating == 0
+            catch GateLearning::reprice(at(gating), price):
+                _: Success
+                error reason: SignalStatuses::refused(reason)
+
+        def draw(gating: u64, drawn: mutable view[f32]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if gating == 0
+            catch GateLearning::draw(at(gating), drawn):
+                _: Success
+                error reason: SignalStatuses::refused(reason)
+
+        def settle(gating: u64, settled: mutable view[f32]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if gating == 0
+            catch GateLearning::settle(at(gating), settled):
+                _: Success
+                error reason: SignalStatuses::refused(reason)
+
+        def learn(gating: u64, drawn: view[f32], signals: view[f32], eta: f64) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if gating == 0
+            catch GateLearning::learn(at(gating), drawn, signals, eta):
+                _: Success
+                error reason: SignalStatuses::refused(reason)
+
+        def save(gating: u64, path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if gating == 0
+            catch GateCheckpoints::save(at(gating), path):
+                _: Success
+                error reason: OwnedLearners::keeping(reason)
+
+        def load(path: cstr, handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            catch GateCheckpoints::load(path):
+                loaded: return OwnedLearners::keep[LearnedGates](move loaded, handle)
+                error reason: OwnedLearners::keeping(reason)
+
+        def close(gating: u64) -> i32 can[Unsafe.PointerCast, Memory.Release]:
+            OwnedLearners::close[LearnedGates](gating)
+
+export fn elisa_learn_gating_open(count: u64, start: f64, price: f64, spread: f64, seed: u64, handle: mutable view[u64]) -> i32 = GatingInterface::open
+export fn elisa_learn_gating_lend(gating: u64, found_at: mutable view[u64]) -> i32 = GatingInterface::lend
+export fn elisa_learn_gating_price(gating: u64) -> f64 = GatingInterface::price
+export fn elisa_learn_gating_reprice(gating: u64, price: f64) -> i32 = GatingInterface::reprice
+export fn elisa_learn_gating_draw(gating: u64, drawn: mutable view[f32]) -> i32 = GatingInterface::draw
+export fn elisa_learn_gating_settle(gating: u64, settled: mutable view[f32]) -> i32 = GatingInterface::settle
+export fn elisa_learn_gating_learn(gating: u64, drawn: view[f32], signals: view[f32], eta: f64) -> i32 = GatingInterface::learn
+export fn elisa_learn_gating_save(gating: u64, path: cstr) -> i32 = GatingInterface::save
+export fn elisa_learn_gating_load(path: cstr, handle: mutable view[u64]) -> i32 = GatingInterface::load
+export fn elisa_learn_gating_close(gating: u64) -> i32 = GatingInterface::close

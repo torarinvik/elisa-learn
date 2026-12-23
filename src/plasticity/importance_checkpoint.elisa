@@ -1,0 +1,39 @@
+"""
+A checkpoint of what is known of how much a network's weights matter, in the format of
+`checkpoints/words.elisa`. The network has a checkpoint of its own. What is resumed takes
+in more blocks as if it had never stopped.
+"""
+include "../checkpoints/words.elisa"
+include "./importance_learning.elisa"
+
+module ImportanceCheckpoints:
+    private:
+        def magic() -> sview:
+            "ELWORTH1"
+
+        def flag(left: mutable WordsLeft&) -> bool error[CheckpointError] can[Abort.Panic]:
+            word = try WordFiles::one(left)
+            raise CheckpointError.Format if word > 1
+            word == 1
+
+        def taken(left: mutable WordsLeft&) -> FoundImportance error[CheckpointError] can[Abort.Panic, Memory.Allocate]:
+            lengths = try flag(left)
+            choices = try flag(left)
+            seed = try WordFiles::one(left)
+            rows = try WordFiles::one(left)
+            blocks = try WordFiles::one(left)
+            total = try WordFiles::singles(left)
+            catch ImportanceLearning::restored(total[:], ImportanceRule{lengths: lengths, choices: choices, seed: seed}, rows, blocks):
+                found: return move found
+                error _: raise CheckpointError.Format
+
+    public:
+        def save(found: FoundImportance&, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            words: darray[u64] = WordFiles::with_singles([1 if found.rule.lengths else 0, 1 if found.rule.choices else 0, found.rule.seed, found.rows, found.blocks], found.total[:])
+            try WordFiles::save(words[:], magic(), path)
+
+        def load(path: cstr) -> FoundImportance error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            left: mutable WordsLeft = try WordFiles::load(magic(), path)
+            found = try taken(&left)
+            try WordFiles::finish(&left)
+            move found
