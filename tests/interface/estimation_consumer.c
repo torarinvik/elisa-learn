@@ -182,6 +182,24 @@ static void guesses(void) {
     REQUIRE(memcmp(trust, kept, sizeof trust) == 0);
 }
 
+/* What is saved goes on as if it had never stopped. */
+static void keeping(void) {
+    double mean[] = {0, 0}, covariance[] = {4, 0, 0, 4}, transition[] = {1, 1, 0, 1}, doubt[] = {0.01, 0, 0, 0.01}, cells[64] = {0}, saved[64] = {0};
+    uint64_t length = elisa_learn_track_cells(2, 1), count, guesses;
+    REQUIRE(length <= 64 && elisa_learn_track_begin(cells, length, 1, mean, 2, covariance, 4) == 0);
+    REQUIRE(elisa_learn_track_predict(cells, length, transition, 4, doubt, 4, 1, NULL, 0, NULL, 0) == 0);
+    REQUIRE(elisa_learn_track_save(cells, length, SAVED) == 0 && elisa_learn_track_saved(SAVED, &count, 1) == 0 && count == length);
+    REQUIRE(elisa_learn_track_load(saved, length, SAVED) == 0 && memcmp(saved, cells, sizeof cells) == 0);
+    REQUIRE(elisa_learn_track_load(saved, length - 1, SAVED) == FORMAT);
+
+    double states[] = {1, 2, 3, 4}, weights[] = {0.25, 0.75}, cloud[6];
+    REQUIRE(elisa_learn_particle_save(states, 4, weights, 2, SAVED) == 0 && elisa_learn_particle_saved(SAVED, &count, 1) == 0 && count == 6);
+    REQUIRE(elisa_learn_particle_load(cloud, 6, &guesses, 1, SAVED) == 0 && guesses == 2);
+    REQUIRE(memcmp(cloud, weights, sizeof weights) == 0 && memcmp(cloud + 2, states, sizeof states) == 0);
+    weights[0] = 0.5;
+    REQUIRE(elisa_learn_particle_save(states, 4, weights, 2, SAVED) == FORMAT);
+}
+
 static void watching(void) {
     double known[6] = {0}, watch[8] = {0}, calibration[4];
     float values[] = {1, 10, 3, NAN, 5, 30}, trust[2], steps[STEPS];
@@ -230,6 +248,7 @@ int main(void) {
     tracks();
     clouds();
     guesses();
+    keeping();
     watching();
     return 0;
 }

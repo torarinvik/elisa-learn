@@ -10,8 +10,8 @@ from typing import TYPE_CHECKING, Any
 import unittest
 
 from elisa_learn import SuccessorPredictor
-from elisa_learn.estimation import (Calibration, ChangeDetector, NoiseEstimate, UncertaintyReport,
-                                                 disagreement)
+from elisa_learn.estimation import (Calibration, ChangeDetector, KalmanFilter, NoiseEstimate, ParticleFilter, ParticleWalk,
+                                    UncertaintyReport, disagreement)
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
 
 if TYPE_CHECKING:
@@ -94,6 +94,48 @@ class CheckpointTests(unittest.TestCase):
             one.observe(2.0, 1.0)
         self.assertEqual((again.scale, again.coverage, again.count, again.rate),
                          (calibration.scale, calibration.coverage, 2, 0.05))
+
+    def test_a_track(self) -> None:
+        def model(size: int = 2) -> KalmanFilter:
+            return KalmanFilter([[1.0, 1.0], [0.0, 1.0]] if size == 2 else [[1.0]], [[1.0, 0.0][:size]], mean=[0.0] * size,
+                                covariance=[4.0] * size, noise=[0.01] * size, observation_noise=[0.25])
+
+        followed, again = model(), model()
+        for value in self.values[:20]:
+            followed.predict()
+            followed.correct([value])
+        followed.save(self.path)
+        again.restore(self.path)
+        for one in (followed, again):
+            one.predict()
+            one.correct([0.5])
+        self.assertEqual((again.belief(), again.smooth()), (followed.belief(), followed.smooth()))
+        for one in (followed, again):
+            one.reset()
+        self.assertEqual(again.belief(), followed.belief())
+        other = model(1)
+        with self.assertRaisesRegex(ValueError, "2 numbers"):
+            other.restore(self.path)
+        self.assertEqual(other.belief().mean, (0.0,))
+
+    def test_guesses(self) -> None:
+        def cloud(count: int = 4) -> ParticleFilter:
+            return ParticleFilter([(place, -place) for place in range(count)], lambda guess, *_: guess,
+                                  lambda reading, guess: -(reading - guess[0])**2, renew=0.0)
+
+        followed, again = cloud(), cloud()
+        followed.correct(1.0)
+        followed.save(self.path)
+        again.restore(self.path)
+        self.assertEqual(again.guesses, followed.guesses)
+        self.assertEqual((again.correct(2.0), again.guesses), (followed.correct(2.0), followed.guesses))
+        with self.assertRaisesRegex(ValueError, "4 guesses"):
+            cloud(3).restore(self.path)
+        walk, other = ParticleWalk([0.0, 1.0], variance=1.0), ParticleWalk([5.0, 6.0], variance=1.0)
+        walk.filter_into(array("d", [0.5, 0.25]), array("d", [1.0]), array("d", [0.5]), array("d", [0.0]))
+        walk.save(self.path)
+        other.restore(self.path)
+        self.assertEqual(other.guesses, walk.guesses)
 
     def test_other_files_are_refused(self) -> None:
         with self.assertRaises(OSError):

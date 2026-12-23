@@ -54,7 +54,8 @@
 12 39 src/elisa_learn/_scored_values.py
 13 144 src/elisa_learn/_workflow.py
 1 6 src/elisa_learn/estimation/_changes.py
-29 139 src/elisa_learn/estimation/_estimators.py
+24 109 src/elisa_learn/estimation/_estimators.py
+5 30 src/elisa_learn/estimation/_particles.py
 1 15 src/elisa_learn/estimation/_least_squares.py
 5 15 src/elisa_learn/estimation/_uncertainty.py
 3 18 src/elisa_learn/experts/_arrays.py
