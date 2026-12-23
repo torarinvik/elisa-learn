@@ -1,0 +1,48 @@
+"""A table of a network's layers as text: their widths, activations and trained parameters, with the total."""
+include "./network_text.elisa"
+
+extend NetworkText:
+    private:
+        const Heads: sview[5] = ["layer", "inputs", "outputs", "activation", "parameters"]
+        const Widths: usize[5] = [5, 6, 7, 10, 10]
+        # The one column whose words begin at the left.
+        const Named: usize = 3
+
+        def with_spaces(text: mutable darray[u8], count: usize) -> darray[u8] can[Memory.Allocate]:
+            for _ in 0..<count |text| -> text:
+                text.push(' ')
+
+        # A word in a column, two spaces after the one before.
+        def with_cell(text: mutable darray[u8], column: usize, word: sview) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            spaces = Widths[column] - word.len if word.len < Widths[column] else 0
+            begun = text if column == 0 else text.with_spaces(2)
+            begun.with_word(word).with_spaces(spaces) if column == Named else begun.with_spaces(spaces).with_word(word)
+
+        def with_counted(text: mutable darray[u8], column: usize, number: u64) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            digits = f64_fmt_digit_count(number)
+            begun = text if column == 0 else text.with_spaces(2)
+            begun.with_spaces(Widths[column] - digits if digits < Widths[column] else 0).with_count(number)
+
+        def heads() -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            for column, head in Heads[:].enumerate() |text: mutable darray[u8] = []| -> text:
+                text <- text.with_cell(column, head)
+
+        # What a layer learns: weights, bias and learned feedback.
+        def parameters(counts: view[u64], layer: usize) -> u64 error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            weights = try DenseNetworks::place(counts, layer, NetworkPart::Weights)
+            bias = try DenseNetworks::place(counts, layer, NetworkPart::Bias)
+            feedback = try DenseNetworks::place(counts, layer, NetworkPart::BackwardWeights)
+            (weights.count + bias.count + feedback.count).u64()
+
+        def with_row(text: mutable darray[u8], counts: view[u64], layer: usize, learned: u64) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            text.with_word("\n").with_counted(0, layer.u64()).with_counted(1, NetworkLayout::width(counts, layer)).with_counted(2, NetworkLayout::width(counts, layer + 1)).with_cell(Named, Activations[NetworkLayout::activation(counts, layer).usize()]).with_counted(4, learned)
+
+    public:
+        # The table for what `DenseNetwork.counts` describes, a line for each layer and no newline at the end.
+        def table(counts: view[u64]) -> darray[u8] error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            _ = try DenseNetworks::cells(counts)
+            rows, total = for layer in 0..<NetworkLayout::layers(counts) |rows: mutable darray[u8] = heads(), total: u64 = 0| -> (rows, total):
+                learned = try parameters(counts, layer)
+                rows <- rows.with_row(counts, layer, learned)
+                total <- total + learned
+            rows.with_word("\n").with_cell(0, "").with_cell(1, "").with_cell(2, "").with_cell(Named, "total").with_counted(4, total)

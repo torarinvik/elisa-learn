@@ -88,6 +88,12 @@ int main(int count, char **values) {
                                       inputs, STEPS * BATCH * INPUTS, targets, STEPS * BATCH, &judged, 1) == 0 && judged < first / 10);
     REQUIRE(network.counts[2] == (uint64_t)STEPS * PASSES);
 
+    char table[512];
+    uint64_t table_length = 0;
+    REQUIRE(elisa_learn_network_table(network.counts, network.length, NULL, 0, &table_length, 1) == 0 && table_length > 0 && table_length < sizeof table);
+    REQUIRE(elisa_learn_network_table(network.counts, network.length, (uint8_t *)table, table_length, &table_length, 1) == 0);
+    REQUIRE(memcmp(table, "layer  inputs", 13) == 0 && elisa_learn_network_table(network.counts, network.length, (uint8_t *)table, 1, &table_length, 1) == 1);
+
     /* The library says where each part of a layer lies. */
     uint64_t weights[2], plasticity[2];
     REQUIRE(elisa_learn_network_place(network.counts, network.length, 0, 0, weights, 2) == 0 && weights[1] == INPUTS * HIDDEN);

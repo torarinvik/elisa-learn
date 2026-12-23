@@ -62,6 +62,10 @@ number once training has diverged, which is an error in `fit` alone.
 says where the copy starts and how many steps each frame lasts. Rates then have a row for
 every step. A trial of zeros does what `predict` and `evaluate` do.
 
+`table` writes the layers' widths, activations and trained parameters to TEXT, a line
+for each, and to LENGTH how many bytes that takes. Without room for any it only writes
+the length. There is no zero at the end.
+
 `fit` takes one pass over the frames for each of `rates`, the learning rates
 of the passes, and ignores the rule's own. It writes each pass's loss to
 `losses`, and with held-out frames the loss on them to `validation`, which is
@@ -102,6 +106,7 @@ include "./flag.elisa"
 include "./owned_networks.elisa"
 include "./network_settings.elisa"
 include "../networks/network_checkpoint.elisa"
+include "../networks/network_table.elisa"
 include "../networks/trials.elisa"
 include "./observed_fits.elisa"
 include "./blocks.elisa"
@@ -195,6 +200,19 @@ module NetworkInterface:
                 _: Success
                 error reason: refused(reason)
 
+        def table(counts: view[u64], text: mutable view[u8], length: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Shape if length.len != 1
+            catch NetworkText::table(counts):
+                words:
+                    length[0] <- words.count.u64()
+                    return Success if text.len == 0
+                    return Shape if text.len < words.count
+                    for place, byte in words.enumerate():
+                        text[place] <- byte
+                    Success
+                error reason:
+                    refused(reason)
+
         def trial_of(trial: ElisaLearnNetworkTrial&) -> NetworkTrial:
             NetworkTrial{rested: trial.onward == 0, copies: trial.copies.usize() if trial.copies > 0 else 1}
 
@@ -247,6 +265,7 @@ export fn elisa_learn_network_evaluate(counts: mutable view[u64], cells: mutable
 export fn elisa_learn_network_predict(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, inputs: view[f32], rates: mutable view[f32]) -> i32 = NetworkInterface::predict
 export fn elisa_learn_network_answer(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, trial: ElisaLearnNetworkTrial&, inputs: view[f32], rates: mutable view[f32]) -> i32 = NetworkInterface::answer
 export fn elisa_learn_network_judge(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnNetworkRule&, trial: ElisaLearnNetworkTrial&, inputs: view[f32], targets: view[f32], losses: mutable view[f64]) -> i32 = NetworkInterface::judge
+export fn elisa_learn_network_table(counts: view[u64], text: mutable view[u8], length: mutable view[u64]) -> i32 = NetworkInterface::table
 export fn elisa_learn_network_save(counts: mutable view[u64], cells: mutable view[f32], path: cstr) -> i32 = NetworkInterface::save
 export fn elisa_learn_network_saved(path: cstr, layers: mutable view[u64], cells: mutable view[u64]) -> i32 = NetworkInterface::saved
 export fn elisa_learn_network_load(counts: mutable view[u64], cells: mutable view[f32], path: cstr) -> i32 = NetworkInterface::resume

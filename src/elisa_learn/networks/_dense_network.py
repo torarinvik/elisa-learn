@@ -14,6 +14,7 @@ from ctypes import (
     c_int32,
     c_int64,
     c_size_t,
+    c_uint8,
     c_uint32,
     c_uint64,
     create_string_buffer,
@@ -107,6 +108,7 @@ SIGNATURES: Final = {
     "predict": (*_NETWORK, POINTER(Rule), *_CELLS, *_CELLS),
     "answer": (*_NETWORK, POINTER(Rule), POINTER(Trial), *_CELLS, *_CELLS),
     "judge": (*_NETWORK, POINTER(Rule), POINTER(Trial), *_CELLS, *_CELLS, *_REALS),
+    "table": (*_COUNTS, POINTER(c_uint8), c_size_t, *_COUNTS),
     "save": (*_NETWORK, c_char_p),
     "saved": (c_char_p, *_COUNTS, *_COUNTS),
     "load": (*_NETWORK, c_char_p),
@@ -339,6 +341,15 @@ class NetworkArrays(Generic[Loss]):
         decay = pal_noise * pal_noise if pal_decay is None else pal_decay
         return byref(Rule(dt, tau_m, tau_r, eta, weight_decay, carried, second_decay, epsilon, eta_backward, pal_noise,
                           pal_rate, decay, eta_tau, nesterov, moments == 2 if adam is None else adam, workers, pal_seed))
+
+    def table(self) -> str:
+        """The layers' widths, activations and trained parameters, a line for each, and their total."""
+        length = array("Q", (0,))
+        found = _library_binding.lent(length, c_uint64, "Q")
+        _call("table", *self._lent_counts(), None, 0, *found)
+        text = (c_uint8 * length[0])()
+        _call("table", *self._lent_counts(), text, length[0], *found)
+        return bytes(text).decode()
 
     def rest(self) -> None:
         """Start a new trajectory with the weights as they are."""

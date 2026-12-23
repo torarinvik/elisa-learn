@@ -507,6 +507,8 @@ class WorkflowTests(unittest.TestCase):
 
     def test_summary_counts_each_layers_parameters(self) -> None:
         lines = network().summary().splitlines()
+        self.assertEqual(lines[:2], ["layer  inputs  outputs  activation  parameters",
+                                     "    0       3        5  tanh                20"])
         self.assertEqual(len(lines), 4)
         self.assertTrue(lines[1].split() == ["0", "3", "5", "tanh", "20"])
         self.assertTrue(lines[-1].split() == ["total", str(3 * 5 + 5 + 5 * 2 + 2)])

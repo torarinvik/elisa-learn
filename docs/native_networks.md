@@ -38,6 +38,10 @@ network as it is. `elisa_learn_network_answer` and `judge` do the same with an
 [`trials.elisa`](../src/networks/trials.elisa). Python's `predict()` and
 `evaluate()` of a network on the CPU are these calls.
 
+`elisa_learn_network_table` writes the layers' widths, activations and trained
+parameters as text, which is what Python's `summary()` returns. In Elisa it is
+`NetworkText::table` of [`network_table.elisa`](../src/networks/network_table.elisa).
+
 The library can also own the network. A program then holds a number for it and
 asks where the arrays are:
 

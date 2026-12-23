@@ -310,16 +310,7 @@ class NetworkWorkflow:
 
     def summary(self) -> str:
         """A table of the layers: widths, activation and trained parameters, with their total."""
-        lines = [f"{'layer':>5}  {'inputs':>6}  {'outputs':>7}  {'activation':<10}  {'parameters':>10}"]
-        from . import _borrowed
-        total = 0
-        for position, layer in enumerate(self._checkpoint(_borrowed)["layers"]):
-            count = len(layer["weights"]) + len(layer["bias"]) + len(layer.get("backward_weights") or ())
-            total += count
-            activation = layer.get("activation", "linear")
-            lines.append(f"{position:>5}  {layer['inputs']:>6}  {layer['outputs']:>7}  {activation:<10}  {count:>10}")
-        lines.append(f"{'':>5}  {'':>6}  {'':>7}  {'total':<10}  {total:>10}")
-        return "\n".join(lines)
+        return at_home(cast("MultilayerGLE", self if self._gpu is None else self.copy(device="cpu"))).arrays().table()
 
     def predict(self, inputs: NetworkFrames, *, dt: float, tau_m: float, tau_r: float, from_rest: bool = False,
                 threads: SupportsIndex | None = None, repeat: SupportsIndex = 1) -> memoryview[float]:
