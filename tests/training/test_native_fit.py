@@ -1,12 +1,14 @@
 """`MultilayerGLE.fit` in the library against the same fit in Python, which takes what the library refuses."""
 
+from __future__ import annotations
+
 import signal
 import threading
 import unittest
 from array import array
 from collections.abc import Callable
 from random import Random
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest import mock
 
 from elisa_learn import DenseGLE, MultilayerGLE, cosine_decay, warmup
@@ -14,11 +16,14 @@ from elisa_learn.networks import _native_fit
 from elisa_learn.networks._dense_network import _functions
 from elisa_learn.networks._native_fit import NativeFit
 
+if TYPE_CHECKING:
+    from elisa_learn._types import Dynamics
+
 BATCH, WIDTHS, FRAMES = 2, (3, 6, 2), 12
-TIMING = {"dt": 0.1, "tau_m": 0.4, "tau_r": 0.3}
+TIMING: Dynamics = {"dt": 0.1, "tau_m": 0.4, "tau_r": 0.3}
 
 
-def frames(seed: int, width: int, scale: float = 1.0) -> memoryview:
+def frames(seed: int, width: int, scale: float = 1.0) -> memoryview[float]:
     draw = Random(seed)
     values = array("f", (draw.uniform(-scale, scale) for _ in range(FRAMES * BATCH * width)))
     return memoryview(values).cast("B").cast("f", (FRAMES, BATCH, width))
@@ -60,6 +65,7 @@ class NativeFitTest(unittest.TestCase):
             for second in ({}, {"momentum": 0.5}, adam):
                 with self.subTest(first=first, second=second):
                     ours, theirs = network(), network()
+                    settings: dict[str, Any]
                     for settings in (first, second):
                         native, calls = self.fits(ours, self.inputs, self.targets, **settings)
                         python, none = self.python_fits(theirs, self.inputs, self.targets, **settings)
@@ -102,7 +108,7 @@ class NativeFitTest(unittest.TestCase):
             with self.subTest(name):
                 ours, theirs = build(), build()
                 for _ in range(2):
-                    plan = {"validation": self.held, "restore_best": True, **settings}
+                    plan: dict[str, Any] = {"validation": self.held, "restore_best": True, **settings}
                     native, calls = self.fits(ours, self.inputs, self.targets, **plan)
                     python, none = self.python_fits(theirs, self.inputs, self.targets, **plan)
                     self.assertEqual((calls, none), (1, 0))
@@ -121,7 +127,7 @@ class NativeFitTest(unittest.TestCase):
                          {"shuffle": True, "seed": 2**70, "validation": (inputs, targets), "restore_best": True}):
             with self.subTest(settings=settings):
                 ours, theirs, plain = (MultilayerGLE.from_widths(24, widths, seed=5) for _ in range(3))
-                plan = {"epochs": 4, "eta": 0.01, **settings}
+                plan: dict[str, Any] = {"epochs": 4, "eta": 0.01, **settings}
                 native, calls = self.fits(ours, inputs, targets, vectorized=True, **plan)
                 python, none = self.python_fits(theirs, inputs, targets, vectorized=True, **plan)
                 self.fits(plain, inputs, targets, **plan)
@@ -147,7 +153,7 @@ class NativeFitTest(unittest.TestCase):
                          {"targets": frames(2, WIDTHS[-1], 3e38), "eta": 1.0}):
             messages = []
             for fits in (self.fits, self.python_fits):
-                given = {"targets": self.targets, **settings}
+                given: dict[str, Any] = {"targets": self.targets, **settings}
                 with self.subTest(settings=settings), self.assertRaises((ValueError, ArithmeticError)) as refused:
                     fits(network(), self.inputs, **given)
                 messages.append(repr(refused.exception))

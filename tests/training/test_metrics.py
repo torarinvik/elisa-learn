@@ -1,4 +1,7 @@
 """Classification targets and scores, and regression scores."""
+
+from __future__ import annotations
+
 from array import array
 from math import log
 import unittest
@@ -10,17 +13,17 @@ from training.test_workflow import BATCH, DEVICE, SETTINGS, frames
 
 
 class MetricTests(unittest.TestCase):
-    def test_one_hot_marks_each_label(self):
+    def test_one_hot_marks_each_label(self) -> None:
         self.assertEqual(one_hot([2, 0], 3), [[0., 0., 1.], [1., 0., 0.]])
         with self.assertRaises(ValueError):
             one_hot([3], 3)
 
-    def test_predicted_labels_take_each_rows_largest_rate(self):
+    def test_predicted_labels_take_each_rows_largest_rate(self) -> None:
         rates = [[.7, .2, .1], [.1, .3, .6], [.4, .4, .2]]
         self.assertEqual(predicted_labels(rates), [0, 2, 0])
         self.assertEqual(predicted_labels([[[0., 1.]], [[1., 0.]]]), [0])
 
-    def test_accuracy_and_cross_entropy_read_the_last_step(self):
+    def test_accuracy_and_cross_entropy_read_the_last_step(self) -> None:
         rates = [[.7, .2, .1], [.1, .3, .6]]
         self.assertEqual(accuracy(rates, [0, 1]), .5)
         self.assertAlmostEqual(cross_entropy(rates, [0, 2]), -(log(.7) + log(.6)) / 2)
@@ -31,7 +34,7 @@ class MetricTests(unittest.TestCase):
         self.assertEqual(accuracy(predicted, labels), 1.)
         self.assertAlmostEqual(cross_entropy(predicted, labels), cross_entropy(last, labels))
 
-    def test_top_k_accuracy_counts_labels_among_the_largest_rates(self):
+    def test_top_k_accuracy_counts_labels_among_the_largest_rates(self) -> None:
         rates = [[.7, .2, .1], [.1, .3, .6], [.2, .5, .3], [.5, .5, 0.]]
         labels = [1, 1, 0, 1]
         self.assertEqual(top_k_accuracy(rates, labels, 1), accuracy(rates, labels))
@@ -42,7 +45,7 @@ class MetricTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 wrong()
 
-    def test_confusion_matrix_counts_labels_against_predictions(self):
+    def test_confusion_matrix_counts_labels_against_predictions(self) -> None:
         rates = [[.7, .2, .1], [.1, .3, .6], [.2, .5, .3], [.6, .3, .1]]
         self.assertEqual(confusion_matrix(rates, [0, 1, 1, 2]), [[1, 0, 0], [0, 1, 1], [1, 0, 0]])
         matrix = confusion_matrix(rates, [0, 2, 1, 0])
@@ -52,7 +55,7 @@ class MetricTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             confusion_matrix(rates, [0, 1])
 
-    def test_class_scores_read_precision_recall_and_f1(self):
+    def test_class_scores_read_precision_recall_and_f1(self) -> None:
         scores = class_scores([[3, 1, 0], [2, 2, 0], [0, 0, 0]])
         self.assertEqual([score["support"] for score in scores], [4, 4, 0])
         self.assertEqual((scores[0]["precision"], scores[0]["recall"]), (3 / 5, 3 / 4))
@@ -62,7 +65,7 @@ class MetricTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             class_scores([[1, 0]])
 
-    def test_balanced_accuracy_weighs_every_class_alike(self):
+    def test_balanced_accuracy_weighs_every_class_alike(self) -> None:
         common = [[1., 0.]] * 4
         self.assertEqual(accuracy(common, [0, 0, 0, 1]), .75)
         self.assertEqual(balanced_accuracy(common, [0, 0, 0, 1]), .5)
@@ -70,7 +73,7 @@ class MetricTests(unittest.TestCase):
         # A class nobody carries does not count.
         self.assertEqual(balanced_accuracy([[1., 0., 0.], [0., 1., 0.]], [0, 0]), .5)
 
-    def test_roc_auc_is_the_chance_a_class_row_outranks_another(self):
+    def test_roc_auc_is_the_chance_a_class_row_outranks_another(self) -> None:
         rates = [[.9, .1], [.6, .4], [.65, .35], [.2, .8]]
         self.assertEqual(roc_auc(rates, [0, 0, 1, 1]), .75)
         self.assertEqual(roc_auc(rates, [0, 1, 0, 1]), 1.)
@@ -87,7 +90,7 @@ class MetricTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 wrong()
 
-    def test_regression_scores_compare_every_value(self):
+    def test_regression_scores_compare_every_value(self) -> None:
         predicted, expected = [[1., 2.], [3., 5.]], [[1., 4.], [2., 5.]]
         self.assertEqual(mean_squared_error(predicted, expected), (0 + 4 + 1 + 0) / 4)
         self.assertEqual(mean_absolute_error(predicted, expected), (0 + 2 + 1 + 0) / 4)
@@ -103,7 +106,7 @@ class MetricTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 wrong()
 
-    def test_regression_scores_read_predictions_as_accuracy_does(self):
+    def test_regression_scores_read_predictions_as_accuracy_does(self) -> None:
         network = MultilayerGLE([DenseGLE.initialized(BATCH, 3, 2, seed=4)], device=DEVICE)
         inputs, targets = frames(17, 3, 4), frames(18, 2, 4)
         predicted = network.predict(inputs, **SETTINGS)
@@ -115,7 +118,7 @@ class MetricTests(unittest.TestCase):
         self.assertAlmostEqual(mean_squared_error(predicted, targets),
                                sum((guess - truth) ** 2 for guess, truth in zip(flat, expected)) / len(flat))
 
-    def test_buffers_and_lists_score_alike(self):
+    def test_buffers_and_lists_score_alike(self) -> None:
         frame, labels = [[0.1, 0.7, 0.2], [0.5, 0.3, 0.2], [0.2, 0.2, 0.6]], [1, 2, 2]
         steps = [[[1., 0., 0.]] * 3, frame]
         flat = [value for step in steps for row in step for value in row]
@@ -127,7 +130,7 @@ class MetricTests(unittest.TestCase):
                 self.assertAlmostEqual(cross_entropy(view, held), cross_entropy(frame, labels), places=6)
                 self.assertAlmostEqual(roc_auc(view, held), roc_auc(frame, labels))
 
-    def test_refusals_name_the_label_and_the_shape(self):
+    def test_refusals_name_the_label_and_the_shape(self) -> None:
         rates = [[0.4, 0.6], [0.5, 0.5]]
         for score in (confusion_matrix, cross_entropy, balanced_accuracy, roc_auc):
             for label in (2, -1):

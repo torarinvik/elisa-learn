@@ -1,11 +1,18 @@
 """On Metal a thread that sums alone loads sixteen values before adding any; it still adds them in order."""
+
+from __future__ import annotations
+
 from array import array
 from math import isclose
 import os
 from random import Random
+from typing import TYPE_CHECKING
 import unittest
 
 from elisa_learn import DenseGLE, MultilayerGLE
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 
 DEVICE = os.environ.get("ELISA_TEST_DEVICE", "cpu")
@@ -13,12 +20,12 @@ DEVICE = os.environ.get("ELISA_TEST_DEVICE", "cpu")
 BATCH, INPUTS, OUTPUTS, ETA = 21, 7, 3, .2
 
 
-def single(value):
+def single(value: float) -> float:
     """`value` rounded to single precision."""
     return array("f", [value])[0]
 
 
-def in_order(values):
+def in_order(values: Iterable[float]) -> float:
     """The single precision sum of `values`, added one after another."""
     total = 0.
     for value in values:
@@ -28,7 +35,7 @@ def in_order(values):
 
 @unittest.skipUnless(DEVICE == "metal", "Metal threads load ahead")
 class LoneSumTests(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         random = Random(3)
         self.weights = [single(random.uniform(-.5, .5)) for _ in range(INPUTS * OUTPUTS)]
         self.bias = [single(random.uniform(-.5, .5)) for _ in range(OUTPUTS)]
@@ -38,20 +45,20 @@ class LoneSumTests(unittest.TestCase):
         self.loss = self.network.train([self.inputs], [self.targets], dt=.1, tau_m=.4, tau_r=.3, eta=ETA)
         self.layer = self.network.layers[0]
 
-    def test_the_loss_adds_every_squared_error_in_order(self):
+    def test_the_loss_adds_every_squared_error_in_order(self) -> None:
         rates = self.layer.rates
         squares = [single(single(target - rates[sample * OUTPUTS + output]) ** 2)
                    for sample, row in enumerate(self.targets) for output, target in enumerate(row)]
         self.assertEqual(self.loss, single(in_order(squares) / len(squares)))
 
-    def test_each_bias_adds_its_samples_errors_in_order(self):
+    def test_each_bias_adds_its_samples_errors_in_order(self) -> None:
         errors = self.layer.errors
         for output in range(OUTPUTS):
             gradient = in_order(errors[sample * OUTPUTS + output] for sample in range(BATCH))
             step = single(single(single(ETA) * gradient) / BATCH)
             self.assertEqual(self.layer.bias[output], single(self.bias[output] + step), output)
 
-    def test_each_weight_adds_every_samples_product(self):
+    def test_each_weight_adds_every_samples_product(self) -> None:
         errors = self.layer.errors
         for output in range(OUTPUTS):
             for feature in range(INPUTS):

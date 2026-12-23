@@ -1,25 +1,31 @@
+from __future__ import annotations
+
 import json
 from math import isclose
+from typing import TYPE_CHECKING, Any
 import unittest
 
 from elisa_learn import DenseGLE, MultilayerGLE
 from dynamics.test_two_layer import initial, reference_step
 
+if TYPE_CHECKING:
+    from elisa_learn._types import Device
+
 
 WEIGHTS = ([[1., 0.], [0., 1.], [.5, -.5]],
            [[.5, -1., .25]], [[.5], [-.25]])
-OPTIONS = dict(dt=.25, tau_m=2., tau_r=1., eta=.0625)
+OPTIONS: dict[str, Any] = dict(dt=.25, tau_m=2., tau_r=1., eta=.0625)
 INPUTS = [[[step / 8, 2.], [-1., (step - 2) / 4]] for step in range(8)]
 SIGNALS = [[[.5, -step / 16], [-.25, .125]] for step in range(8)]
 
 
-def model(*, device="cpu"):
+def model(*, device: Device = "cpu") -> MultilayerGLE:
     return MultilayerGLE((DenseGLE(2, len(weights[0]), len(weights), weights)
                           for weights in WEIGHTS), device=device)
 
 
 class MultilayerTests(unittest.TestCase):
-    def test_reference_and_checkpoint(self):
+    def test_reference_and_checkpoint(self) -> None:
         whole, chunked = model(), model()
         reference = [initial(weights, 2) for weights in WEIGHTS]
         trajectory = whole.run(INPUTS, SIGNALS, record_layer=1, **OPTIONS)
@@ -49,14 +55,14 @@ class MultilayerTests(unittest.TestCase):
         self.assertEqual(resumed.state_dict(), whole.state_dict())
         self.assertEqual(chunked.state_dict(), whole.state_dict())
 
-    def test_empty_chunks(self):
+    def test_empty_chunks(self) -> None:
         network = model()
         before = network.state_dict()
         self.assertIsNone(network.run([], [], **OPTIONS))
         self.assertEqual(network.run([], [], record_layer=0, **OPTIONS).tolist(), [])
         self.assertEqual(before, network.state_dict())
 
-    def test_invalid_chunk_leaves_state_intact(self):
+    def test_invalid_chunk_leaves_state_intact(self) -> None:
         network = model()
         before = network.state_dict()
         with self.assertRaisesRegex(ValueError, r"signals\[1\]"):
@@ -65,7 +71,7 @@ class MultilayerTests(unittest.TestCase):
             network.run(INPUTS[:2], SIGNALS[:1], **OPTIONS)
         self.assertEqual(before, network.state_dict())
 
-    def test_numpy_strided_inputs(self):
+    def test_numpy_strided_inputs(self) -> None:
         try:
             import numpy as np
         except ImportError:

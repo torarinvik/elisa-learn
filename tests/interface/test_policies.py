@@ -1,5 +1,7 @@
 """The Python bindings of the policies against their C header and `PolicyTrainer`. Run it with `make test-library`."""
 
+from __future__ import annotations
+
 import re
 import tempfile
 import unittest
@@ -8,7 +10,7 @@ from collections.abc import Mapping
 from ctypes import Structure, c_uint64
 from pathlib import Path
 from random import Random
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from elisa_learn import MultilayerGLE, PolicyTrainer
 from elisa_learn._gpu_training import _live_rollouts, _live_signals
@@ -19,6 +21,9 @@ from elisa_learn.networks import (
     RolloutLearner,
     _rollout_learner,
 )
+
+if TYPE_CHECKING:
+    from elisa_learn._types import Dynamics
 
 HEADER = Path(__file__).resolve().parents[2] / "build" / "elisa_learn_policies.h"
 KINDS = {
@@ -33,7 +38,7 @@ KINDS = {
 OF_C = {"practise_device"}
 ROWS, INPUTS, ACTIONS = 5, 3, 2
 WIDTHS, ACTIVATIONS = (INPUTS, 6, ACTIONS + 1), ("tanh", "linear")
-TIMING = {"dt": 0.1, "tau_m": 0.3, "tau_r": 0.2}
+TIMING: Dynamics = {"dt": 0.1, "tau_m": 0.3, "tau_r": 0.2}
 SHAPE, FORMAT, SETTING, UNSTARTED = 1, 7, 11, 30
 
 
@@ -82,7 +87,7 @@ class RolloutTest(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
 
-    def frame(self) -> array:
+    def frame(self) -> array[float]:
         return array("f", (self.draw.gauss(0, 1) for _ in range(ROWS * INPUTS)))
 
     def outcome(self) -> tuple[array, array, list[bool], array]:
@@ -91,7 +96,9 @@ class RolloutTest(unittest.TestCase):
 
     def test_rollouts_teach_what_a_policy_trainer_does(self) -> None:
         kinds = {"sgd": {}, "momentum": {"momentum": 0.5}, "adam": {"optimizer": "adam"}}
+        settings: dict[str, Any]
         for optimizer, settings in kinds.items():
+            aims: dict[str, Any]
             for aims in ({}, {"clip": 0.2, "continuing": True, "gamma": 0.9}, {"normalize": False, "entropy": 0.1}):
                 with self.subTest(optimizer=optimizer, **aims):
                     model = MultilayerGLE.from_widths(ROWS, WIDTHS, activation="tanh", output_activation="linear", seed=2)

@@ -1,4 +1,7 @@
 """Turning samples into frames, holding samples out, scaling features and the toy point sets."""
+
+from __future__ import annotations
+
 from collections import Counter
 from math import cos, fsum, pi, sin, sqrt
 from random import Random
@@ -11,7 +14,7 @@ from training.test_workflow import BATCH, DEVICE, SETTINGS, WIDTHS, frames, netw
 
 
 class DatasetTests(unittest.TestCase):
-    def test_present_holds_each_batch_and_fills_the_last(self):
+    def test_present_holds_each_batch_and_fills_the_last(self) -> None:
         held = present([[1., 2.], [3., 4.], [5., 6.]], batch=2, steps=3)
         self.assertEqual(held.shape, (6, 2, 2))
         self.assertEqual(held.tolist(), [[[1., 2.], [3., 4.]]] * 3 + [[[5., 6.], [1., 2.]]] * 3)
@@ -21,14 +24,14 @@ class DatasetTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 wrong()
 
-    def test_final_rates_read_each_sample_at_its_last_held_step(self):
+    def test_final_rates_read_each_sample_at_its_last_held_step(self) -> None:
         rates = [[[step, row] for row in range(2)] for step in range(6)]
         self.assertEqual(final_rates(rates, 3), [[2, 0], [2, 1], [5, 0], [5, 1]])
         self.assertEqual(final_rates(rates, 3, count=3), [[2, 0], [2, 1], [5, 0]])
         with self.assertRaises(ValueError):
             final_rates(rates, 4)
 
-    def test_sequence_batches_carry_each_sequence_through_every_step(self):
+    def test_sequence_batches_carry_each_sequence_through_every_step(self) -> None:
         sequences = [[1., 2., 3.], [4., 5., 6.], [7., 8., 9.]]
         batches = sequence_batches(sequences, 2)
         self.assertEqual([view.shape for view in batches], [(3, 2, 1), (3, 2, 1)])
@@ -42,7 +45,7 @@ class DatasetTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 wrong()
 
-    def test_mean_rates_average_each_row_over_the_steps(self):
+    def test_mean_rates_average_each_row_over_the_steps(self) -> None:
         rates = [[[1., 0.], [0., 2.]], [[3., 0.], [0., 4.]]]
         self.assertEqual(mean_rates(rates), [[2., 0.], [0., 3.]])
         network_rates = network().predict(frames(17, WIDTHS[0], 4), **SETTINGS)
@@ -50,7 +53,7 @@ class DatasetTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             mean_rates([])
 
-    def test_the_library_adds_and_draws_as_python_does(self):
+    def test_the_library_adds_and_draws_as_python_does(self) -> None:
         random = Random(3)
         column = [random.uniform(-1., 1.) * 10. ** random.randint(-20, 20) for _ in range(500)]
         self.assertEqual(mean_rates([[[value]] for value in column]), [[fsum(column) / 500]])
@@ -64,7 +67,7 @@ class DatasetTests(unittest.TestCase):
         angle = generator.uniform(0., pi)
         self.assertEqual(points[0], [cos(angle) + generator.gauss(0., .1), sin(angle) + generator.gauss(0., .1)])
 
-    def test_split_holds_out_a_seeded_fraction(self):
+    def test_split_holds_out_a_seeded_fraction(self) -> None:
         samples, labels = [[float(value)] for value in range(10)], list(range(10))
         kept, kept_labels, held, held_labels = split(samples, labels, .3, seed=5)
         self.assertEqual((len(kept), len(held)), (7, 3))
@@ -79,7 +82,7 @@ class DatasetTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 wrong()
 
-    def test_folds_hold_out_every_sample_once(self):
+    def test_folds_hold_out_every_sample_once(self) -> None:
         samples, labels = [[float(value)] for value in range(10)], list(range(10))
         splits = folds(samples, labels, 3, seed=2)
         self.assertEqual(sorted(len(held) for _, _, held, _ in splits), [3, 3, 4])
@@ -94,7 +97,7 @@ class DatasetTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 wrong()
 
-    def test_a_stratified_split_holds_out_each_class_in_proportion(self):
+    def test_a_stratified_split_holds_out_each_class_in_proportion(self) -> None:
         labels = [0] * 60 + [1] * 20 + [2] * 10
         samples = [[float(position)] for position in range(len(labels))]
         kept, kept_labels, held, held_labels = split(samples, labels, .2, seed=3, stratify=True)
@@ -105,7 +108,7 @@ class DatasetTests(unittest.TestCase):
         with self.assertRaisesRegex(TypeError, "hashable labels"):
             split(samples[:4], [[1.], [0.], [1.], [0.]], .5, stratify=True)
 
-    def test_stratified_folds_give_every_part_each_class_in_proportion(self):
+    def test_stratified_folds_give_every_part_each_class_in_proportion(self) -> None:
         labels = [position % 7 // 5 for position in range(70)]
         samples = [[float(position)] for position in range(len(labels))]
         splits = folds(samples, labels, 4, seed=1, stratify=True)
@@ -116,7 +119,7 @@ class DatasetTests(unittest.TestCase):
             self.assertEqual([labels[int(sample[0])] for sample in held], held_labels)
 
 
-    def test_standardize_scales_each_feature_by_the_reference(self):
+    def test_standardize_scales_each_feature_by_the_reference(self) -> None:
         samples = [[1., 5., 2.], [3., 5., 4.], [5., 5., 9.]]
         scaled = standardize(samples)
         for column in zip(*scaled):
@@ -133,14 +136,14 @@ class DatasetTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             standardize([])
 
-    def test_unstandardize_reads_scaled_values_in_the_reference_units(self):
+    def test_unstandardize_reads_scaled_values_in_the_reference_units(self) -> None:
         targets = [[10., -1.], [14., -1.], [18., -1.]]
         self.assertEqual(unstandardize(standardize(targets), targets), targets)
         self.assertEqual(unstandardize([[0., 0.], [1., 2.]], targets), [[14., -1.], [14. + sqrt(32 / 3), 1.]])
         with self.assertRaises(ValueError):
             unstandardize([[1.]], targets)
 
-    def test_rescale_maps_each_feature_range_onto_low_and_high(self):
+    def test_rescale_maps_each_feature_range_onto_low_and_high(self) -> None:
         samples = [[1., 5., 2.], [3., 5., 4.], [5., 5., 10.]]
         self.assertEqual(rescale(samples), [[0., 0., 0.], [.5, 0., .25], [1., 0., 1.]])
         self.assertEqual(rescale(samples, low=-1., high=1.), [[-1., -1., -1.], [0., -1., -.5], [1., -1., 1.]])
@@ -150,7 +153,7 @@ class DatasetTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 wrong()
 
-    def test_a_held_dataset_trains_and_scores(self):
+    def test_a_held_dataset_trains_and_scores(self) -> None:
         random = Random(29)
         samples = [[random.uniform(-1, 1) for _ in range(3)] for _ in range(5)]
         labels = [int(sample[0] > 0) for sample in samples]
@@ -162,7 +165,7 @@ class DatasetTests(unittest.TestCase):
         self.assertTrue(0. <= accuracy(rows, labels) <= 1.)
 
 
-    def test_toy_point_sets_take_turns_and_repeat_for_a_seed(self):
+    def test_toy_point_sets_take_turns_and_repeat_for_a_seed(self) -> None:
         samples, labels = two_moons(7, noise=0., seed=1)
         self.assertEqual(labels, [0, 1, 0, 1, 0, 1, 0])
         for (x, y), label in zip(samples, labels):

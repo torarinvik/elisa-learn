@@ -1,5 +1,7 @@
 """What a fit does between its passes, in the library and in Python: scores, files, schedules, lines and callbacks."""
 
+from __future__ import annotations
+
 import contextlib
 import io
 import os
@@ -11,7 +13,7 @@ from array import array
 from collections.abc import Callable
 from pathlib import Path
 from random import Random
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest import mock
 
 from elisa_learn import (
@@ -26,13 +28,17 @@ from elisa_learn import (
 from elisa_learn.networks import _native_fit
 from elisa_learn.networks._native_fit import NativeFit
 
+if TYPE_CHECKING:
+    from elisa_learn import FitHistory
+    from elisa_learn._types import Checkpoint, Dynamics, Losses
+
 BATCH, WIDTHS, FRAMES, NETWORKS = 2, (3, 6, 2), 12, 3
-TIMING = {"dt": 0.1, "tau_m": 0.4, "tau_r": 0.3}
-ADAM = {"optimizer": "adam", "eta": 0.02}
+TIMING: Dynamics = {"dt": 0.1, "tau_m": 0.4, "tau_r": 0.3}
+ADAM: dict[str, Any] = {"optimizer": "adam", "eta": 0.02}
 Model = Any
 
 
-def frames(seed: int, width: int, *leading: int) -> memoryview:
+def frames(seed: int, width: int, *leading: int) -> memoryview[float]:
     draw = Random(seed)
     count = FRAMES * BATCH * width
     for size in leading:
@@ -49,11 +55,11 @@ def population() -> GLEPopulation:
     return GLEPopulation.from_widths(NETWORKS, BATCH, WIDTHS, seed=5)
 
 
-def states(model: Model) -> Any:
+def states(model: Model) -> Checkpoint | list[Checkpoint]:
     return model.state_dicts() if isinstance(model, GLEPopulation) else model.state_dict()
 
 
-def told(history: Any) -> tuple[Any, ...]:
+def told(history: FitHistory[Any]) -> tuple[Any, ...]:
     return list(history), history.validation, history.scores, history.best_epoch
 
 
@@ -69,7 +75,7 @@ class ObservedFitTest(unittest.TestCase):
         return (frames(1, WIDTHS[0], *leading), frames(2, WIDTHS[-1], *leading),
                 (frames(3, WIDTHS[0], *leading), frames(4, WIDTHS[-1], *leading)))
 
-    def fit(self, model: Model, leading: tuple[int, ...], *, native: bool = True, **settings: Any) -> Any:
+    def fit(self, model: Model, leading: tuple[int, ...], *, native: bool = True, **settings: Any) -> FitHistory[Any]:
         """Fit in the library, or in Python, and check which of them took the passes."""
         inputs, targets, _ = self.lessons(leading)
         forced = contextlib.nullcontext() if native else mock.patch.object(_native_fit, "native_fit", return_value=None)
@@ -91,7 +97,7 @@ class ObservedFitTest(unittest.TestCase):
 
     def test_a_callback_sees_and_changes_the_networks(self) -> None:
         def settings(model: Model, heard: list[Any], leading: tuple[int, ...]) -> dict[str, Any]:
-            def callback(epoch: int, loss: Any) -> bool:
+            def callback(epoch: int, loss: Losses) -> bool:
                 heard.append((epoch, loss, states(model)))
                 if epoch == 2:
                     model.set_eta_scale(0, 0.0)
@@ -107,12 +113,12 @@ class ObservedFitTest(unittest.TestCase):
         self.assert_alike(settings)
 
     @staticmethod
-    def scripted(given: list[float], validation: Any) -> Callable[..., dict[str, Any]]:
+    def scripted(given: list[float], validation: object) -> Callable[..., dict[str, Any]]:
         """The settings of a fit whose passes score what `given` lists."""
         def settings(model: Model, heard: list[Any], leading: tuple[int, ...]) -> dict[str, Any]:
             scores = iter(given)
 
-            def score(scored: Model) -> Any:
+            def score(scored: Model) -> float | list[float]:
                 heard.append((scored is model, states(scored)))
                 value = next(scores)
                 return [value] * NETWORKS if leading else value
@@ -139,7 +145,7 @@ class ObservedFitTest(unittest.TestCase):
             answers = rows if measure in ("mean_squared_error", "mean_absolute_error", "r2_score") else labels
 
             def settings(model: Model, heard: list[Any], leading: tuple[int, ...], measure: str = measure,
-                         answers: Any = answers) -> dict[str, Any]:
+                         answers: list[Any] = answers) -> dict[str, Any]:
                 score = HeldOutScore(measure, self.lessons(leading)[2][0], answers if leading else answers[0], hold=3)
                 return {**ADAM, "score": score, "restore_best": True, "patience": 4, "repeat": 2}
 
@@ -202,7 +208,7 @@ class ObservedFitTest(unittest.TestCase):
     def test_checkpoints_hold_the_best_or_the_last_pass(self) -> None:
         path = self.folder / "kept"
 
-        def kept(model: Model, leading: tuple[int, ...], judged: bool) -> Any:
+        def kept(model: Model, leading: tuple[int, ...], judged: bool) -> object:
             after: list[Any] = []
             history = self.fit(model, leading, checkpoint=path, validation=self.lessons(leading)[2] if judged else None,
                                callback=lambda epoch, loss: after.append(states(model)), **ADAM)
@@ -238,7 +244,7 @@ class ObservedFitTest(unittest.TestCase):
             expected = self.fit(whole, leading, **settings())
             path = self.folder / build.__name__
 
-            def stop(epoch: int, loss: Any) -> None:
+            def stop(epoch: int, loss: Losses) -> None:
                 if epoch == 3:
                     raise InterruptedError
 
@@ -259,6 +265,7 @@ class ObservedFitTest(unittest.TestCase):
         self.fit(longer, (), epochs=4, resume=path)
         self.assertEqual(told(self.fit(longer, (), resume=path)), told(self.fit(whole, ())))
         self.assertEqual(states(longer), states(whole))
+        wrong: dict[str, Any]
         for wrong in ({"epochs": 5}, {"validation": self.lessons(())[2]}, {"momentum": 0.5}):
             with self.subTest(wrong), self.assertRaisesRegex(ValueError, "damaged or is not"):
                 self.fit(network(), (), resume=path, **wrong)
@@ -272,7 +279,7 @@ class ObservedFitTest(unittest.TestCase):
 
     def test_a_callback_that_adds_parts_hands_the_fit_to_python(self) -> None:
         def settings(model: Model, heard: list[Any], leading: tuple[int, ...]) -> dict[str, Any]:
-            def callback(epoch: int, loss: Any) -> None:
+            def callback(epoch: int, loss: Losses) -> None:
                 heard.append((epoch, loss))
                 if epoch == 5:
                     layer = (model._members[0] if leading else model).layers[0]

@@ -1,11 +1,18 @@
 """On CUDA and ROCm the matrix path's loss adds each step's squared errors in 256 interleaved shares, then the shares,
 then the steps, all in order."""
+
+from __future__ import annotations
+
 from array import array
 import os
 from random import Random
+from typing import TYPE_CHECKING
 import unittest
 
 from elisa_learn import DenseGLE, MultilayerGLE
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 
 DEVICE = os.environ.get("ELISA_TEST_DEVICE", "cpu")
@@ -15,12 +22,12 @@ BATCH, WIDTHS, STEPS = 33, (64, 300, 10), 5
 SHARES = 256
 
 
-def single(value):
+def single(value: float) -> float:
     """`value` rounded to single precision."""
     return array("f", [value])[0]
 
 
-def step_sum(squares):
+def step_sum(squares: Sequence[float]) -> float:
     """One step's sum: each share adds every 256th square from its own on, and the shares are added in order."""
     shares = []
     for share in range(SHARES):
@@ -36,7 +43,7 @@ def step_sum(squares):
 
 @unittest.skipUnless(DEVICE in ("cuda", "rocm"), "the matrix path runs on CUDA and ROCm")
 class MatrixLossTests(unittest.TestCase):
-    def test_the_loss_adds_every_step_after_the_last_in_order(self):
+    def test_the_loss_adds_every_step_after_the_last_in_order(self) -> None:
         random = Random(5)
         layers = [DenseGLE(BATCH, inputs, outputs, [random.uniform(-.2, .2) for _ in range(inputs * outputs)])
                   for inputs, outputs in zip(WIDTHS, WIDTHS[1:])]

@@ -1,15 +1,22 @@
 """The GPU hosts refuse host memory that does not fit a copy, the Metal host reports why a trainer could not be
 created, and Metal trainers share the compiled kernels safely."""
+
+from __future__ import annotations
+
 from array import array
 from ctypes import CDLL, c_char_p, c_float, c_size_t, c_uint, c_void_p, create_string_buffer
 from pathlib import Path
 import sys
+from typing import TYPE_CHECKING, Any
 import unittest
 
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
 import elisa_learn
 from elisa_learn import MultilayerGLE
 from elisa_learn._gpu_training import _native
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 HOST = Path(elisa_learn.__file__).with_name("_metal.dylib")
 # A first value so near the end of 32 bits that adding a few values to it wraps.
@@ -23,29 +30,29 @@ class HostCopies(unittest.TestCase):
     """Every copy between the host and the device is checked against the length the host's view carries, so one
     that does not fit is refused with a message rather than run past either buffer."""
 
-    def setUp(self):
+    def setUp(self) -> None:
         self.gpu = MultilayerGLE.from_widths(2, (3, 4, 2), seed=0, device=BLOCK_DEVICE)._gpu
 
-    def assert_refused(self, entry, values, first, words):
+    def assert_refused(self, entry: Callable[..., Any], values: array[float], first: int | None, words: str) -> None:
         with self.assertRaisesRegex(RuntimeError, words):
             self.gpu._copy(entry, values, first)
 
-    def test_a_write_past_the_model_state_is_refused(self):
+    def test_a_write_past_the_model_state_is_refused(self) -> None:
         library, count = self.gpu._library, self.gpu._count
         self.assert_refused(library.elisa_gpu_write, array("f", [0.]) * 2, count - 1, "fewer values than given")
         self.assert_refused(library.elisa_gpu_write, array("f", [0.]) * 4, NEAR_THE_END, "fewer values than given")
 
-    def test_a_read_needs_room_for_the_whole_model_state(self):
+    def test_a_read_needs_room_for_the_whole_model_state(self) -> None:
         library, count = self.gpu._library, self.gpu._count
         self.assert_refused(library.elisa_gpu_read, array("f", [0.]) * (count - 1), None, "whole model state")
         self.assert_refused(library.elisa_gpu_read, array("f", [0.]) * (count + 1), None, "whole model state")
 
-    def test_a_copy_past_the_block_buffer_is_refused(self):
+    def test_a_copy_past_the_block_buffer_is_refused(self) -> None:
         library = self.gpu._library
         self.assert_refused(library.elisa_gpu_read_blocks, array("f", [0.]) * 4, NEAR_THE_END, "fewer values")
         self.assert_refused(library.elisa_gpu_write_blocks, array("f", [0.]) * 4, NEAR_THE_END, "fewer values")
 
-    def test_zeroing_refuses_a_run_outside_the_model_state(self):
+    def test_zeroing_refuses_a_run_outside_the_model_state(self) -> None:
         for ranges in ((self.gpu._count, 1), (0, self.gpu._count + 1), (NEAR_THE_END, 4), (0,)):
             with self.subTest(ranges=ranges):
                 values, message = (c_uint * len(ranges))(*ranges), create_string_buffer(1024)
@@ -53,7 +60,7 @@ class HostCopies(unittest.TestCase):
                                                                   len(values), message, len(message)))
                 self.assertIn("ranges to zero", message.value.decode(errors="replace"))
 
-    def test_a_message_stays_inside_the_room_given(self):
+    def test_a_message_stays_inside_the_room_given(self) -> None:
         """A failure's message is cut to the room the caller gives it and ends in a zero byte there; no room leaves
         the caller's memory untouched. Guard bytes past the room show that nothing is written beyond it."""
         library, values = self.gpu._library, (c_uint * 1)(0)
@@ -68,13 +75,13 @@ class HostCopies(unittest.TestCase):
                 written = whole.value[:room - 1] + b"\0" if room else b""
                 self.assertEqual(message.raw, written + FILL * (room + GUARD - len(written)))
 
-    def test_copies_that_fit_still_run(self):
+    def test_copies_that_fit_still_run(self) -> None:
         state = self.gpu.raw_state()
         self.gpu.set_raw_state(state)
         self.gpu.reset()
         self.assertEqual(len(self.gpu.raw_state()), self.gpu._count)
 
-    def test_frames_are_kept_on_the_device(self):
+    def test_frames_are_kept_on_the_device(self) -> None:
         """Every GPU host keeps values in device memory of their own, for chunks and examples to read there."""
         self.assertTrue(self.gpu.keeps_frames())
         kept = self.gpu.keep_frames(array("f", [1., 2., 3.]))
@@ -82,7 +89,7 @@ class HostCopies(unittest.TestCase):
         self.assertEqual(len(kept), 3)
 
     @unittest.skipUnless(BLOCK_DEVICE == "metal", "only the Metal host knows how many values a kept copy holds")
-    def test_a_kept_copy_shorter_than_its_chunk_is_refused(self):
+    def test_a_kept_copy_shorter_than_its_chunk_is_refused(self) -> None:
         """Frames a value short, and signals a value short. A refused chunk leaves its trainer failed, so each
         takes a trainer of its own."""
         batch, steps, inputs, outputs = 2, 4, 3, 2
@@ -98,7 +105,7 @@ class HostCopies(unittest.TestCase):
 
 @unittest.skipUnless(sys.platform == "darwin" and HOST.exists(), "needs the Metal host; build it with `make metal`")
 class MetalHostFailures(unittest.TestCase):
-    def create(self, source, values=(0., 0., 0., 0.)):
+    def create(self, source: bytes, values: tuple[float, ...] = (0., 0., 0., 0.)) -> tuple[None, str]:
         host = CDLL(str(HOST))
         host.elisa_gpu_create.argtypes = [c_char_p, c_void_p, c_size_t, c_void_p, c_size_t]
         host.elisa_gpu_create.restype = c_void_p
@@ -106,22 +113,22 @@ class MetalHostFailures(unittest.TestCase):
         handle = host.elisa_gpu_create(source, _native._address(initial), len(initial), message, len(message))
         return handle, message.value.decode(errors="replace")
 
-    def test_source_that_does_not_compile_reports_the_compiler(self):
+    def test_source_that_does_not_compile_reports_the_compiler(self) -> None:
         handle, message = self.create(b"this is not a shader")
         self.assertIsNone(handle)
         self.assertIn("error", message)
 
-    def test_source_without_the_kernels_is_refused(self):
+    def test_source_without_the_kernels_is_refused(self) -> None:
         handle, message = self.create(b"kernel void unrelated() {}")
         self.assertIsNone(handle)
         self.assertTrue(message)
 
-    def test_an_empty_model_state_is_refused(self):
+    def test_an_empty_model_state_is_refused(self) -> None:
         handle, message = self.create(b"kernel void unrelated() {}", ())
         self.assertIsNone(handle)
         self.assertIn("at least one value", message)
 
-    def test_kernels_that_do_not_compile_report_the_compiler(self):
+    def test_kernels_that_do_not_compile_report_the_compiler(self) -> None:
         host = CDLL(str(HOST))
         host.elisa_gpu_compile.argtypes = [c_char_p, c_void_p, c_size_t]
         host.elisa_gpu_compile.restype = c_void_p
@@ -130,21 +137,21 @@ class MetalHostFailures(unittest.TestCase):
         self.assertIn("error", message.value.decode(errors="replace"))
 
 
-SETTINGS = dict(dt=.1, tau_m=.4, tau_r=.3, eta=.05)
+SETTINGS: dict[str, Any] = dict(dt=.1, tau_m=.4, tau_r=.3, eta=.05)
 INPUTS = [[[.5, -.25, 1.]] * 2] * 3
 TARGETS = [[[.25, -.5]] * 2] * 3
 
 
 @unittest.skipUnless(sys.platform == "darwin" and HOST.exists(), "needs the Metal host; build it with `make metal`")
 class SharedKernels(unittest.TestCase):
-    def test_every_trainer_of_the_process_shares_one_compiled_set(self):
+    def test_every_trainer_of_the_process_shares_one_compiled_set(self) -> None:
         first = MultilayerGLE.from_widths(2, (3, 4, 2), device="metal")
         _, _, compiled = _native._backend("metal")
         self.assertIsNotNone(compiled)
         first.copy()
         self.assertIs(_native._backend("metal")[2], compiled)
 
-    def test_a_trainer_outlives_the_compiled_set_it_was_made_from(self):
+    def test_a_trainer_outlives_the_compiled_set_it_was_made_from(self) -> None:
         native, library, shared = _native._backend("metal")
         message = create_string_buffer(1024)
         own = native.elisa_gpu_compile(_native._kernel_source("metal", library), message, len(message))

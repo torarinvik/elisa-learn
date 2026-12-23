@@ -9,8 +9,17 @@ learning keeps under "time".
 Phaseless Alignment Learning draws its noise exactly as the backends do,
 from 32-bit integer hashes, so the reference sees the same noise bits.
 """
+
+from __future__ import annotations
+
 from array import array
 from math import exp, log, sqrt, tanh
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from elisa_learn._types import Activation
 
 
 RATE = {
@@ -39,34 +48,39 @@ _WORD = 0xFFFFFFFF
 _GOLDEN_RATIO = 0x9E3779B9
 
 
-def _fp32(value):
+def _fp32(value: float) -> float:
     return array("f", [value])[0]
 
 
-def _mix(value):
+def _mix(value: int) -> int:
     value = ((value ^ (value >> 16)) * 0x7FEB352D) & _WORD
     value = ((value ^ (value >> 15)) * 0x846CA68B) & _WORD
     return value ^ (value >> 16)
 
 
-def noise_key(seed, step, layer):
+def noise_key(seed: int, step: int, layer: int) -> int:
     """The noise stream of one layer's neurons at one step."""
     return _mix((seed + _mix((step + _mix((layer + _GOLDEN_RATIO) & _WORD)) & _WORD)) & _WORD)
 
 
-def noise_scale(deviation):
+def noise_scale(deviation: float) -> float:
     """What one count of a drawn integer is worth, rounded to FP32 as the backends round it."""
     return _fp32(_fp32(deviation) * _fp32(sqrt(3.) / 2**24))
 
 
-def noise_value(key, position, scale):
+def noise_value(key: int, position: int, scale: float) -> float:
     bits = _mix(key ^ _mix((position + _GOLDEN_RATIO) & _WORD))
     return _fp32((((bits >> 7) | 1) - 2**24) * scale)
 
 
-def new_layer(batch, weights, activation, tau_m, tau_r, backward, aligned=None, learns_time=False):
+def new_layer(batch: int, weights: list[list[float]], activation: Activation, tau_m: list[float], tau_r: list[float],
+              backward: list[list[float]] | None, aligned: list[list[float]] | None = None,
+              learns_time: bool = False) -> dict[str, Any]:
     outputs, inputs = len(weights), len(weights[0])
-    zeros = lambda width: [[0.] * width for _ in range(batch)]
+
+    def zeros(width: int) -> list[list[float]]:
+        return [[0.] * width for _ in range(batch)]
+
     if backward is not None and aligned is None:
         aligned = backward
     layer = dict(weights=[row[:] for row in weights], bias=[0.] * outputs, activation=activation,
@@ -83,7 +97,7 @@ def new_layer(batch, weights, activation, tau_m, tau_r, backward, aligned=None, 
     return layer
 
 
-def note_time(layer, sample, neuron, drive, dt):
+def note_time(layer: dict[str, Any], sample: int, neuron: int, drive: float, dt: float) -> None:
     """Note, before a neuron advances toward `drive`, how its prospective potential moves with each time constant."""
     time, tau_m, tau_r = layer["time"], layer["tau_m"][neuron], layer["tau_r"][neuron]
     slope = (drive - layer["soma"][sample][neuron]) / tau_m
@@ -93,7 +107,7 @@ def note_time(layer, sample, neuron, drive, dt):
     time["trace"][sample][neuron] = trace - dt * (trace + slope) / tau_m
 
 
-def credit_time(layer, sample, errors):
+def credit_time(layer: dict[str, Any], sample: int, errors: list[float]) -> None:
     """Credit one sample's neurons with their errors times the sensitivities noted last."""
     time = layer["time"]
     for neuron, error in enumerate(errors):
@@ -101,7 +115,8 @@ def credit_time(layer, sample, errors):
         time["credit_r"][sample][neuron] = error * time["prospective"][sample][neuron]
 
 
-def learn_time_constants(layer, eta_tau, dt, betas=(.9, .999), epsilon=1e-8):
+def learn_time_constants(layer: dict[str, Any], eta_tau: float, dt: float, betas: tuple[float, float] = (.9, .999),
+                         epsilon: float = 1e-8) -> None:
     """Move each neuron's time constants by Adam on their logarithms, along the batch mean of their credits."""
     time, batch = layer["time"], len(layer["soma"])
     for neuron in range(len(layer["tau_m"])):
@@ -117,13 +132,14 @@ def learn_time_constants(layer, eta_tau, dt, betas=(.9, .999), epsilon=1e-8):
             layer[name][neuron] = min(max(moved, dt), dt * 2 ** 23)
 
 
-def softmax(potentials):
+def softmax(potentials: list[float]) -> list[float]:
     highest = max(potentials)
     powers = [exp(potential - highest) for potential in potentials]
     return [power / sum(powers) for power in powers]
 
 
-def advance_errors(layer, sample, instantaneous, dt):
+def advance_errors(layer: dict[str, Any], sample: int, instantaneous: list[float],
+                   dt: float) -> tuple[list[float], list[float]]:
     """Move one sample's error potentials; return them corrected by each time constant."""
     corrected_m, corrected_r = [], []
     for neuron, target in enumerate(instantaneous):
@@ -138,7 +154,8 @@ def advance_errors(layer, sample, instantaneous, dt):
     return corrected_m, corrected_r
 
 
-def advance_potentials(layer, sample, inputs, dt, noise=(), learns_time=False):
+def advance_potentials(layer: dict[str, Any], sample: int, inputs: list[float], dt: float,
+                       noise: Sequence[() | float] = (), learns_time: bool = False) -> None:
     """Advance one sample's potentials; `noise` holds what each neuron's drive receives, if anything."""
     rates = []
     for neuron, row in enumerate(layer["weights"]):
@@ -153,8 +170,10 @@ def advance_potentials(layer, sample, inputs, dt, noise=(), learns_time=False):
     layer["rates"][sample] = softmax(rates) if layer["activation"] == "softmax" else rates
 
 
-def step_layer(layer, inputs, signals, supervised, dt, eta, eta_backward, alignment=None, weight_decay=0.,
-               momentum=0., adam=None, nesterov=False, eta_tau=0.):
+def step_layer(layer: dict[str, Any], inputs: list[list[float]], signals: list[list[float]], supervised: bool,
+               dt: float, eta: float, eta_backward: float, alignment: dict[str, Any] | None = None,
+               weight_decay: float = 0., momentum: float = 0., adam: dict[str, Any] | None = None,
+               nesterov: bool = False, eta_tau: float = 0.) -> float:
     """Step one layer on a batch; return the squared distance from the targets when supervised.
 
     `alignment` is None without Phaseless Alignment Learning, else what
@@ -195,13 +214,17 @@ def step_layer(layer, inputs, signals, supervised, dt, eta, eta_backward, alignm
             advance_potentials(layer, sample, inputs[sample], dt, noise, learns_time)
         rate_changes.append([now - before for now, before in zip(layer["rates"][sample], earlier)])
         errors = layer["errors"][sample]
-        forward_carry = lambda values: [sum(layer["weights"][neuron][feature] * values[neuron]
-                                            for neuron in range(outputs)) for feature in range(width)]
+
+        def forward_carry(values: list[float]) -> list[float]:
+            return [sum(layer["weights"][neuron][feature] * values[neuron] for neuron in range(outputs))
+                    for feature in range(width)]
+
         if layer["backward"] is None:
             layer["feedback"][sample] = forward_carry(errors)
         else:
-            backward_carry = lambda values: [sum(weight * value for weight, value in zip(row, values))
-                                             for row in layer["backward"]]
+            def backward_carry(values: list[float]) -> list[float]:
+                return [sum(weight * value for weight, value in zip(row, values)) for row in layer["backward"]]
+
             layer["feedback"][sample] = backward_carry(errors)
             # With Phaseless Alignment Learning the aligned weights say what the forward weights imply.
             implied = ([sum(weight * value for weight, value in zip(row, corrected_r)) for row in layer["aligned"]]
@@ -242,14 +265,15 @@ def step_layer(layer, inputs, signals, supervised, dt, eta, eta_backward, alignm
             for neuron in range(outputs):
                 layer["backward"][feature][neuron] += eta_backward / batch * sum(
                     pulls[sample][feature] * corrected[sample][neuron] for sample in range(batch))
-    if reads_aligned and alignment["input_key"] is not None:
+    if alignment is not None and reads_aligned and alignment["input_key"] is not None:
         learn_aligned(layer, alignment, rate_changes)
     if learns_time:
         learn_time_constants(layer, eta_tau, dt)
     return squared
 
 
-def adam_direction(first, second, position, gradient, adam):
+def adam_direction(first: list[float], second: list[float], position: int, gradient: float,
+                   adam: dict[str, Any]) -> float:
     """Adam's step for one parameter before the learning rate, which updates both its moments.
 
     Both moments take the batch's mean gradient, and the first, corrected
@@ -263,7 +287,7 @@ def adam_direction(first, second, position, gradient, adam):
     return corrected_first / (corrected_second ** .5 + adam["epsilon"])
 
 
-def learn_aligned(layer, alignment, rate_changes):
+def learn_aligned(layer: dict[str, Any], alignment: dict[str, Any], rate_changes: list[list[float]]) -> None:
     """Move the aligned weights toward the batch correlation of input noise and rate change, less their decay."""
     batch, width = len(rate_changes), len(layer["aligned"])
     input_noise = [[noise_value(alignment["input_key"], sample * width + feature, alignment["scale"])
@@ -274,7 +298,8 @@ def learn_aligned(layer, alignment, rate_changes):
             row[neuron] = weight + alignment["rate"] * (correlation / batch - alignment["decay"] * weight)
 
 
-def layer_alignment(layers, position, deviation, rate, decay, seed, step):
+def layer_alignment(layers: list[dict[str, Any]], position: int, deviation: float, rate: float, decay: float, seed: int,
+                    step: int) -> dict[str, Any]:
     """What Phaseless Alignment Learning gives layer `position` at absolute step `step`."""
     noisy = position + 1 < len(layers) and layers[position + 1]["backward"] is not None
     return dict(scale=noise_scale(deviation), rate=rate, decay=decay, noisy=noisy,
@@ -282,8 +307,10 @@ def layer_alignment(layers, position, deviation, rate, decay, seed, step):
                 input_key=noise_key(seed, step, position - 1) if position else None)
 
 
-def step_network(layers, inputs, signals, supervised, dt, eta, eta_backward, alignment=None, weight_decay=0.,
-                 momentum=0., adam=None, nesterov=False, eta_tau=0.):
+def step_network(layers: list[dict[str, Any]], inputs: list[list[float]], signals: list[list[float]], supervised: bool,
+                 dt: float, eta: float, eta_backward: float, alignment: dict[str, Any] | None = None,
+                 weight_decay: float = 0., momentum: float = 0., adam: dict[str, Any] | None = None,
+                 nesterov: bool = False, eta_tau: float = 0.) -> float:
     """Step every layer in turn; return the mean squared error when the last one is supervised.
 
     `alignment` is None, or a dict of deviation, rate, decay, seed and the

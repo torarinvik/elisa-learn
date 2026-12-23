@@ -1,31 +1,37 @@
 """Double-precision matrix reference for the staggered two-layer schedule."""
+
+from __future__ import annotations
+
 from math import isclose
+from typing import Any
 import unittest
 
 from elisa_learn import TwoLayerGLE
 
 
-def zeros(rows, columns):
+def zeros(rows: int, columns: int) -> list[list[float]]:
     return [[0.] * columns for _ in range(rows)]
 
 
-def initial(weights, batch):
+def initial(weights: list[list[float]], batch: int) -> dict[str, list[list[float]]]:
     width = len(weights)
     return dict(weights=[row[:] for row in weights], bias=[[0.] * width],
                 soma=zeros(batch, width), error_state=zeros(batch, width),
                 feedback=zeros(batch, len(weights[0])))
 
 
-def project(state, target, decay, prediction):
+def project(state: list[list[float]], target: list[list[float]], decay: float,
+            prediction: float) -> tuple[list[list[float]], list[list[float]]]:
     slopes = [[(b - a) / decay for a, b in zip(row, goal)]
               for row, goal in zip(state, target)]
-    def projected(time):
+    def projected(time: float) -> list[list[float]]:
         return [[a + time * d for a, d in zip(row, slope)]
                 for row, slope in zip(state, slopes)]
     return projected(.25), projected(prediction)
 
 
-def reference_step(layer, inputs, signals, eta):
+def reference_step(layer: dict[str, list[list[float]]], inputs: list[list[float]], signals: list[list[float]],
+                   eta: float) -> None:
     weights = layer["weights"]
     bias, = layer["bias"]
     drives = [[sum(x * w for x, w in zip(sample, row)) + b
@@ -42,7 +48,7 @@ def reference_step(layer, inputs, signals, eta):
 
 
 class CoupledDynamics(unittest.TestCase):
-    def test_trajectory(self):
+    def test_trajectory(self) -> None:
         first = [[1., 0.], [0., 1.], [.5, -.5]]
         second = [[.5, -1., .25]]
         for batch in (1, 2):
@@ -71,37 +77,37 @@ class CoupledDynamics(unittest.TestCase):
                         for x, y in zip(getattr(native, field), sum(reference[field], [])):
                             self.assertAlmostEqual(x, y, places=5)
 
-    def test_multi_step_matches_individual_calls(self):
-        def network():
+    def test_multi_step_matches_individual_calls(self) -> None:
+        def network() -> TwoLayerGLE:
             return TwoLayerGLE(1, 2, 3, 1, [[1., 0.], [0., 1.], [.5, -.5]], [[.5, -1., .25]])
         chunk, singles = network(), network()
-        options = dict(dt=.25, tau_m=2, tau_r=1, eta=.125)
+        options: dict[str, Any] = dict(dt=.25, tau_m=2, tau_r=1, eta=.125)
         chunk.advance([[1., 2.]], [[.5]], steps=8, **options)
         for _ in range(8):
             singles.advance([[1., 2.]], [[.5]], **options)
         for layer in ("hidden", "output"):
             self.assertEqual(vars(getattr(chunk, layer)), vars(getattr(singles, layer)))
 
-    def test_flat_arrays_aliasing_both_layers_are_snapshotted(self):
+    def test_flat_arrays_aliasing_both_layers_are_snapshotted(self) -> None:
         aliased = TwoLayerGLE(1, 1, 1, 1, [1.], [2.])
         detached = TwoLayerGLE(1, 1, 1, 1, [1.], [2.])
         for network in (aliased, detached):
             network.output.feedback[0] = .75
             network.hidden.rates[0] = -.25
-        options = dict(steps=4, dt=.25, tau_m=2, tau_r=1, eta=.125)
+        options: dict[str, Any] = dict(steps=4, dt=.25, tau_m=2, tau_r=1, eta=.125)
         aliased.advance(aliased.output.feedback, aliased.hidden.rates, **options)
         detached.advance([.75], [-.25], **options)
         self.assertEqual(vars(aliased.hidden), vars(detached.hidden))
         self.assertEqual(vars(aliased.output), vars(detached.output))
 
-    def test_invalid_output_state_rejected_before_hidden_update(self):
+    def test_invalid_output_state_rejected_before_hidden_update(self) -> None:
         network = TwoLayerGLE(1, 1, 1, 1, [1.], [2.])
         network.output.weights.pop()
         with self.assertRaisesRegex(ValueError, "dimensions"):
             network.advance([[1.]], [[.5]], steps=2, dt=.25, tau_m=2, tau_r=1, eta=.125)
         self.assertEqual(network.hidden.soma.tolist(), [0.])
 
-    def test_numpy_matrix_interop(self):
+    def test_numpy_matrix_interop(self) -> None:
         try:
             import numpy as np
         except ImportError:
@@ -110,7 +116,7 @@ class CoupledDynamics(unittest.TestCase):
         network = TwoLayerGLE(2, 2, 2, 2, weights, weights)
         batch = np.arange(8, dtype=np.float32).reshape(2, 4)[:, ::2]
         batch.setflags(write=False)
-        options = dict(dt=1., tau_m=1., tau_r=1., eta=0.)
+        options: dict[str, Any] = dict(dt=1., tau_m=1., tau_r=1., eta=0.)
         network.advance(batch, weights, **options)
         live = np.asarray(network.output.rates_view)
         np.testing.assert_array_equal(live, batch)

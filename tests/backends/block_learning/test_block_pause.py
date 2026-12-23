@@ -1,26 +1,36 @@
 """`before_step`: a block's gradient waits on the device between its sum and its step, for code of the caller's."""
+
+from __future__ import annotations
+
 from array import array
 from copy import copy, deepcopy
 from ctypes import c_float
 from math import sin
+from typing import TYPE_CHECKING, Any
 import unittest
 
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
 from elisa_learn import BlockPause, GLEPopulation, MultilayerGLE
 
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
+    from elisa_learn._types import Checkpoint, Dynamics
+
 BATCH, WIDTHS, STEPS, BLOCK = 3, (2, 7, 3), 12, 5
-INTEGRATION = dict(dt=.1, tau_m=.4, tau_r=.3)
+INTEGRATION: Dynamics = {"dt": .1, "tau_m": .4, "tau_r": .3}
 INPUTS = [[[sin(.7 * step + sample + feature) for feature in range(WIDTHS[0])] for sample in range(BATCH)]
           for step in range(STEPS)]
 TARGETS = [[[.5 * sin(.3 * step + 2 * sample + output) for output in range(WIDTHS[-1])] for sample in range(BATCH)]
            for step in range(STEPS)]
 
 
-def network(**options):
+def network(**options: Any) -> MultilayerGLE:
     return MultilayerGLE.from_widths(BATCH, WIDTHS, seed=3, device=BLOCK_DEVICE, **options)
 
 
-def trained(before_step=None, eta=.05, **settings):
+def trained(before_step: Callable[..., Any] | str | None = None, eta: float = .05,
+            **settings: Any) -> tuple[float, Checkpoint]:
     """A fresh network's loss over the chunk, trained in blocks, and its checkpoint after."""
     model = network()
     loss = model.train_blocks(INPUTS, TARGETS, block=BLOCK, eta=eta, before_step=before_step, **INTEGRATION,
@@ -28,12 +38,12 @@ def trained(before_step=None, eta=.05, **settings):
     return loss, model.state_dict()
 
 
-def weights_of(checkpoint):
+def weights_of(checkpoint: Checkpoint) -> list[list[float]]:
     return [list(layer[name]) for layer in checkpoint["layers"] for name in ("weights", "bias")]
 
 
 class HostBufferTests(unittest.TestCase):
-    def test_finished_pauses_and_copies_lose_device_access_on_every_exit(self):
+    def test_finished_pauses_and_copies_lose_device_access_on_every_exit(self) -> None:
         from unittest.mock import Mock
         from elisa_learn._gpu_training._pause import paused
 
@@ -43,7 +53,7 @@ class HostBufferTests(unittest.TestCase):
                     gpu = Mock(networks=1, parameter_count=1, neuron_count=1)
                     saved = []
 
-                    def keep(pause):
+                    def keep(pause: BlockPause) -> None:
                         saved.extend((pause, copy(pause), deepcopy(pause)))
                         if exit_path == "raise":
                             raise ValueError("callback failed")
@@ -63,7 +73,7 @@ class HostBufferTests(unittest.TestCase):
                                 access()
                     self.assertEqual(gpu.method_calls, [])
 
-    def test_callback_return_during_conversion_prevents_the_write(self):
+    def test_callback_return_during_conversion_prevents_the_write(self) -> None:
         from concurrent.futures import ThreadPoolExecutor
         from threading import Event
         from unittest.mock import Mock
@@ -72,13 +82,13 @@ class HostBufferTests(unittest.TestCase):
         gpu = Mock(networks=1, parameter_count=1)
         started, finish = Event(), Event()
 
-        def delayed():
+        def delayed() -> Iterator[float]:
             started.set()
             self.assertTrue(finish.wait(5))
             yield 1.0
 
         with ThreadPoolExecutor(max_workers=1) as pool:
-            def submit(pause):
+            def submit(pause: BlockPause) -> None:
                 nonlocal pending
                 pending = pool.submit(pause.set_gradient, delayed())
                 self.assertTrue(started.wait(5))
@@ -92,7 +102,7 @@ class HostBufferTests(unittest.TestCase):
                 pending.result(timeout=5)
         gpu.set_gradient.assert_not_called()
 
-    def test_gpu_only_validation_warns_and_still_rejects_nonfinite_values(self):
+    def test_gpu_only_validation_warns_and_still_rejects_nonfinite_values(self) -> None:
         from unittest.mock import patch
         from elisa_learn._gpu_training._pause import _finite_checker
 
@@ -104,7 +114,7 @@ class HostBufferTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "gradient must hold finite numbers"):
                 BlockPause._values([float("inf")], 1, "gradient")
 
-    def test_native_validation_preserves_the_buffer_and_rejects_nonfinite_words(self):
+    def test_native_validation_preserves_the_buffer_and_rejects_nonfinite_words(self) -> None:
         from elisa_learn import _cpu
         from elisa_learn._gpu_training._pause import _finite_checker
 
@@ -125,7 +135,8 @@ class HostBufferTests(unittest.TestCase):
 
 @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
 class BlockPauses(unittest.TestCase):
-    def test_a_pause_that_changes_nothing_trains_as_one_submission_does(self):
+    def test_a_pause_that_changes_nothing_trains_as_one_submission_does(self) -> None:
+        settings: dict[str, Any]
         for settings in ({}, {"optimizer": "adam"}, {"boundary": "zero", "momentum": .5}, {"whiten": 1.0}):
             with self.subTest(**settings):
                 alone, paused = trained(**settings), trained(lambda pause: None, **settings)
@@ -134,16 +145,16 @@ class BlockPauses(unittest.TestCase):
                 self.assertEqual(paused[1], alone[1])
                 self.assertAlmostEqual(paused[0], alone[0], places=6)
 
-    def test_each_block_pauses_once_with_its_place_and_length(self):
+    def test_each_block_pauses_once_with_its_place_and_length(self) -> None:
         seen = []
         trained(lambda pause: seen.append((pause.kind, pause.block, pause.steps, pause.batch, pause.networks)))
         self.assertEqual(seen, [("gradient", 0, 5, BATCH, 1), ("gradient", 1, 5, BATCH, 1),
                                 ("gradient", 2, 2, BATCH, 1)])
 
-    def test_previous_pause_cannot_change_the_next_block(self):
+    def test_previous_pause_cannot_change_the_next_block(self) -> None:
         saved = []
 
-        def inspect(pause):
+        def inspect(pause: BlockPause) -> None:
             if saved:
                 with self.assertRaisesRegex(RuntimeError, "before_step"):
                     saved[-1].set_gradient([0.0] * len(pause.gradient()))
@@ -153,12 +164,12 @@ class BlockPauses(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "before_step"):
             saved[-1].gradient()
 
-    def test_the_step_follows_the_gradient_the_pause_leaves(self):
+    def test_the_step_follows_the_gradient_the_pause_leaves(self) -> None:
         model = network()
         start = weights_of(model.state_dict())
         sizes = []
 
-        def silence(pause):
+        def silence(pause: BlockPause) -> None:
             sizes.append(len(pause.gradient()))
             pause.set_gradient([0.0] * len(pause.gradient()))
 
@@ -166,24 +177,24 @@ class BlockPauses(unittest.TestCase):
         self.assertEqual(weights_of(model.state_dict()), start)
         self.assertEqual(sizes, [sum(inputs * outputs + outputs for inputs, outputs in zip(WIDTHS, WIDTHS[1:]))] * 3)
 
-    def test_a_doubled_gradient_steps_as_a_doubled_learning_rate(self):
-        def doubled(pause):
+    def test_a_doubled_gradient_steps_as_a_doubled_learning_rate(self) -> None:
+        def doubled(pause: BlockPause) -> None:
             pause.set_gradient([2 * value for value in pause.gradient()])
 
         twice = trained(doubled, boundary="zero")
         self.assertEqual(weights_of(twice[1]), weights_of(trained(eta=.1, boundary="zero")[1]))
 
-    def test_the_losses_a_pause_leaves_are_what_the_call_reports(self):
-        def constant(pause):
+    def test_the_losses_a_pause_leaves_are_what_the_call_reports(self) -> None:
+        def constant(pause: BlockPause) -> None:
             pause.losses = [0.25]
 
         self.assertAlmostEqual(trained(constant)[0], .25, places=7)
 
-    def test_what_the_calibrated_boundary_keeps_can_be_read_and_replaced(self):
+    def test_what_the_calibrated_boundary_keeps_can_be_read_and_replaced(self) -> None:
         neurons = sum(WIDTHS[1:])
         kept = []
 
-        def keep(pause):
+        def keep(pause: BlockPause) -> None:
             calibration = pause.calibration()
             kept.append(list(calibration))
             pause.set_calibration(calibration)
@@ -194,10 +205,10 @@ class BlockPauses(unittest.TestCase):
         self.assertAlmostEqual(loss[0], trained()[0], places=6)
 
     @unittest.skipUnless(BLOCK_DEVICE == "metal", "only Metal's block buffer is memory the host can read")
-    def test_the_block_buffer_holds_the_gradient_where_the_pause_says(self):
+    def test_the_block_buffer_holds_the_gradient_where_the_pause_says(self) -> None:
         found = []
 
-        def read(pause):
+        def read(pause: BlockPause) -> None:
             memory = pause.memory
             values = (c_float * memory.gradient_values).from_address(memory.address)
             found.append((list(values), list(pause.gradient()), memory.stream != 0, memory.values))
@@ -208,11 +219,11 @@ class BlockPauses(unittest.TestCase):
             self.assertTrue(ordered)
             self.assertGreaterEqual(values, len(given))
 
-    def test_a_population_pauses_with_every_network_at_once(self):
+    def test_a_population_pauses_with_every_network_at_once(self) -> None:
         population = GLEPopulation.from_widths(2, BATCH, WIDTHS, seed=1, device=BLOCK_DEVICE)
         seen = []
 
-        def look(pause):
+        def look(pause: BlockPause) -> None:
             seen.append((pause.networks, pause.gradient(0) != pause.gradient(1), len(pause.losses)))
 
         losses = population.train_blocks([INPUTS] * 2, [TARGETS] * 2, block=BLOCK, eta=.05, before_step=look,
@@ -223,19 +234,19 @@ class BlockPauses(unittest.TestCase):
             population.train_blocks([INPUTS] * 2, [TARGETS] * 2, block=BLOCK, eta=.05,
                                     before_step=lambda pause: pause.gradient(2), **INTEGRATION)
 
-    def test_gauss_newton_pauses_after_the_gradient_the_probe_and_the_replay(self):
+    def test_gauss_newton_pauses_after_the_gradient_the_probe_and_the_replay(self) -> None:
         kinds = []
         trained(lambda pause: kinds.append(pause.kind), eta=1.0, optimizer="gauss_newton", probe_every=1, trust=True)
         self.assertEqual(kinds, ["gradient", "probe", "replay"] * 3)
 
-    def test_the_empirical_fisher_pauses_after_the_gradient_and_the_replay_alone(self):
+    def test_the_empirical_fisher_pauses_after_the_gradient_and_the_replay_alone(self) -> None:
         """It draws no probe: it folds the gradient the first pause saw."""
         kinds = []
         trained(lambda pause: kinds.append(pause.kind), eta=1.0, optimizer="empirical_fisher", probe_every=1,
                 trust=True)
         self.assertEqual(kinds, ["gradient", "replay"] * 3)
 
-    def test_a_pause_is_checked(self):
+    def test_a_pause_is_checked(self) -> None:
         with self.assertRaises(TypeError):
             trained("not a function")
         with self.assertRaisesRegex(ValueError, "losses"):

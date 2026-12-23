@@ -6,11 +6,14 @@ import signal
 import unittest
 from array import array
 from random import Random
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
 from elisa_learn import MultilayerGLE, SignalTrainer
 from elisa_learn.objectives import ChoiceLikelihood, NormalLikelihood, SquaredError
+
+if TYPE_CHECKING:
+    from elisa_learn.objectives._objective import Objective
 
 BATCH, INPUTS, OUTPUTS, STEPS, BLOCK, EPOCHS = 3, 2, 4, 17, 5, 3
 DRAWN = Random(1)
@@ -35,7 +38,7 @@ class Enough(Exception):
 
 @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
 class SignalBlocksTest(unittest.TestCase):
-    def by_hand(self, teacher: SignalTrainer, objective: Any, targets: array[float], width: int) -> float:
+    def by_hand(self, teacher: SignalTrainer, objective: Objective, targets: array[float], width: int) -> float:
         """One epoch's mean loss."""
         total, name = 0.0, "answers" if isinstance(objective, ChoiceLikelihood) else "targets"
         for first in range(0, STEPS, BLOCK):
@@ -47,6 +50,7 @@ class SignalBlocksTest(unittest.TestCase):
         return total
 
     def test_it_learns_what_single_blocks_do(self) -> None:
+        options: dict[str, Any]
         for objective, targets, width, options in (
                 (SquaredError(precision=[0.5] * OUTPUTS), WANTED, OUTPUTS, {"optimizer": "adam", "weight_decay": 0.01}),
                 (NormalLikelihood(), WANTED[:STEPS * BATCH * 2], 2, {"momentum": 0.9, "nesterov": True}),

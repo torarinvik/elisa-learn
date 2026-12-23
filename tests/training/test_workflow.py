@@ -1,4 +1,7 @@
 """Initialization, saving, copying, inference, epoch loops and learning-rate schedules."""
+
+from __future__ import annotations
+
 from array import array
 import contextlib
 import copy
@@ -8,6 +11,7 @@ import os
 from pathlib import Path
 import pickle
 from random import Random
+from typing import TYPE_CHECKING, Any
 import tempfile
 import unittest
 
@@ -15,18 +19,22 @@ from elisa_learn import (DenseGLE, GLEPopulation, MultilayerGLE, available_devic
                                       cosine_restarts, exponential_decay, linear_decay, present, reduce_on_plateau,
                                       step_decay, warmup)
 
+if TYPE_CHECKING:
+    import ast
+    from elisa_learn._types import Dynamics
+
 
 DEVICE = os.environ.get("ELISA_TEST_DEVICE", "cpu")
-SETTINGS = dict(dt=.1, tau_m=.4, tau_r=.3)
+SETTINGS: Dynamics = {"dt": .1, "tau_m": .4, "tau_r": .3}
 BATCH, WIDTHS, STEPS = 2, (3, 5, 2), 10
 
 
-def frames(seed, width, steps=STEPS):
+def frames(seed: int, width: int, steps: int = STEPS) -> list[list[list[float]]]:
     random = Random(seed)
     return [[[random.uniform(-1, 1) for _ in range(width)] for _ in range(BATCH)] for _ in range(steps)]
 
 
-def network(seed=1):
+def network(seed: int = 1) -> MultilayerGLE:
     return MultilayerGLE([
         DenseGLE.initialized(BATCH, WIDTHS[0], WIDTHS[1], activation="tanh", seed=seed),
         DenseGLE.initialized(BATCH, WIDTHS[1], WIDTHS[2], initialization="he", seed=seed + 1),
@@ -34,7 +42,7 @@ def network(seed=1):
 
 
 class DeviceTests(unittest.TestCase):
-    def test_available_devices_list_the_cpu_first_and_the_device_under_test(self):
+    def test_available_devices_list_the_cpu_first_and_the_device_under_test(self) -> None:
         devices = available_devices()
         self.assertEqual(devices[0], "cpu")
         self.assertIn(DEVICE, devices)
@@ -43,13 +51,13 @@ class DeviceTests(unittest.TestCase):
 
 
 class DescriptionTests(unittest.TestCase):
-    def test_a_finalizer_releases_only_what_its_own_object_owns(self):
+    def test_a_finalizer_releases_only_what_its_own_object_owns(self) -> None:
         """At shutdown Python finalizes objects in any order, so a native call in `__del__` may reach nothing but the
         object's own library and attributes: another object's native handle may already be freed."""
         import ast
         import elisa_learn as package
 
-        def chain(node):
+        def chain(node: ast.AST) -> list[str]:
             names = []
             while isinstance(node, ast.Attribute):
                 names, node = [node.attr, *names], node.value
@@ -66,7 +74,7 @@ class DescriptionTests(unittest.TestCase):
                            if isinstance(node, ast.Attribute)]
                 self.assertTrue(all(len(names) == 2 for names in reached if names[:1] == ["self"]), where)
 
-    def test_repr_names_the_shape_and_device(self):
+    def test_repr_names_the_shape_and_device(self) -> None:
         self.assertEqual(repr(DenseGLE.initialized(BATCH, 3, 5, activation="tanh", seed=0)),
                          "DenseGLE(batch=2, inputs=3, outputs=5, activation='tanh')")
         self.assertEqual(repr(network()), f"MultilayerGLE(batch=2, widths=(3, 5, 2), "
@@ -76,19 +84,19 @@ class DescriptionTests(unittest.TestCase):
 
 
 class InitializationTests(unittest.TestCase):
-    def test_glorot_weights_stay_within_their_limit_and_repeat_with_the_seed(self):
+    def test_glorot_weights_stay_within_their_limit_and_repeat_with_the_seed(self) -> None:
         layer = DenseGLE.initialized(1, 30, 20, seed=4)
         limit = sqrt(6 / 50)
         self.assertTrue(all(abs(weight) <= limit for weight in layer.weights))
         self.assertEqual(list(layer.weights), list(DenseGLE.initialized(1, 30, 20, seed=4).weights))
         self.assertNotEqual(list(layer.weights), list(DenseGLE.initialized(1, 30, 20, seed=5).weights))
 
-    def test_he_weights_have_the_rectifier_deviation(self):
+    def test_he_weights_have_the_rectifier_deviation(self) -> None:
         layer = DenseGLE.initialized(1, 200, 100, initialization="he", seed=2)
         deviation = sqrt(sum(weight * weight for weight in layer.weights) / len(layer.weights))
         self.assertAlmostEqual(deviation, sqrt(2 / 200), delta=.005)
 
-    def test_uniform_weights_need_a_scale_and_backward_weights_can_be_drawn(self):
+    def test_uniform_weights_need_a_scale_and_backward_weights_can_be_drawn(self) -> None:
         with self.assertRaises(ValueError):
             DenseGLE.initialized(1, 3, 2, initialization="uniform")
         layer = DenseGLE.initialized(1, 3, 2, initialization="uniform", scale=.1, seed=0,
@@ -101,7 +109,7 @@ class InitializationTests(unittest.TestCase):
 
 
 class WorkflowTests(unittest.TestCase):
-    def test_from_widths_builds_each_layer_from_its_seed(self):
+    def test_from_widths_builds_each_layer_from_its_seed(self) -> None:
         built = MultilayerGLE.from_widths(BATCH, WIDTHS, initialization="he", seed=4, device=DEVICE)
         expected = MultilayerGLE([
             DenseGLE.initialized(BATCH, WIDTHS[0], WIDTHS[1], activation="tanh", initialization="he", seed=4),
@@ -114,7 +122,7 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             MultilayerGLE.from_widths(BATCH, (3,))
 
-    def test_save_and_load_restore_the_same_network(self):
+    def test_save_and_load_restore_the_same_network(self) -> None:
         original = network()
         original.train(frames(1, WIDTHS[0]), frames(2, WIDTHS[-1]), eta=.05, **SETTINGS)
         with tempfile.TemporaryDirectory() as directory:
@@ -124,7 +132,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertFalse((Path(directory) / "network.json.partial").exists())
         self.assertEqual(restored.state_dict(), original.state_dict())
 
-    def test_copy_carries_every_part_a_checkpoint_does(self):
+    def test_copy_carries_every_part_a_checkpoint_does(self) -> None:
         layers = [DenseGLE.initialized(BATCH, WIDTHS[0], WIDTHS[1], activation="elu", tau_m=[.3, .4, .5, .6, .7],
                                        backward_initialization="glorot", eta_scale=.5, seed=40),
                   DenseGLE.initialized(BATCH, WIDTHS[1], WIDTHS[2], activation="softmax", seed=41)]
@@ -136,7 +144,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(original.with_batch(BATCH).state_dict()["layers"][0]["backward_weights"],
                          original.state_dict()["layers"][0]["backward_weights"])
 
-    def test_copies_are_independent(self):
+    def test_copies_are_independent(self) -> None:
         original = network()
         duplicate = original.copy()
         before = original.state_dict()
@@ -144,7 +152,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(original.state_dict(), before)
         self.assertNotEqual(duplicate.state_dict(), before)
 
-    def test_predict_and_evaluate_leave_the_network_unchanged(self):
+    def test_predict_and_evaluate_leave_the_network_unchanged(self) -> None:
         trained = network()
         inputs, targets = frames(5, WIDTHS[0]), frames(6, WIDTHS[-1])
         before = trained.state_dict()
@@ -159,7 +167,7 @@ class WorkflowTests(unittest.TestCase):
         expected = trained.copy().run(inputs, silence, eta=0., record_layer=-1, **SETTINGS)
         self.assertEqual(rates.tolist(), expected.tolist())
 
-    def test_with_batch_predicts_each_row_as_the_wider_batch_does(self):
+    def test_with_batch_predicts_each_row_as_the_wider_batch_does(self) -> None:
         trained = network()
         trained.train(frames(30, WIDTHS[0]), frames(31, WIDTHS[-1]), eta=.05, **SETTINGS)
         inputs = frames(32, WIDTHS[0], 4)
@@ -175,7 +183,7 @@ class WorkflowTests(unittest.TestCase):
                          [layer["weights"] for layer in trained.state_dict()["layers"]])
         self.assertTrue(all(value == 0. for layer in wider["layers"] for value in layer["rates"]))
 
-    def test_with_time_constants_keeps_the_parameters_and_runs_with_the_constants_given(self):
+    def test_with_time_constants_keeps_the_parameters_and_runs_with_the_constants_given(self) -> None:
         trained = network()
         trained.train(frames(30, WIDTHS[0]), frames(31, WIDTHS[-1]), eta=.05, **SETTINGS)
         inputs = frames(32, WIDTHS[0])
@@ -201,7 +209,7 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(TypeError, "one entry per layer"):
             trained.with_time_constants(tau_m=.4)
 
-    def test_prediction_from_rest_ignores_the_current_traces(self):
+    def test_prediction_from_rest_ignores_the_current_traces(self) -> None:
         trained = network()
         trained.train(frames(7, WIDTHS[0]), frames(8, WIDTHS[-1]), eta=0., **SETTINGS)
         rested = trained.copy()
@@ -210,7 +218,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(trained.predict(inputs, from_rest=True, **SETTINGS).tolist(),
                          rested.predict(inputs, **SETTINGS).tolist())
 
-    def test_fit_matches_chunked_training_and_follows_the_schedule(self):
+    def test_fit_matches_chunked_training_and_follows_the_schedule(self) -> None:
         inputs, targets = frames(10, WIDTHS[0]), frames(11, WIDTHS[-1])
         fitted, manual = network(), network()
         seen = []
@@ -231,7 +239,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(fitted.state_dict(), manual.state_dict())
         self.assertTrue(all(map(isfinite, history)))
 
-    def test_verbose_fit_prints_each_pass(self):
+    def test_verbose_fit_prints_each_pass(self) -> None:
         printed = io.StringIO()
         inputs, targets = frames(33, WIDTHS[0]), frames(34, WIDTHS[-1])
         with contextlib.redirect_stdout(printed):
@@ -244,19 +252,19 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(len(history.seconds), 2)
         self.assertTrue(all(seconds > 0 for seconds in history.seconds))
 
-    def test_fit_stops_when_the_callback_says_so(self):
+    def test_fit_stops_when_the_callback_says_so(self) -> None:
         history = network().fit(frames(12, WIDTHS[0]), frames(13, WIDTHS[-1]), epochs=5, eta=.01,
                                 callback=lambda epoch, loss: epoch < 1, **SETTINGS)
         self.assertEqual(len(history), 2)
 
-    def test_fit_learns_a_fixed_mapping(self):
+    def test_fit_learns_a_fixed_mapping(self) -> None:
         random = Random(14)
         inputs = [[[random.uniform(-1, 1) for _ in range(WIDTHS[0])] for _ in range(BATCH)] for _ in range(40)]
         targets = [[[.5 * row[0] - .3 * row[1], .2 * row[2]] for row in frame] for frame in inputs]
         history = network(15).fit(inputs, targets, epochs=15, eta=.05, dt=.1, tau_m=.1, tau_r=.1)
         self.assertLess(history[-1], history[0] * .5)
 
-    def test_native_epoch_orders_match_python_across_seed_and_draw_boundaries(self):
+    def test_native_epoch_orders_match_python_across_seed_and_draw_boundaries(self) -> None:
         from elisa_learn._workflow import _shuffle_order
 
         for count in (0, 1, 2, 31, 32, 33, 1025):
@@ -266,7 +274,7 @@ class WorkflowTests(unittest.TestCase):
                     Random(seed).shuffle(expected)
                     self.assertEqual(list(_shuffle_order(count, seed)), expected)
 
-    def test_native_frame_gather_validates_the_entire_chunk_before_writing(self):
+    def test_native_frame_gather_validates_the_entire_chunk_before_writing(self) -> None:
         from elisa_learn import _cpu
 
         source = array("f", range(6))
@@ -280,7 +288,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(_cpu.repeat_frames(source, 2, 5, 3, 2, output))
         self.assertEqual(list(output), [0, 1, 2, 3, 2, 3])
 
-    def test_shuffled_chunk_checks_both_destinations_before_writing(self):
+    def test_shuffled_chunk_checks_both_destinations_before_writing(self) -> None:
         from elisa_learn import _cpu
 
         inputs = array("f", range(4))
@@ -296,7 +304,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(list(frames), [3, 0, 0, 0])
         self.assertEqual(list(wanted), [6, 7, 0, 1, 0, 1, 0, 1])
 
-    def test_shuffled_fit_trains_on_each_pass_held_blocks_in_a_seeded_order(self):
+    def test_shuffled_fit_trains_on_each_pass_held_blocks_in_a_seeded_order(self) -> None:
         inputs, targets = frames(16, WIDTHS[0]), frames(17, WIDTHS[-1])
         fitted, manual = network(), network()
         history = fitted.fit(inputs, targets, epochs=2, eta=.05, chunk_steps=3, shuffle=True, hold=2, seed=7,
@@ -321,7 +329,7 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             network().fit(inputs, targets, epochs=1, eta=.05, shuffle=True, hold=3, **SETTINGS)
 
-    def test_fit_stops_after_patience_and_restores_the_best_pass(self):
+    def test_fit_stops_after_patience_and_restores_the_best_pass(self) -> None:
         trained = network()
         # The validation losses fall to pass 1 and then rise.
         scripted = iter([.5, .2, .3, .4, .1])
@@ -337,14 +345,14 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(trained.state_dict(), states[1])
         self.assertNotEqual(states[1], states[3])
 
-    def test_a_score_picks_the_best_pass_over_the_validation_loss(self):
+    def test_a_score_picks_the_best_pass_over_the_validation_loss(self) -> None:
         trained = network()
         # The scores peak at pass 2 while the validation losses fall throughout.
         scripted_losses, scripted_scores = iter([.5, .4, .3, .2, .1]), iter([.1, .3, .9, .5, .4])
         trained.evaluate = lambda inputs, targets, **settings: next(scripted_losses)
         seen, states = [], []
 
-        def score(scored):
+        def score(scored: MultilayerGLE) -> float:
             seen.append(scored)
             return next(scripted_scores)
 
@@ -364,7 +372,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(saved, states[2])
         self.assertNotEqual(states[2], states[4])
 
-    def test_min_delta_counts_only_gains_larger_than_it(self):
+    def test_min_delta_counts_only_gains_larger_than_it(self) -> None:
         trained = network()
         # Each loss falls, but after pass 1 by no more than 0.05 at a time, and pass 4 is 0.06 below pass 1.
         scripted = iter([.5, .3, .26, .25, .24, .23])
@@ -380,7 +388,7 @@ class WorkflowTests(unittest.TestCase):
                               validation=(frames(19, WIDTHS[0]), frames(20, WIDTHS[-1])), min_delta=wrong,
                               **SETTINGS)
 
-    def test_min_delta_runs_out_the_patience_on_small_gains(self):
+    def test_min_delta_runs_out_the_patience_on_small_gains(self) -> None:
         trained = network()
         scripted = iter([.5, .48, .47, .46])
         trained.evaluate = lambda inputs, targets, **settings: next(scripted)
@@ -390,7 +398,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(history.validation, [.5, .48, .47])
         self.assertEqual(history.best_epoch, 0)
 
-    def test_a_score_alone_allows_patience_and_shows_in_verbose_lines(self):
+    def test_a_score_alone_allows_patience_and_shows_in_verbose_lines(self) -> None:
         trained = network()
         scripted = iter([.2, .1, .1])
         printed = io.StringIO()
@@ -402,7 +410,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(history.best_epoch, 0)
         self.assertIn(", score 0.2,", printed.getvalue().splitlines()[0])
 
-    def test_warmup_keeps_adaptive_feedback_through_nested_schedules(self):
+    def test_warmup_keeps_adaptive_feedback_through_nested_schedules(self) -> None:
         inputs, targets = frames(40, WIDTHS[0]), frames(41, WIDTHS[-1])
         trained, manual = network(), network()
         adaptive = reduce_on_plateau(.08, patience=1)
@@ -418,7 +426,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(adaptive.best, .2)
         self.assertEqual(adaptive.eta, .01)
 
-    def test_fit_lowers_eta_on_a_plateau_and_saves_each_best_pass(self):
+    def test_fit_lowers_eta_on_a_plateau_and_saves_each_best_pass(self) -> None:
         trained, manual = network(), network()
         # The validation loss improves until pass 1, so pass 3 runs at half the rate.
         scripted = iter([.5, .2, .3, .4])
@@ -438,12 +446,12 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(saved, states[1])
         self.assertNotEqual(states[1], states[3])
 
-    def test_repeat_trains_predicts_and_evaluates_as_the_expanded_frames_do(self):
+    def test_repeat_trains_predicts_and_evaluates_as_the_expanded_frames_do(self) -> None:
         random = Random(50)
         samples = [[random.uniform(-1, 1) for _ in range(WIDTHS[0])] for _ in range(6)]
         answers = [[random.uniform(-1, 1) for _ in range(WIDTHS[-1])] for _ in range(6)]
-        compact = {"inputs": present(samples, BATCH, 1), "targets": present(answers, BATCH, 1)}
-        expanded = {"inputs": present(samples, BATCH, 3), "targets": present(answers, BATCH, 3)}
+        compact: dict[str, Any] = {"inputs": present(samples, BATCH, 1), "targets": present(answers, BATCH, 1)}
+        expanded: dict[str, Any] = {"inputs": present(samples, BATCH, 3), "targets": present(answers, BATCH, 3)}
         compact_network, expanded_network = network(), network()
         # Chunks of four steps split a held sample between two calls.
         compact_history = compact_network.fit(
@@ -464,7 +472,7 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             compact_network.evaluate(**compact, repeat=0, **SETTINGS)
 
-    def test_fit_saves_every_pass_without_validation(self):
+    def test_fit_saves_every_pass_without_validation(self) -> None:
         trained = network()
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "last.json"
@@ -472,7 +480,7 @@ class WorkflowTests(unittest.TestCase):
                         **SETTINGS)
             self.assertEqual(MultilayerGLE.load(path, device=DEVICE).state_dict(), trained.state_dict())
 
-    def test_fit_reports_validation_from_rest_and_needs_it_for_patience(self):
+    def test_fit_reports_validation_from_rest_and_needs_it_for_patience(self) -> None:
         trained, reference = network(), network()
         validation = (frames(21, WIDTHS[0]), frames(22, WIDTHS[-1]))
         history = trained.fit(frames(23, WIDTHS[0]), frames(24, WIDTHS[-1]), epochs=1, eta=.05,
@@ -481,11 +489,12 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(history.validation, [reference.evaluate(*validation, from_rest=True, **SETTINGS)])
         self.assertEqual(history.best_epoch, 0)
         self.assertEqual(history.scores, [])
+        wrong: dict[str, Any]
         for wrong in (dict(patience=2), dict(restore_best=True)):
             with self.assertRaises(ValueError):
                 network().fit(frames(23, WIDTHS[0]), frames(24, WIDTHS[-1]), epochs=1, eta=.05, **wrong, **SETTINGS)
 
-    def test_load_state_dict_takes_a_checkpoint_of_the_same_shape(self):
+    def test_load_state_dict_takes_a_checkpoint_of_the_same_shape(self) -> None:
         source, target = network(25), network(26)
         source.train(frames(27, WIDTHS[0]), frames(28, WIDTHS[-1]), eta=.05, **SETTINGS)
         target.load_state_dict(source.state_dict())
@@ -495,7 +504,7 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             target.load_state_dict(other.state_dict())
 
-    def test_summary_counts_each_layers_parameters(self):
+    def test_summary_counts_each_layers_parameters(self) -> None:
         lines = network().summary().splitlines()
         self.assertEqual(len(lines), 4)
         self.assertTrue(lines[1].split() == ["0", "3", "5", "tanh", "20"])
@@ -503,7 +512,7 @@ class WorkflowTests(unittest.TestCase):
 
 
 class ScheduleTests(unittest.TestCase):
-    def test_schedules_give_each_pass_its_rate(self):
+    def test_schedules_give_each_pass_its_rate(self) -> None:
         self.assertEqual([step_decay(1., .5, 2)(epoch) for epoch in range(5)], [1., 1., .5, .5, .25])
         self.assertEqual([exponential_decay(2., .5)(epoch) for epoch in range(3)], [2., 1., .5])
         cosine = cosine_decay(1., 4, floor=.2)
@@ -515,7 +524,7 @@ class ScheduleTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 wrong()
 
-    def test_linear_decay_and_cosine_restarts_follow_their_cycles(self):
+    def test_linear_decay_and_cosine_restarts_follow_their_cycles(self) -> None:
         decay = linear_decay(1., 4, floor=.2)
         self.assertEqual([decay(0), decay(4), decay(7)], [1., .2, .2])
         self.assertAlmostEqual(decay(2), .6)
@@ -532,7 +541,7 @@ class ScheduleTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 wrong()
 
-    def test_a_copied_plateau_schedule_goes_its_own_way(self):
+    def test_a_copied_plateau_schedule_goes_its_own_way(self) -> None:
         schedule = reduce_on_plateau(1., patience=1)
         self.assertIsNone(schedule.best)
         schedule.observe(.5)
@@ -541,12 +550,12 @@ class ScheduleTests(unittest.TestCase):
             self.assertEqual((copied.eta, copied.best), (.5, .5))
         self.assertEqual((schedule.eta, schedule.waited), (1., 0))
 
-    def test_plateau_requires_a_finite_improvement_threshold(self):
+    def test_plateau_requires_a_finite_improvement_threshold(self) -> None:
         for delta in (float("nan"), float("inf"), -float("inf")):
             with self.subTest(delta=delta), self.assertRaisesRegex(ValueError, "min_delta"):
                 reduce_on_plateau(1.0, min_delta=delta)
 
-    def test_reduce_on_plateau_waits_for_patience_and_keeps_the_floor(self):
+    def test_reduce_on_plateau_waits_for_patience_and_keeps_the_floor(self) -> None:
         schedule = reduce_on_plateau(1., factor=.5, patience=2, floor=.3, min_delta=.01)
         rates = []
         for loss in (1., .995, .99, .5, .6, .7, .8, .9, 1.):
@@ -554,6 +563,7 @@ class ScheduleTests(unittest.TestCase):
             schedule.observe(loss)
         self.assertEqual(rates, [1., 1., 1., .5, .5, .5, .3, .3, .3])
         self.assertEqual(schedule.best, .5)
+        wrong: dict[str, Any]
         for wrong in (dict(factor=1.), dict(factor=0.), dict(patience=0), dict(floor=-1.), dict(min_delta=-.1)):
             with self.assertRaises(ValueError):
                 reduce_on_plateau(1., **wrong)

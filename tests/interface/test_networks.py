@@ -1,5 +1,7 @@
 """The library's networks against `MultilayerGLE`, bit for bit. Run it with `make test-library`."""
 
+from __future__ import annotations
+
 import ctypes
 import os
 import tempfile
@@ -11,7 +13,7 @@ from ctypes import byref, c_double, c_float, c_int32, c_uint64
 from pathlib import Path
 from random import Random
 from time import process_time_ns, thread_time_ns
-from typing import Any
+from typing import TYPE_CHECKING, Any, Union
 from unittest import mock
 
 from elisa_learn import DenseGLE, MultilayerGLE
@@ -32,21 +34,27 @@ from elisa_learn.networks._dense_network import (
     _functions,
 )
 
+if TYPE_CHECKING:
+    from elisa_learn._types import Dynamics
+
+    # What the library's own calls and a network's arrays both give.
+    Cells = Union[Sequence[Any], ctypes.Array[Any]]
+
 BUILD = Path(__file__).resolve().parents[2] / "build"
 SHAPE, CANCELLED, STORAGE, FORMAT, SETTING, DIVERGED = 1, 5, 6, 7, 11, 12
-TIMING = {"dt": 0.1, "tau_m": 0.4, "tau_r": 0.3}
+TIMING: Dynamics = {"dt": 0.1, "tau_m": 0.4, "tau_r": 0.3}
 
 
 def counts_of(values: list[int]) -> tuple[ctypes.Array, int]:
     return (c_uint64 * len(values))(*values), len(values)
 
 
-def frames(seed: int, count: int) -> array:
+def frames(seed: int, count: int) -> array[float]:
     draw = Random(seed)
     return array("f", (draw.uniform(-1, 1) for _ in range(count)))
 
 
-def lent(values: array) -> tuple[ctypes.Array, int]:
+def lent(values: array[float]) -> tuple[ctypes.Array, int]:
     return (c_float * len(values)).from_buffer(values), len(values)
 
 
@@ -63,14 +71,14 @@ class Native:
         self.cells = (c_float * self.size)()
         self.lent = (self.counts, self.length, self.cells, self.size)
 
-    def measured(self, name: str, rule: Rule, inputs: array, targets: array) -> float:
+    def measured(self, name: str, rule: Rule, inputs: array[float], targets: array[float]) -> float:
         loss = c_double()
         status = self.call[name](*self.lent, byref(rule), *lent(inputs), *lent(targets), byref(loss), 1)
         assert status == 0, status
         return loss.value
 
 
-def layers_of(counts: Sequence[int], cells: Sequence[float]) -> list[dict[str, list[float]]]:
+def layers_of(counts: Cells, cells: Cells) -> list[dict[str, list[float]]]:
     """Each layer's parts in the names a checkpoint of `MultilayerGLE` gives them, but for its learning-rate scale."""
     place, lent_counts, found = _functions()["place"], counts_of(list(counts)), (c_uint64 * 2)()
     layers = []
@@ -84,12 +92,12 @@ def layers_of(counts: Sequence[int], cells: Sequence[float]) -> list[dict[str, l
     return layers
 
 
-def shaped(values: array, batch: int, width: int) -> memoryview:
+def shaped(values: array[float], batch: int, width: int) -> memoryview[float]:
     return memoryview(values).cast("B").cast("f", (len(values) // (batch * width), batch, width))
 
 
 class NetworkLibraryTest(unittest.TestCase):
-    def assert_same(self, counts: Sequence[int], cells: Sequence[float], network: MultilayerGLE) -> None:
+    def assert_same(self: unittest.TestCase, counts: Cells, cells: Cells, network: MultilayerGLE) -> None:
         state = network.state_dict()
         self.assertEqual(counts[2], state["steps"])
         for mine, theirs in zip(layers_of(counts, cells), state["layers"], strict=True):
@@ -111,6 +119,8 @@ class NetworkLibraryTest(unittest.TestCase):
             (4, (17, 33, 5), ("leaky_relu", "linear"), 2, adam, {"optimizer": "adam"}),
             (16, (128, 256, 10), ("tanh", "linear"), 2, {**adam, "threads": 4}, {"optimizer": "adam", "threads": 4}),
         )
+        ours: dict[str, Any]
+        theirs: dict[str, Any]
         for batch, widths, activations, moments, ours, theirs in cases:
             with self.subTest(widths=widths, activations=activations):
                 network = MultilayerGLE.from_widths(batch, widths, activation=activations[0],
@@ -211,6 +221,7 @@ class FittingTest(unittest.TestCase):
         inputs, targets = self.lessons(1)
         held = self.lessons(2)
         shapes = [(self.BATCH, self.WIDTHS[0]), (self.BATCH, self.WIDTHS[-1])]
+        settings: dict[str, Any]
         for optimizer, validated, settings in cases:
             with self.subTest(optimizer=optimizer, settings=settings):
                 ours = self.network(optimizer)
@@ -287,7 +298,9 @@ class FittingTest(unittest.TestCase):
             ours.part(1, name)[:] = memoryview(getattr(last, name))
         ours.part(-1, "eta_scale")[0] = 0.25
         theirs = MultilayerGLE([feedback, last])
-        rule = {"eta": 0.05, "eta_backward": 0.02, "pal_noise": 0.05, "pal_rate": 0.1, "pal_seed": 9, "eta_tau": 0.01, **TIMING}
+        rule: dict[str, Any] = {
+            "eta": 0.05, "eta_backward": 0.02, "pal_noise": 0.05, "pal_rate": 0.1, "pal_seed": 9, "eta_tau": 0.01, **TIMING
+        }
         views = shaped(inputs, self.BATCH, 3), shaped(targets, self.BATCH, 2)
         for _ in range(2):
             self.assertEqual(ours.train(inputs, targets, **rule), theirs.train(*views, **rule))
@@ -307,6 +320,7 @@ class FittingTest(unittest.TestCase):
             with self.subTest(name), self.assertRaises(NetworkError):
                 ours.train(inputs, targets, **rule)
             ours.part(1, name)[0] = before
+        wrong: dict[str, Any]
         for wrong in ({"extras": (("tau",), ())}, {"extras": (("learns_time_constants",), ())}, {"extras": ((),)}):
             with self.subTest(wrong), self.assertRaises(ValueError):
                 DenseNetwork(self.BATCH, self.WIDTHS, ("tanh", "linear"), **wrong)
@@ -318,12 +332,12 @@ class FittingTest(unittest.TestCase):
         for given, wanted in lessons:
             inputs.extend(given)
             targets.extend(wanted)
-        rule = {"optimizer": "momentum", "extras": (("plasticity",), ())}
+        rule: dict[str, Any] = {"optimizer": "momentum", "extras": (("plasticity",), ())}
         together = DensePopulation(count, self.BATCH, self.WIDTHS, kinds, seed=5, **rule)
         alone = [DenseNetwork(self.BATCH, self.WIDTHS, kinds, seed=5 + 2 * place, **rule) for place in range(count)]
         self.assertEqual(len(together), count)
         for threads in (1, 4):
-            settings = {**TIMING, "eta": 0.05, "momentum": 0.5, "threads": threads}
+            settings: dict[str, Any] = {**TIMING, "eta": 0.05, "momentum": 0.5, "threads": threads}
             for name in ("evaluate", "train"):
                 self.assertEqual(getattr(together, name)(inputs, targets, **settings),
                                  tuple(getattr(one, name)(*own, **settings) for one, own in zip(alone, lessons)))
@@ -394,12 +408,14 @@ class FittingTest(unittest.TestCase):
             (SETTING, {"min_delta": float("nan")}), (SETTING, {"dt": 0.0}),
             (SETTING, {"rates": [0.01, float("nan")]}))
         for status, change in wrong:
+            settings: dict[str, Any] = {"rates": [0.01], **TIMING, **change}
             with self.subTest(change=change), self.assertRaises(NetworkError) as refused:
-                network.fit(inputs, targets, **{"rates": [0.01], **TIMING, **change})
+                network.fit(inputs, targets, **settings)
             self.assertEqual(refused.exception.status, status)
         for change in ({"patience": -1}, {"chunk_steps": -1}):
+            settings = {"rates": [0.01], **TIMING, **change}
             with self.subTest(change=change), self.assertRaises(ValueError):
-                network.fit(inputs, targets, rates=[0.01], **{**TIMING, **change})
+                network.fit(inputs, targets, **settings)
         self.assertEqual(bytes(network._cells), before)
         with self.assertRaises(TypeError):
             network.train(array("d", inputs), targets, eta=0.01, **TIMING)

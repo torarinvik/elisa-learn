@@ -1,5 +1,7 @@
 """Learn must build and run independently of the agent runtime."""
 
+from __future__ import annotations
+
 import ast
 import re
 import sys

@@ -1,31 +1,39 @@
 """Layers with sixteen outputs or more work a panel of sixteen outputs at a time; the bits match working one by one."""
+
+from __future__ import annotations
+
 from math import isclose
 from random import Random
+from typing import TYPE_CHECKING, Any
 import unittest
 
 from elisa_learn import DenseGLE, MultilayerGLE
 
+if TYPE_CHECKING:
 
-SETTINGS = dict(dt=.1, tau_m=.4, tau_r=.3)
+    from elisa_learn._types import Activation, Dynamics, Floats
+
+
+SETTINGS: Dynamics = {"dt": .1, "tau_m": .4, "tau_r": .3}
 # Four samples go together a panel at a time, and two go alone.
 BATCH, STEPS = 6, 3
 FIELDS = ("soma", "error_state", "rates", "errors", "feedback")
 
 
-def matrix(random, rows, columns):
+def matrix(random: Random, rows: int, columns: int) -> list[float]:
     return [random.uniform(-.4, .4) for _ in range(rows * columns)]
 
 
-def frames(random, batch, width):
+def frames(random: Random, batch: int, width: int) -> list[list[list[float]]]:
     return [[[random.uniform(-1, 1) for _ in range(width)] for _ in range(batch)] for _ in range(STEPS)]
 
 
-def rows(values, width):
+def rows(values: Floats | list[float], width: int) -> list[list[float]]:
     return [list(values[start:start + width]) for start in range(0, len(values), width)]
 
 
 class PanelProjectionTests(unittest.TestCase):
-    def test_grouped_samples_match_samples_alone_across_input_chunks(self):
+    def test_grouped_samples_match_samples_alone_across_input_chunks(self) -> None:
         # Cross both chunk and panel boundaries, with complete and trailing groups.
         for batch_size, inputs, outputs in ((4, 255, 15), (8, 256, 16), (9, 257, 17),
                                             (BATCH, 300, 21), (BATCH, 517, 40)):
@@ -34,7 +42,7 @@ class PanelProjectionTests(unittest.TestCase):
                 weights, bias = matrix(random, outputs, inputs), matrix(random, 1, outputs)
                 data, targets = frames(random, batch_size, inputs), frames(random, batch_size, outputs)
 
-                def network(batch):
+                def network(batch: int) -> MultilayerGLE:
                     return MultilayerGLE([DenseGLE(batch, inputs, outputs, weights, bias=bias, activation="tanh")])
 
                 together = network(batch_size)
@@ -52,7 +60,7 @@ class PanelProjectionTests(unittest.TestCase):
 
 
 class PanelLearningTests(unittest.TestCase):
-    def test_every_weight_steps_along_its_own_gradient(self):
+    def test_every_weight_steps_along_its_own_gradient(self) -> None:
         # Inputs that leave a partial group of four, and outputs that end in a partial panel.
         eta, weight_decay, outputs = .2, .1, 21
         for inputs in (18, 7, 300):
@@ -73,14 +81,14 @@ class PanelLearningTests(unittest.TestCase):
                         self.assertTrue(isclose(learned[output][feature], expected, rel_tol=1e-5, abs_tol=1e-6),
                                         (output, feature))
 
-    def test_weights_and_biases_take_their_shares_in_full_and_partial_panels(self):
+    def test_weights_and_biases_take_their_shares_in_full_and_partial_panels(self) -> None:
         inputs, outputs = 65, 21
         random = Random(42)
         weights, bias = matrix(random, outputs, inputs), matrix(random, 1, outputs)
         data, targets = frames(random, BATCH, inputs), frames(random, BATCH, outputs)
         shares = [0., .5, 1.] * (outputs // 3)
 
-        def step(plasticity, options):
+        def step(plasticity: list[float] | None, options: dict[str, Any]) -> DenseGLE:
             layer = DenseGLE(BATCH, inputs, outputs, weights, bias=bias, plasticity=plasticity)
             network = MultilayerGLE([layer])
             network.train(data[:1], targets[:1], eta=.02, **SETTINGS, **options)
@@ -97,7 +105,7 @@ class PanelLearningTests(unittest.TestCase):
                         actual = partial[index]
                         self.assertAlmostEqual(actual, expected, delta=1e-7, msg=(field, index))
 
-    def test_an_output_learns_the_same_bits_in_any_panel_and_lane(self):
+    def test_an_output_learns_the_same_bits_in_any_panel_and_lane(self) -> None:
         """Moving the last output first moves it from the last lanes of a partial panel to the first of a full one."""
         # Inputs that leave a partial group of four, and enough to need several chunks.
         for inputs in (18, 7, 300):
@@ -105,14 +113,14 @@ class PanelLearningTests(unittest.TestCase):
                 with self.subTest(inputs=inputs, activation=activation):
                     self.check_last_output_learns_alike_first(inputs, activation)
 
-    def check_last_output_learns_alike_first(self, inputs, activation):
+    def check_last_output_learns_alike_first(self, inputs: int, activation: Activation) -> None:
         random = Random(inputs)
         outputs = 21
         weights, bias = matrix(random, outputs, inputs), matrix(random, 1, outputs)
         data, targets = frames(random, BATCH, inputs), frames(random, BATCH, outputs)
         order = [outputs - 1] + list(range(outputs - 1))
 
-        def moved(values):
+        def moved(values: list[Any]) -> list[Any]:
             return [values[output] for output in order]
 
         original = MultilayerGLE([DenseGLE(BATCH, inputs, outputs, weights, bias=bias, activation=activation)])

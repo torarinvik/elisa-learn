@@ -5,6 +5,7 @@ from __future__ import annotations
 import unittest
 from array import array
 from random import Random
+from typing import TYPE_CHECKING
 
 from elisa_learn import MultilayerGLE
 from elisa_learn._arguments import _weight_keep
@@ -12,13 +13,16 @@ from elisa_learn._gpu_training._gpu import BlockPlan
 from elisa_learn._gpu_training._processor import ProcessorTraining
 from elisa_learn.networks import BlockLearner, DenseNetwork
 
+if TYPE_CHECKING:
+    from elisa_learn._types import Dynamics, Losses
+
 BATCH, WIDTHS, ACTIVATIONS, STEPS, ETA = 3, (5, 7, 3), ("tanh", "logistic"), 12, 0.02
-TIMING = {"dt": 0.1, "tau_m": 0.4, "tau_r": 0.3}
+TIMING: Dynamics = {"dt": 0.1, "tau_m": 0.4, "tau_r": 0.3}
 # Tape, reverse, fit the gains, sum the gradient and step.
 PHASES = 1 | 2 | 4 | 16 | 32
 
 
-def frames(seed: int, width: int) -> array:
+def frames(seed: int, width: int) -> array[float]:
     draw = Random(seed)
     return array("f", (draw.uniform(-1, 1) for _ in range(STEPS * BATCH * width)))
 
@@ -29,7 +33,7 @@ class ProcessorTrainingTests(unittest.TestCase):
                                                seed=2)
         self.inputs, self.targets = frames(1, WIDTHS[0]), frames(2, WIDTHS[-1])
 
-    def trained(self, trainer: ProcessorTraining, continues: bool, record_layer: int = len(WIDTHS)) -> float:
+    def trained(self, trainer: ProcessorTraining, continues: bool, record_layer: int = len(WIDTHS)) -> Losses:
         plan = BlockPlan(length=6, phases=PHASES, boundary=1, continues=continues, feeds_back=1, supervised=1,
                          record_layer=record_layer, forgetting=0.99, cut=0.1)
         return trainer.run_blocks(self.inputs, self.targets, BATCH, STEPS, (*TIMING.values(), ETA, _weight_keep(ETA, 0.0)),

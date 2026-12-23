@@ -6,12 +6,15 @@ import unittest
 from array import array
 from ctypes import Structure, byref, c_double, c_int32, c_size_t, c_uint32, c_uint64
 from random import Random
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from elisa_learn._library_binding import library
 from elisa_learn.networks._native_fit import dense_network_of
 from elisa_learn.models import BeliefPlanner, WorldModel
 from tests.interface.test_predictions import borrowed
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Iterator
 
 FEATURES, BATCH, STEPS, WIDTH = 2, 3, 4, 3
 # Which of the model's doubles counts its lessons.
@@ -82,7 +85,7 @@ class WorldTest(unittest.TestCase):
     def setUp(self) -> None:
         self.draw = Random(5)
 
-    def models(self) -> Any:
+    def models(self) -> Iterator[tuple[WorldModel, NativeWorld]]:
         for discrete in (True, False):
             for futures, timed, hidden in ((1, True, (6,)), (3, False, (5, 4)), (1, False, ())):
                 with self.subTest(discrete=discrete, futures=futures):
@@ -120,7 +123,7 @@ class WorldTest(unittest.TestCase):
             self.agree(model, found, losses.values())
             self.agree(model, native.arrays[1], expected._cells)
 
-    def agree(self, model: WorldModel, found: Any, expected: Any) -> None:
+    def agree(self, model: WorldModel, found: Iterable[float], expected: Iterable[Any]) -> None:
         """Bit for bit with one outcome. With several, the library and the module Python loads, which are compiled apart,
         fuse a product and a sum at different places, so that a last bit differs and what is learned from it."""
         found, expected = array("d", found), array("d", expected)

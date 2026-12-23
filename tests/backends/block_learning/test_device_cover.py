@@ -1,8 +1,12 @@
 """How the device inverts damped curvature factors its solver refuses: anew, with every diagonal value raised by a
 cover that grows eightfold with each refusal, a few times at most, before the host inverts them. A network's next
 inversion starts at the cover its last one needed, and one cover lower where the first attempt sufficed."""
+
+from __future__ import annotations
+
 import importlib.util
 from math import sin
+from typing import TYPE_CHECKING, Any
 import unittest
 from unittest import mock
 
@@ -11,12 +15,17 @@ from elisa_learn import GLEPopulation, MultilayerGLE
 from elisa_learn._gpu_training import _curvature
 from elisa_learn._gpu_training._curvature import Curvature
 
+if TYPE_CHECKING:
+    import numpy
+
+    from elisa_learn._types import Dynamics
+
 ON_DEVICE = BLOCK_DEVICE in ("cuda", "rocm", "metal") and importlib.util.find_spec("numpy") is not None
 BATCH, STEPS = 3, 8
-INTEGRATION = dict(dt=.1, tau_m=.4, tau_r=.3)
+INTEGRATION: Dynamics = {"dt": .1, "tau_m": .4, "tau_r": .3}
 # The block that leaves a network's matrices on the device before a test writes its factors over them: damped enough
 # that the device takes its own inversion at once.
-NEWTON = dict(optimizer="gauss_newton", eta=1.0, probe_every=2, damping=1.0)
+NEWTON: dict[str, Any] = dict(optimizer="gauss_newton", eta=1.0, probe_every=2, damping=1.0)
 # The first cover, NewtonCover::SHARE in newton_layout.elisa, how much larger each retry's is, NewtonCover::GROWTH,
 # and how many retries there are at most, NewtonCover::RETRIES.
 FIRST_COVER, GROWTH, RETRIES = 2.0 ** -21, 8.0, 4
@@ -37,17 +46,17 @@ COVERED_RELATIVE = 1e-2
 NETWORKS, SEQUENCES, SEQUENCE_STEPS, SEQUENCE_WIDTHS = 2, 2, 30, (2, 7, 5, 3)
 
 
-def inputs_of(widths, steps=STEPS, phase=0.0):
+def inputs_of(widths: tuple[int, ...], steps: int = STEPS, phase: float = 0.0) -> list[list[list[float]]]:
     return [[[sin(.7 * step + sample + feature + phase) for feature in range(widths[0])] for sample in range(BATCH)]
             for step in range(steps)]
 
 
-def targets_of(widths, steps=STEPS, phase=0.0):
+def targets_of(widths: tuple[int, ...], steps: int = STEPS, phase: float = 0.0) -> list[list[list[float]]]:
     return [[[.5 * sin(.3 * step + 2 * sample + output - phase) for output in range(widths[-1])]
              for sample in range(BATCH)] for step in range(steps)]
 
 
-def shortfall_for(widths):
+def shortfall_for(widths: tuple[int, ...]) -> float:
     """The share of the diagonal taken from each factor of ones of at least NEAR_RANK_ONE_FROM rows. Scaled to a unit
     diagonal, such a factor has eigenvalues of minus the shortfall over one less it, and a cover c of a factor of n
     rows lifts them by c times n. This shortfall lies halfway, in ratio, between what the first cover and the second
@@ -57,7 +66,7 @@ def shortfall_for(widths):
     return (FIRST_COVER * max(rows) * FIRST_COVER * GROWTH * min(rows)) ** .5
 
 
-def factors_for(widths):
+def factors_for(widths: tuple[int, ...]) -> list[numpy.ndarray]:
     """Each layer's two factors, over its neurons and over its inputs with the biases as one more: ones less a share
     of their diagonal where they have NEAR_RANK_ONE_FROM rows or more, as a factor near rank one can come out of its
     single-precision sums, else identities over 256."""
@@ -68,7 +77,7 @@ def factors_for(widths):
             for size in (outputs, inputs + 1)]
 
 
-def expected_inverses(matrices, cover):
+def expected_inverses(matrices: list[numpy.ndarray], cover: float) -> list[numpy.ndarray]:
     """The inverses of the factors damped by TINY_DAMPING at a correction of one, and raised by `cover`, as the
     device takes them: a factor over a layer's neurons divided by its trace, with the damping over its rows added to
     its diagonal; one over the layer's inputs with the damping times the trace over its rows added."""
@@ -84,13 +93,13 @@ def expected_inverses(matrices, cover):
 
 @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
 class DeviceOnlyCurvature(unittest.TestCase):
-    def test_refused_device_inversion_without_numpy(self):
+    def test_refused_device_inversion_without_numpy(self) -> None:
         with mock.patch.dict("sys.modules", {"numpy": None}):
             population, _ = refused_population()
             solver = population._block_learner._preconditioner
             self.assertEqual(solver.covers(population._gpu), [LAST_COVER, 0.0])
 
-    def test_training_and_cover_readback_without_host_matrices(self):
+    def test_training_and_cover_readback_without_host_matrices(self) -> None:
         with mock.patch.dict("sys.modules", {"numpy": None}):
             model = trained(SEQUENCE_WIDTHS)
             solver = model._block_learner._preconditioner
@@ -102,15 +111,15 @@ class DeviceOnlyCurvature(unittest.TestCase):
 @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
 @unittest.skipUnless(ON_DEVICE, "the device's Gauss-Newton inversion needs a GPU host, and NumPy")
 class DeviceCover(unittest.TestCase):
-    def test_a_factor_near_rank_one_that_the_first_cover_leaves_refused_takes_the_next(self):
+    def test_a_factor_near_rank_one_that_the_first_cover_leaves_refused_takes_the_next(self) -> None:
         self.assert_inverted_with_the_second_cover(WIDTHS)
 
-    def test_the_widest_factors_near_rank_one_are_inverted_on_the_device(self):
+    def test_the_widest_factors_near_rank_one_are_inverted_on_the_device(self) -> None:
         """Factors of 4,096 and 4,097 rows, which the solver decomposes, the ROCm driver in diagonal blocks, and
         which Metal's host decomposes on its CPU."""
         self.assert_inverted_with_the_second_cover(WIDE_WIDTHS)
 
-    def assert_inverted_with_the_second_cover(self, widths):
+    def assert_inverted_with_the_second_cover(self, widths: tuple[int, ...]) -> None:
         """Writes `factors_for(widths)` over a network's factors, inverts them on the device, and checks that the
         device took them with the second cover itself: it records that cover, and each inverse is that of its damped
         factor raised by it."""
@@ -131,7 +140,7 @@ class DeviceCover(unittest.TestCase):
                             msg=f"{size} rows")
             first += size * size
 
-    def test_each_inversion_starts_at_the_cover_the_last_one_needed_and_falls_back(self):
+    def test_each_inversion_starts_at_the_cover_the_last_one_needed_and_falls_back(self) -> None:
         """Factors near rank one need the second cover. Identities over 256 written after them need none, yet the
         next inversion starts at the second cover, where the last one ended; each inversion that its first attempt
         suffices for starts the next one cover lower, until the factors are taken uncovered again."""
@@ -148,20 +157,20 @@ class DeviceCover(unittest.TestCase):
             found.extend(model._block_learner._preconditioner.covers(model._gpu))
         self.assertEqual(found, [FIRST_COVER * GROWTH, FIRST_COVER * GROWTH, FIRST_COVER, 0.0])
 
-    def test_factors_every_cover_leaves_refused_are_left_to_the_host(self):
+    def test_factors_every_cover_leaves_refused_are_left_to_the_host(self) -> None:
         """A damping below zero leaves no damped factor positive definite, whatever the cover: the device refuses
         them with the last cover it tried."""
         model = trained(SEQUENCE_WIDTHS)
         self.assertFalse(model._gpu.invert_curvature(0, -1.0, 1.0, 0))
         self.assertEqual(model._block_learner._preconditioner.covers(model._gpu), [LAST_COVER])
 
-    def test_a_call_over_sequences_takes_anew_only_the_networks_still_refused(self):
+    def test_a_call_over_sequences_takes_anew_only_the_networks_still_refused(self) -> None:
         """The first network of a population is damped below zero, so the device refuses its factors at every cover
         and the host inverts them; the second's it takes at once, and leaves them so while it retries the first's."""
         population, _ = refused_population()
         self.assertEqual(population._block_learner._preconditioner.covers(population._gpu), [LAST_COVER, 0.0])
 
-    def test_a_call_over_sequences_starts_each_network_at_the_cover_its_last_inversion_needed(self):
+    def test_a_call_over_sequences_starts_each_network_at_the_cover_its_last_inversion_needed(self) -> None:
         """Once its damping is positive again, the first network's inversions start at the last cover, where its
         last one ended, and each that succeeds at once starts the next a cover lower: after the two or three that a
         call of two sequences takes, it ends one or two covers under the last. The second network's stay uncovered."""
@@ -173,12 +182,12 @@ class DeviceCover(unittest.TestCase):
         self.assertEqual(covers[1], 0.0)
 
 
-def refused_population():
+def refused_population() -> tuple[GLEPopulation, tuple[list[list[Any]], list[list[Any]]]]:
     """A population of NETWORKS networks after one call over SEQUENCES sequences each, the first network damped below
     zero, so that no cover saves its factors; and the sequences, as inputs and targets."""
     made, created = Curvature.__init__, []
 
-    def first_below_zero(curvature, *arguments, **keywords):
+    def first_below_zero(curvature: Curvature, *arguments: Any, **keywords: Any) -> None:
         made(curvature, *arguments, **keywords)
         if not created:
             curvature.damping = -1.0
@@ -197,7 +206,7 @@ def refused_population():
     return population, (inputs, targets)
 
 
-def trained(widths):
+def trained(widths: tuple[int, ...]) -> MultilayerGLE:
     """A network of `widths` after one block of Gauss-Newton learning, its matrices on the device."""
     model = MultilayerGLE.from_widths(BATCH, widths, seed=0, device=BLOCK_DEVICE)
     model.train_blocks(inputs_of(widths), targets_of(widths), block=STEPS, boundary="zero", **NEWTON, **INTEGRATION)

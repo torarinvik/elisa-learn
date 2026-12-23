@@ -1,5 +1,7 @@
 """The Python binding against the C header, the Elisa caller and the C caller. Run it with `make test-library`."""
 
+from __future__ import annotations
+
 import os
 import re
 import tempfile
