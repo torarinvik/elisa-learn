@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from array import array
@@ -43,8 +44,10 @@ CASES: tuple[tuple[dict[str, Any], float, str, dict[str, Any]], ...] = (
 )
 
 
-# The GPU that networks train on here. Without one, the tests that need it are skipped.
-GPU = next((device for device in available_devices() if device != "cpu"), "")
+# The GPU that networks train on here: the one asked for, which must then work, or any that is found.
+_ASKED = os.environ.get("ELISA_TEST_DEVICE", "cpu")
+GPU = _ASKED if _ASKED != "cpu" else next((device for device in available_devices() if device != "cpu"), "")
+NO_GPU = "needs a GPU, and the Metal, CUDA or ROCm backend built for it"
 
 
 def frames(seed: int, count: int) -> array[float]:
@@ -79,7 +82,7 @@ class BlockLearnerTests(unittest.TestCase):
         self.assertEqual(len(ours), len(theirs))
         self.assertLess(max(abs(a - b) for a, b in zip(ours, theirs)), scale)
 
-    @unittest.skipUnless(GPU, "needs a GPU: build the Metal, CUDA or ROCm backend")
+    @unittest.skipUnless(GPU, NO_GPU)
     def test_a_network_learns_as_multilayer_gle_does(self) -> None:
         inputs, targets = lessons(1)
         rule: dict[str, Any]
@@ -103,7 +106,7 @@ class BlockLearnerTests(unittest.TestCase):
                                 self.assert_close(network.part(place, part), layer[part], 1e-4)
                     self.assert_close(losses, expected, 1e-12 if device == GPU else 1e-5)
 
-    @unittest.skipUnless(GPU, "needs a GPU: build the Metal, CUDA or ROCm backend")
+    @unittest.skipUnless(GPU, NO_GPU)
     def test_a_population_learns_as_gle_population_does(self) -> None:
         inputs, targets = lessons(3, networks=3)
         rule: dict[str, Any]
@@ -122,7 +125,7 @@ class BlockLearnerTests(unittest.TestCase):
                     for ours, theirs in zip(losses, expected):
                         self.assert_close(ours, theirs, tolerance)
 
-    @unittest.skipUnless(GPU, "needs a GPU: build the Metal, CUDA or ROCm backend")
+    @unittest.skipUnless(GPU, NO_GPU)
     def test_sequences_learn_as_train_sequences_does(self) -> None:
         inputs, targets = lessons(5, steps=30)
         rule: dict[str, Any]
@@ -147,24 +150,30 @@ class BlockLearnerTests(unittest.TestCase):
                         self.assert_close(network.part(place, "weights"), layer["weights"], tolerance)
 
     def test_calls_and_checkpoints_split_a_training_anywhere(self) -> None:
+        self.assert_splits_anywhere("cpu")
+
+    @unittest.skipUnless(GPU, NO_GPU)
+    def test_calls_and_checkpoints_split_a_training_anywhere_on_a_gpu(self) -> None:
+        self.assert_splits_anywhere(GPU)
+
+    def assert_splits_anywhere(self, device: str) -> None:
         inputs, targets = lessons(7, networks=2)
         with tempfile.TemporaryDirectory() as folder:
-            for device in ("cpu", GPU) if GPU else ("cpu",):
-                rule: dict[str, Any]
-                settings: dict[str, Any]
-                for number, (settings, eta, optimizer, rule) in enumerate(CASES):
-                    with self.subTest(case=number, device=device):
-                        whole, half, resumed = (
-                            BlockLearner(DensePopulation(2, BATCH, WIDTHS, ACTIVATIONS, seed=seed, optimizer=optimizer),
-                                         block=6, device=device, **settings) for seed in (number, number, 99))
-                        path = Path(folder) / "learner"
-                        whole.train(inputs, targets, rates=[eta] * 4, **TIMING, **rule)
-                        half.train(inputs, targets, rates=[eta] * 1, **TIMING, **rule)
-                        half.save(path)
-                        resumed.load(path)
-                        resumed.train(inputs, targets, rates=[eta] * 3, **TIMING, **rule)
-                        self.assertEqual(learned(whole.network), learned(resumed.network))
-                        self.assertEqual((whole._kept, whole._progress), (resumed._kept, resumed._progress))
+            rule: dict[str, Any]
+            settings: dict[str, Any]
+            for number, (settings, eta, optimizer, rule) in enumerate(CASES):
+                with self.subTest(case=number):
+                    whole, half, resumed = (
+                        BlockLearner(DensePopulation(2, BATCH, WIDTHS, ACTIVATIONS, seed=seed, optimizer=optimizer),
+                                     block=6, device=device, **settings) for seed in (number, number, 99))
+                    path = Path(folder) / "learner"
+                    whole.train(inputs, targets, rates=[eta] * 4, **TIMING, **rule)
+                    half.train(inputs, targets, rates=[eta] * 1, **TIMING, **rule)
+                    half.save(path)
+                    resumed.load(path)
+                    resumed.train(inputs, targets, rates=[eta] * 3, **TIMING, **rule)
+                    self.assertEqual(learned(whole.network), learned(resumed.network))
+                    self.assertEqual((whole._kept, whole._progress), (resumed._kept, resumed._progress))
 
     def test_layers_may_have_time_constants_of_their_own(self) -> None:
         inputs, targets = lessons(9)
