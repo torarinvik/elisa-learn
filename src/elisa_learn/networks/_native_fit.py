@@ -37,6 +37,7 @@ from ._dense_network import (
     NetworkError,
 )
 from ._observed_fit import GIVEN_UP, Observation
+from .._live import as_view
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -173,7 +174,7 @@ class NativeFit(LibraryFit):
     def lend(self) -> None:
         for place, values in self._parts():
             # A layer has no moments before its first step with them.
-            place[:] = memoryview(values) if len(values) else memoryview(bytes(4 * len(place))).cast("f")
+            place[:] = as_view(values) if len(values) else memoryview(bytes(4 * len(place))).cast("f")
         for network, position, layer in self._layers():
             self._native._part(network, position, "eta_scale")[0] = layer.eta_scale
         self._native._counts[2:4] = array("Q", (self._owner._steps, self._owner._adam_steps))
@@ -193,7 +194,7 @@ class NativeFit(LibraryFit):
                 layer.eta_scale = scale
         for place, values in self._parts():
             if len(values):
-                memoryview(values)[:] = place
+                as_view(values)[:] = place
         for one in (*self._members(), self._owner):
             one._steps, one._adam_steps = self._native._counts[2:4]
             one._block_learner.continues = False
@@ -369,7 +370,7 @@ def dense_network_of(model: MultilayerGLE, *, moments: bool = True) -> DenseNetw
         for name in PARTS:
             values = None if name == "eta_scale" or (not moments and name in _MOMENTS) else getattr(layer, name)
             if values is not None and len(values):
-                native.part(position, name)[:] = memoryview(values)
+                native.part(position, name)[:] = as_view(values)
     native._counts[2], native._counts[3] = model._steps, model._adam_steps
     return native
 
@@ -391,7 +392,7 @@ def networks_of(native: DenseNetwork | DensePopulation) -> list[MultilayerGLE]:
                                     len(parts["second_moment"]) > 0)
             for name, values in parts.items():
                 if name != "eta_scale" and len(values):
-                    memoryview(getattr(layer, name))[:] = values
+                    as_view(getattr(layer, name))[:] = values
             layers.append(layer)
         network = MultilayerGLE(layers)
         network._steps, network._adam_steps = native._counts[2:4]

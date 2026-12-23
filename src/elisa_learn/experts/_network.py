@@ -20,6 +20,7 @@ from ..networks._resident import described, finished, moments_of
 from ..plasticity import resized
 from ._arrays import BindingRevision, MixtureArrays, listed, move_in
 from ._routes import PackedRouteResult, PackedTrainingRoutes, joined, pack
+from .._live import as_view
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -362,7 +363,7 @@ class ExpertNetwork(MixtureCalls):
     def _apart(self, *values: Floats) -> None:
         """Refuse numbers that change while a call learns from them, as they are the weights themselves."""
         learning = id(self._arrays.expert_cells), id(self._arrays.router._cells)
-        if any(id(memoryview(part).obj) in learning for part in values):
+        if any(id(as_view(part).obj) in learning for part in values):
             raise ValueError("examples must not lie in the weights that learn from them")
 
     def _examples(self, inputs: Numbers, targets: Numbers, batch: SupportsIndex) -> tuple[Floats, Floats, int, int]:

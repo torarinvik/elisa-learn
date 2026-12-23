@@ -23,6 +23,7 @@ from operator import index
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from . import _library_binding
+from ._live import as_view
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -135,7 +136,7 @@ def row_labels(values: Values, labels: Labels) -> Array[c_int64]:
 def packed(values: Measurable, name: str) -> Values:
     """A row, a matrix or a sequence of matrices, from a buffer or from nested iterables."""
     try:
-        view = memoryview(values)  # type: ignore[arg-type]  # a TypeError says that it is no buffer
+        view = as_view(values)  # type: ignore[arg-type]  # a TypeError says that it is no buffer
     except TypeError:
         return _packed_lists(values, name)
     shape: tuple[int, ...] = view.shape or ()

@@ -13,9 +13,10 @@ from weakref import ref
 from ._arguments import (_ZERO, _buffer, _check_time_constants, _eta_scale, _matrix, _plasticity, _step_parameters,
                          _time_constants)
 from ._initialization import InitializedLayer
+from ._live import LiveValues, as_view
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Callable, Iterable, Mapping
     from weakref import ReferenceType
 
     from typing_extensions import Self, Unpack
@@ -177,13 +178,14 @@ class DenseGLE(InitializedLayer):
         self._bindings_changed()
         object.__setattr__(self, "_layout_revision", self._revision)
 
-    def _install_packed_views(self, views: dict[str, memoryview[float]]) -> None:
+    def _install_packed_views(self, views: Mapping[str, LiveValues]) -> None:
+        """Show memory of a native owner's in place of buffers."""
         self.__dict__.update(views, _packed_views={**self.__dict__.get("_packed_views", {}), **views})
         self._changed()
 
     def _owns_packed_view(self, name: str, value: object) -> bool:
         views = self.__dict__.get("_packed_views")
-        return type(value) is memoryview and views is not None and views.get(name) is value
+        return isinstance(value, LiveValues) and views is not None and views.get(name) is value
 
     def _slot_values(self) -> dict[str, object]:
         return {name: getattr(self, name) for name in DenseGLE.__slots__ if hasattr(self, name)}
@@ -347,7 +349,7 @@ def _sequence_buffer(values: NetworkFrames, rows: int, columns: int, name: str, 
     view = None
     if type(values) is not list and type(values) is not tuple:
         try:
-            view = memoryview(values)  # type: ignore[arg-type]  # a TypeError says that it is no buffer
+            view = as_view(values)  # type: ignore[arg-type]  # a TypeError says that it is no buffer
         except TypeError:
             pass
     if view is not None and view.ndim == 3:

@@ -115,6 +115,18 @@ class BatchActorCriticChecks(unittest.TestCase):
         self.assertEqual(self.batch.actor_weights, single.actor_weights)
         self.assertEqual(self.batch.critic_weights, single.critic_weights)
 
+    def test_copied_weights_of_its_network_stay_while_it_learns(self) -> None:
+        agent = BatchActorCritic(self.model, ACTIONS, ROWS, seed=SEED, **dict(OPTIONS, hidden_learning_rate=0.1))
+        frames = packed([[(0.5, -0.5)] * ROWS])
+        agent.start(frames)
+        weights = agent.network.layers[0].weights
+        before, copied, numbers = weights[:], deepcopy(weights), list(weights)
+        # The heads start at zero, so the first reward moves nothing below them.
+        for _ in range(4):
+            agent.step([1.0] * ROWS, frames, [False] * ROWS)
+        self.assertNotEqual(list(weights), numbers)
+        self.assertEqual((before.tolist(), copied.tolist()), (numbers, numbers))
+
     def test_copies_and_checkpoints_carry_on_between_an_action_and_its_reward(self) -> None:
         options: dict[str, Any] = dict(
             OPTIONS, hidden_learning_rate=0.1, lambda_hidden=0.8, critics={"far": Critic(0.99, 0.5)}

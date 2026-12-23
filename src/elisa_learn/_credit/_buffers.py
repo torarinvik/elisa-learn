@@ -7,6 +7,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
 from .._arguments import _ZERO
+from .._live import as_view
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -54,7 +55,7 @@ def flat(values: Numbers, name: str = "values") -> Floats:
     if type(values) is array and values.typecode == "f":
         return values
     try:
-        view = memoryview(values)  # type: ignore[arg-type]  # a TypeError says that it is no buffer
+        view = as_view(values)  # type: ignore[arg-type]  # a TypeError says that it is no buffer
     except TypeError:
         return numbers(values)
     if view.format != "f":
@@ -77,7 +78,7 @@ def copied(values: Numbers) -> array[float]:
     if type(values) is array and values.typecode == "f":
         return values[:]
     try:
-        view = memoryview(values)  # type: ignore[arg-type]  # a TypeError says that it is no buffer
+        view = as_view(values)  # type: ignore[arg-type]  # a TypeError says that it is no buffer
     except TypeError:
         return numbers(values)
     if view.format != "f":
@@ -106,4 +107,4 @@ def frames_view(values: Floats, shape: tuple[int, ...], *, offset: int = 0) -> m
     size = 1
     for length in shape:
         size *= length
-    return memoryview(values)[offset:offset + size].cast("B").cast("f", shape)
+    return as_view(values)[offset:offset + size].cast("B").cast("f", shape)

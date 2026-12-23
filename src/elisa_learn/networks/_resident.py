@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 from .._layers import DenseGLE, _latest_change
 from .._library_binding import explained
 from .._library_calls import lend
+from .._live import as_view, live
 from ._dense_network import PARTS, DenseNetwork, NetworkError
 from ._native_fit import _extras
 
@@ -73,8 +74,8 @@ class Resident:
                 own, values = native.part(position, name), getattr(layer, name)
                 if name != "eta_scale" and len(own):
                     if len(values):
-                        own[:] = memoryview(values)
-                    views[name] = own
+                        own[:] = as_view(values)
+                    views[name] = live(own)
             layer._install_packed_views(views)
         self.native, self._lent = native, (*lend(native._counts), *lend(native._cells))
         self._seen = _latest_change[0]
