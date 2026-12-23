@@ -7,12 +7,15 @@ from collections.abc import Iterable
 from itertools import accumulate, zip_longest
 from math import isfinite
 from operator import index
-from typing import NamedTuple, SupportsIndex
+from typing import Final, NamedTuple, SupportsIndex
 
 from .._gpu_training._prediction_replay import ReplayBatches, SuccessorReplay, keep_replay
 from .._layers import _cpu_backend
 from .._planning._contingent import ObservationOutcome
 from ._successor import SuccessorPredictor
+
+# Stands for an action or event of a row that is shorter than the other.
+_MISSING: Final = object()
 
 
 class SuccessorEvent(NamedTuple):
@@ -271,7 +274,9 @@ class OutcomeSuccessor:
                 action_row = tuple(action_row)
             if type(event_row) is list:
                 event_row = tuple(event_row)
-            for action, event in zip(action_row, event_row, strict=True):
+            for action, event in zip_longest(action_row, event_row, fillvalue=_MISSING):
+                if action is _MISSING or event is _MISSING:
+                    raise ValueError("actions and events must have the same shape")
                 if action is None:
                     if event is not None:
                         raise ValueError("an event requires an executed action")

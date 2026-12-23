@@ -33,7 +33,7 @@ def pack_route_parameters(layers, records, router_records, router_models, moment
     biases = backend.route_biases(storage)
     scales = backend.route_scales(storage)
     offset, replacements = 0, []
-    for layer, weight_count, bias_count in zip(layers, weights, biases, strict=True):
+    for layer, weight_count, bias_count in zip(layers, weights, biases):
         split = offset + weight_count
         end = split + bias_count
         views = {"weights": parameter_view[offset:split], "bias": parameter_view[split:end]}

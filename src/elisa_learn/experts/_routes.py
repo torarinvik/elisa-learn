@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from itertools import compress
 from operator import ne, not_
 from struct import pack
+from sys import version_info
+from typing import Final
 
 from .._arguments import _finite_fp32
 from .._credit._buffers import _ZERO, flat, zeros
@@ -18,8 +20,11 @@ from .._network import MultilayerGLE
 from ._flat_storage import pack_route_parameters
 from ._route_schedule import PackedTrainingRoutes
 
+# Python 3.9 has no slots for data classes.
+_SLOTS: Final = {"slots": True} if version_info >= (3, 10) else {}
 
-@dataclass(frozen=True, slots=True)
+
+@dataclass(frozen=True, **_SLOTS)
 class TrainingRoute:
     """One batch of rows. Set update=False to accumulate into the next batch."""
 
@@ -216,7 +221,7 @@ def _retain_adam_clocks(networks):
     return column
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, **_SLOTS)
 class _RetainedRoutes:
     records: object
     binding: tuple
