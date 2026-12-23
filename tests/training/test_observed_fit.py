@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import gc
 import io
 import os
 import signal
@@ -317,6 +318,10 @@ class ObservedFitTest(unittest.TestCase):
 
         if not hasattr(signal, "setitimer"):
             self.skipTest("no timers here")
+        # Python drops what a signal raises while it collects garbage, such as that of other tests.
+        gc.collect()
+        gc.disable()
+        self.addCleanup(gc.enable)
         for native, wait in ((True, 0.1), *((False, 0.01 + 0.0007 * turn) for turn in range(20))):
             model, seen, previous = network(), [], signal.signal(signal.SIGALRM, stop)
             try:
