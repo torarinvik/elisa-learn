@@ -133,7 +133,7 @@ class BlockLearner(Generic[Loss]):
 
     `device` is "cpu", or "metal", "cuda" or "rocm" for a GPU whose backend is
     built. A call to `train` hands everything to the GPU and brings it back,
-    so let one call take many passes. The CUDA and ROCm paths are untested.
+    so let one call take many passes. The ROCm path is untested.
     """
 
     def __init__(self, network: NetworkArrays[Loss], *, block: int, sequence: int = 0, boundary: str = "calibrated",
