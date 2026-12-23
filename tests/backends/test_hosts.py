@@ -1,28 +1,29 @@
-"""The GPU hosts refuse host memory that does not fit a copy, the Metal host reports why a trainer could not be
-created, and Metal trainers share the compiled kernels safely."""
+"""The GPU hosts refuse host memory that does not fit a copy and report why a trainer could not be created, and
+Metal trainers share the compiled kernels safely."""
 
 from __future__ import annotations
 
 from array import array
 from ctypes import CDLL, c_char_p, c_float, c_size_t, c_uint, c_void_p, create_string_buffer
-from pathlib import Path
-import sys
 from typing import TYPE_CHECKING, Any
 import unittest
 
-from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
-import elisa_learn
+from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, HOST, NOT_BUILT
 from elisa_learn import MultilayerGLE
 from elisa_learn._gpu_training import _native
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-HOST = Path(elisa_learn.__file__).with_name("_metal.dylib")
 # A first value so near the end of 32 bits that adding a few values to it wraps.
 NEAR_THE_END = 2**32 - 2
 # What fills the caller's memory before a call, and how many bytes past a message's room a host must leave as they are.
 FILL, GUARD = b"\xff", 4
+# A program without the kernels a trainer needs. ROCm loads machine code, which nobody writes by hand.
+UNRELATED = {"metal": b"kernel void unrelated() {}",
+             "cuda": b".version 7.0\n.target sm_70\n.address_size 64\n.visible .entry unrelated() { ret; }\n"}
+# What the backend's own compiler says of a text that is no program.
+NO_PROGRAM = {"metal": "error", "cuda": "invalid"}
 
 
 @unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
@@ -103,8 +104,8 @@ class HostCopies(unittest.TestCase):
                     gpu.run(frames, signals, array("f"), 2, batch, steps, True, (.1, .4, .3, .01, 0., 1.), alignment)
 
 
-@unittest.skipUnless(sys.platform == "darwin" and HOST.exists(), "needs the Metal host; build it with `make metal`")
-class MetalHostFailures(unittest.TestCase):
+@unittest.skipUnless(BLOCKS_BUILT, NOT_BUILT)
+class HostFailures(unittest.TestCase):
     def create(self, source: bytes, values: tuple[float, ...] = (0., 0., 0., 0.)) -> tuple[None, str]:
         host = CDLL(str(HOST))
         host.elisa_gpu_create.argtypes = [c_char_p, c_void_p, c_size_t, c_void_p, c_size_t]
@@ -114,26 +115,29 @@ class MetalHostFailures(unittest.TestCase):
         return handle, message.value.decode(errors="replace")
 
     def test_source_that_does_not_compile_reports_the_compiler(self) -> None:
-        handle, message = self.create(b"this is not a shader")
+        handle, message = self.create(b"this is no program")
         self.assertIsNone(handle)
-        self.assertIn("error", message)
+        self.assertTrue(message)
+        self.assertIn(NO_PROGRAM.get(BLOCK_DEVICE, ""), message)
 
+    @unittest.skipUnless(BLOCK_DEVICE in UNRELATED, f"{BLOCK_DEVICE} loads machine code")
     def test_source_without_the_kernels_is_refused(self) -> None:
-        handle, message = self.create(b"kernel void unrelated() {}")
+        handle, message = self.create(UNRELATED[BLOCK_DEVICE])
         self.assertIsNone(handle)
         self.assertTrue(message)
 
     def test_an_empty_model_state_is_refused(self) -> None:
-        handle, message = self.create(b"kernel void unrelated() {}", ())
+        handle, message = self.create(_native._kernel_source(BLOCK_DEVICE, HOST), ())
         self.assertIsNone(handle)
         self.assertIn("at least one value", message)
 
+    @unittest.skipUnless(BLOCK_DEVICE == "metal", "only Metal compiles kernels for several trainers at once")
     def test_kernels_that_do_not_compile_report_the_compiler(self) -> None:
         host = CDLL(str(HOST))
         host.elisa_gpu_compile.argtypes = [c_char_p, c_void_p, c_size_t]
         host.elisa_gpu_compile.restype = c_void_p
         message = create_string_buffer(1024)
-        self.assertIsNone(host.elisa_gpu_compile(b"this is not a shader", message, len(message)))
+        self.assertIsNone(host.elisa_gpu_compile(b"this is no program", message, len(message)))
         self.assertIn("error", message.value.decode(errors="replace"))
 
 
@@ -142,7 +146,7 @@ INPUTS = [[[.5, -.25, 1.]] * 2] * 3
 TARGETS = [[[.25, -.5]] * 2] * 3
 
 
-@unittest.skipUnless(sys.platform == "darwin" and HOST.exists(), "needs the Metal host; build it with `make metal`")
+@unittest.skipUnless(BLOCK_DEVICE == "metal" and BLOCKS_BUILT, "only Metal trainers share compiled kernels; build them with `make metal`")
 class SharedKernels(unittest.TestCase):
     def test_every_trainer_of_the_process_shares_one_compiled_set(self) -> None:
         first = MultilayerGLE.from_widths(2, (3, 4, 2), device="metal")

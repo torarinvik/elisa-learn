@@ -26,6 +26,8 @@ _BUILT = {"metal": ("_metal.dylib", "_metal_sources/block_kernels.metal"),
 _PLATFORM = {"metal": "darwin", "cuda": "linux", "rocm": "linux"}
 BLOCKS_BUILT = (sys.platform.startswith(_PLATFORM[BLOCK_DEVICE])
                 and all((_PACKAGE / name).exists() for name in _BUILT[BLOCK_DEVICE]))
+# The backend's host library, whether or not it is built.
+HOST = _PACKAGE / _BUILT[BLOCK_DEVICE][0]
 NOT_BUILT = f"needs the {BLOCK_DEVICE} host and its block kernels; build them with `make {BLOCK_DEVICE}`"
 
 
