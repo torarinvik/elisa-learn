@@ -76,12 +76,15 @@ class _Practice(Structure):
                 *((name, c_uint32) for name in ("parts", "any_right", "shuffled", "threads"))]
 
 
+# The parameters of the function, as elisa_learn_credit.h declares them.
+SIGNATURES: Final = {"practise_live": (
+    *_COUNTS, *_COUNTS, POINTER(c_uint32), c_size_t, POINTER(_Rule), POINTER(_Block), POINTER(_Practice), *_CELLS, *_CELLS,
+    *_CELLS, *_REALS, *_COUNTS, c_char_p, c_size_t, POINTER(c_uint32))}
+
+
 @lru_cache(maxsize=1)
 def _practise() -> Any:
-    lessons = (*_CELLS, *_CELLS, *_CELLS, *_REALS, *_COUNTS, c_char_p, c_size_t, POINTER(c_uint32))
-    return functions("credit_", {"practise_live": (
-        *_COUNTS, *_COUNTS, POINTER(c_uint32), c_size_t, POINTER(_Rule), POINTER(_Block), POINTER(_Practice),
-        *lessons)}, c_int32)["practise_live"]
+    return functions("credit_", SIGNATURES, c_int32)["practise_live"]
 
 
 def lent_out(network: Any, call: Callable[[tuple[Any, ...], tuple[Any, ...]], int]) -> int:

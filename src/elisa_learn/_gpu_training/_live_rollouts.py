@@ -2,42 +2,36 @@
 
 from __future__ import annotations
 
-from ctypes import POINTER, Structure, byref, c_char_p, c_double, c_int32, c_size_t, c_uint32, c_uint64
+from ctypes import POINTER, byref, c_char_p, c_int32, c_size_t, c_uint32, c_uint64, c_void_p
 from functools import lru_cache
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from .._library_binding import functions, lent
-from ..networks._dense_network import _CELLS, _COUNTS, _REALS, _frames, _reals
+from ..networks._dense_network import _COUNTS, _REALS, _frames, _reals
+from ..networks._rollout_learner import _CHOICES, _RECORD, Rule
 from ._live_signals import lent_out
 
 if TYPE_CHECKING:
     from array import array
     from collections.abc import Mapping, Sequence
 
-_CHOICES = (POINTER(c_uint32), c_size_t)
-
-
-class _Rule(Structure):
-    """`ElisaLearnRolloutRule`."""
-
-    _fields_ = [*((name, c_double) for name in ("dt", "tau_m", "tau_r", "eta", "weight_decay", "momentum", "second_decay",
-                                                "epsilon")),
-                *((name, c_uint32) for name in ("nesterov", "adam", "threads", "reserved"))]
+# The parameters of each function, as elisa_learn_policies.h declares them. The network's place comes first.
+_NETWORK: Final = (*_COUNTS, *_COUNTS, *_CHOICES, *_RECORD, POINTER(Rule))
+SIGNATURES: Final = {
+    "learn_live": (*_NETWORK, c_uint64, *_REALS, c_char_p, c_size_t),
+    "practise_live": (*_NETWORK, c_void_p, c_uint64, c_uint64, *_REALS, *_COUNTS, c_char_p, c_size_t, POINTER(c_uint32)),
+}
 
 
 @lru_cache(maxsize=1)
 def _calls() -> dict[str, Any]:
-    network = (*_COUNTS, *_COUNTS, *_CHOICES, *_COUNTS, *_CHOICES, *_CELLS, POINTER(_Rule))
-    return functions("rollout_", {
-        "learn_live": (*network, c_uint64, *_REALS, c_char_p, c_size_t),
-        "practise_live": (*network, c_size_t, c_uint64, c_uint64, *_REALS, *_COUNTS, c_char_p, c_size_t, _CHOICES[0]),
-    }, c_int32)
+    return functions("rollout_", SIGNATURES, c_int32)
 
 
 def rollout_rule(timing: Mapping[str, float], eta: float, weight_decay: float, momentum: float, nesterov: bool,
                  adam: Mapping[str, Any]) -> Any:
     """How a network runs, and how a step moves its weights."""
-    return _Rule(*(timing[name] for name in ("dt", "tau_m", "tau_r")), eta, weight_decay, momentum, adam["second_decay"],
+    return Rule(*(timing[name] for name in ("dt", "tau_m", "tau_r")), eta, weight_decay, momentum, adam["second_decay"],
                  adam["epsilon"], nesterov, adam["stepping"], 1, 0)
 
 

@@ -11,6 +11,7 @@ from random import Random
 from typing import Any
 
 from elisa_learn import MultilayerGLE, PolicyTrainer
+from elisa_learn._gpu_training import _live_rollouts, _live_signals
 from elisa_learn._reward import _actor_batch, _environment
 from elisa_learn.networks import (
     DenseNetwork,
@@ -23,10 +24,13 @@ HEADER = Path(__file__).resolve().parents[2] / "build" / "elisa_learn_policies.h
 KINDS = {
     "uint32_t": "c_uint", "uint32_t *": "LP_c_uint", "const uint32_t *": "LP_c_uint", "uint64_t": "c_ulong",
     "uint64_t *": "LP_c_ulong", "const uint64_t *": "LP_c_ulong", "size_t": "c_ulong", "float *": "LP_c_float",
-    "const float *": "LP_c_float", "double *": "LP_c_double", "const double *": "LP_c_double",
+    "const float *": "LP_c_float", "double": "c_double", "double *": "LP_c_double", "const double *": "LP_c_double",
     "const char *": "c_char_p", "ElisaLearnPolicyRule *": "LP_Rule", "ElisaLearnRolloutRule *": "LP_Rule",
-    "ElisaLearnRolloutAims *": "LP_Aims", "ElisaLearnEnvironment *": "c_void_p",
+    "ElisaLearnRolloutAims *": "LP_Aims", "ElisaLearnEnvironment *": "c_void_p", "uint8_t *": "c_char_p",
+    "ElisaLearnCreditRule *": "LP__Rule", "ElisaLearnCreditBlock *": "LP__Block", "ElisaLearnPractice *": "LP__Practice",
 }
+# What only C callers use, as Python lends the networks that its own trainers have on a GPU.
+OF_C = {"practise_device"}
 ROWS, INPUTS, ACTIONS = 5, 3, 2
 WIDTHS, ACTIVATIONS = (INPUTS, 6, ACTIONS + 1), ("tanh", "linear")
 TIMING = {"dt": 0.1, "tau_m": 0.3, "tau_r": 0.2}
@@ -35,13 +39,18 @@ SHAPE, FORMAT, SETTING, UNSTARTED = 1, 7, 11, 30
 
 @unittest.skipUnless(HEADER.is_file(), "run make library")
 class HeaderTest(unittest.TestCase):
+    @staticmethod
+    def declared(header: str, prefix: str) -> dict[str, list[str]]:
+        """The types of each function's parameters, by the names that ctypes has for them."""
+        return {call: [KINDS[re.sub(r"arg\d+(_len)?$", "", part).strip()] for part in parameters.split(", ")]
+                for call, parameters in re.findall(rf"^int32_t elisa_learn_{prefix}_(\w+)\((.*)\);$", header, re.MULTILINE)
+                if call not in OF_C}
+
     def agrees(self, prefix: str, signatures: Mapping[str, tuple[Any, ...]], name: str,
                kind: type[Structure]) -> None:
         header = HEADER.read_text()
-        found = {}
-        for call, parameters in re.findall(rf"^int32_t elisa_learn_{prefix}_(\w+)\((.*)\);$", header, re.MULTILINE):
-            found[call] = [KINDS[re.sub(r"arg\d+(_len)?$", "", part).strip()] for part in parameters.split(", ")]
-        self.assertEqual(found, {call: [part.__name__ for part in parts] for call, parts in signatures.items()})
+        self.assertEqual(self.declared(header, prefix), {call: [part.__name__ for part in parts]
+                                                         for call, parts in signatures.items()})
         struct = re.search(rf"struct {name} \{{(.*?)\}}", header, re.DOTALL)
         self.assertIsNotNone(struct)
         letters = {"double": "c_double", "float": "c_float", "uint32_t": "c_uint"}
@@ -50,8 +59,12 @@ class HeaderTest(unittest.TestCase):
 
     def test_bindings_declare_what_the_header_does(self) -> None:
         self.agrees("policy", _actor_batch.SIGNATURES, "ElisaLearnPolicyRule", _actor_batch.Rule)
-        self.agrees("rollout", _rollout_learner.SIGNATURES, "ElisaLearnRolloutAims", _rollout_learner.Aims)
-        self.agrees("rollout", _rollout_learner.SIGNATURES, "ElisaLearnRolloutRule", _rollout_learner.Rule)
+        rollouts = {**_rollout_learner.SIGNATURES, **_live_rollouts.SIGNATURES}
+        self.agrees("rollout", rollouts, "ElisaLearnRolloutAims", _rollout_learner.Aims)
+        self.agrees("rollout", rollouts, "ElisaLearnRolloutRule", _rollout_learner.Rule)
+        signals = self.declared(HEADER.with_name("elisa_learn_credit.h").read_text(), "credit")
+        self.assertEqual({"practise_live": signals["practise_live"]},
+                         {call: [part.__name__ for part in parts] for call, parts in _live_signals.SIGNATURES.items()})
 
     def test_environments_have_the_fields_of_the_header(self) -> None:
         for kind, name in ((_environment.EnvironmentTurn, "Turn"), (_environment._Environment, "Environment"),
