@@ -51,7 +51,9 @@ While learning, the model withholds some observations from itself, at the
 rate `withhold`, so that it learns to go on without them.
 
 As an [estimator](estimation.md), it follows one world with `predict()`,
-`correct()` and `belief()`. `imagine(plans)` says where several plans
+`correct()` and `belief()`. `follow(observations, actions)` does the same
+for a whole recorded stretch in one call, and returns what the model
+expected at each step and how likely what came was. `imagine(plans)` says where several plans
 would lead, without moving the belief. Pass `futures=3` where the same
 step may turn out in different ways, and `timed=True` where steps take
 different lengths of time.
@@ -76,9 +78,10 @@ print(plan.actions)               # [1, 1, 1]: on to the right
 `BeliefPlanner` tries many plans in the model and returns the one that
 should bring the most reward. `caution=` avoids what the model is unsure
 of. Give it several models, trained apart, and `curiosity=` seeks out what
-they disagree about, where there is something to learn. The whole search is one
-native call, which Ctrl-C ends between two rounds. With a model of your own, or a
-`score=`, Python calls it once in each round.
+they disagree about, where there is something to learn. The search runs in the
+library, and Ctrl-C ends it between two rounds. A model of your own, or a
+`score=`, is called by it once in each round. If no model is a `WorldModel`,
+one of yours needs an `observation_width` to plan with.
 
 [Programs without Python](library.md#predictions-from-c) can train such a model,
 follow a world with it and plan.

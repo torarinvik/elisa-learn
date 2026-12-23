@@ -280,7 +280,7 @@ MIXTURE_SOURCES := src/interface/elisa_learn_mixtures.elisa src/interface/expert
 	$(NETWORK_SOURCES)
 # The predictions step networks too, and their corrections fuse as in the module Python loads.
 PREDICTION_SOURCES := src/interface/elisa_learn_predictions.elisa src/interface/successors.elisa src/interface/corrections.elisa \
-	$(patsubst %,src/interface/%.elisa,searches successor_search contexts worlds plans goals hierarchies adapters contingencies) $(wildcard src/prediction/*.elisa) $(wildcard src/hierarchy/*.elisa) $(wildcard src/credit/*.elisa) src/plasticity/context_adapters.elisa src/objectives/outcomes.elisa \
+	$(patsubst %,src/interface/%.elisa,searches successor_search contexts context_filters worlds plans world_plans goals lent_views hierarchies adapters contingencies) $(wildcard src/prediction/*.elisa) $(wildcard src/hierarchy/*.elisa) $(wildcard src/credit/*.elisa) src/plasticity/context_adapters.elisa src/objectives/outcomes.elisa \
 	$(patsubst %,src/estimation/%.elisa,distances exact_sum linear planning square_root_ridge) \
 	$(patsubst %,src/reward/%.elisa,actor_batch actor_credit hidden_credit) src/exploration/random_numbers.elisa $(NETWORK_SOURCES)
 LIBRARY_OBJECTS := build/elisa_learn.o build/elisa_learn_networks.o build/elisa_learn_policies.o build/elisa_learn_credit.o build/elisa_learn_exploration.o build/elisa_learn_estimation.o build/elisa_learn_mixtures.o build/elisa_learn_predictions.o

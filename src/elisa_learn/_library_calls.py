@@ -7,6 +7,7 @@ take only what `lend`, `count`, `whole` and `choice` made, which ctypes passes a
 from __future__ import annotations
 
 from ctypes import byref, c_char, c_char_p, c_size_t, c_uint32, c_uint64
+from functools import lru_cache
 from time import perf_counter
 from typing import TYPE_CHECKING, Any, Final
 
@@ -26,9 +27,23 @@ _BRIEF: Final = 0.1
 _FIRST_PIECE: Final = 16
 
 
+@lru_cache(maxsize=None)
 def quick(name: str) -> Callable[..., int]:
     """The library's function `elisa_learn_{name}`, which answers a status, for arguments made here."""
     return library()[f"elisa_learn_{name}"]
+
+
+@lru_cache(maxsize=None)
+def sizing(name: str) -> Callable[..., int]:
+    """The same for a function that answers how much room something takes."""
+    function = library()[f"elisa_learn_{name}"]
+    function.restype = c_uint64
+    return function
+
+
+def fields(kind: type, *names: str) -> list[tuple[str, type]]:
+    """The fields of a structure that all have one kind."""
+    return [(name, kind) for name in names]
 
 
 def lend(values: array[Any] | memoryview[Any]) -> tuple[Any, Any]:
@@ -46,13 +61,13 @@ def lend(values: array[Any] | memoryview[Any]) -> tuple[Any, Any]:
     return byref(_first(values)), count(length)
 
 
-def in_pieces(turns: int, taken: Callable[[int, int], int]) -> int:
+def in_pieces(turns: int, taken: Callable[[int, int], int], first: int = _FIRST_PIECE) -> int:
     """Take many turns in native calls so brief that Python can act on Ctrl-C between them, and return how many it took.
 
     `taken` gets how many turns there were before and how many to take, and answers how many it did take: fewer where
-    the environment ended the call.
+    the environment ended the call. The first call takes `first`, few where one turn may be long.
     """
-    done, piece = 0, _FIRST_PIECE
+    done, piece = 0, first
     while done < turns:
         started, asked = perf_counter(), min(piece, turns - done)
         made = taken(done, asked)

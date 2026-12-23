@@ -70,7 +70,7 @@ def _forget() -> None:
     """Let every module look its functions up again."""
     for name, module in list(sys.modules.items()):
         if name.startswith("elisa_learn"):
-            for looked_up in ("library", "_library"):
+            for looked_up in ("library", "_library", "quick", "sizing"):
                 clear = getattr(getattr(module, looked_up, None), "cache_clear", None)
                 if clear is not None:
                     clear()

@@ -4,15 +4,26 @@ from __future__ import annotations
 
 from array import array
 from collections.abc import Hashable, Iterable, Mapping
+from ctypes import Structure, addressof, byref, c_char, c_double, c_uint64, c_void_p
 from math import isfinite
 from operator import index
 from threading import RLock
-from typing import NamedTuple, SupportsIndex
+from typing import Any, NamedTuple, SupportsIndex
 
-from .._layers import _cpu_backend
+from .._library_binding import explained
+from .._library_calls import lend, quick, sizing, whole
 from ._successor_adaptation import SuccessorAdapter, SuccessorSnapshot
 
+# How many numbers a filter keeps at most, so that a probe asked for again needs no forecast.
 _PROBE_CACHE_VALUES = 8192
+# The status that says that something is infinite or not a number.
+_NONFINITE = 2
+
+
+class _Lent(Structure):
+    """`ElisaLearnCorrection`."""
+
+    _fields_ = [("counts", c_void_p), ("count_length", c_uint64), ("values", c_void_p), ("value_length", c_uint64)]
 
 
 class ContextBelief(NamedTuple):
@@ -56,21 +67,16 @@ class SuccessorContextFilter:
             raise ValueError("observation and unknown variances must be finite and positive")
         self._adapter = adapter
         self._contexts = {key: adapter._restored(state) for key, state in contexts.items()}
-        count, features, self._native = len(contexts), adapter._outputs, _cpu_backend()
-        # The belief as the native library keeps it, and what it last answered: each context's chance, the unknown one's last.
-        self._belief = array("d", bytes(8 * self._native.context_length(count)))
+        count = len(contexts)
+        # The belief as the library keeps it, and what it last answered: each context's chance, the unknown one's last.
+        self._belief = array("d", bytes(8 * sizing("context_length")(c_uint64(count))))
         self._chances = array("d", bytes(8 * (count + 1)))
-        # The contexts' forecasts for one action, a row each, and where each correction writes its own.
-        self._means, self._variances = array("d", bytes(8 * count * features)), array("d", bytes(8 * count))
-        means, variances = memoryview(self._means), memoryview(self._variances)
-        self._forecasts = tuple((correction, means[row * features:(row + 1) * features], variances[row:row + 1])
-                                for row, correction in enumerate(self._contexts.values()))
-        self._still = array("d", bytes(8 * features))
-        self._score, self._probe_cache = array("d", (0.0,)), {}
-        hypotheses = count + int(bool(unknown))
-        self._pairs = hypotheses * (hypotheses - 1) // 2
+        self._lent = (_Lent * count)(*[_Lent(*_place(one.counts), *_place(one.values)) for one in self._contexts.values()])
         self._lock = RLock()
-        self._checked(self._native.context_begin(self._belief, switch, unknown, noise, broad, array("d", (1.0,)) * count))
+        self._checked(quick("context_begin")(*lend(self._belief), *map(c_double, (switch, unknown, noise, broad)),
+                                             *lend(array("d", (1.0,)) * count)))
+        size = adapter._actions * sizing("context_pairs")(*lend(self._belief))
+        self._kept = array("d", (float("nan"),)) * (0 if adapter._indices or size > _PROBE_CACHE_VALUES else size)
         self._read()
 
     @property
@@ -85,8 +91,10 @@ class SuccessorContextFilter:
 
     def _read(self) -> ContextBelief:
         """Read what is believed after a change."""
-        self._checked(self._native.context_read(self._belief, self._chances))
-        chances = self._chances.tolist()
+        self._checked(quick("context_read")(*lend(self._belief), *lend(self._chances)))
+        return self._believed(self._chances.tolist())
+
+    def _believed(self, chances: list[float]) -> ContextBelief:
         self._known = ContextBelief(tuple(zip(self._contexts, chances)), chances[-1])
         return self._known
 
@@ -97,7 +105,7 @@ class SuccessorContextFilter:
         weights = array("d", (1.0,)) * len(self._contexts) if prior is None else array(
             "d", (float(prior.get(key, 0.0)) for key in self._contexts))
         with self._lock:
-            if self._native.context_restart(self._belief, weights):
+            if quick("context_restart")(*lend(self._belief), *lend(weights)):
                 raise ValueError("prior context weights must be finite, nonnegative, and nonzero in total")
             return self._read()
 
@@ -110,23 +118,7 @@ class SuccessorContextFilter:
     @staticmethod
     def _checked(status: int) -> None:
         if status:
-            raise RuntimeError(f"the CPU backend refused the context belief (status {status})")
-
-    def _expect(self) -> None:
-        """Work out each context's chance before the next outcome."""
-        self._checked(self._native.context_expect(self._belief, self._chances))
-
-    def _forecast(self, hidden: array[float], rates: array[float], action: int, *, every: bool = False) -> None:
-        """Write what the contexts forecast for an action, those without any chance only if every one is wanted."""
-        for chance, (correction, means, variance) in zip(self._chances, self._forecasts):
-            if chance or every:
-                correction.forecast_one(hidden, rates, action, means, variance)
-
-    def _activity(self, snapshot: SuccessorSnapshot, *,
-                  residual_only: bool = False) -> tuple[array[float], array[float]]:
-        """The frame's activity as doubles, without the predictor's own forecast if only the corrections count."""
-        hidden, rates = (array("d", values) for values in self.adapter._packed(snapshot))
-        return hidden, array("d", bytes(8 * len(rates))) if residual_only else rates
+            raise RuntimeError(f"the library refused the context belief: {explained(status)}")
 
     def observe(
         self, snapshot: SuccessorSnapshot, executed_action: SupportsIndex, next_features: Iterable[float],
@@ -139,49 +131,56 @@ class SuccessorContextFilter:
         if len(actual) != adapter._outputs or not all(map(isfinite, actual)):
             raise ValueError("next_features must contain one finite value per predicted feature")
         with self._lock:
-            self._expect()
-            hidden, rates = self._activity(snapshot)
-            baseline, = adapter.predictor._effects_from_rates(rates, actions, adapter._packed_catalog)
-            if not all(map(isfinite, baseline)):
-                raise FloatingPointError("successor forecast requires finite readout")
-            self._forecast(hidden, rates, actions[0])
-            if self._native.context_observe(self._belief, self._means, self._variances, array("d", baseline),
-                                            array("d", actual)):
-                raise FloatingPointError("successor evidence is outside the finite likelihood range")
-            return self._read()
+            hidden, rates = (array("d", values) for values in adapter._packed(snapshot))
+            return self._believed(self._followed(hidden, rates, array("Q", actions), array("d", actual)).tolist())
+
+    def follow(self, hidden: Iterable[float], rates: Iterable[float], executed_actions: Iterable[SupportsIndex],
+               next_features: Iterable[float]) -> memoryview[float]:
+        """Condition on a recorded stretch of real steps in one call, and return the chances after each.
+
+        hidden and rates are flat rows of the predictor's last two layers' rates before each step, as a snapshot has them,
+        and next_features flat rows of what each action led to. The result has shape (steps, contexts + 1), the unknown
+        context's chance last. After an error the steps before the one that caused it are taken in.
+        """
+        actions = array("Q", self._menu(executed_actions))
+        numbers = [array("d", values) for values in (hidden, rates, next_features)]
+        with self._lock:
+            try:
+                chances = self._followed(*numbers[:2], actions, numbers[2])
+            finally:
+                self._read()
+        return memoryview(chances).cast("B").cast("d", (len(actions), len(self._chances)))
+
+    def _followed(self, hidden: array[float], rates: array[float], actions: array[int],
+                  features: array[float]) -> array[float]:
+        chances = array("d", bytes(8 * len(actions) * len(self._chances)))
+        status = quick("context_follow")(*lend(self._belief), byref(self._lent), whole(len(self._lent)), *lend(hidden), *lend(rates),
+                                         *lend(actions), *lend(features), *lend(chances))
+        if status == _NONFINITE:
+            raise FloatingPointError("successor evidence is outside the finite likelihood range")
+        if status:
+            raise ValueError(f"the stretch does not fit the predictor: {explained(status)}")
+        return chances
 
     def probe_scores(self, snapshot: SuccessorSnapshot, *, actions: Iterable[SupportsIndex]) -> tuple[float, ...]:
         """Order legal probes by posterior-weighted separation of predicted outcomes."""
-        self.adapter._packed(snapshot)
-        selected = self._menu(actions)
+        hidden, selected = array("d", self.adapter._packed(snapshot)[0]), array("Q", self._menu(actions))
+        scores = array("d", bytes(8 * len(selected)))
         with self._lock:
-            self._expect()
-            # A shared translation separates no two contexts, so the predictor's own forecast is left out.
-            if self.adapter._indices or self._pairs > _PROBE_CACHE_VALUES:
-                activity = self._activity(snapshot, residual_only=True)
-                return tuple([self._spread(activity, action) for action in selected])
-            return tuple([self._weighed(snapshot, action) for action in selected])
-
-    def _spread(self, activity: tuple[array[float], array[float]], action: int) -> float:
-        self._forecast(*activity, action)
-        self._checked(self._native.context_spread(self._belief, self._means, self._variances, self._still, self._score))
-        return self._score[0]
-
-    def _weighed(self, snapshot: SuccessorSnapshot, action: int) -> float:
-        # Pair distances depend solely on the action and the stored factors, not on the live frame.
-        distances = self._probe_cache.get(action)
-        if distances is None:
-            distances = array("d", bytes(8 * self._pairs))
-            self._forecast(*self._activity(snapshot, residual_only=True), action, every=True)
-            self._checked(self._native.context_distances(self._belief, self._means, self._variances, self._still,
-                                                         distances))
-            if (len(self._probe_cache) + 1) * self._pairs <= _PROBE_CACHE_VALUES:
-                self._probe_cache[action] = distances
-        self._checked(self._native.context_weigh(self._belief, distances, self._score))
-        return self._score[0]
+            status = quick("context_probe")(*lend(self._belief), byref(self._lent), whole(len(self._lent)), *lend(hidden),
+                                            *lend(selected), *lend(self._kept), *lend(scores))
+        if status == _NONFINITE:
+            raise FloatingPointError("successor forecast requires finite activity")
+        self._checked(status)
+        return tuple(scores)
 
     def activate(self, context: Hashable) -> None:
         """Install a copy of the stored correction in the adapter used for acting."""
         with self._lock:
             state = self.adapter._saved(self._contexts[context])
             self.adapter.load_state_dict(state)
+
+
+def _place(buffer: array[Any]) -> tuple[int, int]:
+    """Where a buffer that stays as long as it is lies, and how long it is."""
+    return addressof(c_char.from_buffer(buffer)), len(buffer)

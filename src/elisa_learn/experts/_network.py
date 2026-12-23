@@ -16,8 +16,9 @@ from .._layers import _cpu_backend, _latest_change
 from .._library_calls import choice, lend, quick
 from ..networks._mixture_learner import MixtureCalls, Rule, Step
 from ..networks import DenseNetwork
+from ..networks._resident import described, finished, moments_of
 from ..plasticity import resized
-from ._arrays import BindingRevision, MixtureArrays, described, finished, listed, moments_of, move_in
+from ._arrays import BindingRevision, MixtureArrays, listed, move_in
 from ._routes import PackedRouteResult, PackedTrainingRoutes, joined, pack
 
 if TYPE_CHECKING:

@@ -60,8 +60,7 @@ module PlanSearches:
             left * right
 
         def fits(state: view[f64], rule: PlanRule, round: PlanRound) -> bool can[Abort.Panic]:
-            actions = rule.steps * rule.candidates
-            state.len == cells(rule) and round.choices.len == (actions if rule.choosing else 0) and round.vectors.len == (0 if rule.choosing else actions * rule.width)
+            state.len == cells(rule) and holds(rule, round)
 
         # One of the choices, as likely as WEIGHTS say, as `random.choices` draws it.
         def chosen(weights: view[f64], random: KeptRandom::KeptState) -> usize can[Abort.Panic]:
@@ -148,6 +147,11 @@ module PlanSearches:
             pow(value, 2.0)
 
     public:
+        # Whether ROUND has room for the plans of RULE, at least one.
+        def holds(rule: PlanRule, round: PlanRound) -> bool:
+            actions = rule.steps * rule.candidates
+            actions != 0 and round.choices.len == (actions if rule.choosing else 0) and round.vectors.len == (0 if rule.choosing else actions * rule.width)
+
         # How many doubles a search takes.
         def cells(rule: PlanRule) -> usize:
             PlanCell::Fixed + rule.steps * ((rule.width if rule.choosing else 2 * rule.width) + places(rule))
