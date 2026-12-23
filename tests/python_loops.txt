@@ -71,7 +71,8 @@
 15 79 src/elisa_learn/models/_world_model.py
 3 21 src/elisa_learn/networks/_between_passes.py
 9 25 src/elisa_learn/networks/_dense_network.py
-4 20 src/elisa_learn/networks/_mixture_learner.py
+6 15 src/elisa_learn/networks/_dense_team.py
+4 22 src/elisa_learn/networks/_mixture_learner.py
 38 153 src/elisa_learn/networks/_native_fit.py
 1 14 src/elisa_learn/networks/_rollout_learner.py
 34 144 src/elisa_learn/objectives/_collection.py
