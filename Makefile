@@ -250,7 +250,7 @@ MIXTURE_SOURCES := src/interface/elisa_learn_mixtures.elisa src/interface/specia
 	$(NETWORK_SOURCES)
 # The predictions step networks too, and their corrections fuse as in the module Python loads.
 PREDICTION_SOURCES := src/interface/elisa_learn_predictions.elisa src/interface/successors.elisa src/interface/corrections.elisa \
-	$(patsubst %,src/interface/%.elisa,searches contexts worlds plans goals hierarchies) $(wildcard src/prediction/*.elisa) $(wildcard src/hierarchy/*.elisa) $(wildcard src/credit/*.elisa) \
+	$(patsubst %,src/interface/%.elisa,searches contexts worlds plans goals hierarchies adapters) $(wildcard src/prediction/*.elisa) $(wildcard src/hierarchy/*.elisa) $(wildcard src/credit/*.elisa) src/plasticity/context_adapters.elisa src/objectives/outcomes.elisa \
 	$(patsubst %,src/estimation/%.elisa,distances exact_sum linear planning square_root_ridge) \
 	$(patsubst %,src/reward/%.elisa,actor_batch actor_credit hidden_credit) src/exploration/random_numbers.elisa $(NETWORK_SOURCES)
 LIBRARY_OBJECTS := build/elisa_learn.o build/elisa_learn_networks.o build/elisa_learn_policies.o build/elisa_learn_exploration.o build/elisa_learn_estimation.o build/elisa_learn_mixtures.o build/elisa_learn_predictions.o
@@ -388,6 +388,9 @@ build/hierarchy_consumer: tests/interface/hierarchy_consumer.c build/libelisa_le
 build/neuron_consumer: tests/interface/neuron_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
 	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
 
+build/adapter_consumer: tests/interface/adapter_consumer.c build/libelisa_learn.a $(LIBRARY_HEADERS)
+	$(CC) -Wall -Wextra -Werror -O2 -Ibuild -o "$@" "$<" build/libelisa_learn.a $(SYSTEM_LIBRARIES)
+
 build/ridge_direct: tests/interface/ridge_direct.elisa $(LIBRARY_SOURCES)
 	"$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit exe -o "$@" "$<"
 
@@ -411,7 +414,8 @@ LIBRARY_TESTS := build/ridge_direct \
 	build/context_consumer \
 	build/world_consumer \
 	build/hierarchy_consumer \
-	build/neuron_consumer
+	build/neuron_consumer \
+	build/adapter_consumer
 # The Elisa and C callers need no Python: `make test-library PYTHON=` tests them alone. The last line compares
 # the Python binding with both.
 test-library: library $(LIBRARY_TESTS)
@@ -437,6 +441,7 @@ test-library: library $(LIBRARY_TESTS)
 	./build/world_consumer build/library_test/world
 	./build/hierarchy_consumer build/library_test/hierarchy build/library_test/capacity
 	./build/neuron_consumer
+	./build/adapter_consumer
 	cmp build/library_test/direct_half build/library_test/consumer_half
 	cmp build/library_test/direct build/library_test/consumer
 	for file in "$(LIBRARY)" $(LIBRARY_TESTS); do \

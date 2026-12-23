@@ -1,0 +1,92 @@
+"""
+One network for several contexts, each of which has a gate of its own on every
+value that the network's layers read. The gates of a layer are a row for each
+context, and those of the first layer come first.
+"""
+include "../credit/rows.elisa"
+include "../networks/lending.elisa"
+
+error AdapterError:
+    Shape
+    Setting
+    # An input or the loss of a batch is infinite or not a number. The batches before it have been learned from.
+    Nonfinite
+
+# How a call learns: what the outputs should have been, from how many rows at a time, and how fast.
+struct AdapterPractice:
+    goal: DenseLayer::Goal
+    rows: usize
+    eta: f64
+    threads: usize
+
+module ContextAdapters:
+    private:
+        const MostContexts: u64 = 0xffffffff
+
+        def single(network: DenseNetwork) -> bool can[Abort.Panic]:
+            catch DenseNetworks::networks(network):
+                count: count == 1
+                error _: false
+
+        # How many values all layers read for a row.
+        def read_by_all(counts: view[u64]) -> usize can[Abort.Panic]:
+            (total + NetworkLayout::width(counts, layer).usize() for layer in 0..<NetworkLayout::layers(counts) with total: usize = 0)
+
+        # The gates of the CHOSEN layers, which come in order.
+        def tables(counts: view[u64], gates: mutable view[f32], chosen: view[u64]) -> darray[DenseLayer::ContextTable] error[AdapterError] can[Abort.Panic, Memory.Allocate]:
+            raise AdapterError.Shape if gates.len == 0 or gates.len % read_by_all(counts) != 0
+            raise AdapterError.Setting if chosen.len == 0 or any layer in chosen where layer >= counts[1]
+            raise AdapterError.Setting if any place in 1..<chosen.len where chosen[place] <= chosen[place - 1]
+            [table(counts, gates, layer.usize()) for layer in chosen]
+
+        def table(counts: view[u64], gates: mutable view[f32], layer: usize) -> DenseLayer::ContextTable can[Abort.Panic]:
+            contexts = gates.len / read_by_all(counts)
+            offset = (total + NetworkLayout::width(counts, lower).usize() for lower in 0..<layer with total: usize = 0)
+            width = NetworkLayout::width(counts, layer).usize()
+            DenseLayer::ContextTable{offset: offset, width: width, values: gates[offset * contexts:(offset + width) * contexts]}
+
+        # Every row by itself, within one step.
+        def alone(rows: usize, threads: usize, gates: view[f32]) -> DenseLayer::BlockTiming:
+            DenseLayer::BlockTiming{batch: rows, steps: 1, dt: 1.0, tau_m: 1.0, tau_r: 1.0, elapsed: gates[0:0], gates: gates, threads: threads, fresh: false}
+
+        # The rates of the whole network, the last layer's last.
+        def answered(network: DenseNetwork, gates: view[f32], rows: usize, inputs: view[f32], threads: usize) -> darray[f32] error[AdapterError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            rates: mutable darray[f32] = [0.0 for _ in 0..<DenseLayer::neuron_count(DenseNetworks::lent_layers(network)) * rows]
+            _ = |rates|
+                lent = DenseNetworks::lent(network)
+                raise AdapterError.Shape if not DenseLayer::run_block(lent.layers, lent.models, inputs, rates[:], alone(rows, threads, gates))
+            rates
+
+        # Why no more batches were learned from, given the loss of the one that was refused.
+        def stopped_by(loss: f64) -> AdapterError:
+            AdapterError.Shape if loss == loss else AdapterError.Nonfinite
+
+    public:
+        # How many gates so many contexts have, or zero if there are too many.
+        def cells(counts: view[u64], contexts: u64) -> usize can[Abort.Panic]:
+            read_by_all(counts) * contexts.usize() if contexts <= MostContexts else 0
+
+        # What the network answers to rows of inputs, each in its context.
+        def predict(network: DenseNetwork, gates: mutable view[f32], chosen: view[u64], contexts: view[u32], inputs: view[f32], threads: usize, answers: mutable view[f32]) -> void error[AdapterError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            raise AdapterError.Shape if not single(network) or answers.len != NetworkLayout::width(network.counts, NetworkLayout::layers(network.counts)).usize() * contexts.len
+            rates =
+                own: mutable darray[f32] = [1.0 for _ in 0..<read_by_all(network.counts) * contexts.len]
+                _ = |own|
+                    owned = try tables(network.counts, gates, chosen)
+                    raise AdapterError.Shape if not DenseLayer::gather_contexts(owned[:], contexts, own[:], read_by_all(network.counts))
+                try answered(network, own[:], contexts.len, inputs, threads)
+            for place, rate in rates[rates.count - answers.len:].enumerate() |answers|:
+                answers[place] <- rate
+
+        # Learn the gates of the contexts that the rows are in, and nothing else, from one batch after another. Every batch
+        # has a loss.
+        def fit(network: DenseNetwork, gates: mutable view[f32], chosen: view[u64], contexts: view[u32], inputs: view[f32], targets: view[f32], practice: AdapterPractice, losses: mutable view[f64]) -> void error[AdapterError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            raise AdapterError.Setting if practice.rows == 0 or not (practice.eta.f32() - practice.eta.f32() == 0.0)
+            raise AdapterError.Shape if not single(network) or losses.len == 0 or losses.len * practice.rows != contexts.len
+            # A gate would never recover from what it had learned from one.
+            raise AdapterError.Nonfinite if any value in inputs where value - value != 0.0
+            done = |losses|
+                lent = DenseNetworks::lent(network)
+                owned = try tables(network.counts, gates, chosen)
+                DenseLayer::fit_contexts(lent.layers, lent.models, owned[:], contexts, inputs, targets, practice.goal, DenseLayer::Practice{rows: practice.rows, count: practice.rows, shuffled: false, seed: 0, threads: practice.threads}, practice.eta, losses)
+            raise stopped_by(losses[done]) if done != losses.len

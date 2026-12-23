@@ -125,6 +125,11 @@ error of each lesson when a hidden layer needs either, as
 that finds gradients itself can also let each neuron learn as freely as
 [its gradients agree](plasticity.md#learn-freely-where-it-helps), and find how slowly its traces should fade,
 with the functions of [`neurons.elisa`](../src/interface/neurons.elisa).
+`elisa_learn_adapter_fit`, which `elisa_learn_predictions.h` has, fits one
+network to several contexts by gates of their own, as
+[`ContextAdapters`](plasticity.md#learn-a-second-task) does;
+[`adapters.elisa`](../src/interface/adapters.elisa) is its contract, and
+[`adapter_consumer.c`](../tests/interface/adapter_consumer.c) a complete program.
 
 Cells for several networks, one after another, are a population: every call
 takes one in place of a network, shares its networks out among threads and
