@@ -166,14 +166,13 @@ module Representations:
                     assert(rows == 0 or (rows - 1) * width + line.len <= centered.len)
                     assert(rows == 0 or (rows - 1) * width < column.len)
                     Matrices::add_scaled_rows(line, centered, column, width, width, rows)
-                for other in 0..<width:
-                    line[other] <- line[other] * scale
+                line[0:width] *= scale
 
         # Each row asks its neurons to undo what the others' covariances with them predict.
         def push_apart(centered: view[f32], covariance: view[f32], group: Group, push: f32, signals: mutable view[f32], asked: mutable view[f32]) -> void:
             for row in 0..<centered.len / group.count:
-                for place in 0..<group.count:
-                    asked[place] <- 0.0 + covariance[place] * centered[row * group.count]
+                asked[0:group.count] <- [0.0 + covariance_value * centered[row * group.count]
+                                         for covariance_value in covariance[0:group.count]]
                 _ = |asked|
                     remaining = group.count - 1
                     others = covariance[group.count:covariance.len]

@@ -74,9 +74,7 @@ module Activation:
 
         # Each value becomes e raised to its distance below `highest`, which cannot overflow.
         def exponentiate(values: mutable view[f32], first: usize, count: usize, highest: f32) -> void:
-            for position in first..<first + count:
-                values[position] <- expf(values[position] - highest)
+            values[first:first + count] <- [expf(value - highest) for value in values[first:first + count]]
 
         def scale(values: mutable view[f32], first: usize, count: usize, factor: f32) -> void:
-            for position in first..<first + count:
-                values[position] <- values[position] * factor
+            values[first:first + count] *= factor

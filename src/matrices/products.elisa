@@ -103,16 +103,14 @@ module MatrixProducts:
             summed: f32[Size] = summed_lanes[Lanes, Size](loaded_lanes[Lanes, Size](totals, shape, start), rows, scales, shape, start)
             for run in 0..<RUNS:
                 stored: mutable view[f32] = totals[run * shape.total_stride + start + first_stored:run * shape.total_stride + start + Lanes]
-                for lane in 0..<stored.len:
-                    stored[lane] <- summed[run * Lanes + first_stored + lane]
+                stored[:] <- summed[run * Lanes + first_stored:run * Lanes + first_stored + stored.len]
 
         # The starting totals of `Lanes` positions of four runs, from `start`.
         @inline(always)
         def loaded_lanes[Lanes: usize, Size: usize](totals: view[f32], shape: RunShape, start: usize) -> f32[Size]:
             for run in 0..<RUNS |sums: f32[Size] = zeroed| -> sums:
                 loaded: view[f32] = totals[run * shape.total_stride + start:run * shape.total_stride + start + Lanes]
-                for lane in 0..<Lanes:
-                    sums[run * Lanes + lane] <- loaded[lane]
+                sums[run * Lanes:(run + 1) * Lanes] <- loaded[0:Lanes]
 
         # The kernel's sums: each lane's starting total with every row added in order, kept in registers throughout.
         @inline(always)
@@ -230,8 +228,7 @@ module MatrixProducts:
             requires shape.row_count <= CACHED_ROWS and copied.len == COPIED
             for row in 0..<shape.row_count:
                 values: view[f32] = rows[row * shape.row_stride + start:row * shape.row_stride + start + LANES]
-                for lane in 0..<LANES:
-                    copied[row * LANES + lane] <- values[lane]
+                copied[row * LANES:(row + 1) * LANES] <- values[0:LANES]
 
         """
         Adds every row to the first `width` positions of four runs, `Lanes`

@@ -188,8 +188,7 @@ module ContextualLearnerInterface:
                 choice:
                     option[0] <- choice.option
                     chosen[0] <- choice.share
-                    for place, number in choice.situation.enumerate() |chosen|:
-                        chosen[place + 1] <- number
+                    chosen[1:1 + choice.situation.len] <- choice.situation
                     Success
                 error reason:
                     regulating(reason)

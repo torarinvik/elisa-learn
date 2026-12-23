@@ -37,8 +37,7 @@ module LogMixture:
             assert(weights.len > 0)
             normalizer: f64 = Softmax::log_normalizer(weights, peak, 1.0) can Abort.Panic
             raise LogMixtureError.InvalidPrior if not finite(normalizer)
-            for index, weight in weights.enumerate() |weights|:
-                weights[index] <- (weight - peak) - normalizer
+            weights[:] <- [(weight - peak) - normalizer for weight in weights]
             -peak - normalizer
 
         # Add one outcome's contribution to mutual information in nats.
@@ -78,8 +77,8 @@ module LogMixture:
                     for index, loss in losses.enumerate() |best: mutable f64 = 1.7976931348623157e308| -> best:
                         raise LogMixtureError.InvalidLoss if not (loss >= 0.0 and finite(loss))
                         best <- loss if finite(weights[index]) and loss < best
-                for index, weight in weights.enumerate() |work|:
-                    work[index] <- weight - (losses[index] - least) if finite(weight) else weight
+                work[0:weights.len] <- [weight - (losses[index] - least) if finite(weight) else weight
+                                        for index, weight in weights.enumerate()]
                 excess = |work|
                     mass = try checked_mass(weights)
                     (try normalize(work) can Abort.Panic) + log(mass)
@@ -87,6 +86,5 @@ module LogMixture:
             raise LogMixtureError.InvalidLoss if not finite(surprise)
             for index, weight in work.enumerate():
                 raise LogMixtureError.InvalidLoss if finite(weights[index]) and not finite(weight)
-            for index, weight in work.enumerate() |weights|:
-                weights[index] <- weight
+            weights[0:work.len] <- work
             surprise

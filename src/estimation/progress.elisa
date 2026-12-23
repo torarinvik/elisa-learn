@@ -183,8 +183,8 @@ module Progress:
             def write(output: mutable view[f64], step: usize, rate: f64) -> void:
                 share = rate / actions.f64()
                 offset = step * actions
-                for index, chance in probabilities[offset:offset + actions].enumerate() |output|:
-                    output[offset + index] <- (1.0 - rate) * chance + share
+                output[offset:offset + actions] <-
+                    [(1.0 - rate) * chance + share for chance in probabilities[offset:offset + actions]]
 
         # A reset restores both the initial rate and the patience budget before this step.
         def advance(uncertainty: view[f64], progress: view[f64], changed: view[u8], output: mutable view[f64], low: f64, high: f64, speed: f64, patience: usize, remaining: usize, initial: f64) -> ExplorationState? can[ExplorationOutput]:

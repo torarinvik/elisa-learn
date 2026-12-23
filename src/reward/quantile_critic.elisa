@@ -147,8 +147,7 @@ module QuantileCritics:
                 rates: mutable darray[f32] = room(network, observations)
                 worth(network, aims, observations, rates[:])
             return false if found.count != values.len
-            for index, worth in found.enumerate() |values|:
-                values[index] <- worth
+            values[0:found.len] <- found
             true
 
         # The best action for each row, or any at all with the probability EXPLORE.
@@ -158,8 +157,7 @@ module QuantileCritics:
                 rates: mutable darray[f32] = room(network, observations)
                 found = best(network, aims, observations, rates[:])
                 return false if found.count != chosen.len
-                for row, action in found.enumerate() |chosen|:
-                    chosen[row] <- action
+                chosen[0:found.len] <- found
             if explore != 0.0:
                 for row in 0..<chosen.len |chosen|:
                     if KeptRandom::fraction(draws) < explore:

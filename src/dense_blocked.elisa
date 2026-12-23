@@ -230,8 +230,8 @@ extend DenseLayer:
             requires output_count <= padded_count and (sample + MatrixProducts::RUNS) * padded_count <= drives.len
             requires (sample + MatrixProducts::RUNS) * output_count <= rates.len
             for member in sample..<sample + MatrixProducts::RUNS:
-                for output in 0..<output_count:
-                    rates[member * output_count + output] <- drives[member * padded_count + output]
+                rates[member * output_count:(member + 1) * output_count] <-
+                    drives[member * padded_count:member * padded_count + output_count]
 
         # How many inputs every group of four samples adds to a panel's drives before the groups move on to the next inputs.
         const PANEL_CHUNK: usize = 256
@@ -326,8 +326,8 @@ extend DenseLayer:
         # Sends the errors of samples `sample` to `sample + 3` to their inputs through the forward weights.
         def feed_back_four_samples(weights: view[f32], errors: view[f32], feedback: mutable view[f32], sample: usize, input_count: usize, output_count: usize) -> void:
             first: usize = sample * input_count
-            for position in first..<first + MatrixProducts::RUNS * input_count:
-                feedback[position] <- 0.0
+            feedback[first:first + MatrixProducts::RUNS * input_count] <-
+                [0.0 for _ in 0..<MatrixProducts::RUNS * input_count]
             assert(MatrixProducts::NARROWEST <= input_count)
             MatrixProducts::add_rows_to_four(feedback[first:first + MatrixProducts::RUNS * input_count], weights, errors[sample * output_count:(sample + MatrixProducts::RUNS) * output_count], MatrixProducts::RunShape{total_stride: input_count, row_stride: input_count, row_count: output_count, scale_stride: output_count, scale_step: 1}, input_count)
 

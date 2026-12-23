@@ -54,8 +54,7 @@ extend ExpertMixtures:
 
         def begun_tally(mixture: ExpertMixture, shape: MixtureShape) -> RouteTally can[Abort.Panic, Memory.Allocate]:
             clocks = choice(mixture, shape, MixtureChoice::Steps)
-            for expert, steps in MixtureLayout::part(mixture.state, MixturePart::Steps).enumerate() |clocks|:
-                clocks[expert] <- bounded_steps(steps)
+            clocks[:] <- [bounded_steps(steps) for steps in MixtureLayout::part(mixture.state, MixturePart::Steps)]
             RouteTally{usage: [0.u64() for _ in 0..<shape.experts], pending: [0.u32() for _ in 0..<shape.experts], before: clocks.clone()}
 
         def take_up(mixture: ExpertMixture, shape: MixtureShape, tally: RouteTally&) -> void can[Abort.Panic]:

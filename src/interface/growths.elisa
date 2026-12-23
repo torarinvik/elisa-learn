@@ -68,8 +68,7 @@ module GrowthInterface:
                 plan:
                     change[0] <- plan.kept.count.u64()
                     change[1] <- plan.added.u64()
-                    for place, neuron in plan.kept.enumerate():
-                        kept[place] <- neuron
+                    kept[0:plan.kept.len] <- plan.kept
                     Success
                 error reason:
                     refused(reason)
@@ -86,8 +85,7 @@ module GrowthInterface:
             catch LayerCapacities::worth(at(growth), network(counts, cells)):
                 found:
                     return Shape if worth.len != found.count
-                    for neuron, value in found.enumerate():
-                        worth[neuron] <- value
+                    worth[0:found.len] <- found
                     Success
                 error reason:
                     refused(reason)

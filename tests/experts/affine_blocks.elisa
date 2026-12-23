@@ -10,8 +10,7 @@ impl TrainableBlock for Scale:
     type Tape = InputTape
     def forward(self: mutable Self&, inputs: view[f32], answers: mutable view[f32]) -> InputTape error[TrainingFailure]:
         raise TrainingFailure.InvalidForward if inputs.len == 0 or inputs.len != answers.len
-        for i in 0..<inputs.len:
-            answers[i] <- self.factor * inputs[i]
+        answers[0:inputs.len] <- [self.factor * value for value in inputs]
         InputTape{length: inputs.len, factor: self.factor}
     def backward(self: mutable Self&, tape: InputTape, inputs: view[f32], signals: mutable view[f32], share: f32, below: mutable view[f32]) -> bool:
         return false if below.len != tape.length
@@ -28,8 +27,7 @@ impl TrainableBlock for Bias:
     type Tape = usize
     def forward(self: mutable Self&, inputs: view[f32], answers: mutable view[f32]) -> usize error[TrainingFailure]:
         raise TrainingFailure.InvalidForward if inputs.len != answers.len
-        for i in 0..<inputs.len:
-            answers[i] <- inputs[i] + self.value
+        answers[0:inputs.len] <- [input + self.value for input in inputs]
         inputs.len
     def backward(self: mutable Self&, tape: usize, inputs: view[f32], signals: mutable view[f32], share: f32, below: mutable view[f32]) -> bool:
         return false if below.len != tape

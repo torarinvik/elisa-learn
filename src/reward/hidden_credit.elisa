@@ -233,8 +233,7 @@ extend DenseLayer:
 
         def add_head(weights: view[f64], score: f64, slopes: mutable view[f32]) -> void:
             requires slopes.len <= weights.len
-            for feature in 0..<slopes.len:
-                slopes[feature] <- slopes[feature] + (score * weights[feature]).f32()
+            slopes[:] += [(score * weight).f32() for weight in weights[0:slopes.len]]
 
         # The weights' traces come first, a row for each neuron, and the biases' after them.
         def add_layer_traces(traces: mutable view[f32], prospective: view[f32], credits: view[f32], decay: f32) -> void:

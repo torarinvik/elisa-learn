@@ -56,8 +56,8 @@ extend DenseNetworks:
         def pick_columns(source: view[f32], copy: mutable view[f32], columns: view[u32], rows: usize) -> void can[Abort.Panic]:
             requires rows > 0
             return if source.len == 0
-            for place in 0..<copy.len |copy|:
-                copy[place] <- source[place / columns.len * (source.len / rows) + columns[place % columns.len].usize()]
+            copy[:] <- [source[place / columns.len * (source.len / rows) + columns[place % columns.len].usize()]
+                        for place in 0..<copy.len]
 
         # What a layer keeps for each of its weights, and then for each bias, if it keeps any.
         def pick_moments(source: view[f32], copy: mutable view[f32], rows: view[u32], inputs: usize) -> void can[Abort.Panic]:
@@ -144,8 +144,7 @@ extend ExpertMixtures:
 
         # What the state says of the mixture and of each expert. A copy has answered nothing yet, and is awake.
         def remember(source: ExpertMixture, target: ExpertMixture, kept: u64, members: view[u32]) -> void can[Abort.Panic]:
-            for place in 0..<MixtureCell::Fixed:
-                target.state[place] <- source.state[place]
+            target.state[0:MixtureCell::Fixed] <- source.state[0:MixtureCell::Fixed]
             target.state[MixtureCell::Rows] <- target.router.counts[0].f64()
             target.state[MixtureCell::Experts] <- members.len.f64()
             target.state[MixtureCell::Kept] <- kept.f64()

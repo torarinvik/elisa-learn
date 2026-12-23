@@ -111,13 +111,11 @@ module IntrinsicRewards:
         def begin(cells: mutable view[f64], quick: f64, slow: f64, confidence: f64, weights: view[f64]) -> bool can[Abort.Panic]:
             return false if cells.len != CuriosityCell::Count or weights.len != 6
             return false if not (slow > 0.0 and slow < quick and quick <= 1.0 and confidence >= 0.0)
-            for index in 0..<cells.len |cells|:
-                cells[index] <- 0.0
+            cells[:] <- [0.0 for _ in cells]
             cells[CuriosityCell::Quick] <- quick
             cells[CuriosityCell::Slow] <- slow
             cells[CuriosityCell::Confidence] <- confidence
-            for index, weight in weights.enumerate() |cells|:
-                cells[CuriosityCell::Weights + index] <- weight
+            cells[CuriosityCell::Weights:CuriosityCell::Weights + weights.len] <- weights
             true
 
         # Reward every step of a trajectory in one context. Refused arguments change nothing.

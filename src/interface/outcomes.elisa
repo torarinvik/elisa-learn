@@ -54,8 +54,7 @@ module OutcomeInterface:
 
         def written[Number](numbers: view[Number], output: mutable view[Number]) -> void can[Abort.Panic]:
             requires numbers.len == output.len
-            for place, number in numbers.enumerate() |output|:
-                output[place] <- number
+            output[0:numbers.len] <- numbers
 
     public:
         def index(events: ElisaLearnEvents&, offered: view[u64], offsets: mutable view[u64], columns: mutable view[u32], allowed: mutable view[u32], distinct: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:

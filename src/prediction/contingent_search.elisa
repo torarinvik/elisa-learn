@@ -298,8 +298,8 @@ module ContingentSearches:
                 visible: darray[u64] = [known.ways[ways.first + place].observation for place, goes_on in open.enumerate() if goes_on and known.posteriors[(ways.first + place) * known.hypotheses + hypothesis] > 0.0]
                 if visible.count != 0:
                     try moved(known, hypothesis, state(known, belief, hypothesis), visible[:])
-            for place, goes_on in open.enumerate() |known, beliefs|:
-                beliefs[place] <- after(known, belief, ways.first + place) if goes_on else Nothing
+            beliefs[0:open.len] <- [after(known, belief, ways.first + place) if goes_on else Nothing
+                                    for place, goes_on in open.enumerate()]
 
         def after(known: mutable Knowledge&, belief: usize, way: usize) -> u64 can[Abort.Panic, Memory.Allocate]:
             weights: darray[f64] = [known.posteriors[way * known.hypotheses + hypothesis] for hypothesis in 0..<known.hypotheses]

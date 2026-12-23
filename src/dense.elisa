@@ -128,8 +128,7 @@ module DenseLayer:
         # Stores `lanes` into the eight values of `values` from `position`.
         def store_neuron_lanes(values: mutable view[f32], position: usize, lanes: f32[8]) -> void:
             requires position + NEURON_BLOCK <= values.len
-            for lane in 0..<NEURON_BLOCK:
-                values[position + lane] <- lanes[lane]
+            values[position:position + NEURON_BLOCK] <- lanes[0:NEURON_BLOCK]
 
         # Each lane's slope from `before` toward `target` over `decay_time`, as `advance_trace` takes it.
         def lane_slopes(target: f32[8], before: f32[8], decay_time: f32) -> f32[8]:
@@ -487,8 +486,7 @@ module DenseLayer:
             true
 
         def capture_rates(trajectory: mutable view[f32], rates: view[f32], offset: usize) -> void:
-            for element in 0..<rates.len:
-                trajectory[offset + element] <- rates[element]
+            trajectory[offset:offset + rates.len] <- rates
 
         """
         Steps a network once per frame, its last layer driven by `signals`.

@@ -130,8 +130,7 @@ module BinomialBound:
         def settle(levels: view[f64], cutoffs: mutable view[i64], trials: i64, rate: f64, low: i64, high: i64) -> void can[Abort.Panic]:
             return if levels.len == 0
             if high - low == 1:
-                for place in 0..<cutoffs.len |cutoffs|:
-                    cutoffs[place] <- low
+                cutoffs[:] <- [low for _ in cutoffs]
                 return
             middle: i64 = low + (high - low) / 2
             split: usize = passing(levels, cdf_above(middle, trials, rate)) can Abort.Panic
@@ -159,8 +158,7 @@ module BinomialBound:
             assert(all index in 1..<levels.len where levels[index] <= levels[index - 1])
             # Only the prefix passing the zero-count test needs bisection.
             viable: usize = passing(levels, cdf_above(0, trials, rate)) can Abort.Panic
-            for place in viable..<cutoffs.len |cutoffs|:
-                cutoffs[place] <- -1
+            cutoffs[viable:cutoffs.len] <- [-1 for _ in viable..<cutoffs.len]
             return if viable == 0
             high = initial_high(trials, levels[0], rate)
             settle(levels[:viable], cutoffs[:viable], trials, rate, 0, high) can Abort.Panic

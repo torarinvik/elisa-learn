@@ -123,8 +123,7 @@ module Specialists:
         def begin(state: mutable view[f64], experts: usize, rule: SpecialistRule) -> bool can[Abort.Panic]:
             return false if experts == 0 or room(state) < experts or state.len != cells(room(state)) or not (rule.settle >= 1.0)
             return false if rule.good != rule.good or rule.gain != rule.gain or rule.idle != rule.idle or rule.most != rule.most
-            for place in 0..<state.len:
-                state[place] <- 0.0
+            state[:] <- [0.0 for _ in state]
             state[SpecialistCell::Good] <- rule.good
             state[SpecialistCell::Most] <- rule.most
             state[SpecialistCell::Gain] <- rule.gain
@@ -140,8 +139,8 @@ module Specialists:
             return false if experts == 0 or room(state) < experts
             state[SpecialistCell::Experts] <- experts.f64()
             state[SpecialistCell::Seen] <- 0.0
-            for place in SpecialistCell::Track..<SpecialistCell::Fixed:
-                state[place] <- 0.0
+            state[SpecialistCell::Track:SpecialistCell::Fixed] <-
+                [0.0 for _ in SpecialistCell::Track..<SpecialistCell::Fixed]
             for expert in 0..<experts |shares: mutable view[f64] = shares(state, experts), errors: mutable view[f64] = errors(state, experts)| -> true:
                 shares[expert] <- 1.0 / experts.f64()
                 errors[expert] <- 0.0

@@ -82,8 +82,7 @@ module NeuronLearningTests:
             own: mutable OwnedNetwork = try made(1, 0)
             network = DenseNetworks::views(&own)
             for layer in DenseNetworks::lent_layers(network):
-                for place in 0..<layer.weights.len:
-                    layer.weights[place] <- 1.0
+                layer.weights[:] <- [1.0 for _ in layer.weights]
             trainer: mutable SignalTrainer = try trained(network, Decays[1:2])
             reach: mutable TraceReach = try TraceReaches::begin(network, Decays[:], 0.95)
             for number in 0..<5 |reach, trainer|:

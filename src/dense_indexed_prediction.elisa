@@ -155,8 +155,8 @@ extend DenseLayer:
                 action: usize = targets.actions[first + row].usize()
                 # Observed compact targets overwrite every slot, even on scratch reuse.
                 if action == 0 or scratch.width != width:
-                    for slot in 0..<scratch.width:
-                        scratch.values[row * scratch.width + slot] <- 0.0 if forward else missing
+                    scratch.values[row * scratch.width:(row + 1) * scratch.width] <-
+                        [0.0 if forward else missing for _ in 0..<scratch.width]
                 if action != 0:
                     start: usize = row * scratch.width + ((action - 1) * width if scratch.basis == 0 and not forward else 0)
                     for feature in 0..<width:
@@ -178,5 +178,4 @@ extend DenseLayer:
                     layer.error_state[neuron] <- 0.0
                     layer.rates[neuron] <- 0.0
                     layer.errors[neuron] <- 0.0
-                for feature in 0..<layer.feedback.len:
-                    layer.feedback[feature] <- 0.0
+                layer.feedback[:] <- [0.0 for _ in layer.feedback]

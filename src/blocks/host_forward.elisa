@@ -94,8 +94,7 @@ module HostForward:
                 for row in 0..<potentials.len / layer.outputs:
                     Activation::normalise(potentials, row * layer.outputs, layer.outputs)
             else:
-                for index in 0..<potentials.len |potentials|:
-                    potentials[index] <- Activation::rate(layer.kind, potentials[index])
+                potentials[:] <- [Activation::rate(layer.kind, value) for value in potentials]
 
         def shown_targets(layer: HostLayers::Layer, targets: view[f32], rates: view[f32], shown: mutable view[f32]) -> void can[Abort.Panic]:
             for index in 0..<shown.len |shown|:

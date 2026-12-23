@@ -95,8 +95,7 @@ module SuccessorForecasts:
         def probabilities(forecast: view[f64], columns: view[u32], chances: mutable view[f64]) -> void error[SuccessorError] can[Abort.Panic, Memory.Allocate]:
             raise SuccessorError.Shape if columns.len == 0 or chances.len != columns.len or (any column in columns where column.usize() >= forecast.len)
             raise SuccessorError.Nonfinite if any score in forecast where not (score - score == 0.0)
-            for index, column in columns.enumerate() |chances|:
-                chances[index] <- forecast[column.usize()]
+            chances[0:columns.len] <- [forecast[column.usize()] for column in columns]
             if columns.len == 1:
                 chances[0] <- 1.0
             elif columns.len == 2:

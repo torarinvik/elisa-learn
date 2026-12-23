@@ -38,6 +38,5 @@ module Trust:
             evidence: mutable darray[f64] = [Candidates.expected(place) for place in 0..<trust.len]
             score = Beliefs::combine_evidence(trust, evidence[:])
             raise TrustError.Impossible if score != score
-            for place, share in evidence.enumerate():
-                trust[place] <- share
+            trust[0:evidence.len] <- evidence
             score

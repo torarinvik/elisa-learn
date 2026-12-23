@@ -81,5 +81,4 @@ module HyperbolicTangent:
 
         # Replace every number of a row by its hyperbolic tangent.
         def apply(row: mutable view[f64]) -> void:
-            for index in 0..<row.len:
-                row[index] <- of(row[index])
+            row[:] <- [of(value) for value in row]

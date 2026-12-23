@@ -45,8 +45,7 @@ module EstimateCheckpoints:
 
         def copied(source: view[f64], destination: mutable view[f64]) -> void:
             requires source.len == destination.len
-            for place, value in source.enumerate():
-                destination[place] <- value
+            destination[0:source.len] <- source
 
     public:
         def save_noise(estimate: NoiseEstimate, path: cstr) -> void error[CheckpointError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

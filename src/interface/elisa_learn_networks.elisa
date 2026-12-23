@@ -208,8 +208,7 @@ module NetworkInterface:
                     length[0] <- words.count.u64()
                     return Success if text.len == 0
                     return Shape if text.len < words.count
-                    for place, byte in words.enumerate():
-                        text[place] <- byte
+                    text[0:words.len] <- words
                     Success
                 error reason:
                     refused(reason)

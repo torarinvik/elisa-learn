@@ -276,8 +276,7 @@ module BranchSearches:
         def begin(search: BranchSearch, rule: SearchRule) -> void error[SearchError] can[Abort.Panic]:
             raise SearchError.Setting if rule.width == 0 or rule.horizon == 0 or rule.budget == 0 or rule.room == 0
             raise SearchError.Shape if search.counts.len.u64() != counts_length(rule.room) or search.scores.len.u64() != rule.room + 1
-            for index in 0..<search.counts.len |search|:
-                search.counts[index] <- 0
+            search.counts[:] <- [0 for _ in search.counts]
             search.counts[SearchCount::Queueing] <- 1 if rule.queueing else 0
             search.counts[SearchCount::Width] <- rule.width
             search.counts[SearchCount::Horizon] <- rule.horizon
@@ -303,11 +302,10 @@ module BranchSearches:
             try checked(search)
             raise SearchError.Setting if room < search.counts[SearchCount::Room]
             try begin(larger, SearchRule{queueing: search.counts[SearchCount::Queueing] != 0, width: search.counts[SearchCount::Width], horizon: search.counts[SearchCount::Horizon], budget: search.counts[SearchCount::Budget], room: room})
-            for number in SearchCount::Evaluated..<SearchCount::Fixed:
-                larger.counts[number] <- search.counts[number]
+            larger.counts[SearchCount::Evaluated:SearchCount::Fixed] <-
+                search.counts[SearchCount::Evaluated:SearchCount::Fixed]
             for index in 0..<SearchColumn::Columns:
+                source = column(search, index)
                 target = column(larger, index)
-                for place, value in column(search, index).enumerate() |target|:
-                    target[place] <- value
-            for place, score in search.scores.enumerate():
-                larger.scores[place] <- score
+                target[0:source.len] <- source
+            larger.scores[0:search.scores.len] <- search.scores

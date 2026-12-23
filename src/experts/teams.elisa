@@ -219,5 +219,4 @@ module TeamCheckpoints:
             numbers: mutable darray[f64] = [0.0 for _ in team.cells]
             try DoubleFiles::load(numbers[:], magic(), path)
             raise CheckpointError.Format if not Teams::usable(Team{cells: numbers[:]})
-            for place, value in numbers.enumerate():
-                team.cells[place] <- value
+            team.cells[0:numbers.len] <- numbers

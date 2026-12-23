@@ -71,8 +71,7 @@ module Hierarchies:
             PredictiveCoding::Search{top: part(hierarchy, levels(hierarchy.counts) - 1, HierarchyPart::Values), prior: prior.f32(), rounds: rounds}
 
         def cleared(values: mutable view[f32]) -> void can[Abort.Panic]:
-            for place in 0..<values.len |values|:
-                values[place] <- 0.0
+            values[:] <- [0.0 for _ in values]
 
         # Room for what rows of the level above predict of this one.
         def room_below(level: PredictiveCoding::Level, activities: usize) -> darray[f32] can[Abort.Panic, Memory.Allocate]:

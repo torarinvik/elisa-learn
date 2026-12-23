@@ -194,8 +194,7 @@ module Tables:
         # Append a label's text at FIRST, and answer where it ends.
         def labelled(label: view[u8], first: usize, room: mutable view[u8]) -> usize? can[Abort.Panic]:
             return null if label.len > room.len - first
-            for place, byte in label.enumerate() |room|:
-                room[first + place] <- byte
+            room[first:first + label.len] <- label
             first + label.len
 
     public:

@@ -22,8 +22,7 @@ extend Situations:
         def begin(belief: SituationBelief, prior: view[f64]) -> void error[SituationError]:
             raise SituationError.Shape if belief.cells.len != length(prior.len) or not sums_to_one(prior)
             belief.cells[0] <- 0.0
-            for place, share in prior.enumerate():
-                belief.cells[place + 1] <- share
+            belief.cells[1:1 + prior.len] <- prior
 
         # Let the situation change by the matrix at MATRIX for so many steps. From then on the table at TABLE says what can be seen.
         def advance(belief: SituationBelief, model: Model, matrix: usize, table: usize, steps: usize) -> void error[SituationError] can[Abort.Panic, Memory.Allocate]:
@@ -56,8 +55,7 @@ extend Situations:
             next: mutable darray[f64] = [0.0 for _ in shares]
             raise SituationError.Shape if not Beliefs::advance_steps(shares, transition, steps, next[:])
             if steps % 2 != 0:
-                for place, share in next.enumerate():
-                    shares[place] <- share
+                shares[0:next.len] <- next
 
         # How likely each situation makes this outcome by the table.
         def likelihoods_of(model: Model, size: usize, table: usize, outcome: usize) -> darray[f64] error[SituationError] can[Abort.Panic, Memory.Allocate]:

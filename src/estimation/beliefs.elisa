@@ -14,8 +14,7 @@ module Beliefs:
                     transition.len / size != size or transition.len % size != 0
                 before: mutable darray[f64] = []
                 before <- before.resize(size)
-                for place in 0..<size:
-                    before[place] <- belief[place]
+                before[0:size] <- belief[0:size]
                 Linear::multiply(before[0:before.count], transition, size, belief)
             true
 
@@ -67,17 +66,14 @@ module Beliefs:
                     sensor = sensors[action.usize()]
                     if step != 0:
                         Linear::multiply(belief, sensor.transition, size, scratch)
-                        for index, value in scratch.enumerate():
-                            belief[index] <- value
+                        belief[0:scratch.len] <- scratch
                     if observations[step] != 0:
                         evidence: f64 = |belief|
                             end = observations[step].usize() * size
                             weigh(belief, sensor.columns[end - size:end])
                         return false if evidence != evidence
-                for index, value in belief.enumerate():
-                    rows[step * size + index] <- value
-            for index in 0..<size:
-                later[index] <- 1.0
+                rows[step * size:step * size + belief.len] <- belief
+            later[0:size] <- [1.0 for _ in 0..<size]
             for turn in 0..<actions.len |later, scratch, rows| -> true:
                 step = actions.len - turn - 1
                 return false if not smooth_row(rows[step * size:(step + 1) * size], later)
@@ -214,12 +210,11 @@ module Beliefs:
 
         def renew_particles(cloud: Particles, work: ParticleWorkspace, width: usize) -> void:
             requires width > 0
-            for index, value in cloud.states.enumerate():
-                work.snapshot[index] <- value
+            work.snapshot[0:cloud.states.len] <- cloud.states
             for index, chosen in work.chosen.enumerate() |uniform: f64 = 1.0 / cloud.weights.len.f64()|:
                 cloud.weights[index] <- uniform
-                for column in 0..<width:
-                    cloud.states[index * width + column] <- work.snapshot[chosen.usize() * width + column]
+                cloud.states[index * width:(index + 1) * width] <-
+                    work.snapshot[chosen.usize() * width:chosen.usize() * width + width]
 
         def select_guesses(weights: view[f64], draw: f64, chosen: mutable view[u32]) -> void:
             for guess in 0..<chosen.len |place: usize = 0, passed: f64 = weights[0]|:
@@ -246,8 +241,7 @@ module Beliefs:
                 not sequence_fits(trust.len, chance, likelihoods.len, scratch.len, scores.len, block)
                 not combine_rows(trust, scratch, chance, likelihoods, scores, block, 0)
             if scores.len % 2 != 0:
-                for index, weight in scratch.enumerate():
-                    trust[index] <- weight
+                trust[0:scratch.len] <- scratch
             true
 
         # Keep the prior untouched so the caller can publish the posterior
@@ -276,18 +270,15 @@ module Beliefs:
         def weigh_guesses(weights: mutable view[f64], evidence: mutable view[f64], renew: f64, draw: f64, chosen: mutable view[u32]) -> Weighed:
             score = combine_evidence(weights, evidence)
             return Weighed{score: score, renewed: false} if score != score
-            for place, weight in evidence.enumerate():
-                weights[place] <- weight
+            weights[0:evidence.len] <- evidence
             renewed = resample(weights, draw, chosen) < renew * weights.len.f64()
-            for place in 0..<(weights.len if renewed else 0):
-                weights[place] <- 1.0 / weights.len.f64()
+            weights[:] <- [1.0 / weights.len.f64() for _ in weights] if renewed
             Weighed{score: score, renewed: renewed}
 
         # Keep the prior intact until every estimator has supplied its evidence.
         def combine_evidence(trust: view[f64], evidence: mutable view[f64]) -> f64:
             return 0.0 / 0.0 if evidence.len != trust.len
-            for index, own in trust.enumerate():
-                evidence[index] <- evidence[index] + (log(own) if own > 0.0 else -1.0 / 0.0)
+            evidence[0:trust.len] += [(log(own) if own > 0.0 else -1.0 / 0.0) for own in trust]
             normalise(evidence)
 
         # Turns log weights into weights that add up to one, and returns the log of what they added up to.
@@ -298,8 +289,7 @@ module Beliefs:
             return 0.0 / 0.0 if not highest > -1.0 / 0.0
             total: f64 = for value in logs |total: f64 = 0.0| -> total:
                 total <- total + exp(value - highest)
-            for place in 0..<logs.len:
-                logs[place] <- exp(logs[place] - highest) / total
+            logs[:] <- [exp(value - highest) / total for value in logs]
             highest + log(total)
 
     private:
@@ -321,8 +311,7 @@ module Beliefs:
             peak = for value in later |peak: f64 = 0.0| -> peak:
                 peak <- value if value > peak else peak
             if peak > 0.0:
-                for index in 0..<later.len:
-                    later[index] <- later[index] / peak
+                later[:] /= peak
 
         def sequence_fits(count: usize, chance: f64, entries: usize, scratch: usize, steps: usize, block: usize) -> bool:
             return false if:
@@ -391,8 +380,8 @@ module Beliefs:
         def settle_outcome(belief: view[f64], chances: view[f64], probe: Probe, action: usize, outcome: usize, after: mutable view[f64]) -> f64:
             chance: f64 = outcome_chance(belief, chances, probe.outcomes, outcome)
             if chance > 1.0e-12:
-                for situation in 0..<belief.len:
-                    after[situation] <- belief[situation] * chances[situation * probe.outcomes + outcome] / chance
+                after[0:belief.len] <- [belief[situation] * chances[situation * probe.outcomes + outcome] / chance
+                                        for situation in 0..<belief.len]
                 if probe.transitions.len != 0:
                     _ = advance(after, probe.transitions[action * belief.len * belief.len:(action + 1) * belief.len * belief.len])
             chance

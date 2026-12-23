@@ -97,8 +97,7 @@ module Outcomes:
         # Turns each score into the chance of a yes that it stands for.
         def chances(scores: view[f32], chances: mutable view[f32]) -> bool:
             return false if scores.len != chances.len
-            for position in 0..<scores.len:
-                chances[position] <- yes_probability(scores[position])
+            chances[0:scores.len] <- [yes_probability(value) for value in scores]
             true
 
         # Turns rows of scores into rows of probabilities.
@@ -112,18 +111,15 @@ module Outcomes:
         def probabilities_in_place(scores: mutable view[f32]) -> f32:
             requires scores.len > 0
             highest: f32 = largest(scores)
-            for option in 0..<scores.len:
-                scores[option] <- expf(scores[option] - highest)
+            scores[:] <- [expf(value - highest) for value in scores]
             total: f32 = sum_of(scores)
-            for option in 0..<scores.len:
-                scores[option] <- scores[option] / total
+            scores[:] /= total
             highest + logf(total)
 
         # Turns spread outputs into the variances they stand for.
         def variances(spreads: view[f32], floor: f32, variance: mutable view[f32]) -> bool:
             return false if spreads.len != variance.len
-            for position in 0..<spreads.len:
-                variance[position] <- variance_of(spreads[position], floor)
+            variance[0:spreads.len] <- [variance_of(value, floor) for value in spreads]
             true
 
         # What a row of a mixture likelihood guesses, the most probable first: a share for each guess, and rows of means and
@@ -136,8 +132,7 @@ module Outcomes:
                 rank = place_of(chance[:], part)
                 middle = shares.len + part * features
                 shares[rank] <- share
-                for feature in 0..<features |means|:
-                    means[rank * features + feature] <- row[middle + feature]
+                means[rank * features:(rank + 1) * features] <- row[middle:middle + features]
                 _ = variances(row[middle + means.len:middle + means.len + features], floor, variance[rank * features:(rank + 1) * features])
             true
 
@@ -309,8 +304,8 @@ module Outcomes:
 
         # How much each part must explain of a row is its share of the row's likelihood.
         def mixture_row(rates: view[f32], targets: view[f32], floor: f32, weight: f32, shares: mutable view[f64], signals: mutable view[f32]) -> f64:
-            for part in 0..<shares.len:
-                shares[part] <- rates[part].f64() + part_likelihood(rates, targets, part, shares.len, floor)
+            shares[:] <- [rates[part].f64() + part_likelihood(rates, targets, part, shares.len, floor)
+                          for part in 0..<shares.len]
             return no_loss() if shares.len == 0
             joint: f64 = share_out(shares)
             prior: f64 = log_sum(rates[0:shares.len])
@@ -340,8 +335,7 @@ module Outcomes:
             total: f64 = for position in 0..<values.len |total: f64 = 0.0, values| -> total:
                 values[position] <- exp(values[position] - highest)
                 total <- total + values[position]
-            for position in 0..<values.len:
-                values[position] <- values[position] / total
+            values[:] /= total
             highest + log(total)
 
         # The logarithm of the sum of what `values` are the logarithms of.

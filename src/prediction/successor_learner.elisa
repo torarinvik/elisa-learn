@@ -116,8 +116,7 @@ module SuccessorLearning:
             layers = DenseNetworks::lent_layers(network)
             raise SuccessorLearningError.Shape if membranes.len != Imagination::neurons(layers)
             for layer in layers |membranes, first: usize = 0|:
-                for index, value in layer.soma[0:layer.bias.len].enumerate() |membranes|:
-                    membranes[first + index] <- value
+                membranes[first:first + layer.bias.len] <- layer.soma[0:layer.bias.len]
                 first <- first + layer.bias.len
 
         # Move states on by one observation each, which the network does not notice.

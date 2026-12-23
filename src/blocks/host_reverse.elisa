@@ -164,8 +164,7 @@ module HostReverse:
 
         # Replace each credit by GAIN times itself less GAIN - 1 times its smoothed self.
         def lift(line: Line, smooth: mutable view[f32], gain: f32, rate: f32) -> void can[Abort.Panic]:
-            for step in 0..<line.count |smooth|:
-                smooth[step] <- line.values[step * line.stride]
+            smooth[0:line.count] <- [line.values[step * line.stride] for step in 0..<line.count]
             smooth_both_ways(Line{values: smooth, stride: 1, count: line.count}, rate)
             for step in 0..<line.count |line|:
                 line.values[step * line.stride] <- gain * line.values[step * line.stride] - (gain - 1.0) * smooth[step]

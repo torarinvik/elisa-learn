@@ -26,8 +26,7 @@ extend DenseLayer:
                         for row, context in contexts.enumerate():
                             source = context.usize() * table.width
                             destination = start + row * table.width
-                            for column, value in table.values[source:source + table.width].enumerate():
-                                gates[destination + column] <- value
+                            gates[destination:destination + table.width] <- table.values[source:source + table.width]
                         end <- start + contexts.len * table.width
                 Matrices::fill(gates[stop:], 1.0)
             true

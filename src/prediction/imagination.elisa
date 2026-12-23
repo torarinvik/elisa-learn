@@ -28,18 +28,15 @@ module Imagination:
         def gathered(rows: view[f32], stride: usize, first: usize, width: usize, part: mutable view[f32]) -> void can[Abort.Panic]:
             requires stride > 0
             for row in 0..<rows.len / stride |part|:
-                for index, value in rows[row * stride + first:row * stride + first + width].enumerate() |part|:
-                    part[row * width + index] <- value
+                part[row * width:(row + 1) * width] <- rows[row * stride + first:row * stride + first + width]
 
         def scattered(part: view[f32], stride: usize, first: usize, width: usize, rows: mutable view[f32]) -> void can[Abort.Panic]:
             requires stride > 0
             for row in 0..<rows.len / stride |rows|:
-                for index, value in part[row * width:(row + 1) * width].enumerate() |rows|:
-                    rows[row * stride + first + index] <- value
+                rows[row * stride + first:row * stride + first + width] <- part[row * width:(row + 1) * width]
 
         def copied(source: view[f32], copy: mutable view[f32]) -> void can[Abort.Panic]:
-            for index, value in source.enumerate() |copy|:
-                copy[index] <- value
+            copy[0:source.len] <- source
 
         # Whether each layer's weights fit its bias and the layer below it, from observations of WIDTH values.
         def chained(layers: darray[DenseLayer::LayerBuffers], width: usize) -> bool can[Abort.Panic]:

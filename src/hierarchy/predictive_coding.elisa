@@ -148,13 +148,11 @@ module PredictiveCoding:
             invert(stage.trust)
 
         def invert(values: mutable view[f32]) -> void:
-            for place in 0..<values.len:
-                values[place] <- 1.0 / values[place]
+            values[:] <- [1.0 / value for value in values]
 
         # An upper bound on how steep the weighed misses become as one unit of the level above `position` moves, for each of them.
         def fill_steepness(levels: darray[Level], search: Search, position: usize, steepness: mutable view[f32]) -> void:
-            for unit in 0..<steepness.len:
-                steepness[unit] <- own_precision(levels, search, position, unit)
+            steepness[:] <- [own_precision(levels, search, position, unit) for unit in 0..<steepness.len]
             for unit in 0..<levels[position].bias.len |width: usize = steepness.len|:
                 add_steepness(levels[position].weights[unit * width:(unit + 1) * width], levels[position].variance[unit], steepness)
 
@@ -324,8 +322,7 @@ module PredictiveCoding:
 
         def fill_squares(values: view[f32], squares: mutable view[f32]) -> void:
             requires values.len == squares.len
-            for place in 0..<values.len:
-                squares[place] <- values[place] * values[place]
+            squares[0:values.len] <- [value * value for value in values]
 
         # How precise each value is: not at all where it was not seen.
         def trust_seen(values: view[f32], variance: view[f32], trust: mutable view[f32]) -> void:

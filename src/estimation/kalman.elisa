@@ -175,8 +175,8 @@ module Kalman:
                 model.transition
 
             def observe(step: usize, mean: view[f64], predicted: mutable view[f64]) -> view[f64]:
-                for row in 0..<predicted.len:
-                    predicted[row] <- dot(model.observation[row * mean.len:(row + 1) * mean.len], mean)
+                predicted[:] <-
+                    [dot(model.observation[row * mean.len:(row + 1) * mean.len], mean) for row in 0..<predicted.len]
                 model.observation
 
         def moved_number(transition: view[f64], mean: view[f64], control: view[f64], action: view[f64]) -> f64:
@@ -185,8 +185,7 @@ module Kalman:
 
         def apply_prediction(belief: Gaussian, transition: view[f64], noise: view[f64], size: usize, workspace: mutable view[f64]) -> void:
             requires size > 0
-            for row in 0..<size:
-                belief.mean[row] <- workspace[row]
+            belief.mean[0:size] <- workspace[0:size]
             spread_using(belief, transition, noise, size, workspace)
 
         def save_state(source: Gaussian, destination: Gaussian) -> void:
@@ -209,10 +208,9 @@ module Kalman:
                 load(filtered, index, state)
 
         def load(filtered: Filtered, index: usize, state: Gaussian) -> void:
-            for place in 0..<state.mean.len:
-                state.mean[place] <- filtered.mean[index * state.mean.len + place]
-            for place in 0..<state.covariance.len:
-                state.covariance[place] <- filtered.covariance[index * state.covariance.len + place]
+            state.mean[:] <- filtered.mean[index * state.mean.len:(index + 1) * state.mean.len]
+            state.covariance[:] <-
+                filtered.covariance[index * state.covariance.len:(index + 1) * state.covariance.len]
 
         def history_fits(history: Gaussian, expected: Gaussian, transitions: view[f64], size: usize) -> bool:
             requires size > 0
@@ -247,8 +245,7 @@ module Kalman:
             requires size > 0
             Linear::multiply(transition, belief.covariance, size, moved)
             Linear::multiply_transposed(moved, transition, size, belief.covariance)
-            for place in 0..<size * size:
-                belief.covariance[place] <- belief.covariance[place] + noise[place]
+            belief.covariance[0:size * size] += [noise_value for noise_value in noise[0:size * size]]
             Linear::symmetrise(belief.covariance, size)
 
         # How many of the numbers are numbers.
@@ -302,21 +299,19 @@ module Kalman:
                 if miss[place] == miss[place]:
                     sight.places[row] <- place.u32()
                     sight.miss[row] <- miss[place]
-                    for column in 0..<size:
-                        sight.seen[row * size + column] <- seen[place * size + column]
+                    sight.seen[row * size:(row + 1) * size] <- seen[place * size:(place + 1) * size]
                     row <- row + 1
 
         def add_noise(sight: Sight, noise: view[f64], width: usize) -> void:
             for row in 0..<sight.rows:
-                for column in 0..<sight.rows:
-                    sight.variation[row * sight.rows + column] <- sight.variation[row * sight.rows + column] + noise[sight.places[row].usize() * width + sight.places[column].usize()]
+                sight.variation[row * sight.rows:(row + 1) * sight.rows] +=
+                    [noise[sight.places[row].usize() * width + place.usize()] for place in sight.places[0:sight.rows]]
 
         def apply_sight(belief: Gaussian, sight: Sight, solved: mutable view[f64], count: usize) -> f64:
             requires count > 0
             log_size: f64 = Linear::factor(sight.variation, sight.rows)
             return log_size if log_size != log_size
-            for place in 0..<sight.rows:
-                solved[place] <- sight.miss[place]
+            solved[0:sight.rows] <- sight.miss[0:sight.rows]
             Linear::solve(sight.variation, count, solved)
             move_mean(belief.mean, sight, solved)
             narrow(belief, sight, count)
@@ -353,8 +348,7 @@ module Kalman:
         # The covariance of this state with the next, over the next one's.
         def find_gain(now: Gaussian, expected: Gaussian, transition: view[f64], back: Back, size: usize) -> bool:
             requires size > 0
-            for place in 0..<back.work.len:
-                back.work[place] <- expected.covariance[place]
+            back.work[:] <- expected.covariance[0:back.work.len]
             return false if not Linear::factors(back.work, size)
             Linear::multiply_transposed(now.covariance, transition, size, back.gain)
             Linear::solve(back.work, size, back.gain)
@@ -365,10 +359,8 @@ module Kalman:
             for row in 0..<size:
                 now.mean[row] <- for column in 0..<size |mean: f64 = now.mean[row]| -> mean:
                     mean <- mean + back.gain[row * size + column] * (later.mean[column] - expected.mean[column])
-            for place in 0..<back.gap.len:
-                back.gap[place] <- later.covariance[place] - expected.covariance[place]
+            back.gap[:] <- [later.covariance[place] - expected.covariance[place] for place in 0..<back.gap.len]
             Linear::multiply(back.gain, back.gap, size, back.work)
             Linear::multiply_transposed(back.work, back.gain, size, back.gap)
-            for place in 0..<back.gap.len:
-                now.covariance[place] <- now.covariance[place] + back.gap[place]
+            now.covariance[0:back.gap.len] += [value for value in back.gap]
             Linear::symmetrise(now.covariance, size)

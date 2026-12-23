@@ -202,12 +202,9 @@ module RouteSearches:
         # Write a route down where there is room for it, and answer whether there is.
         def written(found: Route&, room: RouteRoom) -> bool can[Abort.Panic]:
             return false if found.codes.count > room.codes.len or found.choices.count > room.choices.len or found.vectors.count > room.vectors.len
-            for place, choice in found.choices.enumerate() |room|:
-                room.choices[place] <- choice
-            for place, value in found.vectors.enumerate() |room|:
-                room.vectors[place] <- value
-            for place, value in found.codes.enumerate() |room|:
-                room.codes[place] <- value
+            room.choices[0:found.choices.len] <- found.choices
+            room.vectors[0:found.vectors.len] <- found.vectors
+            room.codes[0:found.codes.len] <- found.codes
             true
 
         # Look for a route and write it down, and answer how many steps it has and how far from the goal it ends.

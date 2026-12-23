@@ -80,8 +80,7 @@ module ExpertNetworkInterface:
     public:
         def nest(counts: mutable view[u64], behind: u64, inputs: u64, outputs: u64, moments: u64) -> i32 can[Abort.Panic]:
             return refused(MixtureError.Shape) if counts.len != NestedCount::Count
-            for place, count in MixtureLayout::nested_counts(behind, inputs, outputs, moments).enumerate() |counts|:
-                counts[place] <- count
+            counts[:] <- MixtureLayout::nested_counts(behind, inputs, outputs, moments)
             0 if behind > 0 and MixtureLayout::fits_within(counts) else refused(MixtureError.Shape)
 
         def answer(mixtures: view[ElisaLearnMixture], threads: u32, inputs: view[f32], exploring: u32, answers: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:

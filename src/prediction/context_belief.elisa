@@ -128,20 +128,18 @@ module ContextBeliefs:
                 total = ExactSum::of(weights)
                 prior = priors(belief)
                 prior[weights.len] <- belief[ContextSetting::Unknown]
-                for index, weight in weights.enumerate() |prior|:
-                    prior[index] <- Linear::quotient(weight, total) * (1.0 - belief[ContextSetting::Unknown])
+                prior[0:weights.len] <-
+                    [Linear::quotient(weight, total) * (1.0 - belief[ContextSetting::Unknown]) for weight in weights]
             _ =
                 present = probabilities(belief)
-                for index, chance in priors(belief).enumerate() |present|:
-                    present[index] <- chance
+                present[:] <- priors(belief)
 
         # Give every candidate its share of the masses that these logarithms stand for, the largest being finite.
         def share(belief: mutable view[f64], logarithms: view[f64], largest: f64) -> void can[Abort.Panic, Memory.Allocate]:
             masses: darray[f64] = [exp(value - largest) for value in logarithms]
             total = ExactSum::of(masses[:])
             present = probabilities(belief)
-            for index, mass in masses.enumerate() |present|:
-                present[index] <- Linear::quotient(mass, total)
+            present[0:masses.len] <- [Linear::quotient(mass, total) for mass in masses]
 
     public:
         # How long a belief over so many known contexts is, or zero where there can be none.
@@ -179,15 +177,13 @@ module ContextBeliefs:
         def read(belief: mutable view[f64], chances: mutable view[f64]) -> void error[ContextError] can[Abort.Panic]:
             try checked(belief)
             raise ContextError.Shape if chances.len != candidates(belief)
-            for index, chance in probabilities(belief).enumerate() |chances|:
-                chances[index] <- chance
+            chances[:] <- probabilities(belief)
 
         # The chances before the next outcome is seen. A context without any needs no forecast.
         def expect(belief: view[f64], chances: mutable view[f64]) -> void error[ContextError] can[Abort.Panic]:
             try checked(belief)
             raise ContextError.Shape if chances.len != candidates(belief)
-            for index in 0..<chances.len |chances|:
-                chances[index] <- expected(belief, index)
+            chances[:] <- [expected(belief, index) for index in 0..<chances.len]
 
         # Weigh the contexts by what an action really led to.
         def observe(belief: mutable view[f64], forecasts: ContextForecasts, actual: view[f64]) -> void error[ContextError] can[Abort.Panic, Memory.Allocate]:

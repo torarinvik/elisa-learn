@@ -45,10 +45,8 @@ module RidgeLearners:
             raise LearnerError.Shape if learner.cells.len != try cells(learner.counts[0], learner.counts[1])
 
         def committed(learner: RidgeLearner, upper: view[f64], targets: view[f64], added: u64) -> void can[Abort.Panic]:
-            for index, value in upper.enumerate() |learner|:
-                learner.cells[index] <- value
-            for index, value in targets.enumerate() |learner|:
-                learner.cells[upper.len + index] <- value
+            learner.cells[0:upper.len] <- upper
+            learner.cells[upper.len:upper.len + targets.len] <- targets
             learner.counts[2] <- learner.counts[2] + added
             learner.counts[3] <- learner.counts[3] + 1
             learner.counts[4] <- 0
@@ -92,14 +90,12 @@ module RidgeLearners:
         def begin(learner: RidgeLearner, width: u64, outputs: u64, penalty: f64) -> void error[LearnerError] can[Abort.Panic]:
             raise LearnerError.Shape if learner.counts.len != Counts or learner.cells.len != try cells(width, outputs)
             raise LearnerError.Diagonal if not (penalty > 0.0 and penalty < 1.0 / 0.0)
-            for index in 0..<learner.cells.len |learner|:
-                learner.cells[index] <- 0.0
+            learner.cells[:] <- [0.0 for _ in learner.cells]
             for row in 0..<width.usize() |learner, offset: mutable usize = 0|:
                 learner.cells[offset] <- sqrt(penalty)
                 offset <- offset + (width.usize() - row)
             initial: u64[5] = [width, outputs, 0, 0, 1]
-            for index in 0..<Counts |learner|:
-                learner.counts[index] <- initial[index]
+            learner.counts[0:Counts] <- initial[0:Counts]
 
         # Keep SHARES learners' worth of one prior from being counted more than once
         # when they are merged. Use before the first observation of a share.
@@ -156,10 +152,7 @@ module RidgeLearners:
                     pass
                 error reason:
                     raise translated(reason)
-            _ =
-                start = learner.cells.len - solved.count
-                for index, value in solved.enumerate() |learner|:
-                    learner.cells[start + index] <- value
+            learner.cells[learner.cells.len - solved.count:learner.cells.len] <- solved
             learner.counts[4] <- 1
 
         # Copy out one row of coefficients per feature.
@@ -167,8 +160,7 @@ module RidgeLearners:
             try checked(learner)
             raise LearnerError.Unsolved if learner.counts[4] == 0
             raise LearnerError.Shape if output.len != width(learner) * outputs(learner)
-            for index, value in weights(learner).enumerate() |output|:
-                output[index] <- value
+            output[:] <- weights(learner)
 
         # One row of means per row of features.
         def predict(learner: RidgeLearner, features: view[f64], means: mutable view[f64]) -> void error[LearnerError] can[Abort.Panic]:

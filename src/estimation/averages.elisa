@@ -102,8 +102,7 @@ module Averages:
         def forget(watch: Watch, feature: usize) -> void:
             watch.usual.count[feature] <- 0.0
             watch.usual.variance[feature] <- 0.0
-            for place in 5 * feature..<5 * feature + 4:
-                watch.drifted[place] <- 0.0
+            watch.drifted[5 * feature:5 * feature + 4] <- [0.0 for _ in 0..<4]
 
         def bounded(value: f64, size: f64) -> f64:
             return size if value > size

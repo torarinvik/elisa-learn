@@ -71,8 +71,7 @@ module Samples:
                 first =
                     row = index / (steps * batch) * batch + index % batch
                     row % count * steps * width + index / batch % steps * width
-                for place in 0..<width |frames|:
-                    frames[index * width + place] <- sequences[first + place]
+                frames[index * width:(index + 1) * width] <- sequences[first:first + width]
 
         # Each number of a frame averaged over all frames.
         def averages(frames: view[f64], means: mutable view[f64]) -> bool can[Abort.Panic, Memory.Allocate]:

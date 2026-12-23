@@ -86,8 +86,7 @@ module StateTracks:
 
         def copied(source: view[f64], destination: mutable view[f64]) -> void:
             requires source.len == destination.len
-            for place, value in source.enumerate():
-                destination[place] <- value
+            destination[0:source.len] <- source
 
         def copy_belief(source: Kalman::Gaussian, destination: Kalman::Gaussian) -> void:
             requires source.mean.len == destination.mean.len and source.covariance.len == destination.covariance.len

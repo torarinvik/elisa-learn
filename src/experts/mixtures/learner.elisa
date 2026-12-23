@@ -72,8 +72,7 @@ module ExpertMixtures:
             value - value == 0.0
 
         def filled[Number](values: mutable view[Number], value: Number) -> void:
-            for place in 0..<values.len:
-                values[place] <- value
+            values[:] <- [value for _ in values]
 
         # The networks of a mixture's experts, each with the counts that it shares or has to itself. One that is a mixture
         # itself has no cells.
@@ -271,8 +270,7 @@ module ExpertMixtures:
                     steps[expert] <- bounded_steps(taken[expert])
                 raise MixtureError.Shape if lent.layers.count != 0 and not DenseNetworks::descend_team(mixture.router, lent.layers, rule, DenseLayer::Team{depths: choice(mixture, shape, MixtureChoice::Depths), starts: waiting, threads: rule.threads.usize()}, space(mixture, shape, MixtureSpace::Gradients), choice(mixture, shape, MixtureChoice::Steps), lent.offsets[:])
             if rule.adam:
-                for expert, depth in choice(mixture, shape, MixtureChoice::Depths).enumerate() |taken|:
-                    taken[expert] <- taken[expert] + (1.0 if depth != 0 else 0.0)
+                taken[:] += [1.0 if depth != 0 else 0.0 for depth in choice(mixture, shape, MixtureChoice::Depths)]
 
         # Whether any gradient waits for a step.
         def waits(mixture: ExpertMixture, shape: MixtureShape) -> bool can[Abort.Panic]:

@@ -109,12 +109,10 @@ module BlockLearners:
             networks = try networks_of(learner.network)
             raise BlockError.Setting if not NetworkLayout::learns_weights_alone(learner.network.counts) or (BlockRules::divides(rule.curvature) and learner.network.counts[4] != 0)
             raise BlockError.Shape if learner.progress.len != BlockProgress::Count or learner.values.len != (try values(learner.network.counts, networks, rule))
-            for index in 0..<learner.progress.len |learner|:
-                learner.progress[index] <- 0
+            learner.progress[:] <- [0 for _ in learner.progress]
             learner.progress[BlockProgress::Curved] <- 1 if BlockRules::divides(rule.curvature) else 0
             learner.progress[BlockProgress::Block] <- rule.curvature.block.u64()
-            for index in 0..<learner.values.len |learner|:
-                learner.values[index] <- 0.0
+            learner.values[:] <- [0.0 for _ in learner.values]
             for index in 0..<networks:
                 values = member(learner, index)
                 values[Damping] <- rule.curvature.damping if rule.curvature.damping > rule.curvature.floor else rule.curvature.floor

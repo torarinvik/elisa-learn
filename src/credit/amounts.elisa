@@ -28,8 +28,7 @@ extend Amounts:
         # Copies `factor` times a buffer to the front of one at least as long, and clears the rest of that.
         def copy_scaled(source: view[f32], target: mutable view[f32], factor: f32) -> bool:
             return false if source.len > target.len
-            for position in 0..<source.len:
-                target[position] <- source[position] * factor
+            target[0:source.len] <- [value * factor for value in source]
             Matrices::fill(target[source.len:target.len], 0.0)
             true
 
@@ -52,8 +51,7 @@ extend Amounts:
         # Marks the values that are numbers with one, and the missing ones with zero.
         def present(values: view[f32], marks: mutable view[f32]) -> bool:
             return false if values.len != marks.len
-            for position in 0..<values.len:
-                marks[position] <- 1.0 if values[position] == values[position] else 0.0
+            marks[0:values.len] <- [1.0 if value == value else 0.0 for value in values]
             true
 
         # Marks each row of values with one if all of them are numbers, else with zero.
@@ -69,14 +67,12 @@ extend Amounts:
         def choices_from_one(choices: mutable view[u32], count: usize) -> bool:
             allowed: bool = for choice in choices |allowed: bool = true| -> allowed:
                 allowed <- allowed and choice.usize() < count
-            for position in 0..<choices.len:
-                choices[position] <- choices[position] + 1
+            choices[:] += 1
             allowed
 
         # Puts zeros where values are missing.
         def fill_missing(values: mutable view[f32]) -> void:
-            for position in 0..<values.len:
-                values[position] <- values[position] if values[position] == values[position] else 0.0
+            values[:] <- [value if value == value else 0.0 for value in values]
 
         # Makes about `share` of the rows missing, drawn by `seed` and `step`, sparing the first `spared` of them.
         def withhold(values: mutable view[f32], width: usize, spared: usize, share: f32, seed: usize, step: usize) -> bool:
