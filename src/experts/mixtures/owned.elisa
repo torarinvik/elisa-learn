@@ -23,13 +23,15 @@ struct MixturePlan:
     # What the weights are drawn from.
     seed: u64
 
+# The arrays of a mixture, freed with it. It can be moved but not copied.
 struct OwnedMixture:
+    memory: owned region
     router: OwnedNetwork
     # The networks among the experts, one after another.
     experts: OwnedNetwork
-    state: mutable darray[f64]
-    choices: mutable darray[u32]
-    cells: mutable darray[f32]
+    state: mutable darray[f64] @memory
+    choices: mutable darray[u32] @memory
+    cells: mutable darray[f32] @memory
 
 extend ExpertMixtures:
     private:
@@ -62,25 +64,36 @@ extend ExpertMixtures:
                     (first + counts.len, cell + size)
                 number <- number + 1
 
+        # A router at rest whose last layer scores the experts.
+        def scorer(plan: MixturePlan&, layers: view[LayerPlan]) -> OwnedNetwork error[MixtureError] can[Abort.Panic, Memory.Allocate]:
+            catch DenseNetworks::made(plan.rows, plan.inputs, layers, plan.descent, plan.seed):
+                network: return move network
+                error reason: raise refused(reason)
+
+        # These networks with memory for the rest of a mixture, all of it zero.
+        def holding(router: OwnedNetwork, experts: OwnedNetwork, sizes: (state: usize, choices: usize, cells: usize)) -> OwnedMixture can[Abort.Panic, Memory.Allocate]:
+            region memory(4096)
+            state: mutable darray[f64] @memory = [0.0.f64() for _ in 0..<sizes.state]
+            choices: mutable darray[u32] @memory = [0.u32() for _ in 0..<sizes.choices]
+            cells: mutable darray[f32] @memory = [0.0.f32() for _ in 0..<sizes.cells]
+            OwnedMixture{memory: move memory, router: move router, experts: move experts, state: move state, choices: move choices, cells: move cells}
+
     public:
         # A mixture at rest whose router has the layers of ROUTER, the last of which scores the experts.
         def made(plan: MixturePlan&, router: view[LayerPlan], experts: view[ExpertPlan]) -> OwnedMixture error[MixtureError] can[Abort.Panic, Memory.Allocate]:
             owned: mutable OwnedMixture =
-                scoring: mutable OwnedNetwork =
-                    catch DenseNetworks::made(plan.rows, plan.inputs, router, plan.descent, plan.seed):
-                        network: network
-                        error reason: raise refused(reason)
-                answering, sizes =
-                    counts: mutable darray[u64] = try expert_counts(plan, experts)
-                    lengths = try sizes(scoring.counts[:], counts[:], plan.rows, plan.kept)
-                    (OwnedNetwork{counts: counts, cells: [0.0.f32() for _ in 0..<all_cells(counts[:], experts.len)]}, lengths)
-                OwnedMixture{router: scoring, experts: answering, state: [0.0.f64() for _ in 0..<sizes.state], choices: [0.u32() for _ in 0..<sizes.choices], cells: [0.0.f32() for _ in 0..<sizes.cells]}
+                scoring: mutable OwnedNetwork = try scorer(plan, router)
+                answering: mutable OwnedNetwork =
+                    counts: darray[u64] = try expert_counts(plan, experts)
+                    DenseNetworks::holding(counts[:], all_cells(counts[:], experts.len))
+                lengths = try sizes(scoring.counts[:], answering.counts[:], plan.rows, plan.kept)
+                holding(move scoring, move answering, lengths)
             _ =
                 lent = views(&owned)
                 try begin_experts(lent.experts, plan.seed + 1)
                 unpriced: f64[1] = []
                 try begin(lent, plan.kept, plan.rule, unpriced[0:0])
-            owned
+            move owned
 
         def views(owned: mutable OwnedMixture&) -> ExpertMixture can[Abort.Panic]:
             ExpertMixture{router: DenseNetworks::views(&owned.router), experts: DenseNetworks::views(&owned.experts), state: owned.state[:], choices: owned.choices[:], cells: owned.cells[:]}

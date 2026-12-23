@@ -341,6 +341,23 @@ module DenseNetworks:
                 for place in NetworkLayout::places(network.counts):
                     filled(span(one, place, NetworkPart::Soma, NetworkPart::LearningScale), 0.0)
 
+        # Give COPY, whose counts may keep more moments than those of SOURCE, all that SOURCE has, and zero for the moments that it
+        # has not. Both may be populations. This is how a network comes to descend in a way that needs more moments.
+        def carry(source: DenseNetwork, copy: DenseNetwork) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            raise NetworkError.Shape if source.counts.len != copy.counts.len or (try networks(source)) != (try networks(copy))
+            raise NetworkError.Shape if source.counts[4] > copy.counts[4]
+            raise NetworkError.Shape if any index in 0..<source.counts.len where (index < 2 or index > 4) and source.counts[index] != copy.counts[index]
+            filled(copy.cells, 0.0)
+            _ =
+                kept = NetworkPart::Velocity + source.counts[4].usize()
+                sources = NetworkLayout::places(source.counts)
+                into: mutable darray[DenseNetwork] = try members(copy)
+                for number, one in (try members(source)).enumerate():
+                    for layer, place in NetworkLayout::places(copy.counts).enumerate():
+                        copied(span(one, sources[layer], NetworkPart::Weights, kept), span(into[number], place, NetworkPart::Weights, kept))
+            copy.counts[2] <- source.counts[2]
+            copy.counts[3] <- source.counts[3]
+
         # Learn from frames and their targets. LOSSES receives each network's mean squared error before each step's update.
         def train(network: DenseNetwork, rule: NetworkRule, inputs: view[f32], targets: view[f32], losses: mutable view[f64]) -> void error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             try checked(network, rule)

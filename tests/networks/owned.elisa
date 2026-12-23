@@ -1,0 +1,63 @@
+"""Networks that own their memory: what they learned stays when they come to keep more moments."""
+include "../../src/dense.elisa"
+include "../../src/networks/owned_network.elisa"
+
+const INPUTS: f32[6] = [0.5, -1.0, 0.25, 1.0, -0.5, 0.75]
+const TARGETS: f32[3] = [1.0, -1.0, 0.5]
+
+def layers() -> LayerPlan[2]:
+    [LayerPlan{outputs: 4, activation: Activation::Kind.HyperbolicTangent}, LayerPlan{outputs: 1}]
+
+# Learn from the same three rows for so many steps.
+def taught(network: DenseNetwork, descent: Descent, steps: usize) -> f64 error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    rule = DenseNetworks::rule_for_rows(0.05, descent)
+    for _ in 0..<steps |loss: mutable f64[1] = []| -> loss[0]:
+        try DenseNetworks::train(network, rule, INPUTS[:], TARGETS[:], loss[:])
+
+def same(left: view[f32], right: view[f32]) -> bool:
+    left.len == right.len and not any place, value in left.enumerate() where value != right[place]
+
+# The weights of one layer of a network.
+def weights(network: DenseNetwork, layer: usize) -> view[f32] error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+    found = try DenseNetworks::place(network.counts, layer, NetworkPart::Weights)
+    network.cells[found.first:found.first + found.count]
+
+# Whether the last layer keeps a second moment for each of its four weights and its bias, all of them zero.
+def new_moments(network: DenseNetwork) -> bool error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+    found = try DenseNetworks::place(network.counts, 1, NetworkPart::SecondMoment)
+    found.count == 5 and not any value in network.cells[found.first:found.first + found.count] where value != 0.0
+
+# More moments leave everything else as it was.
+def remembered(owned: mutable OwnedNetwork&) -> bool error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    before: darray[f32] = (try weights(DenseNetworks::views(owned), 0)).clone()
+    grown = |owned|
+        size = owned.cells.count
+        steps = owned.counts[2]
+        try DenseNetworks::remember(owned, 2)
+        # Two for every weight and bias of both layers.
+        owned.cells.count == size + 2 * (2 * 4 + 4 + 4 + 1) and owned.counts[4] == 2 and owned.counts[2] == steps
+    grown and (try new_moments(DenseNetworks::views(owned))) and same(before[:], try weights(DenseNetworks::views(owned), 0))
+
+# It learns on, and never gives a moment up.
+def goes_on(owned: mutable OwnedNetwork&) -> bool error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    first, last =
+        adam = Descent.Adam(0.9, 0.999, 1e-8)
+        first = try taught(DenseNetworks::views(owned), adam, 1)
+        (first, try taught(DenseNetworks::views(owned), adam, 200))
+    size = owned.cells.count
+    try DenseNetworks::remember(owned, 1)
+    last < 0.1 * first and owned.counts[3] == 201 and owned.counts[4] == 2 and owned.cells.count == size
+
+def checked() -> i32 error[NetworkError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    owned: mutable OwnedNetwork = try DenseNetworks::made(3, 2, layers()[:], Descent.Plain, 7)
+    _ = try taught(DenseNetworks::views(&owned), Descent.Plain, 5)
+    return 1 if not try remembered(&owned)
+    return 2 if not try goes_on(&owned)
+    catch DenseNetworks::remember(&owned, 3):
+        _: 3
+        error _: 0
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    catch checked():
+        status: status
+        error _: 9

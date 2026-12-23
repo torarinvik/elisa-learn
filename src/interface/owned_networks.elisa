@@ -1,0 +1,85 @@
+"""
+Networks that the library owns, as part of `elisa_learn_networks.elisa`. A program
+holds a number for each, and `lend` says where its counts and cells are, for every
+function that takes them.
+"""
+include "../networks/network_handles.elisa"
+
+module OwnedNetworkInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Setting: i32 = 11
+        const Device: i32 = 21
+        const Memory: i32 = 52
+        const Followed: i32 = 53
+
+        def refused(reason: NetworkError) -> i32:
+            match reason:
+                NetworkError.Shape: Shape
+                NetworkError.Setting: Setting
+
+        def withheld(reason: NetworkHandleError) -> i32:
+            match reason:
+                NetworkHandleError.Memory: Memory
+                NetworkHandleError.Copy: Device
+                NetworkHandleError.Followed: Followed
+
+        def address_of[Number](numbers: view[Number]) -> u64 can[Unsafe.PointerCast]:
+            (&numbers[0]).uintptr().u64()
+
+        # Let a network with more moments take the place of the one behind HANDLE, and answer the former one's number.
+        def widened(handle: u64, owned: mutable OwnedNetwork&, moments: u64) -> u64 error[NetworkHandleError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            catch DenseNetworks::remembering(owned, moments):
+                wider: return try NetworkHandles::replace(handle, move wider)
+                error _: 0
+
+    public:
+        def own(counts: mutable view[u64], cells: mutable view[f32], handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle.len != 1
+            given = DenseNetwork{counts: counts, cells: cells}
+            catch DenseNetworks::shaped(given):
+                _: Success
+                error reason: return refused(reason)
+            owned: mutable OwnedNetwork = DenseNetworks::holding(counts, cells.len)
+            catch DenseNetworks::carry(given, DenseNetworks::views(&owned)):
+                _: Success
+                error reason: return refused(reason)
+            catch NetworkHandles::held(move owned):
+                number:
+                    handle[0] <- number
+                    Success
+                error reason:
+                    withheld(reason)
+
+        # FOUND_AT receives the address of the counts, how many there are, the address of the cells and how many there are.
+        def lend(handle: u64, found_at: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if handle == 0 or found_at.len != 4
+            catch NetworkHandles::current(handle):
+                owned:
+                    place: u64[4] = [address_of(owned.counts[:]), owned.counts.count.u64(), address_of(owned.cells[:]), owned.cells.count.u64()]
+                    for index, number in place[:].enumerate() |found_at|:
+                        found_at[index] <- number
+                    Success
+                error reason:
+                    withheld(reason)
+
+        # FORMER receives a number for the network as it was, or 0 where it keeps so many moments already.
+        def remember(handle: u64, moments: u64, former: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if handle == 0 or former.len != 1 or moments > 2
+            return Followed if NetworkHandles::followed(handle)
+            owned = NetworkHandles::network(handle)
+            former[0] <- 0
+            return Success if owned.counts[4] >= moments
+            catch widened(handle, owned, moments):
+                number:
+                    former[0] <- number
+                    Success if number != 0 else Shape
+                error reason:
+                    withheld(reason)
+
+        def disown(handle: u64) -> i32 can[Memory.Release, Unsafe.PointerCast]:
+            return Success if handle == 0
+            catch NetworkHandles::release(handle):
+                _: Success
+                error reason: withheld(reason)
