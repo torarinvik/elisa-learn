@@ -222,7 +222,7 @@ def main() -> int | None:
         return 0 if budget.passed else 1
     selected = tuple(ENTRIES) if options.layout == "compare" else (options.layout,)
     if options.cpu_budget is None:
-        measure_layouts(options, selected, {})
+        measure_layouts(options, selected, None)
         return
     source = Path(__file__).resolve().parents[1] / "src/cpu.elisa"
     entries = tuple(ENTRIES[layout] for layout in selected)
