@@ -1,4 +1,4 @@
-"""Independent covariance blocks share scratch and one seeded stream."""
+"""Independent covariance blocks share scratch and one seed."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ class DecorrelationBlocks(unittest.TestCase):
                     block = slice(index * span, (index + 1) * span)
                     self.assertEqual(loss, serial.add(shaped(rates[block], 5, width), memoryview(expected)[block]))
                 self.assertEqual(expected.tobytes(), signals.tobytes())
-                self.assertEqual(batched._state, serial._state)
+                self.assertEqual(batched._draw, serial._draw)
 
     def test_single_block_failure_stops_the_sequence(self) -> None:
         member = Decorrelation(group=3)
@@ -43,7 +43,7 @@ class DecorrelationBlocks(unittest.TestCase):
 
     def test_bad_buffers_do_not_advance_or_write(self) -> None:
         member = Decorrelation(group=3)
-        state = member._state[:]
+        draw = member._draw[:]
         rates = shaped(noise(48), 2, 4, 6)
         signals = noise(48, 13)
         losses = array("d", [-1, -1])
@@ -54,8 +54,7 @@ class DecorrelationBlocks(unittest.TestCase):
         ):
             with self.assertRaises((ValueError, TypeError)):
                 member.add_blocks(source, output, report)
-        for order in (array("I"), array("I", range(5))):
-            self.assertFalse(_cpu.decorrelate_blocks(noise(48), 6, member._state, 3, order, 1.0, signals, losses))
-        self.assertEqual(member._state, state)
+        self.assertFalse(_cpu.decorrelate_blocks(noise(48), 6, 3, draw[:1], 1.0, signals, losses))
+        self.assertEqual(member._draw, draw)
         self.assertEqual(signals, noise(48, 13))
         self.assertEqual(list(losses), [-1, -1])

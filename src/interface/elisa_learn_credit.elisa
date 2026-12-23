@@ -112,10 +112,6 @@ module CreditInterface:
         def network(counts: mutable view[u64], cells: mutable view[f32]) -> DenseNetwork:
             DenseNetwork{counts: counts, cells: cells}
 
-        # A step has no duration, so any does.
-        def rule_of(rule: ElisaLearnCreditRule&) -> NetworkRule:
-            NetworkRule{dt: 1.0, tau_m: 1.0, tau_r: 1.0, eta: rule.eta, weight_decay: rule.weight_decay, momentum: rule.momentum, nesterov: rule.nesterov != 0, adam: rule.adam != 0, second_decay: rule.second_decay, epsilon: rule.epsilon, feedback: FeedbackRule{eta: 0.0, noise: 0.0, noise_rate: 0.0, noise_decay: 0.0, noise_seed: 0}, time_rate: 0.0, threads: 1}
-
         def refused(reason: NetworkError) -> i32:
             match reason:
                 NetworkError.Shape: Shape
@@ -166,6 +162,10 @@ module CreditInterface:
             raise NetworkError.Shape if one.counts.len != other.counts.len or any index in 5..<one.counts.len where one.counts[index] != other.counts[index]
 
     public:
+        # A step has no duration, so any does.
+        def rule_of(rule: ElisaLearnCreditRule&) -> NetworkRule:
+            NetworkRule{dt: 1.0, tau_m: 1.0, tau_r: 1.0, eta: rule.eta, weight_decay: rule.weight_decay, momentum: rule.momentum, nesterov: rule.nesterov != 0, adam: rule.adam != 0, second_decay: rule.second_decay, epsilon: rule.epsilon, feedback: FeedbackRule{eta: 0.0, noise: 0.0, noise_rate: 0.0, noise_decay: 0.0, noise_seed: 0}, time_rate: 0.0, threads: 1}
+
         # How many rates a row has at each step, how many gradients there are, and how many gates one row of them has.
         def sizes(counts: view[u64], lengths: mutable view[u64]) -> i32 can[Abort.Panic]:
             return Shape if lengths.len != 3
@@ -280,6 +280,7 @@ module CreditInterface:
 
 include "./protection.elisa"
 include "./device_signals.elisa"
+include "./teaching.elisa"
 include "./trace_reaches.elisa"
 
 export fn elisa_learn_credit_sizes(counts: view[u64], lengths: mutable view[u64]) -> i32 = CreditInterface::sizes

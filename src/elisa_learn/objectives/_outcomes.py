@@ -8,16 +8,17 @@ from typing import TYPE_CHECKING
 from .._arguments import _finite_fp32
 from .._layers import _cpu_backend
 from .._credit._buffers import flat
+from .._library_binding import address
 from ._objective import Objective
+from ._records import Kind
 
 if TYPE_CHECKING:
     from types import ModuleType
 
     from .._types import Floats, Goal, Numbers
     from ._objective import Block
+    from ._records import Record
 
-
-if TYPE_CHECKING:
     # What a mixture guesses: how probable it is, every feature's mean and every feature's variance.
     Guess = tuple[float, tuple[float, ...], tuple[float, ...]]
 
@@ -46,6 +47,9 @@ class SquaredError(Objective):
     the block weighs each target by its own instead.
     """
 
+    _kind = Kind.SQUARED
+    _reads = ("targets", "precision")
+
     def __init__(self, weight: float = 1.0, *, precision: Numbers | None = None) -> None:
         super().__init__(weight)
         self.precision = precision
@@ -54,6 +58,10 @@ class SquaredError(Objective):
         if "precision" in block._inputs:
             return block.input("precision")
         return array("f") if self.precision is None else flat(self.precision, "precision")
+
+    def _lend(self, record: Record, held: list[object]) -> None:
+        if self.precision is not None:
+            record.precision, record.precision_length = address(flat(self.precision, "precision"), held)
 
     def _add(self, backend: ModuleType, block: Block, signals: Floats, weight: float) -> float:
         return backend.squared_signals(block.rates, block.input("targets"), self._precision(block),
@@ -73,6 +81,9 @@ class NormalLikelihood(Objective):
     feature by that power of its variance, which keeps a feature from
     excusing a poor mean with a large variance.
     """
+
+    _kind = Kind.NORMAL
+    _reads = ("targets",)
 
     def __init__(self, weight: float = 1.0, *, floor: float = 1e-3, even: float = 0.0) -> None:
         super().__init__(weight)
@@ -99,6 +110,9 @@ class MixtureLikelihood(Objective):
     NormalLikelihood reads them.
     """
 
+    _kind = Kind.MIXTURE
+    _reads = ("targets",)
+
     def __init__(self, parts: int, weight: float = 1.0, *, floor: float = 1e-3) -> None:
         super().__init__(weight)
         self.parts: int = int(parts)
@@ -124,13 +138,11 @@ class MixtureLikelihood(Objective):
         """A row's guesses, most probable first, as (probability, means, variances)."""
         row = flat(rates)
         features = (len(row) // self.parts - 1) // 2
-        means, spreads = self.parts, self.parts * (1 + features)
-        guesses = []
-        for part, share in enumerate(probabilities(row[:self.parts], self.parts)):
-            start = part * features
-            guesses.append((share, tuple(row[means + start:means + start + features]),
-                            tuple(variances(row[spreads + start:spreads + start + features], self.floor))))
-        return sorted(guesses, key=lambda guess: -guess[0])
+        shares, means = array("f", bytes(4 * self.parts)), array("f", bytes(4 * max(self.parts * features, 0)))
+        spread = means[:]
+        if not _cpu_backend().mixture_guesses(row, self.floor, shares, means, spread):
+            raise ValueError(f"a row that {self.parts} parts can read has a score, means and spreads for each")
+        return list(zip(shares, _rows(means, self.parts), _rows(spread, self.parts)))
 
 
 class QuantileError(Objective):
@@ -140,6 +152,9 @@ class QuantileError(Objective):
     feature's first. Misses beyond `knee` count in proportion to their size,
     and smaller ones to their square.
     """
+
+    _kind = Kind.QUANTILES
+    _reads = ("targets",)
     quantiles: int
     knee: float
 
@@ -163,6 +178,9 @@ class ChoiceLikelihood(Objective):
     answer. The last layer is linear, its outputs the scores.
     """
 
+    _kind = Kind.CHOICE
+    _reads = ("answers",)
+
     def __init__(self, weight: float = 1.0, *, any_right: bool = False) -> None:
         super().__init__(weight)
         self.any_right: bool = bool(any_right)
@@ -177,11 +195,20 @@ class ChoiceLikelihood(Objective):
 class YesNoLikelihood(Objective):
     """The probability that independent scores give to yes-or-no `targets`, one or zero each."""
 
+    _kind = Kind.YES_NO
+    _reads = ("targets",)
+
     def _add(self, backend: ModuleType, block: Block, signals: Floats, weight: float) -> float:
         return backend.yes_no_signals(block.rates, block.input("targets"), block.width, weight, signals)
 
     def _goal(self) -> Goal:
         return _goal(_YES_NO, self.weight)
+
+
+def _rows(values: array[float], count: int) -> list[tuple[float, ...]]:
+    """Numbers in so many rows."""
+    width = len(values) // count
+    return list(zip(*[iter(values)] * width)) if width else [()] * count
 
 
 def probabilities(scores: Numbers, options: int | None = None) -> array[float]:

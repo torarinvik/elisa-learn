@@ -1,0 +1,90 @@
+"""
+Which of a few situations one is in, where what is done decides both how the
+situation changes and what can be seen of it.
+"""
+include "./linear.elisa"
+include "./beliefs.elisa"
+
+error SituationError:
+    # The tables, steps and rows do not fit each other.
+    Shape
+    # No situation allows what was seen.
+    Impossible
+
+module Situations:
+    public:
+        # `transitions` holds one matrix after another, a row for each situation. `chances` holds one table for each
+        # number of `outcomes`, a row for each situation with the probability of each outcome. A table without outcomes is one through
+        # which nothing can be seen.
+        struct Model:
+            transitions: view[f64]
+            chances: view[f64]
+            outcomes: view[u64]
+
+        # For each step which matrix led to it, which table says what can be seen, and what was: 0 for nothing, and
+        # otherwise one plus the outcome.
+        struct Steps:
+            moves: view[u32]
+            sights: view[u32]
+            seen: view[u32]
+
+        """
+        Write the probabilities at each step given everything seen before and after
+        it, and leave in `belief` what is believed at the last step. No move leads to
+        the first one. A refused call leaves the belief as it was.
+        """
+        def smooth(belief: mutable view[f64], model: Model, steps: Steps, rows: mutable view[f64]) -> void error[SituationError] can[Abort.Panic, Memory.Allocate]:
+            raise SituationError.Shape if not (try fits(belief.len, model)) or not steps_fit(model, steps, belief.len, rows.len)
+            firsts = beginnings(model, belief.len)
+            columns = by_outcome(model, belief.len, firsts[:])
+            sensors = paired(model, columns[:], belief.len, firsts[:])
+            places: darray[u32] = [(matrix.usize() * model.outcomes.len + steps.sights[step].usize()).u32() for step, matrix in steps.moves.enumerate()]
+            now: mutable darray[f64] = [share for share in belief]
+            later: mutable darray[f64] = [0.0 for _ in belief]
+            work: mutable darray[f64] = [0.0 for _ in belief]
+            raise SituationError.Impossible if not Beliefs::smooth(now[:], sensors, places[:], steps.seen, rows, later[:], work[:])
+            for place, share in now.enumerate():
+                belief[place] <- share
+
+    private:
+        const MostTables: usize = 65535
+
+        def square(size: usize) -> usize:
+            size * size
+
+        def fits(size: usize, model: Model) -> bool error[SituationError]:
+            raise SituationError.Shape if:
+                size == 0 or size > MostTables or model.outcomes.len == 0 or model.outcomes.len > MostTables
+                model.transitions.len == 0 or model.transitions.len % square(size) != 0 or model.transitions.len / square(size) > MostTables
+            left = for count in model.outcomes |left: usize = model.chances.len| -> left:
+                raise SituationError.Shape if count > (left / size).u64()
+                left <- left - count.usize() * size
+            left == 0
+
+        def steps_fit(model: Model, steps: Steps, size: usize, cells: usize) -> bool:
+            requires size > 0
+            return false if steps.moves.len != steps.seen.len or steps.sights.len != steps.seen.len or cells % size != 0 or cells / size != steps.seen.len
+            all step in 0..<steps.seen.len where (steps.moves[step].usize() < model.transitions.len / square(size) and steps.sights[step].usize() < model.outcomes.len and steps.seen[step].u64() <= model.outcomes[steps.sights[step].usize()])
+
+        # Where each table begins, in tables of one row for each situation.
+        def beginnings(model: Model, size: usize) -> darray[usize] can[Memory.Allocate]:
+            firsts: mutable darray[usize] = [0.usize() for _ in model.outcomes]
+            for table, count in model.outcomes.enumerate() |first: usize = 0, firsts| -> firsts:
+                firsts[table] <- first
+                first <- first + count.usize() * size
+
+        # Every table again with one row for each outcome, as smoothing reads them.
+        def by_outcome(model: Model, size: usize, firsts: view[usize]) -> darray[f64] can[Memory.Allocate]:
+            columns: mutable darray[f64] = [0.0 for _ in model.chances]
+            for table, count in model.outcomes.enumerate() |columns| -> columns:
+                outcomes = count.usize()
+                for place in 0..<outcomes * size |columns|:
+                    columns[firsts[table] + place] <- model.chances[firsts[table] + place / size + place % size * outcomes]
+
+        # A sensor for every matrix with every table.
+        def paired(model: Model, columns: view[f64], size: usize, firsts: view[usize]) -> darray[Beliefs::Sensor] can[Memory.Allocate]:
+            tables = model.outcomes.len
+            [sensor(model, columns, size, pair / tables, firsts[pair % tables], model.outcomes[pair % tables].usize()) for pair in 0..<model.transitions.len / square(size) * tables]
+
+        def sensor(model: Model, columns: view[f64], size: usize, matrix: usize, first: usize, outcomes: usize) -> Beliefs::Sensor:
+            Beliefs::Sensor{transition: model.transitions[matrix * square(size):(matrix + 1) * square(size)], columns: columns[first:first + outcomes * size]}

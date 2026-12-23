@@ -34,7 +34,48 @@ module OwnedNetworkInterface:
                 wider: return try NetworkHandles::replace(handle, move wider)
                 error _: 0
 
+        # The members of a population, of which there are as many as networks behind numbers.
+        def members_for(handles: view[u64], population: DenseNetwork) -> darray[DenseNetwork] error[NetworkError] can[Abort.Panic, Memory.Allocate]:
+            raise NetworkError.Shape if handles.len == 0 or (try DenseNetworks::networks(population)) != handles.len
+            raise NetworkError.Shape if any handle in handles where handle == 0
+            size = population.cells.len / handles.len
+            [DenseNetwork{counts: population.counts, cells: population.cells[place * size:(place + 1) * size]} for place in 0..<handles.len]
+
+        def carried(source: DenseNetwork, copy: DenseNetwork) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch DenseNetworks::carry(source, copy):
+                _: Success
+                error reason: refused(reason)
+
+        def gathered(handle: u64, member: DenseNetwork) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            catch NetworkHandles::current(handle):
+                owned: carried(DenseNetworks::views(owned), member)
+                error reason: withheld(reason)
+
+        def scattered(member: DenseNetwork, handle: u64) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Followed if NetworkHandles::followed(handle)
+            carried(member, DenseNetworks::views(NetworkHandles::network(handle)))
+
     public:
+        # Copy the networks behind HANDLES into a population, which counts the steps of the first of them.
+        def gather(handles: view[u64], counts: mutable view[u64], cells: mutable view[f32]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            catch members_for(handles, DenseNetwork{counts: counts, cells: cells}):
+                members:
+                    for place in 0..<members.count |status: i32 = Success| -> status:
+                        # The first comes last, so that its steps stay.
+                        number = members.count - 1 - place
+                        status <- gathered(handles[number], members[number]) if status == Success else status
+                error reason:
+                    refused(reason)
+
+        # Give each network behind HANDLES what its member of a population has.
+        def scatter(counts: mutable view[u64], cells: mutable view[f32], handles: view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            catch members_for(handles, DenseNetwork{counts: counts, cells: cells}):
+                members:
+                    for place, handle in handles.enumerate() |status: i32 = Success| -> status:
+                        status <- scattered(members[place], handle) if status == Success else status
+                error reason:
+                    refused(reason)
+
         def own(counts: mutable view[u64], cells: mutable view[f32], handle: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return Shape if handle.len != 1
             given = DenseNetwork{counts: counts, cells: cells}

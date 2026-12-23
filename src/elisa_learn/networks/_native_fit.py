@@ -19,11 +19,11 @@ from .._arguments import (
 from .._descent import (
     _ADAM_STEP_LIMIT,
     _MOMENTS,
-    _VELOCITY,
     _descent,
     _wanted_moments,
 )
 from .._layers import DenseGLE, _latest_change
+from .._owned import at_home, gather, scatter
 from .._library_binding import Cancellation
 from .._schedules import foreseeable
 from ._dense_network import (
@@ -40,7 +40,7 @@ from ._observed_fit import GIVEN_UP, Observation
 from .._live import as_view
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
     from typing import TypeVar
 
     from typing_extensions import Buffer, Unpack
@@ -127,75 +127,61 @@ class LibraryFit(ABC):
         """A checkpoint of each network as it was after the best pass, where the fit kept them."""
         if best_epoch is None or not len(arrays.best_cells):
             return None
-        self._native._counts[:], self._native._cells[:] = arrays.best_counts, arrays.best_cells
-        return [network.state_dict() for network in networks_of(self._native)]
+        best = type(self._native).__new__(type(self._native))
+        best._places = {}
+        best._keep_in(arrays.best_counts, arrays.best_cells)
+        return [network.state_dict() for network in networks_of(best)]
 
 
 class NativeFit(LibraryFit):
-    """The fit of networks on the CPU, which `members` gives."""
+    """The fit of networks on the CPU, which `members` gives, in the memory that the library keeps them in."""
 
-    def __init__(self, owner: Trained, members: Callable[[], Sequence[MultilayerGLE]],
-                 native: DenseNetwork | DensePopulation, moments: tuple[str, ...], rates: list[float],
-                 rule: FitRule) -> None:
-        super().__init__(owner, native, rates, rule)
-        self._members, self._moments, self._begun = members, moments, owner._steps
-        # The parts each layer has, or will have once it has taken a step. The scale is a number of its own.
-        self._kept = [[name for name in PARTS if name in moments or (name not in ("eta_scale", *_MOMENTS)
-                                                                     and len(getattr(layer, name) or ()))]
-                      for layer in members()[0]._layers]
+    def __init__(self, owner: Trained, members: Callable[[], Sequence[MultilayerGLE]], moments: int, rates: list[float],
+                 rule: FitRule, *, population: bool) -> None:
+        self._members, self._population = members, population
+        self._homes = [at_home(member, moments) for member in members()]
+        for home in self._homes:
+            home.scaled()
+        first = self._homes[0]
+        super().__init__(owner, first.together(len(self._homes)) if population else first.arrays(), rates, rule)
         self._structure = self.structure()
-        # The change after which the buffers were last looked up, and what was found.
-        self._seen: int | None = None
-        self._paired: list[tuple[memoryview[float], Any]] = []
+        # The change after which the layers were last looked at.
+        self._seen = _latest_change[0]
 
     def kept_structure(self) -> bool:
         return self._seen == _latest_change[0] or self._structure == self.structure()
 
     def structure(self) -> list[tuple[Any, ...]]:
-        """What the library's layout depends on in every layer."""
+        """What the library's layout depends on in every network."""
+        kept = self._native._counts[4]
         return [(type(layer), layer.batch, layer.inputs, layer.outputs, layer.activation, *_extras(layer),
-                 *(name for name in ("velocity", "second_moment") if len(getattr(layer, name)) and name not in self._moments))
-                for _, _, layer in self._layers()]
-
-    def _layers(self) -> Iterator[tuple[int, int, DenseGLE]]:
-        for network, member in enumerate(self._members()):
-            for position, layer in enumerate(member._layers):
-                yield network, position, layer
-
-    def _parts(self) -> list[tuple[memoryview[float], Any]]:
-        """Each buffer the networks keep, after its place among the library's cells."""
-        # Every new layer, and every new buffer of one, counts as a change.
-        if self._seen != _latest_change[0]:
-            self._paired = [(self._native._part(network, position, name), getattr(layer, name))
-                            for network, position, layer in self._layers() for name in self._kept[position]]
-            self._seen = _latest_change[0]
-        return self._paired
+                 kept < 2 and len(layer.second_moment) > 0, kept < 1 and len(layer.velocity) > 0)
+                for member in self._members() for layer in member._layers]
 
     def lend(self) -> None:
-        for place, values in self._parts():
-            # A layer has no moments before its first step with them.
-            place[:] = as_view(values) if len(values) else memoryview(bytes(4 * len(place))).cast("f")
-        for network, position, layer in self._layers():
-            self._native._part(network, position, "eta_scale")[0] = layer.eta_scale
-        self._native._counts[2:4] = array("Q", (self._owner._steps, self._owner._adam_steps))
+        members, homes = self._members(), self._homes
+        if self._seen != _latest_change[0]:
+            for member, home in zip(members, homes):
+                if member._owned is not home or not home.holds():
+                    # Code of the caller's gave the network other memory, as a checkpoint that it loads does.
+                    home.take_back(member)
+                    member._owned = home
+                home.scaled()
+            self._seen = _latest_change[0]
+        if self._population:
+            gather(homes, self._native)
+            self._native._counts[2:4] = array("Q", (self._owner._steps, self._owner._adam_steps))
         self._current = False
 
     def give_back(self) -> None:
         if self._current:
             return
-        # A fit stopped before its first step leaves a layer without moments as it was.
-        missing = () if self._native.steps == self._begun else self._moments
-        for member in self._members():
-            member._start_moments(missing)
-        for network, position, layer in self._layers():
-            scale = self._native._part(network, position, "eta_scale")[0]
-            if layer.eta_scale != scale:
-                layer.eta_scale = scale
-        for place, values in self._parts():
-            if len(values):
-                as_view(values)[:] = place
+        if self._population:
+            scatter(self._native, self._homes)
+            self._owner._steps, self._owner._adam_steps = self._native._counts[2:4]
+        for home in self._homes:
+            home.show_scales()
         for one in (*self._members(), self._owner):
-            one._steps, one._adam_steps = self._native._counts[2:4]
             one._block_learner.continues = False
         self._current = True
 
@@ -312,6 +298,7 @@ def settled(owner: Trained, layers: Sequence[DenseGLE], epochs: int, schedule: C
         rule["eta_tau"] = _eta_scale(settings.get("eta_tau", 0.0), "eta_tau")
         rule["pal_noise"], rule["pal_rate"] = alignment["deviation"], alignment["rate"]
         rule["pal_decay"], rule["pal_seed"] = alignment["decay"], alignment["seed"]
+        rule["adam"] = adam["stepping"]
         if adam["stepping"]:
             rule["second_decay"], rule["epsilon"] = adam["second_decay"], adam["epsilon"]
         return rates, rule, _wanted_moments(momentum, adam)
@@ -344,17 +331,13 @@ def native_fit(owner: Trained, current: Callable[[], Sequence[MultilayerGLE]], e
             return None
         rates, rule, moments = found
         velocities = [len(layer.velocity) > 0 for layer in layers]
-        if not moments and any(velocities):
+        if not moments and any(velocities) and not all(velocities):
             # Plain descent writes its steps to the velocities a layer has from before.
-            if not all(velocities):
-                return None
-            moments = _VELOCITY
-        kind = DensePopulation if population else DenseNetwork
-        native = kind._described(len(members), first[0].batch, [first[0].inputs, *(layer.outputs for layer in first)],
-                                 activations, extras, len(moments))
+            return None
+        kept = max(len(moments), *(2 if len(layer.second_moment) else 1 if len(layer.velocity) else 0 for layer in layers))
+        return NativeFit(owner, current, kept, rates, rule, population=population)
     except (TypeError, ValueError, OverflowError):
         return None
-    return NativeFit(owner, current, native, moments, rates, rule)
 
 
 def dense_network_of(model: MultilayerGLE, *, moments: bool = True) -> DenseNetwork:

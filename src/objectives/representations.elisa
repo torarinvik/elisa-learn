@@ -11,6 +11,7 @@ whole block counts as the mean of its rows' shares.
 module Representations:
     public:
         # How far each neuron's spread over the rows falls short of `floor`, averaged over the neurons.
+        @inline(never)
         def variance_floor(rates: view[f32], width: usize, floor: f32, weight: f32, signals: mutable view[f32]) -> f64:
             return 0.0 / 0.0 if not rows_fit(rates, width, signals)
             total: f64 = for neuron in 0..<width |total: f64 = 0.0, rows: usize = rates.len / width| -> total:
@@ -23,6 +24,7 @@ module Representations:
         compared: each `group` of them in turn in `order`, or all of them where
         `order` is empty. A new order each time samples every pair in the end.
         """
+        @inline(never)
         def decorrelation(rates: view[f32], width: usize, order: view[u32], group: usize, weight: f32, signals: mutable view[f32]) -> f64:
             return 0.0 / 0.0 if not rows_fit(rates, width, signals) or (order.len != 0 and order.len != width)
             for neuron in order:
@@ -33,6 +35,7 @@ module Representations:
             group_losses(rates, width, order, size, weight, signals, room[:])
 
         # The mean size of the rates.
+        @inline(never)
         def sparsity(rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64:
             return 0.0 / 0.0 if not rows_fit(rates, width, signals)
             total: f64 = for position in 0..<rates.len |total: f64 = 0.0, share: f32 = weight / width.f32(), signals| -> total:

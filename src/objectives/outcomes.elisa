@@ -13,6 +13,7 @@ module Outcomes:
         Half the squared distance to the targets, each feature's multiplied by its
         `precision` where that is given: one value per feature, or one per target.
         """
+        @inline(never)
         def squared(rates: view[f32], targets: view[f32], precision: view[f32], features: usize, weight: f32, signals: mutable view[f32]) -> f64:
             return no_loss() if features == 0 or targets.len != rates.len or signals.len != rates.len or rates.len % features != 0
             return no_loss() if precision.len != 0 and precision.len != features and precision.len != rates.len
@@ -30,6 +31,7 @@ module Outcomes:
         zero to one weighs each feature by that power of its variance, so that a
         large variance does not excuse a poor mean.
         """
+        @inline(never)
         def normal(rates: view[f32], targets: view[f32], features: usize, floor: f32, even: f32, weight: f32, signals: mutable view[f32]) -> f64:
             return no_loss() if:
                 features == 0 or targets.len == 0 or targets.len % features != 0
@@ -45,6 +47,7 @@ module Outcomes:
         `parts` normal distributions. A row holds the parts' scores, then each
         part's means, then each part's spreads, as `normal` reads them.
         """
+        @inline(never)
         def mixture(rates: view[f32], targets: view[f32], features: usize, parts: usize, floor: f32, weight: f32, signals: mutable view[f32]) -> f64:
             return no_loss() if parts == 0 or features == 0 or targets.len == 0 or targets.len % features != 0
             _ =
@@ -66,6 +69,7 @@ module Outcomes:
         share the probability out; else their shares are the probabilities to
         give them. A row whose shares are all zero, or not numbers, has no loss.
         """
+        @inline(never)
         def choice(scores: view[f32], answers: view[f32], options: usize, any: bool, weight: f32, signals: mutable view[f32]) -> f64:
             return no_loss() if options == 0 or scores.len % options != 0 or answers.len != scores.len or signals.len != scores.len
             total: f64 =
@@ -76,6 +80,7 @@ module Outcomes:
             total / rows.f64() if rows != 0 else 0.0
 
         # The negative log probability of yes-or-no targets, whose scores become probabilities by the logistic function.
+        @inline(never)
         def yes_no(scores: view[f32], targets: view[f32], features: usize, weight: f32, signals: mutable view[f32]) -> f64:
             return no_loss() if features == 0 or scores.len % features != 0 or targets.len != scores.len or signals.len != scores.len
             total: f64 = for position in 0..<scores.len |total: f64 = 0.0, signals| -> total:
@@ -121,6 +126,21 @@ module Outcomes:
                 variance[position] <- variance_of(spreads[position], floor)
             true
 
+        # What a row of a mixture likelihood guesses, the most probable first: a share for each guess, and rows of means and
+        # variances. Guesses that are as probable as each other stay in their order.
+        def guesses(row: view[f32], floor: f32, shares: mutable view[f32], means: mutable view[f32], variance: mutable view[f32]) -> bool can[Memory.Allocate, Abort.Panic]:
+            return false if shares.len == 0 or means.len != variance.len or means.len % shares.len != 0 or row.len != shares.len + 2 * means.len
+            chance: mutable darray[f32] = [score for score in row[0:shares.len]]
+            _ = probabilities_in_place(chance[:])
+            for part, share in chance.enumerate() |shares, means, variance, features: usize = means.len / shares.len|:
+                rank = place_of(chance[:], part)
+                middle = shares.len + part * features
+                shares[rank] <- share
+                for feature in 0..<features |means|:
+                    means[rank * features + feature] <- row[middle + feature]
+                _ = variances(row[middle + means.len:middle + means.len + features], floor, variance[rank * features:(rank + 1) * features])
+            true
+
         # A forecast ends in an observation head, reward and termination logit.
         # An empty workspace selects a single Gaussian. A mixture needs one
         # reusable probability per component, independent of the batch length.
@@ -149,6 +169,11 @@ module Outcomes:
                 mixture_forecast(rates, offset, floor, shares, means, variances_out, rows, stride, width)
 
     private:
+        # The place of a part among all of them, from the most probable on.
+        def place_of(chance: view[f32], part: usize) -> usize:
+            for other, share in chance.enumerate() |place: usize = 0| -> place:
+                place <- place + 1 if share > chance[part] or share == chance[part] and other < part else place
+
         def normal_forecast(rates: view[f32], offset: usize, floor: f32, means: mutable view[f32], variances_out: mutable view[f32], rows: usize, stride: usize, width: usize) -> void:
             for row in 0..<rows:
                 start = row * stride + offset

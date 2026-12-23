@@ -19,6 +19,8 @@ test-native-estimation:
 	mkdir -p build
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_estimation tests/estimation/extended.elisa
 	./build/test_estimation
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_trust tests/estimation/trust.elisa
+	./build/test_trust
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_watching tests/estimation/watching.elisa
 	./build/test_watching
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_keeping tests/estimation/keeping.elisa
@@ -126,6 +128,8 @@ test-native-objectives:
 	./build/test_outcomes
 	"$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit exe -o build/test_grouping tests/objectives/grouping.elisa
 	./build/test_grouping
+	"$(ELISAC)" -Wnever-leak=strict -fstrict-fp -O2 -emit exe $(CPU_LIBRARIES) -o build/test_ready_objectives tests/objectives/ready.elisa
+	./build/test_ready_objectives
 
 .PHONY: test
 test: $(CPU_MODULE) library
@@ -297,7 +301,7 @@ NETWORK_SOURCES := src/interface/elisa_learn_networks.elisa $(wildcard src/netwo
 POLICY_SOURCES := src/interface/elisa_learn_policies.elisa $(wildcard src/reward/*.elisa) $(wildcard src/credit/*.elisa) \
 	src/interface/rollouts.elisa src/interface/device_rollouts.elisa src/interface/actors.elisa src/interface/quantiles.elisa src/objectives/quantiles.elisa \
 	src/exploration/random_numbers.elisa src/plasticity/parameters.elisa src/objectives/outcomes.elisa $(NETWORK_SOURCES)
-CREDIT_SOURCES := src/interface/elisa_learn_credit.elisa $(patsubst %,src/interface/%.elisa,protection device_signals trace_reaches owned_learners) src/handles/handles.elisa \
+CREDIT_SOURCES := src/interface/elisa_learn_credit.elisa $(patsubst %,src/interface/%.elisa,protection device_signals teaching trace_reaches owned_learners) src/handles/handles.elisa \
 	$(wildcard src/checkpoints/*.elisa) $(patsubst %,src/plasticity/%.elisa,neurons neuron_layers neuron_learning neuron_checkpoints) \
 	$(patsubst %,src/plasticity/%.elisa,parameters importance rehearsal feature_gates) $(wildcard src/credit/*.elisa) $(wildcard src/objectives/*.elisa) \
 	$(NETWORK_SOURCES)
@@ -308,21 +312,23 @@ EXPLORATION_SOURCES := src/interface/elisa_learn_exploration.elisa src/interface
 	src/prediction/key_tables.elisa src/matrices/rows.elisa src/noise.elisa \
 	$(patsubst %,src/estimation/%.elisa,bandits beliefs kalman linear progress)
 ESTIMATION_SOURCES := src/interface/elisa_learn_estimation.elisa src/interface/watching.elisa src/interface/following.elisa \
-	src/interface/tracking.elisa $(patsubst %,src/estimation/%.elisa,averages belief_checkpoints beliefs calibration estimate_checkpoints kalman least_squares linear pooling track watching) \
+	src/interface/tracking.elisa $(patsubst %,src/estimation/%.elisa,averages belief_checkpoints beliefs calibration estimate_checkpoints kalman least_squares linear pooling situation_filter situations track watching) \
 	src/checkpoints/doubles.elisa src/checkpoints/files.elisa
 MIXTURE_SOURCES := src/interface/elisa_learn_mixtures.elisa src/interface/expert_networks.elisa src/interface/specialists.elisa \
 	src/interface/turns.elisa \
 	$(wildcard src/experts/*.elisa) $(wildcard src/experts/mixtures/*.elisa) $(wildcard src/checkpoints/*.elisa) $(wildcard src/credit/*.elisa) \
 	src/estimation/linear.elisa src/estimation/progress.elisa src/exploration/random_numbers.elisa src/objectives/outcomes.elisa \
 	$(NETWORK_SOURCES)
+OBJECTIVE_SOURCES := src/interface/elisa_learn_objectives.elisa src/interface/objective_tables.elisa $(filter-out src/cpu.elisa src/python_%,$(wildcard src/*.elisa)) \
+	$(wildcard src/objectives/*.elisa) $(wildcard src/credit/*.elisa) $(wildcard src/matrices/*.elisa)
 # The predictions step networks too, and their corrections fuse as in the module Python loads.
 PREDICTION_SOURCES := src/interface/elisa_learn_predictions.elisa src/interface/successors.elisa src/interface/corrections.elisa \
 	$(patsubst %,src/interface/%.elisa,searches successor_search contexts context_filters worlds plans world_plans goals lent_views hierarchies adapters contingencies outcomes) $(wildcard src/prediction/*.elisa) $(wildcard src/hierarchy/*.elisa) $(wildcard src/credit/*.elisa) src/plasticity/context_adapters.elisa src/objectives/outcomes.elisa \
 	$(patsubst %,src/estimation/%.elisa,distances exact_sum linear planning square_root_ridge) \
 	$(patsubst %,src/reward/%.elisa,actor_batch actor_credit hidden_credit) src/exploration/random_numbers.elisa $(NETWORK_SOURCES)
-LIBRARY_OBJECTS := build/elisa_learn.o build/elisa_learn_networks.o build/elisa_learn_policies.o build/elisa_learn_credit.o build/elisa_learn_exploration.o build/elisa_learn_estimation.o build/elisa_learn_mixtures.o build/elisa_learn_predictions.o
+LIBRARY_OBJECTS := build/elisa_learn.o build/elisa_learn_networks.o build/elisa_learn_policies.o build/elisa_learn_credit.o build/elisa_learn_exploration.o build/elisa_learn_estimation.o build/elisa_learn_mixtures.o build/elisa_learn_predictions.o build/elisa_learn_objectives.o
 LIBRARY_HEADERS := build/elisa_learn.h build/elisa_learn_networks.h build/elisa_learn_policies.h build/elisa_learn_credit.h build/elisa_learn_exploration.h build/elisa_learn_estimation.h \
-	build/elisa_learn_mixtures.h build/elisa_learn_predictions.h
+	build/elisa_learn_mixtures.h build/elisa_learn_predictions.h build/elisa_learn_objectives.h
 # What a program that holds the library links besides it: a Mac's own library takes the large matrix products.
 SYSTEM_LIBRARIES := -lm -lpthread $(if $(filter Darwin,$(shell uname -s 2>/dev/null)),-framework Accelerate)
 LIBRARY := src/elisa_learn/_library$(if $(filter Windows_NT,$(OS)),.dll,$(if $(filter Darwin,$(shell uname -s 2>/dev/null)),.dylib,.so))
@@ -381,6 +387,14 @@ build/elisa_learn_predictions.h: $(PREDICTION_SOURCES)
 	mkdir -p build
 	"$(ELISAC)" -emit header -o "$@" "$<"
 
+build/elisa_learn_objectives.o: $(OBJECTIVE_SOURCES)
+	mkdir -p build
+	ELISA_STAGE1_PIC=1 "$(ELISAC)" -Wnever-leak=strict -O2 -emit obj -o "$@" "$<"
+
+build/elisa_learn_objectives.h: $(OBJECTIVE_SOURCES)
+	mkdir -p build
+	"$(ELISAC)" -emit header -o "$@" "$<"
+
 build/elisa_learn_policies.h: $(POLICY_SOURCES)
 	mkdir -p build
 	"$(ELISAC)" -emit header -o "$@" "$<"
@@ -422,6 +436,7 @@ LIBRARY_TESTS := build/ridge_direct \
 	build/device_fit_consumer \
 	build/device_network_consumer \
 	build/credit_consumer \
+	build/objective_consumer \
 	build/protection_consumer \
 	build/policy_consumer \
 	build/actor_consumer \
@@ -462,6 +477,7 @@ test-library: library $(LIBRARY_TESTS)
 	./build/device_fit_consumer $(BUILT_GPU)
 	./build/device_network_consumer $(BUILT_GPU)
 	./build/credit_consumer $(BUILT_GPU)
+	./build/objective_consumer
 	./build/protection_consumer
 	./build/policy_consumer build/library_test/policy
 	./build/actor_consumer build/library_test/actor

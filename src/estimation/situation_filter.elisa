@@ -1,0 +1,75 @@
+"""
+Following which of a few situations one is in, step by step, by the model of
+`situations.elisa`.
+"""
+include "./situations.elisa"
+
+# The number of the table that says what can be seen now, and then the probability of each situation.
+struct SituationBelief:
+    cells: mutable view[f64]
+
+extend Situations:
+    public:
+        # How many cells a belief about so many situations has.
+        def length(size: usize) -> usize:
+            size + 1
+
+        def shares(belief: SituationBelief) -> mutable view[f64]:
+            requires belief.cells.len > 0
+            belief.cells[1:belief.cells.len]
+
+        # Start from these probabilities, where the first table says what can be seen.
+        def begin(belief: SituationBelief, prior: view[f64]) -> void error[SituationError]:
+            raise SituationError.Shape if belief.cells.len != length(prior.len) or not sums_to_one(prior)
+            belief.cells[0] <- 0.0
+            for place, share in prior.enumerate():
+                belief.cells[place + 1] <- share
+
+        # Let the situation change by the matrix at MATRIX for so many steps. From then on the table at TABLE says what can be seen.
+        def advance(belief: SituationBelief, model: Model, matrix: usize, table: usize, steps: usize) -> void error[SituationError] can[Abort.Panic, Memory.Allocate]:
+            raise SituationError.Shape if not usable(belief) or not (try fits(shares(belief).len, model))
+            raise SituationError.Shape if matrix >= model.transitions.len / square(shares(belief).len) or table >= model.outcomes.len
+            try moved(shares(belief), model.transitions[matrix * square(shares(belief).len):(matrix + 1) * square(shares(belief).len)], steps)
+            belief.cells[0] <- table.f64()
+
+        # Take in what was seen, and answer the log likelihood of it. What no situation allows changes nothing.
+        def observe(belief: SituationBelief, model: Model, outcome: usize) -> f64 error[SituationError] can[Abort.Panic, Memory.Allocate]:
+            raise SituationError.Shape if not usable(belief) or not (try fits(shares(belief).len, model))
+            found =
+                likelihoods = try likelihoods_of(model, shares(belief).len, belief.cells[0].usize(), outcome)
+                Beliefs::weigh(shares(belief), likelihoods[:])
+            raise SituationError.Impossible if found != found
+            found
+
+        # Whether the cells hold the number of a table and shares, whose sum may have drifted from one over many steps.
+        def usable(belief: SituationBelief) -> bool:
+            return false if belief.cells.len < 2
+            return false if not names_table(belief.cells[0])
+            found = total(shares(belief))
+            found > 0.0 and found - found == 0.0
+
+    private:
+        def names_table(number: f64) -> bool:
+            number >= 0.0 and number < MostTables.f64() and number.usize().f64() == number
+
+        def moved(shares: mutable view[f64], transition: view[f64], steps: usize) -> void error[SituationError] can[Abort.Panic, Memory.Allocate]:
+            next: mutable darray[f64] = [0.0 for _ in shares]
+            raise SituationError.Shape if not Beliefs::advance_steps(shares, transition, steps, next[:])
+            if steps % 2 != 0:
+                for place, share in next.enumerate():
+                    shares[place] <- share
+
+        # How likely each situation makes this outcome by the table.
+        def likelihoods_of(model: Model, size: usize, table: usize, outcome: usize) -> darray[f64] error[SituationError] can[Abort.Panic, Memory.Allocate]:
+            raise SituationError.Shape if table >= model.outcomes.len or outcome.u64() >= model.outcomes[table]
+            first = beginnings(model, size)[table]
+            [model.chances[first + place * model.outcomes[table].usize() + outcome] for place in 0..<size]
+
+        # The sum of the shares, or -1 where one of them is none.
+        def total(values: view[f64]) -> f64:
+            return -1.0 if any share in values where not share >= 0.0
+            (sum + share for share in values with sum: f64 = 0.0)
+
+        def sums_to_one(values: view[f64]) -> bool:
+            found = total(values)
+            found > 0.999999 and found < 1.000001

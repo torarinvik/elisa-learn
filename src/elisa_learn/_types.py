@@ -288,6 +288,7 @@ class LibraryRule(Dynamics, total=False):
     pal_seed: int
     eta_tau: float
     threads: int | None
+    adam: bool | None
 
 
 class FitRule(LibraryRule, total=False):

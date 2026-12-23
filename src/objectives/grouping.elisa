@@ -55,12 +55,6 @@ module Grouping:
         def valid_shuffle(state: view[u32]) -> bool:
             state.len == MT_N + 1 and state[MT_N].usize() <= MT_N
 
-        def permute(state: mutable view[u32], order: mutable view[u32]) -> bool:
-            return false if order.len > 0xFFFFFFFF.usize() or not valid_shuffle(state)
-            for index in 0..<order.len:
-                order[index] <- index.u32()
-            shuffle(state, order)
-
         # Fisher-Yates with the same high-bit rejection draws as Random.shuffle.
         def shuffle[T](state: mutable view[u32], order: mutable view[T]) -> bool:
             return false if not valid_shuffle(state)

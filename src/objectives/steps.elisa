@@ -1,0 +1,88 @@
+"""
+Objectives that compare equal parts of every step's batch with each other. Each step
+is compared alone, and the loss is the mean of the steps'.
+"""
+include "./outcomes.elisa"
+include "./pairs.elisa"
+
+protocol PairMetric:
+    def compare(left: view[f32], right: view[f32], marks: view[f32], margin: f32, weight: f32, first: mutable view[f32], second: mutable view[f32]) -> f64
+
+extend Objectives:
+    private:
+        @inline(always)
+        def comparison_steps(rates: view[f32], width: usize, batch: usize, parts: usize, signals: view[f32]) -> usize:
+            requires parts > 0
+            return 0 if width == 0 or batch == 0 or batch % parts != 0 or signals.len != rates.len
+            return 0 if rates.len % width != 0 or rates.len / width % batch != 0
+            rates.len / width / batch
+
+    public:
+        struct ByDistance:
+            pass
+
+        struct ByAngle:
+            pass
+
+        @inline(never)
+        def compare_steps[Metric: PairMetric](rates: view[f32], width: usize, batch: usize, marks: view[f32], margin: f32, weight: f32, signals: mutable view[f32]) -> f64:
+            steps = comparison_steps(rates, width, batch, 2, signals)
+            return 0.0 / 0.0 if steps == 0
+            total: f64 =
+                rows: usize = batch / 2
+                return 0.0 / 0.0 if marks.len != rows and marks.len != steps * rows
+                for step in 0..<steps |sum: f64 = 0.0, signals| -> sum:
+                    start: usize = step * batch * width
+                    middle: usize = start + rows * width
+                    end: usize = middle + rows * width
+                    offset: usize = 0 if marks.len == rows else step * rows
+                    sum <- sum + Metric.compare(rates[start:middle], rates[middle:end], marks[offset:offset + rows], margin, weight, signals[start:middle], signals[middle:end])
+            total / steps.f64()
+
+        @inline(never)
+        def invariance_steps(rates: view[f32], width: usize, batch: usize, weight: f32, signals: mutable view[f32]) -> f64:
+            steps = comparison_steps(rates, width, batch, 2, signals)
+            return 0.0 / 0.0 if steps == 0
+            total: f64 =
+                half: usize = batch / 2 * width
+                for step in 0..<steps |sum: f64 = 0.0, signals| -> sum:
+                    start: usize = 2 * half * step
+                    middle: usize = start + half
+                    end: usize = middle + half
+                    sum <- sum + Outcomes::squared(rates[start:middle], rates[middle:end], rates[0:0], width, weight, signals[start:middle])
+                    _ = Outcomes::squared(rates[middle:end], rates[start:middle], rates[0:0], width, weight, signals[middle:end])
+            total / steps.f64()
+
+        @inline(never)
+        def triplet_steps(rates: view[f32], width: usize, batch: usize, margin: f32, weight: f32, signals: mutable view[f32]) -> f64:
+            steps = comparison_steps(rates, width, batch, 3, signals)
+            return 0.0 / 0.0 if steps == 0
+            total: f64 =
+                rows: usize = batch / 3
+                size: usize = rows * width
+                for step in 0..<steps |sum: f64 = 0.0, signals| -> sum:
+                    start: usize = 3 * size * step
+                    middle: usize = start + size
+                    end: usize = middle + 2 * size
+                    sum <- sum + Pairs::ranked_candidates(rates[start:middle], rates[middle:end], rows, margin, weight, signals[start:middle], signals[middle:end])
+            total / steps.f64()
+
+        @inline(never)
+        def recognition_steps(rates: view[f32], width: usize, batch: usize, temperature: f32, weight: f32, signals: mutable view[f32]) -> f64:
+            steps = comparison_steps(rates, width, batch, 2, signals)
+            return 0.0 / 0.0 if steps == 0
+            Pairs::recognition_block(rates, batch / 2, steps, temperature, weight, signals)
+
+        def distance_steps(rates: view[f32], width: usize, batch: usize, marks: view[f32], margin: f32, weight: f32, signals: mutable view[f32]) -> f64:
+            compare_steps[ByDistance](rates, width, batch, marks, margin, weight, signals)
+
+        def cosine_steps(rates: view[f32], width: usize, batch: usize, marks: view[f32], margin: f32, weight: f32, signals: mutable view[f32]) -> f64:
+            compare_steps[ByAngle](rates, width, batch, marks, margin, weight, signals)
+
+impl PairMetric for Objectives::ByDistance:
+    def compare(left: view[f32], right: view[f32], marks: view[f32], margin: f32, weight: f32, first: mutable view[f32], second: mutable view[f32]) -> f64:
+        Pairs::distances(left, right, marks, margin, weight, first, second)
+
+impl PairMetric for Objectives::ByAngle:
+    def compare(left: view[f32], right: view[f32], marks: view[f32], margin: f32, weight: f32, first: mutable view[f32], second: mutable view[f32]) -> f64:
+        Pairs::cosines(left, right, marks, margin, weight, first, second)

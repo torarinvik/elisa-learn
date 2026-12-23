@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 import unittest
 
 from elisa_learn import SuccessorPredictor
-from elisa_learn.estimation import (Calibration, ChangeDetector, KalmanFilter, NoiseEstimate, ParticleFilter, ParticleWalk,
+from elisa_learn.estimation import (Calibration, CategoricalFilter, ChangeDetector, KalmanFilter, NoiseEstimate, ParticleFilter, ParticleWalk,
                                     UncertaintyReport, disagreement)
 from backends.block_device import BLOCK_DEVICE, BLOCKS_BUILT, NOT_BUILT
 
@@ -117,6 +117,29 @@ class CheckpointTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "2 numbers"):
             other.restore(self.path)
         self.assertEqual(other.belief().mean, (0.0,))
+
+    def test_situations(self) -> None:
+        def model(size: int = 2) -> CategoricalFilter:
+            still = [[float(row == column) for column in range(size)] for row in range(size)]
+            chances = [[0.9, 0.1], [0.2, 0.8], [0.5, 0.5]][:size]
+            return CategoricalFilter({None: still, "go": still[::-1]}, {"look": chances, "go": [row[::-1] for row in chances]})
+
+        followed, again = model(), model()
+        followed.predict("look")
+        followed.correct(0)
+        followed.predict("go")
+        followed.save(self.path)
+        again.restore(self.path)
+        self.assertEqual(again.belief(), followed.belief())
+        # What can be seen still follows from the action before the file was written.
+        self.assertEqual((again.correct(1), again.belief()), (followed.correct(1), followed.belief()))
+        other = model(3)
+        with self.assertRaisesRegex(ValueError, "2 situations"):
+            other.restore(self.path)
+        self.assertEqual(other.belief().probabilities, (1 / 3,) * 3)
+        plain = CategoricalFilter([[1.0, 0.0], [0.0, 1.0]], [[0.9, 0.1], [0.2, 0.8]])
+        with self.assertRaisesRegex(ValueError, "other tables"):
+            plain.restore(self.path)
 
     def test_guesses(self) -> None:
         def cloud(count: int = 4) -> ParticleFilter:

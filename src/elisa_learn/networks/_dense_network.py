@@ -323,14 +323,14 @@ class NetworkArrays(Generic[Loss]):
     def _rule(self, dt: float, tau_m: float, tau_r: float, eta: float = 0.0, weight_decay: float = 0.0,
               momentum: float | None = None, nesterov: bool = False, second_decay: float = 0.999, epsilon: float = 1e-8,
               eta_backward: float = 0.0, pal_noise: float = 0.0, pal_rate: float = 0.0, pal_decay: float | None = None,
-              pal_seed: int = 0, eta_tau: float = 0.0, threads: int | None = None) -> _CArgObject:
-        """How to integrate and learn. `momentum` is 0.9 by default where moments are kept."""
+              pal_seed: int = 0, eta_tau: float = 0.0, threads: int | None = None, adam: bool | None = None) -> _CArgObject:
+        """How to integrate and learn. By default `momentum` is 0.9 where moments are kept, and Adam takes both of them."""
         moments = self._counts[4]
         carried = (0.9 if moments else 0.0) if momentum is None else momentum
         workers = max(os.cpu_count() or 1, 1) if threads is None else threads
         decay = pal_noise * pal_noise if pal_decay is None else pal_decay
         return byref(Rule(dt, tau_m, tau_r, eta, weight_decay, carried, second_decay, epsilon, eta_backward, pal_noise,
-                          pal_rate, decay, eta_tau, nesterov, moments == 2, workers, pal_seed))
+                          pal_rate, decay, eta_tau, nesterov, moments == 2 if adam is None else adam, workers, pal_seed))
 
     def rest(self) -> None:
         """Start a new trajectory with the weights as they are."""

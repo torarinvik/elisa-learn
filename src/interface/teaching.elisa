@@ -1,0 +1,71 @@
+"""
+Teaching a network one block by any way of finding each weight's share, as part of
+`elisa_learn_credit.elisa`.
+
+`elisa_learn_credit_teach` runs a block of `inputs`, calls `judge` once with the last
+layer's rates, and moves every weight by its share of the signals that `judge` wrote.
+It answers a loss, which `loss` receives. `rates` receives every layer's rates as `run`
+writes them. `way` is
+- ELISA_LEARN_TEACH_REVERSE = 0, exactly and through all the steps,
+- ELISA_LEARN_TEACH_TRACES = 1, by traces, which keep the share `decays` of themselves,
+- ELISA_LEARN_TEACH_FORWARD = 2, by carrying each weight's effect forward, for one hidden
+  layer beneath a linear one that remembers nothing,
+- ELISA_LEARN_TEACH_DYNAMICS = 3, by the network's own error neurons. This goes on from
+  where the network is, and the others start from rest: `fresh` is not read.
+
+Status 2 says that `judge` answered a loss that is not a number, and the network is as it
+was. `judge` must leave the network alone.
+"""
+include "../credit/teaching.elisa"
+
+# What the caller wants of a block's rates.
+struct ElisaLearnJudge layout(c):
+    # Handed to `judge` as it is.
+    context: mutable void&?
+    # Called with the context, the last layer's rates and as many signals, which are zero, and their number.
+    judge: fn(mutable void&?, f32&?, mutable f32&?, u64) -> f64
+
+module TeachingInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Nonfinite: i32 = 2
+        const Setting: i32 = 11
+
+        handler static Called(judge: ElisaLearnJudge&) for BlockJudge:
+            def judged(rates: view[f32], signals: mutable view[f32]) -> f64:
+                judge.judge(judge.context, &rates[0], &signals[0], rates.len.u64())
+
+        def way_of(number: u32) -> Teaching::Way?:
+            match number:
+                0: Teaching::Way.Reverse
+                1: Teaching::Way.Traces
+                2: Teaching::Way.Forward
+                3: Teaching::Way.Dynamics
+                _: null
+
+        # Whether the block has as many steps of as many rows as it says.
+        def whole(counts: view[u64], block: ElisaLearnCreditBlock&, inputs: view[f32]) -> bool can[Abort.Panic]:
+            return false if counts.len <= 5 or (block.rows != 0 and block.rows != counts[0])
+            width = NetworkLayout::width(counts, 0)
+            block.steps > 0 and counts[0] > 0 and width > 0 and inputs.len.u64() / block.steps / counts[0] == width and inputs.len.u64() % (block.steps * counts[0]) == 0
+
+    public:
+        def teach(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnCreditRule&, block: ElisaLearnCreditBlock&, way: u32, decays: view[f32], judge: ElisaLearnJudge&, inputs: view[f32], rates: mutable view[f32], loss: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if loss.len != 1 or not whole(counts, block, inputs)
+            chosen = get way_of(way) else return Setting
+            settings =
+                pace = CreditInterface::rule_of(rule)
+                NetworkRule{..pace, dt: block.dt, tau_m: block.tau_m, tau_r: block.tau_r, threads: block.threads if block.threads > 0 else 1}
+            can BlockJudge with Called(judge):
+                catch Teaching::teach(DenseNetwork{counts: counts, cells: cells}, settings, chosen, decays, inputs, rates):
+                    found:
+                        loss[0] <- found
+                        Success
+                    error reason:
+                        match reason:
+                            TeachingError.Shape: Shape
+                            TeachingError.Setting: Setting
+                            TeachingError.Unjudged: Nonfinite
+
+export fn elisa_learn_credit_teach(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnCreditRule&, block: ElisaLearnCreditBlock&, way: u32, decays: view[f32], judge: ElisaLearnJudge&, inputs: view[f32], rates: mutable view[f32], loss: mutable view[f64]) -> i32 = TeachingInterface::teach

@@ -319,6 +319,78 @@ static void practised_on_a_device(const char *kind, const char *folder) {
     free(other.cells);
 }
 
+/* What `judged` asks: that each rate come nearer to its target. */
+typedef struct {
+    const float *targets;
+    int calls, gives_up;
+} Wishes;
+
+static double judged(void *context, const float *rates, float *signals, uint64_t count) {
+    Wishes *wishes = context;
+    double loss = 0;
+    wishes->calls++;
+    for (uint64_t index = 0; index < count; index++) {
+        signals[index] = wishes->targets[index] - rates[index];
+        loss += (double)signals[index] * signals[index];
+    }
+    return wishes->gives_up ? NAN : loss;
+}
+
+static void taught(void) {
+    float inputs[FRAMES * INPUTS], targets[FRAMES * OUTPUTS], rates[FRAMES * NEURONS];
+    const float decays[] = {0.5f};
+    fill(inputs, FRAMES * INPUTS);
+    fill(targets, FRAMES * OUTPUTS);
+    ElisaLearnCreditRule rule = {.eta = 0.02};
+    ElisaLearnCreditBlock slow = {.dt = 0.1, .tau_m = 0.5, .tau_r = 0.3, .steps = STEPS}, quick = {.dt = 1, .tau_m = 1, .tau_r = 1, .steps = STEPS};
+    Wishes wishes = {targets, 0, 0};
+    ElisaLearnJudge judge = {&wishes, judged};
+    for (uint32_t way = 0; way < 4; way++) {
+        ElisaLearnCreditBlock *block = way == 2 ? &quick : &slow;
+        const uint64_t traces = way == 1;
+        double loss, first = 0;
+        Network network = begun(ROWS, 5);
+        for (int round = 0; round < 60; round++) {
+            REQUIRE(elisa_learn_credit_teach(WHOLE(network), &rule, block, way, decays, traces, &judge, inputs, FRAMES * INPUTS, rates, FRAMES * NEURONS, &loss, 1) == 0);
+            if (round == 0) first = loss;
+        }
+        /* Going on from the end of a block, a network answers the next one differently, so its losses do not compare. */
+        REQUIRE((way == 3 || loss < first) && network.counts[2] == (way == 3 ? 120 : 60) * STEPS);
+        Network fresh = begun(ROWS, 5);
+        REQUIRE(*parameter(&network, 0) != *parameter(&fresh, 0) && isfinite(*parameter(&network, 0)));
+        free(fresh.cells);
+
+        /* A block that is given up leaves everything as it was. */
+        Network before = network;
+        before.cells = malloc(network.size * sizeof *network.cells);
+        memcpy(before.cells, network.cells, network.size * sizeof *network.cells);
+        wishes.gives_up = 1;
+        REQUIRE(elisa_learn_credit_teach(WHOLE(network), &rule, block, way, decays, traces, &judge, inputs, FRAMES * INPUTS, rates, FRAMES * NEURONS, &loss, 1) == 2);
+        wishes.gives_up = 0;
+        wishes.calls = 0;
+        REQUIRE(elisa_learn_credit_teach(WHOLE(network), &rule, block, way, decays, traces, &judge, inputs, FRAMES * INPUTS - 1, rates, FRAMES * NEURONS, &loss, 1) == SHAPE);
+        REQUIRE(elisa_learn_credit_teach(WHOLE(network), &rule, block, 4, decays, traces, &judge, inputs, FRAMES * INPUTS, rates, FRAMES * NEURONS, &loss, 1) == SETTING);
+        REQUIRE(wishes.calls == 0 && memcmp(before.counts, network.counts, sizeof before.counts) == 0);
+        REQUIRE(memcmp(before.cells, network.cells, network.size * sizeof *network.cells) == 0);
+        free(before.cells);
+        free(network.cells);
+    }
+
+    /* By reversal it is what the calls for each part do. */
+    Network whole = begun(ROWS, 6), parts = begun(ROWS, 6);
+    float signals[FRAMES * OUTPUTS] = {0}, gradients[WEIGHTS] = {0};
+    double loss;
+    slow.fresh = 1;
+    REQUIRE(elisa_learn_credit_teach(WHOLE(whole), &rule, &slow, 0, NULL, 0, &judge, inputs, FRAMES * INPUTS, rates, FRAMES * NEURONS, &loss, 1) == 0);
+    REQUIRE(elisa_learn_credit_run(WHOLE(parts), &slow, inputs, FRAMES * INPUTS, NULL, 0, NULL, 0, rates, FRAMES * NEURONS) == 0);
+    REQUIRE(judged(&wishes, rates + FRAMES * HIDDEN, signals, FRAMES * OUTPUTS) == loss);
+    REQUIRE(elisa_learn_credit_reverse(WHOLE(parts), &slow, inputs, FRAMES * INPUTS, NULL, 0, NULL, 0, rates, FRAMES * NEURONS, signals, FRAMES * OUTPUTS, gradients, WEIGHTS, NULL, 0, NULL, 0) == 0);
+    REQUIRE(elisa_learn_credit_step(WHOLE(parts), &rule, gradients, WEIGHTS, ROWS) == 0);
+    REQUIRE(memcmp(whole.cells, parts.cells, whole.size * sizeof *whole.cells) == 0);
+    free(whole.cells);
+    free(parts.cells);
+}
+
 int main(int count, char **arguments) {
     REQUIRE(elisa_learn_abi_version() == 1);
     exact();
@@ -326,6 +398,7 @@ int main(int count, char **arguments) {
     looped();
     practised();
     practised_blocks();
+    taught();
     practised_on_a_device(count == 3 ? arguments[1] : NULL, count == 3 ? arguments[2] : NULL);
     return 0;
 }

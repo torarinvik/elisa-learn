@@ -96,7 +96,7 @@ CONTROLS = (
       for renew in (0.5, 1.0)),
     *((f"categorical prediction, {states} states x 16,384 transitions", "advance_belief_steps",
        partial(categorical, states)) for states in (2, 16)),
-    *((f"categorical smoothing, {states} states x 16,384 steps", "smooth_belief",
+    *((f"categorical smoothing, {states} states x 16,384 steps", "smooth_situations",
        partial(categorical_smoothing, states)) for states in (2, 16)),
     ("mixture trust, 4 members x 8,192 steps", "combine_sequence", mixture),
     ("UCB, 16,384 steps", "bandit_play", partial(bandit, UCB)),

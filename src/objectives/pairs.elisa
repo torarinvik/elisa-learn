@@ -83,6 +83,7 @@ module Pairs:
         do plus `gamma` times how much the rows that followed them differ.
         `following` is taken as given.
         """
+        @inline(never)
         def consequences(rates: view[f32], following: view[f32], rewards: view[f32], gamma: f32, apart: usize, weight: f32, signals: mutable view[f32]) -> f64:
             return 0.0 / 0.0 if rewards.len < 2 or rates.len == 0 or rates.len % rewards.len != 0 or following.len != rates.len or signals.len != rates.len
             total: f64 = for row in 0..<rewards.len |total: f64 = 0.0, width: usize = rates.len / rewards.len| -> total:

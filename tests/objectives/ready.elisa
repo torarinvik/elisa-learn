@@ -1,0 +1,129 @@
+"""Ready objectives, named with what they need: the kernels they stand for, several at once, what they refuse and the groups they draw."""
+include "../../src/dense.elisa"
+include "../../src/objectives/objectives.elisa"
+
+const RATES: f32[12] = [0.5, -1.0, 0.25, 1.5, 0.125, -0.75, 1.0, 0.5, -0.5, 0.75, 2.0, -1.25]
+const TARGETS: f32[12] = [0.0, 1.0, 0.5, -0.5, 0.25, 0.75, 1.0, -1.0, 0.0, 0.5, 1.5, 0.25]
+const Width: usize = 3
+const Batch: usize = 2
+
+def none() -> view[f32]:
+    TARGETS[0:0]
+
+def same(left: view[f32], right: view[f32]) -> bool:
+    left.len == right.len and not any place, value in left.enumerate() where value != right[place]
+
+# An objective of a program's own: a push of its weight for the first rate.
+struct Push:
+    strength: f32
+
+impl SignalObjective for Push:
+    def contribute(self: Self&, index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]:
+        signals[0] <- self.strength * weight
+        1.0
+
+# The squared error and half of the variance floor: both signals added up, and both losses.
+def by_hand(signals: mutable view[f32]) -> f64[2] can[Memory.Allocate, Abort.Panic]:
+    apart: mutable f32[12] = []
+    spread = Representations::variance_floor(RATES[:], Width, 2.0, 0.5, apart[:])
+    squared = Outcomes::squared(RATES[:], TARGETS[:], none(), Width, 1.0, signals)
+    Matrices::add_row(apart[:], signals)
+    [squared, spread]
+
+# Two objectives and one that is switched off, whose own needs nobody asks about.
+def together() -> bool can[Memory.Allocate, Abort.Panic]:
+    objectives: WeightedObjective[3] = [
+        WeightedObjective{objective: Objective.SquaredError(TARGETS[:], none()), weight: 1.0},
+        WeightedObjective{objective: Objective.Recognition(0.0), weight: 0.0},
+        WeightedObjective{objective: Objective.VarianceFloor(2.0), weight: 0.5}]
+    signals: mutable f32[12] = []
+    losses: mutable f64[3] = []
+    sizes: mutable f64[3] = []
+    total =
+        scratch: mutable f32[12] = []
+        catch Objectives::aim_all(objectives[:], RATES[:], Width, Batch, signals[:], scratch[:], ObjectiveReport{losses: losses[:], sizes: sizes[:]}):
+            found: found
+            error _: return false
+    expected: mutable f32[12] = []
+    alone = by_hand(expected[:])
+    return false if losses[0] != alone[0] or losses[1] != 0.0 or losses[2] != alone[1] or sizes[1] != 0.0 or sizes[0] <= 0.0
+    total == alone[0] + 0.5 * alone[1] and same(signals[:], expected[:])
+
+# A ready objective takes a place in the table of a program's own.
+def beside() -> bool can[Memory.Allocate, Abort.Panic]:
+    signals: mutable f32[12] = []
+    total =
+        ready = Objectives::Aimed{objective: Objective.Sparsity, batch: Batch}
+        own = Push{strength: 4.0}
+        table: dyn SignalObjective[2] = [dyn SignalObjective(&ready), dyn SignalObjective(&own)]
+        weights: f64[2] = [1.0, 0.5]
+        scratch: mutable f32[12] = []
+        losses: mutable f64[2] = []
+        sizes: mutable f64[2] = []
+        Objectives::add_all(table[:], weights[:], RATES[:], Width, signals[:], scratch[:], losses[:], sizes[:])
+    expected: mutable f32[12] = []
+    loss = Representations::sparsity(RATES[:], Width, 1.0, expected[:])
+    expected[0] <- expected[0] + 2.0
+    total == loss + 0.5 and same(signals[:], expected[:])
+
+def refused(objective: Objective, rates: view[f32]) -> bool can[Memory.Allocate, Abort.Panic]:
+    signals: mutable f32[12] = []
+    catch Objectives::aim(objective, rates, Width, Batch, 1.0, signals[:]):
+        _: false
+        ObjectiveError.Shape(place): place == 0 and not any value in signals[:] where value != 0.0
+        ObjectiveError.Nonfinite(place): place == 0 and not (rates[0] == rates[0])
+        ObjectiveError.Block: false
+
+# The rates with one that is no number.
+def lost() -> f32[12]:
+    [0.0 / 0.0 if place == 0 else RATES[place] for place in 0..<12]
+
+def refuses() -> bool can[Memory.Allocate, Abort.Panic]:
+    return false if not refused(Objective.Sparsity, lost()[:])
+    return false if:
+        not refused(Objective.SquaredError(TARGETS[0:11], none()), RATES[:])
+        not refused(Objective.SquaredError(TARGETS[:], TARGETS[0:2]), RATES[:])
+        not refused(Objective.NormalLikelihood(TARGETS[0:6], 0.1, 0.0), RATES[:])
+        not refused(Objective.QuantileError(TARGETS[0:4], 3, 0.0), RATES[:])
+        not refused(Objective.Recognition(0.5), RATES[:])
+        not refused(Objective.TripletContrast(0.5), RATES[:])
+        not refused(Objective.Consequences(RATES[:], TARGETS[0:3], 0.9, Draw{seed: 1, turn: 0}), RATES[:])
+    true
+
+# Every order of three is as likely as any other, and every turn draws one of its own.
+def draws_evenly() -> bool can[Memory.Allocate, Abort.Panic]:
+    counts = for turn in 0..<6000 |counts: mutable usize[27] = []| -> counts:
+        code =
+            order: darray[u32] = Representations::random_order(Draw{seed: 3, turn: turn.u32()}, 3)
+            (order[0] * 9 + order[1] * 3 + order[2]).usize()
+        counts[code] <- counts[code] + 1
+    # Only the six codes of an order come up at all.
+    (sum + count for count in counts[:] with sum: usize = 0) == 6000 and all place, count in counts[:].enumerate() where (count > 880 and count < 1120) if is_order(place) else count == 0
+
+# Whether a code stands for three different numbers.
+def is_order(code: usize) -> bool:
+    first = code / 9
+    second = code / 3 % 3
+    third = code % 3
+    first != second and second != third and first != third
+
+# Groups as wide as the layer need no draw. Smaller ones miss part of what neurons share, and turns differ.
+def groups() -> bool can[Memory.Allocate, Abort.Panic]:
+    loss =
+        signals: mutable f32[12] = []
+        order: darray[u32] = Representations::random_order(Draw{seed: 5, turn: 0}, 0)
+        Representations::decorrelation(RATES[:], Width, order[:], Width, 1.0, signals[:])
+    first, second, whole =
+        scratch: mutable f32[12] = []
+        first = Representations::random_decorrelation(RATES[:], Width, 2, Draw{seed: 5, turn: 0}, 1.0, scratch[:])
+        second = Representations::random_decorrelation(RATES[:], Width, 2, Draw{seed: 5, turn: 0}, 1.0, scratch[:])
+        (first, second, Representations::random_decorrelation(RATES[:], Width, 0, Draw{seed: 5, turn: 0}, 1.0, scratch[:]))
+    whole == loss and first == second and first >= 0.0
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    return 1 if not together()
+    return 2 if not beside()
+    return 3 if not refuses()
+    return 4 if not draws_evenly()
+    return 5 if not groups()
+    0

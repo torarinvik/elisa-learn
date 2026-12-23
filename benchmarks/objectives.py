@@ -35,29 +35,28 @@ if TYPE_CHECKING:
 
 
 def individual(batch: Objectives, rates: memoryview[float], signals: array[float],
-               inputs: dict[str, Any]) -> float:
-    total = 0.0
+               inputs: dict[str, Any]) -> tuple[float, dict[str, float], dict[str, float]]:
+    """The weighted loss of all objectives, each one's own loss and the size of its signals."""
+    total, losses, sizes = 0.0, {}, {}
     for name in batch:
         member = batch[name]
         contribution = array("f", [0.0]) * len(signals)
         loss = member.add(rates, contribution, **inputs)
-        batch.losses[name] = loss
-        batch.sizes[name] = _cpu.add_signals(signals, contribution)
+        losses[name] = loss
+        sizes[name] = _cpu.add_signals(signals, contribution)
         total += member.weight * loss
-    return total
+    return total, losses, sizes
 
 
 def measure(name: str, members: dict[str, Any], rates: memoryview[float], inputs: dict[str, Any], repeats: int,
-            entry: str = "add_objectives", *, budget: Budget | None = None) -> None:
+            *, budget: Budget | None = None) -> None:
     reference = Objectives(**deepcopy(members))
     batch = Objectives(**members)
-    if not batch.native_batch:
-        raise RuntimeError(f"{name} fell back to individual objectives")
     expected = array("f", [0.02]) * (rates.nbytes // 4)
     actual = expected[:]
-    total = individual(reference, rates, expected, inputs)
+    total, losses, sizes = individual(reference, rates, expected, inputs)
     result = batch.add(rates, actual, **inputs)
-    if (result, actual, batch.losses, batch.sizes) != (total, expected, reference.losses, reference.sizes):
+    if (result, actual, batch.losses, batch.sizes) != (total, expected, losses, sizes):
         raise ValueError(f"{name} changed the loss, signals or report")
 
     cpu, wall = [[], []], [[], []]
@@ -76,11 +75,11 @@ def measure(name: str, members: dict[str, Any], rates: memoryview[float], inputs
 
     # The instrumented run uses the same public entry, including report construction.
     if budget:
-        budget.check(name, entry, lambda: batch.add(rates, actual, **inputs), repeats)
+        budget.check(name, "add_objectives", lambda: batch.add(rates, actual, **inputs), repeats)
         return
 
     # Keep instrumentation out of the latency comparison.
-    kernel = getattr(_cpu, entry)
+    kernel = _cpu.add_objectives
     calls = []
 
     def timed(*args: Any) -> float:
@@ -89,7 +88,7 @@ def measure(name: str, members: dict[str, Any], rates: memoryview[float], inputs
         calls.append(process_time_ns() - before)
         return value
 
-    with patch.object(_cpu, entry, timed):
+    with patch.object(_cpu, "add_objectives", timed):
         before = process_time_ns()
         for _ in range(repeats):
             batch.add(rates, actual, **inputs)
@@ -98,7 +97,7 @@ def measure(name: str, members: dict[str, Any], rates: memoryview[float], inputs
         raise RuntimeError(f"{name} expected one native batch call per iteration")
     rows = rates.nbytes // (4 * rates.shape[-1])
     print(f"{name} ({rows} rows), native calls per batch = {len(calls) // repeats}, "
-          f"CPU outside {entry} = {100 * (elapsed - sum(calls)) / elapsed:.3f}%")
+          f"CPU outside it = {100 * (elapsed - sum(calls)) / elapsed:.3f}%")
     for mode, label in enumerate(("individual", "batch")):
         latency = median(wall[mode])
         print(f"  {label:10} CPU {median(cpu[mode]) / 1000:.1f} us, wall {latency / 1000:.1f} us, "
@@ -152,8 +151,7 @@ def main() -> None:
         workloads(args)
         return
     from benchmarks import _cpu_budget
-    entries = ("add_objectives", "add_sampled_objectives", "add_configured_objectives",
-               "add_marked_objectives", "decorrelate_blocks", "practise_rows")
+    entries = "add_objectives", "decorrelate_blocks", "practise_rows"
     with TemporaryDirectory() as directory:
         source = Path(__file__).resolve().parents[1] / "src/cpu.elisa"
         extension, clock = _cpu_budget.build(args.compiler, directory, source, "_cpu", entries)
@@ -213,7 +211,6 @@ def workloads(args: Namespace, budget: Budget | None = None) -> None:
         rates,
         {"targets": targets},
         args.repeats,
-        "add_configured_objectives",
         budget=budget,
     )
     measure(
@@ -222,7 +219,6 @@ def workloads(args: Namespace, budget: Budget | None = None) -> None:
         rates,
         {},
         args.repeats,
-        "add_sampled_objectives",
         budget=budget,
     )
     if size >= 2 * 4096:
@@ -231,14 +227,12 @@ def workloads(args: Namespace, budget: Budget | None = None) -> None:
             rates.cast("B")[: blocks * 8 * 256 * 4].cast("f", (blocks, 8, 256)), args.repeats, budget=budget
         )
         wide = rates.cast("B")[: size // 4096 * 4096 * 4].cast("f", (size // 4096, 4096))
-        shared = Decorrelation(group=4, seed=5)
         measure(
-            "shared groups",
-            {"first": shared, "second": shared},
+            "wide groups",
+            {"first": Decorrelation(group=4, seed=5), "second": Decorrelation(group=4, seed=6)},
             wide,
             {},
             args.repeats,
-            "add_sampled_objectives",
             budget=budget,
         )
     if args.rows >= 12:
@@ -266,7 +260,6 @@ def workloads(args: Namespace, budget: Budget | None = None) -> None:
             sequence,
             {"alike": array("f", [1.0, 0.0]) * (steps * 3)},
             args.repeats,
-            "add_marked_objectives",
             budget=budget,
         )
     measure(

@@ -159,7 +159,10 @@ mixture checks every member's shape before advancing any of them. It then
 calls each member once per batch and updates trust in time order. Even a
 member with zero initial trust must advance because switching can restore
 its weight. Use the single-step API when a member depends on another
-member's intermediate predictions or on the mixture's current trust.
+member's intermediate predictions or on the mixture's current trust: that is
+`Trust` in [`trust.elisa`](../src/estimation/trust.elisa). `Trust::predict` and
+`Trust::correct` perform the effect `Candidates` once for each member, whose
+handler moves it on and answers its log likelihood.
 
 Implement `SequenceEstimator` for a model that accepts an `EstimatorShape`
 and writes one log likelihood per step, plus its final mean and marginal
@@ -221,14 +224,15 @@ See `tests/estimation/particles.elisa` for a two-dimensional model.
 
 ## Stop and go on
 
-`KalmanFilter`, `ExtendedKalmanFilter`, `ParticleFilter` and `ParticleWalk` write
-what they believe to a file with `save(path)`. A filter made with the same model
+`CategoricalFilter`, `KalmanFilter`, `ExtendedKalmanFilter`, `ParticleFilter` and
+`ParticleWalk` write what they believe to a file with `save(path)`. A filter made with the same model
 takes it up with `restore(path)`; a Kalman filter then also has every earlier step
 for `smooth()`. The matrices and functions of the model are not in the file, nor is
 what a `ParticleFilter` draws next. In Elisa and in C a file is the same:
 `BeliefCheckpoints` in
 [`belief_checkpoints.elisa`](../src/estimation/belief_checkpoints.elisa) saves a
-`StateTrack` or a cloud of guesses, and
+`StateTrack`, a cloud of guesses or a `SituationBelief`, which
+[`situation_filter.elisa`](../src/estimation/situation_filter.elisa) follows step by step, and
 [`keeping.elisa`](../tests/estimation/keeping.elisa) is a complete program.
 
 ## Find out how far to trust a number

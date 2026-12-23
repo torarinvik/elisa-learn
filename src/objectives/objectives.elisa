@@ -1,0 +1,166 @@
+"""
+What a network's rates are to aim at, for programs in Elisa. An `Objective` is named
+together with all that it needs, and `Objectives::aim` turns it into signals: how much
+better things would be for a little more of each rate. `Objectives::aim_all` adds up
+several. `Objectives::Aimed` puts one beside objectives of a program's own, in the
+tables that `signals.elisa` takes.
+
+Rates are rows of WIDTH values, BATCH rows for each step. Other views have as many
+rows, unless an objective says otherwise.
+"""
+include "../credit/fast_activation.elisa"
+include "./signals.elisa"
+include "./outcomes.elisa"
+include "./quantiles.elisa"
+include "./pairs.elisa"
+include "./representations.elisa"
+include "./streaming.elisa"
+include "./steps.elisa"
+include "./random_groups.elisa"
+
+enum Objective:
+    # How far every rate is from its target. One that is not a number is missing. The precision weighs each feature or each target, or none where it is empty.
+    SquaredError(targets: view[f32], precision: view[f32])
+    # A normal distribution for every target: a row has the means and then the spreads. EVEN, from 0 to 1, weighs the features more alike.
+    NormalLikelihood(targets: view[f32], floor: f32, even: f32)
+    # One of several: a row has their scores, then the means of each and then the spreads of each.
+    MixtureLikelihood(targets: view[f32], parts: usize, floor: f32)
+    # Which of the outputs is right. There is a share for each, or with ANY_RIGHT a mark at those of which any will do.
+    ChoiceLikelihood(answers: view[f32], any_right: bool)
+    YesNoLikelihood(targets: view[f32])
+    # QUANTILES outputs for every target. Misses beyond KNEE count by their size, and smaller ones by their square.
+    QuantileError(targets: view[f32], quantiles: usize, knee: f32)
+    Sparsity
+    VarianceFloor(floor: f32)
+    # In random groups of so many neurons, or for 0 among all of them.
+    Decorrelation(group: usize, draw: Draw)
+    # The two halves of a step are two views of the same things.
+    Invariance
+    # Marks say which pairs from the two halves are alike: one for each pair of a step, for every step or for all of them.
+    DistanceContrast(alike: view[f32], margin: f32)
+    CosineContrast(alike: view[f32], margin: f32)
+    # A row of the first third is nearer to that of the second than to that of the last.
+    TripletContrast(margin: f32)
+    Recognition(temperature: f32)
+    # Rows differ as much as their rewards, a number for each row, and the rows that follow them. DRAW pairs them up.
+    Consequences(following: view[f32], rewards: view[f32], gamma: f32, draw: Draw)
+    # What a neuron can follow by what it keeps for itself, a step at a time.
+    Local(state: LocalObjectives::LocalState, wishes: LocalObjectives::Preferences)
+
+struct WeightedObjective:
+    objective: Objective
+    # What the signals are multiplied by. One with a weight of zero is left out.
+    weight: f64
+
+# For every objective its loss without the weight, and the root mean square of its signals.
+struct ObjectiveReport:
+    losses: mutable view[f64]
+    sizes: mutable view[f64]
+
+error ObjectiveError:
+    # The rates, the signals or the report do not fit each other.
+    Block
+    # What the objective in this place needs does not fit the rates.
+    Shape(place: usize)
+    # The objective in this place found a rate that is no number.
+    Nonfinite(place: usize)
+
+extend Objectives:
+    public:
+        # A ready objective among those of a program's own. BATCH is how many rows a step has.
+        struct Aimed:
+            objective: Objective
+            batch: usize
+
+        # Whether an objective has what it needs for so many rates.
+        def fits(objective: Objective, rates: usize, width: usize, batch: usize) -> bool:
+            return false if width == 0 or batch == 0 or rates == 0 or rates % width != 0 or rates / width % batch != 0
+            rows = rates / width
+            match objective:
+                Objective.SquaredError(targets, precision): targets.len == rates and (precision.len == 0 or precision.len == width or precision.len == rates)
+                Objective.NormalLikelihood(targets, _, _): width % 2 == 0 and targets.len == rates / 2
+                Objective.MixtureLikelihood(targets, parts, _): parts > 0 and width % parts == 0 and width / parts % 2 == 1 and targets.len > 0 and targets.len == rows * (width / parts / 2)
+                Objective.ChoiceLikelihood(answers, _): answers.len == rates
+                Objective.YesNoLikelihood(targets): targets.len == rates
+                Objective.QuantileError(targets, quantiles, knee): quantiles > 0 and width % quantiles == 0 and targets.len == rates / quantiles and knee > 0.0
+                Objective.Sparsity: true
+                Objective.VarianceFloor(_): rows >= 2
+                Objective.Decorrelation(_, _): rows >= 2
+                Objective.Invariance: batch % 2 == 0
+                Objective.DistanceContrast(alike, _): batch % 2 == 0 and marked(alike, rows, batch)
+                Objective.CosineContrast(alike, _): batch % 2 == 0 and marked(alike, rows, batch)
+                Objective.TripletContrast(_): batch % 3 == 0
+                Objective.Recognition(temperature): batch % 2 == 0 and batch >= 4 and temperature > 0.0
+                Objective.Consequences(following, rewards, _, _): rows >= 2 and following.len == rates and rewards.len == rows
+                Objective.Local(state, _): state.mean.len == width and LocalObjectives::whole(state)
+
+        # Add an objective's signals, times WEIGHT, to SIGNALS, and answer its loss without the weight.
+        def aim(objective: Objective, rates: view[f32], width: usize, batch: usize, weight: f64, signals: mutable view[f32]) -> f64 error[ObjectiveError] can[Memory.Allocate, Abort.Panic]:
+            raise ObjectiveError.Block if signals.len != rates.len
+            raise ObjectiveError.Shape(0) if not fits(objective, rates.len, width, batch)
+            loss = aimed(objective, rates, width, batch, weight, signals)
+            raise ObjectiveError.Nonfinite(0) if loss != loss
+            loss
+
+        # The same for several, whose signals add up, and answer the sum of their weighted losses. SCRATCH is as long as the rates.
+        def aim_all(objectives: view[WeightedObjective], rates: view[f32], width: usize, batch: usize, signals: mutable view[f32], scratch: mutable view[f32], report: ObjectiveReport) -> f64 error[ObjectiveError] can[Memory.Allocate, Abort.Panic]:
+            for place, one in objectives.enumerate():
+                raise ObjectiveError.Shape(place) if one.weight != 0.0 and not fits(one.objective, rates.len, width, batch)
+            weights: darray[f64] = [one.weight for one in objectives]
+            can Contribution with Ready(objectives, batch):
+                return try judged(weights[:], rates, width, signals, scratch, report) can[Memory.Allocate, Abort.Panic]
+
+        # Add up what the installed handler contributes for every weight, as `aim_all` does.
+        def judged(weights: view[f64], rates: view[f32], width: usize, signals: mutable view[f32], scratch: mutable view[f32], report: ObjectiveReport) -> f64 error[ObjectiveError] can[Contribution, Memory.Allocate, Abort.Panic]:
+            raise ObjectiveError.Block if signals.len != rates.len or scratch.len != rates.len or report.losses.len != weights.len or report.sizes.len != weights.len
+            _ =
+                total = accumulate(weights, rates, width, signals, scratch, report.losses, report.sizes) can[Memory.Allocate, Abort.Panic]
+                return total if total == total
+            for place, loss in report.losses.enumerate():
+                raise ObjectiveError.Nonfinite(place) if loss != loss
+            raise ObjectiveError.Block
+
+        # What `aim` does for an objective that is known to fit. The loss is no number where a rate is none.
+        # None of these kernels is compiled into its caller, where the divisions of several might be merged: each rounds the same
+        # alone as among others.
+        def aimed(objective: Objective, rates: view[f32], width: usize, batch: usize, weight: f64, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]:
+            strength = weight.f32()
+            match objective:
+                Objective.SquaredError(targets, precision): Outcomes::squared(rates, targets, precision, width, strength, signals)
+                Objective.NormalLikelihood(targets, floor, even): Outcomes::normal(rates, targets, width / 2, floor, even, strength, signals)
+                Objective.MixtureLikelihood(targets, parts, floor): Outcomes::mixture(rates, targets, width / parts / 2, parts, floor, strength, signals)
+                Objective.ChoiceLikelihood(answers, any_right): Outcomes::choice(rates, answers, width, any_right, strength, signals)
+                Objective.YesNoLikelihood(targets): Outcomes::yes_no(rates, targets, width, strength, signals)
+                Objective.QuantileError(targets, quantiles, knee): Quantiles::teach_features(rates, width, quantiles, targets, knee, strength, signals)
+                Objective.Sparsity: Representations::sparsity(rates, width, strength, signals)
+                Objective.VarianceFloor(floor): Representations::variance_floor(rates, width, floor, strength, signals)
+                Objective.Decorrelation(group, draw): Representations::random_decorrelation(rates, width, group, draw, strength, signals)
+                Objective.Invariance: invariance_steps(rates, width, batch, strength, signals)
+                Objective.DistanceContrast(alike, margin): distance_steps(rates, width, batch, alike, margin, strength, signals)
+                Objective.CosineContrast(alike, margin): cosine_steps(rates, width, batch, alike, margin, strength, signals)
+                Objective.TripletContrast(margin): triplet_steps(rates, width, batch, margin, strength, signals)
+                Objective.Recognition(temperature): recognition_steps(rates, width, batch, temperature, strength, signals)
+                Objective.Consequences(following, rewards, gamma, draw): Pairs::random_consequences(rates, following, rewards, gamma, draw, strength, signals)
+                Objective.Local(state, wishes): LocalObjectives::block(state, rates, width, batch, wishes, weight, signals)
+
+    private:
+        # A mark for each pair of a step, whether the steps share them or not.
+        def marked(alike: view[f32], rows: usize, batch: usize) -> bool:
+            alike.len == batch / 2 or alike.len == rows / 2
+
+        handler static Ready(objectives: view[WeightedObjective], batch: usize) for Contribution:
+            def apply(index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64:
+                aimed(objectives[index].objective, rates, width, batch, objectives[index].weight, signals) can[Memory.Allocate, Abort.Panic]
+
+extend Pairs:
+    public:
+        # The objective `consequences` with rows as far apart as DRAW says.
+        def random_consequences(rates: view[f32], following: view[f32], rewards: view[f32], gamma: f32, draw: Draw, weight: f32, signals: mutable view[f32]) -> f64:
+            return 0.0 / 0.0 if rewards.len < 2 or rewards.len > 0xffffffff.usize()
+            apart = 1 + Noise::below(Noise::key(draw.seed, draw.turn, 0), 0, (rewards.len - 1).u32()).usize()
+            consequences(rates, following, rewards, gamma, apart, weight, signals)
+
+impl SignalObjective for Objectives::Aimed:
+    def contribute(self: Self&, index: usize, rates: view[f32], width: usize, weight: f32, signals: mutable view[f32]) -> f64 can[Memory.Allocate, Abort.Panic]:
+        return 0.0 / 0.0 if signals.len != rates.len or not Objectives::fits(self.objective, rates.len, width, self.batch)
+        Objectives::aimed(self.objective, rates, width, self.batch, weight.f64(), signals)

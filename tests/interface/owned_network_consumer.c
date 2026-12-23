@@ -76,6 +76,24 @@ int main(void) {
     REQUIRE(elisa_learn_network_disown(former) == 0);
     REQUIRE(elisa_learn_network_remember(handle, 1, &nothing, 1) == 0 && nothing == 0 && lent(handle).cells == wider.cells);
 
+    /* Two networks learn as a population, and each gets back what its member has. */
+    {
+        uint64_t others[2] = {handle, 0}, shared[32];
+        float *both = calloc(2 * wider.size, sizeof *both);
+        REQUIRE(both != NULL && elisa_learn_network_own(counts, length, cells, size, &others[1], 1) == 0);
+        memcpy(shared, wider.counts, length * sizeof *shared);
+        REQUIRE(elisa_learn_networks_gather(others, 2, shared, length, both, wider.size) == 1);
+        REQUIRE(elisa_learn_networks_gather(others, 2, shared, length, both, 2 * wider.size) == 0 && shared[2] == wider.counts[2]);
+        REQUIRE(memcmp(both, wider.cells, wider.size * sizeof *both) == 0);
+        both[0] = 11, both[wider.size] = 12;
+        REQUIRE(elisa_learn_networks_scatter(shared, length, both, 2 * wider.size, others, 2) == 1);
+        REQUIRE(elisa_learn_network_remember(others[1], 2, &nothing, 1) == 0 && elisa_learn_network_disown(nothing) == 0);
+        REQUIRE(elisa_learn_networks_scatter(shared, length, both, 2 * wider.size, others, 2) == 0);
+        REQUIRE(lent(handle).cells[0] == 11 && lent(others[1]).cells[0] == 12 && lent(others[1]).counts[2] == shared[2]);
+        REQUIRE(elisa_learn_network_disown(others[1]) == 0);
+        free(both);
+    }
+
     REQUIRE(elisa_learn_network_disown(handle) == 0 && elisa_learn_network_disown(0) == 0);
     REQUIRE(elisa_learn_network_lend(0, counts, 4) == 1);
     free(cells);

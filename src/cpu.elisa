@@ -34,8 +34,7 @@ include "./estimation/beliefs.elisa"
 include "./objectives/pairs.elisa"
 include "./objectives/quantiles.elisa"
 include "./objectives/streaming.elisa"
-include "./objectives/collection.elisa"
-include "./objectives/sampled.elisa"
+include "./objectives/objective_calls.elisa"
 include "./experts/routing.elisa"
 include "./experts/rivalry.elisa"
 include "./experts/expert_calls.elisa"
@@ -299,8 +298,6 @@ export pymodule _cpu:
     fn fit_contexts = DenseLayer::fit_contexts
     fn practise_rows
     fn practise_blocks
-    fn add_sampled_objectives = Objectives::add_sampled
-    fn decorrelate_blocks = Representations::decorrelate_blocks
     fn snapshot_replay = Grouping::snapshot_replay
     fn snapshot_wide_replay = Grouping::snapshot_wide_replay
     fn encode_actions = Grouping::encode_actions
@@ -319,12 +316,6 @@ export pymodule _cpu:
     fn epoch_order_from_words = Grouping::epoch_order_from_words
     fn shuffled_chunk = Grouping::shuffled_chunk
     fn repeat_frames = Grouping::repeat_frames
-    fn seed_shuffle = Grouping::seed_shuffle
-    fn seed_shuffle_words = Grouping::seed_shuffle_words
-    fn sampled_decorrelation = Objectives::sampled_decorrelation
-    fn add_marked_objectives = Objectives::add_marked
-    fn add_objectives = Objectives::add_block
-    fn add_configured_objectives = Objectives::add_configured
     fn squared_signals = Outcomes::squared
     fn normal_signals = Outcomes::normal
     fn mixture_signals = Outcomes::mixture
@@ -348,7 +339,11 @@ export pymodule _cpu:
     fn bandit_best = BanditCalls::best
     fn spread_variances = Outcomes::variances
     fn variance_signals = Representations::variance_floor
-    fn decorrelation_signals = Representations::decorrelation
+    fn add_objectives = ObjectiveCalls::add
+    fn random_decorrelation = ObjectiveCalls::random_decorrelation
+    fn decorrelate_blocks = ObjectiveCalls::decorrelate_blocks
+    fn random_consequences = ObjectiveCalls::random_consequences
+    fn mixture_guesses = Outcomes::guesses
     fn sparsity_signals = Representations::sparsity
     fn measure_representation = Representations::measure
     fn invariance_steps = Objectives::invariance_steps
@@ -360,7 +355,6 @@ export pymodule _cpu:
     fn cosine_signals = Pairs::cosines
     fn triplet_signals = Pairs::triplets
     fn recognition_signals = Pairs::recognition
-    fn consequence_signals = Pairs::consequences
     fn streaming_block = LocalObjectives::block
     fn streaming_signals = LocalObjectives::step
     fn streaming_stable_rate = LocalObjectives::stable_rate
@@ -409,7 +403,7 @@ export pymodule _cpu:
     fn correction_update_wide = CorrectionInterface::update_wide
     fn advance_belief = Beliefs::advance
     fn advance_belief_steps = Beliefs::advance_steps
-    fn smooth_belief = Beliefs::smooth
+    fn smooth_situations = FollowingInterface::smooth_steps
     fn weigh_belief = Beliefs::weigh
     fn belief_entropy = Beliefs::entropy
     fn expected_information = Beliefs::information

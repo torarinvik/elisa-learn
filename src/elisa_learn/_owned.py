@@ -11,8 +11,10 @@ from weakref import ref
 
 from ._library_binding import explained
 from ._library_calls import lend, quick, whole
+from ._arguments import _ZERO
+from ._descent import _MOMENTS
+from .networks._dense_network import PARTS, DenseNetwork, DensePopulation
 from ._live import as_view, live
-from .networks._dense_network import PARTS, DenseNetwork
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -49,6 +51,32 @@ def _layout(batch: int, widths: tuple[int, ...], activations: tuple[str, ...], e
 @lru_cache(maxsize=1)
 def _calls() -> tuple[Callable[..., int], ...]:
     return tuple(quick(f"network_{name}") for name in ("own", "lend", "remember", "disown"))
+
+
+def at_home(network: MultilayerGLE, moments: int = 0) -> OwnedNetwork:
+    """The library's memory of a network, which gets it back from another owner such as a mixture."""
+    if network._owned is None or not network._owned.holds():
+        network._validated_state()
+        network._take_in(moments=moments)
+    else:
+        network._start_moments(_MOMENTS[:moments])
+    owned = network._owned
+    assert owned is not None  # one of the two has seen to it
+    return owned
+
+
+def gather(networks: Sequence[OwnedNetwork], population: DensePopulation) -> None:
+    """Copy the networks into the members of a population."""
+    _done(quick("networks_gather")(*_numbers(networks), *lend(population._counts), *lend(population._cells)))
+
+
+def scatter(population: DensePopulation, networks: Sequence[OwnedNetwork]) -> None:
+    """Give each network what its member of a population has."""
+    _done(quick("networks_scatter")(*lend(population._counts), *lend(population._cells), *_numbers(networks)))
+
+
+def _numbers(networks: Sequence[OwnedNetwork]) -> tuple[Any, Any]:
+    return lend(array("Q", [network._room.number for network in networks]))
 
 
 def _done(status: int) -> None:
@@ -91,24 +119,59 @@ class OwnedNetwork:
         layout = _layout(*self._shape, kept)
         counts, cells = array("Q", layout.counts), array("f", bytes(4 * layout.cells))
         counts[STEPS], counts[ADAM_STEPS] = steps
-        room = memoryview(cells)
+        self._fill(memoryview(cells), layers, layout)
+        self._own(counts, cells, layout)
+
+    def _fill(self, room: memoryview[float], layers: Sequence[DenseGLE], layout: Layout) -> None:
+        """Copy what the layers have into cells of this layout."""
         for position, (layer, parts, scale) in enumerate(zip(layers, layout.parts, layout.scales)):
-            cells[scale] = layer.eta_scale
+            room[scale] = layer.eta_scale
             given = dict(zip(_NAMES, _BUFFERS(layer)))
             for name, place in parts:
-                if len(given[name]):
-                    room[place] = self._fitting(given[name], place, position, name)
-        self._own(counts, cells, layout)
+                # A layer without moments starts them at zero, also where another one had some.
+                room[place] = self._fitting(given[name] if len(given[name]) else _ZERO * (place.stop - place.start), place,
+                                            position, name)
 
     def duplicate(self, owner: MultilayerGLE) -> OwnedNetwork:
         """Memory of its own for `owner`, which goes on where this network is and whose layers are copies of this one's."""
         other = OwnedNetwork.__new__(OwnedNetwork)
         other._owner, other._layers, other._shape = ref(owner), owner._layers, self._shape
         layout = _layout(*self._shape, self.counts[MOMENTS])
-        for layer, scale in zip(self._layers, layout.scales):
-            self._cells[scale] = layer.eta_scale
+        self.scaled()
         other._own(self.counts, self._cells, layout)
         return other
+
+    def arrays(self) -> DenseNetwork:
+        """The network's own memory, for the library's functions that take a whole network."""
+        self.scaled()
+        network = DenseNetwork.__new__(DenseNetwork)
+        network._places = {}
+        network._keep_in(self.counts, self._cells)
+        return network
+
+    def scaled(self) -> None:
+        """Tell the library the layers' own scales, which are numbers of Python's."""
+        for layer, scale in zip(self._layers, _layout(*self._shape, self.counts[MOMENTS]).scales):
+            self._cells[scale] = layer.eta_scale
+
+    def show_scales(self) -> None:
+        """Take over the scales that the library has, as the best pass of a fit may bring back others."""
+        for layer, scale in zip(self._layers, _layout(*self._shape, self.counts[MOMENTS]).scales):
+            if layer.eta_scale != self._cells[scale]:
+                layer.eta_scale = self._cells[scale]
+
+    def together(self, count: int) -> DensePopulation:
+        """Room for so many networks of this shape, one after another."""
+        batch, widths, activations, extras = self._shape
+        return DensePopulation._described(count, batch, widths, activations, extras, self.counts[MOMENTS])
+
+    def take_back(self, owner: MultilayerGLE) -> None:
+        """Hold the layers that `owner` has now, which are of the same shape, with all that they and it have learned."""
+        layout = _layout(*self._shape, self.counts[MOMENTS])
+        self._fill(self._cells, owner._layers, layout)
+        self.counts[STEPS], self.counts[ADAM_STEPS] = owner._steps, owner._adam_steps
+        self._owner, self._layers = ref(owner), owner._layers
+        self._show(layout)
 
     def _own(self, counts: array[int] | memoryview[int], cells: array[float] | memoryview[float], layout: Layout) -> None:
         """Let the library copy these arrays into memory of its own."""

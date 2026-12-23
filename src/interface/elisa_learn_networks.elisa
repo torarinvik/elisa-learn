@@ -23,6 +23,11 @@ as it was, whose cells stay where they are until it is disowned too, or else 0. 
 a device has a copy of the network, only that copy's functions change what the
 network keeps, and `disown` waits for them: status 53.
 
+`elisa_learn_networks_gather` copies networks that the library owns into a population,
+as the next paragraph describes one, and `elisa_learn_networks_scatter` gives each of
+them back what its member has. Their shapes agree, the population keeps at least as many
+moments as any of the networks for `gather`, and they as many as it for `scatter`.
+
 Cells for several networks with the same counts, one after another, are a
 population. Its networks learn side by side, each from frames of its own, and
 share only the counts of steps. Every call takes a population in place of a
@@ -202,6 +207,8 @@ module NetworkInterface:
 export fn elisa_learn_network_own(counts: mutable view[u64], cells: mutable view[f32], handle: mutable view[u64]) -> i32 = OwnedNetworkInterface::own
 export fn elisa_learn_network_lend(handle: u64, found_at: mutable view[u64]) -> i32 = OwnedNetworkInterface::lend
 export fn elisa_learn_network_remember(handle: u64, moments: u64, former: mutable view[u64]) -> i32 = OwnedNetworkInterface::remember
+export fn elisa_learn_networks_gather(handles: view[u64], counts: mutable view[u64], cells: mutable view[f32]) -> i32 = OwnedNetworkInterface::gather
+export fn elisa_learn_networks_scatter(counts: mutable view[u64], cells: mutable view[f32], handles: view[u64]) -> i32 = OwnedNetworkInterface::scatter
 export fn elisa_learn_network_disown(handle: u64) -> i32 = OwnedNetworkInterface::disown
 export fn elisa_learn_network_counts(layers: u64) -> u64 = NetworkInterface::counts
 export fn elisa_learn_network_describe(counts: mutable view[u64], batch: u64, widths: view[u64], activations: view[u64], extras: view[u64], moments: u64) -> i32 = NetworkInterface::describe
