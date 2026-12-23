@@ -221,7 +221,7 @@ typedef struct {
     int foreseen, valued, patience;
 } Caller;
 
-static int32_t foresee(void *context, uint64_t model, uint32_t *choices, double *vectors, float *means, float *variances,
+static int32_t foresee(void *context, uint64_t model, const uint32_t *choices, const double *vectors, float *means, float *variances,
                        float *rewards, float *over) {
     Caller *caller = context;
     REQUIRE(model == 1 && vectors == NULL);
@@ -230,7 +230,7 @@ static int32_t foresee(void *context, uint64_t model, uint32_t *choices, double 
                                      variances, AHEAD * PLANS, rewards, AHEAD * PLANS, over, AHEAD * PLANS);
 }
 
-static int32_t value(void *context, uint64_t model, float *means, float *variances, float *rewards, float *over, double *values) {
+static int32_t value(void *context, uint64_t model, const float *means, const float *variances, const float *rewards, const float *over, double *values) {
     Caller *caller = context;
     (void)variances, (void)rewards, (void)over;
     caller->valued++;
