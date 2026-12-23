@@ -57,6 +57,7 @@ class NativePopulationFitTest(unittest.TestCase):
         cases: tuple[tuple[Callable[[], GLEPopulation], dict[str, Any]], ...] = (
             (population, {}), (population, {"momentum": 0.9, "nesterov": True, "chunk_steps": 5, "threads": 1}),
             (population, {**adam, "shuffle": True, "hold": 3, "seed": 8, "chunk_steps": 5}),
+            (population, {"shuffle": True, "seed": -2**70}),
             (population, {"repeat": 3, "chunk_steps": 7, "reset_each_epoch": False, "weight_decay": 0.1}),
             (population, {**adam, "validation": self.held, "patience": 1, "restore_best": True}),
             (population, {"validation": self.held, "repeat": 2, "min_delta": 0.001, "patience": 2, "threads": 3}),
@@ -93,7 +94,7 @@ class NativePopulationFitTest(unittest.TestCase):
                                for place, kind in enumerate(("linear", "tanh", "linear", "tanh", "linear"))])
         own = population()
         own.train = own.train
-        for model, settings in ((mixed, {}), (own, {}), (population(), {"seed": -3})):
+        for model, settings in ((mixed, {}), (own, {}), (population(), {"seed": 2**128 - 3})):
             with self.subTest(settings=settings):
                 history, calls = self.fits(model, self.inputs, self.targets, **settings)
                 self.assertEqual(calls, 0)

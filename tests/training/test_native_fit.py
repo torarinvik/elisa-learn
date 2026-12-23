@@ -110,10 +110,19 @@ class NativeFitTest(unittest.TestCase):
                     self.assertEqual(ours.state_dict(), theirs.state_dict())
 
     def test_python_takes_what_the_library_lacks(self) -> None:
-        for model, settings in ((network(), {"seed": -3}), (network(), {"vectorized": True}),
+        for model, settings in ((network(), {"seed": 2**128 - 3}), (network(), {"vectorized": True}),
                                 (MultilayerGLE([OwnLayer.initialized(BATCH, 3, 2)]), {})):
             history, calls = self.fits(model, self.inputs, self.targets, **settings)
             self.assertEqual((len(history), calls), (12, 0))
+
+    def test_the_library_shuffles_from_any_seed_of_128_bits(self) -> None:
+        for seed in (-3, 2**64 - 2, -2**64 + 2, 2**70 + 5, 2**128 - 13):
+            with self.subTest(seed=seed):
+                ours, theirs = network(), network()
+                native, calls = self.fits(ours, self.inputs, self.targets, shuffle=True, seed=seed)
+                python, _ = self.python_fits(theirs, self.inputs, self.targets, shuffle=True, seed=seed)
+                self.assertEqual((calls, list(native)), (1, list(python)))
+                self.assertEqual(ours.state_dict(), theirs.state_dict())
 
     def test_refusals_say_what_python_says(self) -> None:
         for settings in ({"eta": float("nan")}, {"dt": 0.0}, {"optimizer": "none"}, {"momentum": 1.0}, {"threads": 0},
@@ -136,7 +145,7 @@ class NativeFitTest(unittest.TestCase):
         library = _functions()["fit"]
 
         def interrupted(*arguments: Any) -> int:
-            signal.setitimer(signal.ITIMER_REAL, 0.1)
+            signal.setitimer(signal.ITIMER_REAL, 0.5)
             return library(*arguments)
 
         model, previous = network(), signal.signal(signal.SIGALRM, stop)

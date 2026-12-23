@@ -12,14 +12,14 @@
 6 50 src/elisa_learn/_descent.py
 1 14 src/elisa_learn/_devices.py
 12 77 src/elisa_learn/_gpu_training/_blocks.py
-38 135 src/elisa_learn/_gpu_training/_curvature.py
+38 134 src/elisa_learn/_gpu_training/_curvature.py
 3 97 src/elisa_learn/_gpu_training/_examples.py
+15 67 src/elisa_learn/_gpu_training/_fits.py
 14 122 src/elisa_learn/_gpu_training/_gpu.py
 2 27 src/elisa_learn/_gpu_training/_live_blocks.py
-4 30 src/elisa_learn/_gpu_training/_passes.py
 3 20 src/elisa_learn/_gpu_training/_pause.py
-10 32 src/elisa_learn/_gpu_training/_processor.py
 3 93 src/elisa_learn/_gpu_training/_prediction_replay.py
+10 32 src/elisa_learn/_gpu_training/_processor.py
 12 145 src/elisa_learn/_gpu_training/_sequences.py
 3 25 src/elisa_learn/_gpu_training/_signatures.py
 4 43 src/elisa_learn/_held_out_score.py
@@ -70,7 +70,7 @@
 3 21 src/elisa_learn/networks/_between_passes.py
 9 25 src/elisa_learn/networks/_dense_network.py
 4 20 src/elisa_learn/networks/_mixture_learner.py
-38 149 src/elisa_learn/networks/_native_fit.py
+38 153 src/elisa_learn/networks/_native_fit.py
 34 144 src/elisa_learn/objectives/_collection.py
 1 9 src/elisa_learn/objectives/_outcomes.py
 8 37 src/elisa_learn/plasticity/_adapters.py

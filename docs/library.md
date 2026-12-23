@@ -190,11 +190,20 @@ device between calls. Python's `train_blocks` uses it.
 network or a population, with the same choices: shuffled and repeated frames,
 held-out frames, patience, the best network, and a flag to cancel it. Every pass
 is one call to the device, after which the network is back in the caller's
-arrays. On Metal its losses and weights are those of `fit` on a Python model
-there, bit for bit. [`device_fits.elisa`](../src/interface/device_fits.elisa) is
+arrays. Its layers may have time constants of their own, but not learned ones or
+learned feedback. On Metal its losses and weights are those of `fit` on a Python
+model there, bit for bit.
+
+`elisa_learn_network_fit_observed_on` adds a place to
+`elisa_learn_network_fit_observed`, so that a fit on a device is scored, kept,
+resumed and watched just as one on the processor. An `ElisaLearnFitPlace` names
+the open device, or a trainer that its caller keeps on a backend, in which case
+`runs` says which of the network's cells lie where in the trainer's state, and
+feedback and time constants may learn.
+Python's `fit` does the latter. [`device_fits.elisa`](../src/interface/device_fits.elisa) is
 the contract, and
 [`device_fit_consumer.c`](../tests/interface/device_fit_consumer.c) a program that
-compares both devices.
+compares both devices and resumes a fit on each.
 
 ## Signals from C
 
@@ -584,15 +593,14 @@ less the third is what copying and waiting cost.
 `DensePopulation` binds a population: `DensePopulation(8, 4, (2, 16, 1), ...)` has
 eight such networks.
 
-`MultilayerGLE.fit` and `GLEPopulation.fit` make the same call on the CPU. The
-library then runs the loop, scores a `HeldOutScore` and writes `checkpoint` and
+`MultilayerGLE.fit` and `GLEPopulation.fit` make the same call, on the CPU and on
+a GPU. The library then runs the loop, scores a `HeldOutScore` and writes `checkpoint` and
 `resume` files itself. It calls back into Python only for a `callback`, for a
 `score` or schedule of your own, for `reduce_on_plateau` and for `verbose=True`,
 and it does so on the thread that called `fit`. What a callback raises ends the
-fit after that pass and comes out of `fit`. On a GPU the backend takes each pass
-in one call and Python goes from pass to pass. Python also runs the loop
-for subclasses, with `vectorized=True` and when shuffling from a negative seed or
-one past 64 bits. The results are the same either way.
+fit after that pass and comes out of `fit`. Python runs the loop itself for
+subclasses, on the CPU with `vectorized=True`, on a GPU when its phases are
+profiled, and for a seed past 128 bits. The results are the same either way.
 
 A file for `resume` is written through to the disk after every pass, which takes
 some milliseconds on a laptop, as does one for `checkpoint`. That is most of the

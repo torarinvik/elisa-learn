@@ -104,6 +104,13 @@ module Grouping:
             state: mutable u32[625] = []
             (seed_shuffle(seed, state[:]) can Abort.Panic) and epoch_order(state[:], order)
 
+        # The order that a seed of 128 bits, HIGH and LOW, draws, which for one of 64 is that of `epoch_order_from_seed`.
+        def epoch_order_from_wide_seed(low: u64, high: u64, order: mutable view[u64]) -> bool can[Abort.Panic]:
+            words: u32[4] = [(low & 0xffffffff).u32(), (low >> 32).u32(), (high & 0xffffffff).u32(), (high >> 32).u32()]
+            count: usize = for index, word in words[:].enumerate() |last: usize = 0| -> last + 1:
+                last <- index if word != 0 else last
+            epoch_order_from_words(words[0:count], order)
+
         def epoch_order_from_words(words: view[u32], order: mutable view[u64]) -> bool can[Abort.Panic]:
             state: mutable u32[625] = []
             (seed_shuffle_words(words, state[:]) can Abort.Panic) and epoch_order(state[:], order)

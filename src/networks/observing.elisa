@@ -14,8 +14,9 @@ module FitObserver:
 effect Observation:
     # Before pass PASS_NUMBER, whose learning rate stands in ETA and may be changed. False gives the fit up.
     def begins(pass_number: usize, eta: mutable view[f64]) -> bool
-    # Fill in how good the networks here are after pass PASS_NUMBER, higher being better. False gives the fit up.
-    def scored(pass_number: usize, network: DenseNetwork, scores: mutable view[f64]) -> bool
+    # Fill in how good the networks here are after pass PASS_NUMBER, higher being better. RATES is what they answer to
+    # the frames that the fit has for this, or empty without any. False gives the fit up.
+    def scored(pass_number: usize, rates: view[f32], scores: mutable view[f64]) -> bool
     # After pass PASS_NUMBER, once everything about it is in the record. IMPROVED says whether it is the best so far.
     def finished(pass_number: usize, network: DenseNetwork, improved: bool) -> FitObserver::Verdict
 
@@ -24,7 +25,7 @@ handler static Unobserved for Observation:
     def begins(pass_number: usize, eta: mutable view[f64]) -> bool:
         true
 
-    def scored(pass_number: usize, network: DenseNetwork, scores: mutable view[f64]) -> bool:
+    def scored(pass_number: usize, rates: view[f32], scores: mutable view[f64]) -> bool:
         false
 
     def finished(pass_number: usize, network: DenseNetwork, improved: bool) -> FitObserver::Verdict:

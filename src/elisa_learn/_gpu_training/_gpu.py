@@ -131,10 +131,7 @@ class GPUTraining:
     least_damping_floor = DEVICE_DAMPING_FLOOR
     # Whether a library of its own, which the C library finds by its handle, takes the calls.
     is_a_backend = True
-    # Where passes gather their chunks, from the first pass on.
-    room = None
-    # How long each step of the latest pass or curvature blocks took. None has been timed at first, so the first may be
-    # long.
+    # How long each step of the latest curvature blocks took. None has been timed at first, so the first may be long.
     step_seconds = inf
 
     def __init__(self, device, layers, states, activations, networks=1):

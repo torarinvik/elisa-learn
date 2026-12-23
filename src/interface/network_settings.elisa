@@ -41,7 +41,10 @@ struct ElisaLearnFitPlan layout(c):
     shuffled: u32
     rested: u32
     restored: u32
-    reserved: u32
+    # Nonzero for a seed below zero, of the size that `seed` says.
+    below: u32
+    # The bits of a longer seed above the lowest 64.
+    seed_above: u64
 
 module NetworkSettings:
     private:
@@ -64,7 +67,7 @@ module NetworkSettings:
                 FitError.Device: Device
 
         def plan_of(plan: ElisaLearnFitPlan&, rates: view[f64]) -> NetworkFitting::FitPlan:
-            NetworkFitting::FitPlan{rates: rates, chunk: plan.chunk.usize(), copies: plan.copies.usize(), shuffled: plan.shuffled != 0, hold: plan.hold.usize(), seed: plan.seed, rested: plan.rested != 0, patience: plan.patience, margin: plan.margin, restored: plan.restored != 0}
+            NetworkFitting::FitPlan{rates: rates, chunk: plan.chunk.usize(), copies: plan.copies.usize(), shuffled: plan.shuffled != 0, hold: plan.hold.usize(), seed: plan.seed, seed_above: plan.seed_above, below: plan.below != 0, rested: plan.rested != 0, patience: plan.patience, margin: plan.margin, restored: plan.restored != 0}
 
         def rule_of(rule: ElisaLearnNetworkRule&) -> NetworkRule:
             NetworkRule{dt: rule.dt, tau_m: rule.tau_m, tau_r: rule.tau_r, eta: rule.eta, weight_decay: rule.weight_decay, momentum: rule.momentum, nesterov: rule.nesterov != 0, adam: rule.adam != 0, second_decay: rule.second_decay, epsilon: rule.epsilon, feedback: FeedbackRule{eta: rule.eta_backward, noise: rule.noise, noise_rate: rule.noise_rate, noise_decay: rule.noise_decay, noise_seed: rule.noise_seed}, time_rate: rule.time_rate, threads: rule.threads if rule.threads > 0 else 1}

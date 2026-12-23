@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from abc import ABC, abstractmethod
 from array import array
 from queue import SimpleQueue
 from typing import TYPE_CHECKING, Any, Final
@@ -29,6 +30,7 @@ from ._dense_network import (
     _CANCELLED,
     _DIVERGED,
     _STORAGE,
+    LARGEST_SEED,
     PARTS,
     DenseNetwork,
     DensePopulation,
@@ -47,87 +49,38 @@ if TYPE_CHECKING:
 # The settings of `train` the library has. A fit with any other one is taken in Python.
 _SETTINGS: Final = frozenset({"weight_decay", "momentum", "nesterov", "optimizer", "betas", "epsilon", "threads",
                               "eta_backward", "pal_noise", "pal_rate", "pal_decay", "pal_seed", "eta_tau"})
-_LARGEST_SEED: Final = 2**64 - 1
 
 
-class NativeFit:
+class LibraryFit(ABC):
     """A copy of the state of one network, or of a population's, in the library's layout, and how to train it.
 
-    `owner` is the network or the population, which counts the steps, and `members` gives its networks.
+    `owner` is the network or the population, which counts the steps. The library trains the copy, so each subclass
+    lends it the networks from where they live, and gives them back what became of them.
     """
 
-    def __init__(self, owner: Any, members: Callable[[], Sequence[MultilayerGLE]], native: DenseNetwork | DensePopulation,
-                 moments: tuple[str, ...], rates: list[float], rule: dict[str, Any]) -> None:
-        self._owner, self._members, self._native, self._moments = owner, members, native, moments
-        self._rates, self._rule = rates, rule
-        self._begun = owner._steps
+    def __init__(self, owner: Any, native: DenseNetwork | DensePopulation, rates: list[float],
+                 rule: dict[str, Any]) -> None:
+        self._owner, self._native, self._rates, self._rule = owner, native, rates, rule
         # How the library writes a checkpoint as `save` does.
         self.text = 2 if isinstance(native, DensePopulation) else 1
         # Whether the networks here are up to date, so that those of the library are not to replace them.
         self._current = True
-        # The parts each layer has, or will have once it has taken a step. The scale is a number of its own.
-        self._kept = [[name for name in PARTS if name in moments or (name not in ("eta_scale", *_MOMENTS)
-                                                                     and len(getattr(layer, name) or ()))]
-                      for layer in members()[0]._layers]
-        self._structure = self.structure()
-        # The change after which the buffers were last looked up, and what was found.
-        self._seen: int | None = None
-        self._paired: list[tuple[memoryview, Any]] = []
 
+    @abstractmethod
     def kept_structure(self) -> bool:
         """Whether every layer still consists of what the library was told."""
-        return self._seen == _latest_change[0] or self._structure == self.structure()
 
-    def structure(self) -> list[tuple[Any, ...]]:
-        """What the library's layout depends on in every layer."""
-        return [(type(layer), layer.batch, layer.inputs, layer.outputs, layer.activation, *_extras(layer),
-                 *(name for name in ("velocity", "second_moment") if len(getattr(layer, name)) and name not in self._moments))
-                for _, _, layer in self._layers()]
-
-    def _layers(self) -> Iterator[tuple[int, int, DenseGLE]]:
-        for network, member in enumerate(self._members()):
-            for position, layer in enumerate(member._layers):
-                yield network, position, layer
-
-    def _parts(self) -> list[tuple[memoryview, Any]]:
-        """Each buffer the networks keep, after its place among the library's cells."""
-        # Every new layer, and every new buffer of one, counts as a change.
-        if self._seen != _latest_change[0]:
-            self._paired = [(self._native._part(network, position, name), getattr(layer, name))
-                            for network, position, layer in self._layers() for name in self._kept[position]]
-            self._seen = _latest_change[0]
-        return self._paired
-
+    @abstractmethod
     def lend(self) -> None:
         """Give the library the networks as they are here."""
-        for place, values in self._parts():
-            # A layer has no moments before its first step with them.
-            place[:] = memoryview(values) if len(values) else memoryview(bytes(4 * len(place))).cast("f")
-        for network, position, layer in self._layers():
-            self._native._part(network, position, "eta_scale")[0] = layer.eta_scale
-        self._native._counts[2:4] = array("Q", (self._owner._steps, self._owner._adam_steps))
-        self._current = False
 
+    @abstractmethod
     def give_back(self) -> None:
         """Take the networks as the library has them."""
-        if self._current:
-            return
-        # A fit stopped before its first step leaves a layer without moments as it was.
-        missing = () if self._native.steps == self._begun else self._moments
-        for network, position, layer in self._layers():
-            first, second = (name in missing and not len(getattr(layer, name)) for name in ("velocity", "second_moment"))
-            if first or second:
-                layer._allocate_moments(len(layer.weights) + len(layer.bias), first, second)
-            scale = self._native._part(network, position, "eta_scale")[0]
-            if layer.eta_scale != scale:
-                layer.eta_scale = scale
-        for place, values in self._parts():
-            if len(values):
-                memoryview(values)[:] = place
-        for one in (*self._members(), self._owner):
-            one._steps, one._adam_steps = self._native._counts[2:4]
-            one._block_learner.continues = False
-        self._current = True
+
+    def taken(self, observation: Observation | None, arguments: dict[str, Any]) -> Fitted[Any]:
+        """What the library makes of the networks it was lent."""
+        return self._native.fit(**arguments, observation=observation)
 
     def run(self, inputs: Any, targets: Any, validation: tuple[Any, Any] | None, *,
             between: BetweenPasses | None = None, **plan: Any) -> Fitted[Any]:
@@ -136,8 +89,8 @@ class NativeFit:
         self.lend()
 
         def passes(cancelled: Cancellation | None) -> Fitted[Any]:
-            return self._native.fit(inputs, targets, rates=self._rates, validation=validation, cancelled=cancelled,
-                                    observation=observation, **plan, **self._rule)
+            return self.taken(observation, {"inputs": inputs, "targets": targets, "rates": self._rates,
+                                            "validation": validation, "cancelled": cancelled, **plan, **self._rule})
 
         try:
             return _interruptible(passes, observation)
@@ -168,6 +121,75 @@ class NativeFit:
             return None
         self._native._counts[:], self._native._cells[:] = arrays.best_counts, arrays.best_cells
         return [network.state_dict() for network in networks_of(self._native)]
+
+
+class NativeFit(LibraryFit):
+    """The fit of networks on the CPU, which `members` gives."""
+
+    def __init__(self, owner: Any, members: Callable[[], Sequence[MultilayerGLE]], native: DenseNetwork | DensePopulation,
+                 moments: tuple[str, ...], rates: list[float], rule: dict[str, Any]) -> None:
+        super().__init__(owner, native, rates, rule)
+        self._members, self._moments, self._begun = members, moments, owner._steps
+        # The parts each layer has, or will have once it has taken a step. The scale is a number of its own.
+        self._kept = [[name for name in PARTS if name in moments or (name not in ("eta_scale", *_MOMENTS)
+                                                                     and len(getattr(layer, name) or ()))]
+                      for layer in members()[0]._layers]
+        self._structure = self.structure()
+        # The change after which the buffers were last looked up, and what was found.
+        self._seen: int | None = None
+        self._paired: list[tuple[memoryview, Any]] = []
+
+    def kept_structure(self) -> bool:
+        return self._seen == _latest_change[0] or self._structure == self.structure()
+
+    def structure(self) -> list[tuple[Any, ...]]:
+        """What the library's layout depends on in every layer."""
+        return [(type(layer), layer.batch, layer.inputs, layer.outputs, layer.activation, *_extras(layer),
+                 *(name for name in ("velocity", "second_moment") if len(getattr(layer, name)) and name not in self._moments))
+                for _, _, layer in self._layers()]
+
+    def _layers(self) -> Iterator[tuple[int, int, DenseGLE]]:
+        for network, member in enumerate(self._members()):
+            for position, layer in enumerate(member._layers):
+                yield network, position, layer
+
+    def _parts(self) -> list[tuple[memoryview, Any]]:
+        """Each buffer the networks keep, after its place among the library's cells."""
+        # Every new layer, and every new buffer of one, counts as a change.
+        if self._seen != _latest_change[0]:
+            self._paired = [(self._native._part(network, position, name), getattr(layer, name))
+                            for network, position, layer in self._layers() for name in self._kept[position]]
+            self._seen = _latest_change[0]
+        return self._paired
+
+    def lend(self) -> None:
+        for place, values in self._parts():
+            # A layer has no moments before its first step with them.
+            place[:] = memoryview(values) if len(values) else memoryview(bytes(4 * len(place))).cast("f")
+        for network, position, layer in self._layers():
+            self._native._part(network, position, "eta_scale")[0] = layer.eta_scale
+        self._native._counts[2:4] = array("Q", (self._owner._steps, self._owner._adam_steps))
+        self._current = False
+
+    def give_back(self) -> None:
+        if self._current:
+            return
+        # A fit stopped before its first step leaves a layer without moments as it was.
+        missing = () if self._native.steps == self._begun else self._moments
+        for network, position, layer in self._layers():
+            first, second = (name in missing and not len(getattr(layer, name)) for name in ("velocity", "second_moment"))
+            if first or second:
+                layer._allocate_moments(len(layer.weights) + len(layer.bias), first, second)
+            scale = self._native._part(network, position, "eta_scale")[0]
+            if layer.eta_scale != scale:
+                layer.eta_scale = scale
+        for place, values in self._parts():
+            if len(values):
+                memoryview(values)[:] = place
+        for one in (*self._members(), self._owner):
+            one._steps, one._adam_steps = self._native._counts[2:4]
+            one._block_learner.continues = False
+        self._current = True
 
 
 def _interruptible(work: Callable[[Cancellation | None], Fitted[Any]], observation: Observation | None) -> Fitted[Any]:
@@ -243,33 +265,20 @@ def _extras(layer: DenseGLE) -> list[str]:
     return extras + ["plasticity"] * (len(layer.plasticity) > 0) + ["learns_time_constants"] * layer.learns_time_constants
 
 
-def native_fit(owner: Any, members: Callable[[], Sequence[MultilayerGLE]], epochs: int,
-               schedule: Callable[[int], float] | None, seed: int, steps: int, threads: int,
-               timing: tuple[float, float, float, float], settings: dict[str, Any], *,
-               population: bool = False) -> NativeFit | None:
-    """How the library would take these passes of `steps` steps, or None where Python has to.
+def settled(owner: Any, layers: Sequence[Any], epochs: int, schedule: Callable[[int], float] | None, seed: int, steps: int,
+            timing: tuple[float, float, float, float], settings: dict[str, Any],
+            threads: int = 1) -> tuple[list[float], dict[str, Any], tuple[str, ...]] | None:
+    """The learning rates of a fit's passes of `steps` steps, the rule of its steps, and the moments that descent needs.
 
-    `owner` counts the steps behind the networks that `members` gives. Python also takes a fit with a setting it
-    refuses, and so says what is wrong with it.
+    `owner` counts the steps behind the networks whose `layers` learn. None says that the library cannot take the fit:
+    `train` says what is wrong with a setting that it refuses.
     """
-    reference, taken = members, (owner._steps, owner._adam_steps)
-    members = reference()
-    first: Sequence[DenseGLE] = members[0]._layers
-    layers = [layer for member in members for layer in member._layers]
-    if not epochs or any(member._gpu is not None for member in members) or not settings.keys() <= _SETTINGS:
+    if not epochs or not settings.keys() <= _SETTINGS:
         return None
-    if any(type(layer) is not DenseGLE for layer in layers):
-        return None
-    activations, extras = [layer.activation for layer in first], [_extras(layer) for layer in first]
-    if any((layer.activation, _extras(layer)) != (activations[position], extras[position])
-           for member in members[1:] for position, layer in enumerate(member._layers)):
-        return None
-    if seed < 0 or seed + epochs > _LARGEST_SEED or taken[1] + epochs * steps > _ADAM_STEP_LIMIT:
+    if abs(seed) + epochs > LARGEST_SEED or owner._adam_steps + epochs * steps > _ADAM_STEP_LIMIT:
         return None
     dt, tau_m, tau_r, eta = timing
     try:
-        for member in members:
-            member._validated_state()
         if schedule is None:
             rates = [eta] * epochs
         else:
@@ -282,23 +291,49 @@ def native_fit(owner: Any, members: Callable[[], Sequence[MultilayerGLE]], epoch
             _check_time_constants(layer, step)
         momentum, nesterov, adam = _descent(*(settings.get(name, default) for name, default in (
             ("optimizer", "sgd"), ("momentum", 0.0), ("nesterov", False), ("betas", None), ("epsilon", None))),
-            taken[1])
+            owner._adam_steps)
         rule = {"dt": dt, "tau_m": tau_m, "tau_r": tau_r, "weight_decay": settings.get("weight_decay", 0.0),
                 "momentum": momentum, "nesterov": nesterov, "threads": threads}
         alignment = _alignment(*(settings.get(name, default) for name, default in (
-            ("pal_noise", 0.0), ("pal_rate", 0.0), ("pal_decay", None), ("pal_seed", 0))), taken[0])
+            ("pal_noise", 0.0), ("pal_rate", 0.0), ("pal_decay", None), ("pal_seed", 0))), owner._steps)
         rule |= {"eta_backward": _finite_fp32(settings.get("eta_backward", 0.0), "eta_backward"),
                  "eta_tau": _eta_scale(settings.get("eta_tau", 0.0), "eta_tau"), "pal_noise": alignment["deviation"],
                  "pal_rate": alignment["rate"], "pal_decay": alignment["decay"], "pal_seed": alignment["seed"]}
-        moments = _wanted_moments(momentum, adam)
+        if adam["stepping"]:
+            rule |= {"second_decay": adam["second_decay"], "epsilon": adam["epsilon"]}
+        return rates, rule, _wanted_moments(momentum, adam)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def native_fit(owner: Any, members: Callable[[], Sequence[MultilayerGLE]], epochs: int,
+               schedule: Callable[[int], float] | None, seed: int, steps: int, threads: int,
+               timing: tuple[float, float, float, float], settings: dict[str, Any], *,
+               population: bool = False) -> NativeFit | None:
+    """How the library would take these passes of networks on the CPU, or None where Python has to, as `settled` says."""
+    reference = members
+    members = reference()
+    first: Sequence[DenseGLE] = members[0]._layers
+    layers = [layer for member in members for layer in member._layers]
+    if any(member._gpu is not None for member in members) or any(type(layer) is not DenseGLE for layer in layers):
+        return None
+    activations, extras = [layer.activation for layer in first], [_extras(layer) for layer in first]
+    if any((layer.activation, _extras(layer)) != (activations[position], extras[position])
+           for member in members[1:] for position, layer in enumerate(member._layers)):
+        return None
+    try:
+        for member in members:
+            member._validated_state()
+        found = settled(owner, layers, epochs, schedule, seed, steps, timing, settings, threads)
+        if found is None:
+            return None
+        rates, rule, moments = found
         velocities = [len(layer.velocity) > 0 for layer in layers]
         if not moments and any(velocities):
             # Plain descent writes its steps to the velocities a layer has from before.
             if not all(velocities):
                 return None
             moments = _VELOCITY
-        if adam["stepping"]:
-            rule |= {"second_decay": adam["second_decay"], "epsilon": adam["epsilon"]}
         kind = DensePopulation if population else DenseNetwork
         native = kind._described(len(members), first[0].batch, [first[0].inputs, *(layer.outputs for layer in first)],
                                  activations, extras, len(moments))

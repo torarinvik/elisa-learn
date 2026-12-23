@@ -14,8 +14,7 @@ from .._descent import _descent, _wanted_moments
 from .._layers import _sequence_buffer
 from ._curvature import Curvature, DevicePreconditioner, preconditioner_for
 from ._gpu import BlockPlan
-from ._live_blocks import LearnerCounts, Lessons, follow
-from ._passes import watched
+from ._live_blocks import LearnerCounts, Lessons, follow, watched
 from ._pause import paused
 
 # The phases a block may run, as the backend numbers them.

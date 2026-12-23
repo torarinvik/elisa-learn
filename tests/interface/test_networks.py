@@ -397,7 +397,7 @@ class FittingTest(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(NetworkError) as refused:
                 network.fit(inputs, targets, **{"rates": [0.01], **TIMING, **change})
             self.assertEqual(refused.exception.status, status)
-        for change in ({"seed": -1}, {"patience": -1}, {"chunk_steps": -1}):
+        for change in ({"seed": 2**128}, {"patience": -1}, {"chunk_steps": -1}):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 network.fit(inputs, targets, rates=[0.01], **{**TIMING, **change})
         self.assertEqual(bytes(network._cells), before)

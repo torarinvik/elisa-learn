@@ -92,11 +92,14 @@ on the GPU and reuse model state and workspace across calls. A GPU
 loss-only call returns one scalar. Requesting a trajectory also reads
 back the recorded rates.
 
-`fit` hands a GPU each pass in one call
+`fit` is one call to the library, which hands the GPU one pass after another
+([`src/networks/gpu_fit.elisa`](../src/networks/gpu_fit.elisa)). The host takes
+a pass in one call too
 ([`src/gpu/passes.elisa`](../src/gpu/passes.elisa), which the three hosts
-share). The host gathers the chunks in the pass's order, repeats frames, and
-counts Adam's steps, and looks between chunks for a Ctrl-C. A model with a
-`train` of its own, a pass that leaves the weights still and a profiled run
+share): it gathers the chunks in the pass's order, repeats frames, and
+counts Adam's steps, and looks between chunks for a Ctrl-C. A pass that leaves
+the weights still, and the frames that a score needs, run forward in blocks
+of steps. A model with a `train` of its own and a profiled run
 (`ELISA_GPU_PROFILE=1`) go through `train` chunk by chunk instead, to the
 same result.
 

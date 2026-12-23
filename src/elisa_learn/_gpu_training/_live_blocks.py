@@ -16,7 +16,8 @@ from ctypes import (
     create_string_buffer,
 )
 from functools import lru_cache
-from typing import TYPE_CHECKING, Any, Final, NamedTuple
+from time import perf_counter
+from typing import TYPE_CHECKING, Any, Final, NamedTuple, TypeVar
 
 from .._descent import _QUIET_ADAM
 from .._library_binding import Cancellation, explained, flag, functions, lent
@@ -32,6 +33,7 @@ from ..networks._dense_network import (
     _reals,
     described_counts,
 )
+from ..networks._native_fit import _interruptible
 
 if TYPE_CHECKING:
     from collections.abc import Buffer, Callable, Sequence
@@ -40,7 +42,10 @@ if TYPE_CHECKING:
     from ._gpu import BlockPlan as DevicePlan
     from ._gpu import GPUTraining
 
+Losses = TypeVar("Losses")
 _UNSOLVED: Final = 20
+# The seconds that a call may keep Ctrl-C waiting.
+_BRIEF: Final = 0.1
 # What the library's count after those of `LearnerCounts` and the inverses' says of a learner whose device keeps its boundary and its curvature.
 _APART: Final = 2
 _COUNTER_RANGE: Final = 2**32
@@ -126,3 +131,14 @@ def follow(gpu: GPUTraining, lessons: Lessons, integration: Sequence[float], set
         return None if status == _CANCELLED else losses
 
     return LearnerCounts(*kept[:4], bool(kept[4])), ended
+
+
+def watched(gpu: GPUTraining, steps: int, whole: bool, taken: Callable[[Cancellation | None], Losses]) -> Losses:
+    """What `taken` returns, which trains for `steps` steps, all in one piece where `whole`.
+
+    Ctrl-C ends a long call between its pieces. Python acts on it soon enough after a brief one.
+    """
+    started, brief = perf_counter(), whole or steps * gpu.step_seconds < _BRIEF
+    losses = taken(None) if brief else _interruptible(taken, None)
+    gpu.step_seconds = (perf_counter() - started) / steps
+    return losses

@@ -416,7 +416,8 @@ class NetworkWorkflow:
         resume, a path, keeps the whole fit after each pass. The same call,
         made again on a network of the same shape, goes on from the last
         pass that the file holds and ends as if it had never stopped. More
-        `epochs` make it longer. Only fits on the CPU can resume.
+        `epochs` make it longer. A device may round a fit in another way
+        than the one it began on.
 
         A HeldOutScore as the score is worked out in the library, so Python
         has nothing to do between the passes. A score or a schedule may
@@ -509,13 +510,7 @@ class NetworkWorkflow:
 
     def _native_fit(self, inputs, targets, steps, epochs, schedule, timing, validation, settings, *, between, **plan):
         """The history of the passes, taken in one call to the library, or None where Python has to take them."""
-        from .networks._native_fit import native_fit
         if not self._fits_natively():
-            return None
-        threads = _fitting_threads(settings, _thread_count)
-        native = threads and native_fit(self, lambda: [self], epochs, schedule, plan["seed"], steps, threads, timing,
-                                        settings)
-        if not native:
             return None
         if validation is not None:
             batch, input_width, output_width = _edges(self)
@@ -527,6 +522,16 @@ class NetworkWorkflow:
             if count == 0:
                 raise ValueError("targets must contain at least one frame")
             validation = given, wanted
+        if self._gpu is not None:
+            from ._gpu_training._fits import device_fit
+            native = device_fit(self, epochs, schedule, plan["seed"], steps, timing, settings)
+        else:
+            from .networks._native_fit import native_fit
+            threads = _fitting_threads(settings, _thread_count)
+            native = threads and native_fit(self, lambda: [self], epochs, schedule, plan["seed"], steps, threads, timing,
+                                            settings)
+        if not native:
+            return None
         return _fit_history(native.run(inputs, targets, validation, between=between, **plan))
 
     def _fits_natively(self):

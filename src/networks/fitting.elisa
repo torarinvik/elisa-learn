@@ -6,7 +6,7 @@ population may also learn in several places, which `Companions` brings together.
 What scores the networks, keeps files or calls back between the passes answers the
 operations of `Observation`, and where the networks learn, those of `FitDevice`.
 """
-include "./network.elisa"
+include "./held_out.elisa"
 include "../objectives/grouping.elisa"
 include "../control/cancellation.elisa"
 include "./companions.elisa"
@@ -33,6 +33,8 @@ effect FitDevice:
     def passed(network: DenseNetwork, rule: NetworkRule, plan: NetworkFitting::FitPlan, lessons: NetworkFitting::Lessons, order: view[u64], steps: usize, means: mutable view[f64]) -> void error[FitError] can[Cancellation]
     # Each network's loss from rest on lessons whose frames last as long as those trained on. The networks stay as they are.
     def examined(network: DenseNetwork, rule: NetworkRule, plan: NetworkFitting::FitPlan, lessons: NetworkFitting::Lessons, losses: mutable view[f64]) -> void error[FitError]
+    # The last layer's rates, from rest, at the last step of every HOLD frames, one network after another. The networks stay as they are.
+    def answered(network: DenseNetwork, rule: NetworkRule, plan: NetworkFitting::FitPlan, inputs: view[f32], hold: usize) -> darray[f32] error[FitError]
 
 module NetworkFitting:
     public:
@@ -48,10 +50,13 @@ module NetworkFitting:
             chunk: usize
             # How many steps each frame lasts.
             copies: usize
-            # Take the frames in a new order each pass, HOLD at a time. Pass P draws its order from SEED + P.
+            # Take the frames in a new order each pass, HOLD at a time. Pass P draws its order from the seed SEED + P,
+            # where SEED_ABOVE are the bits above the lowest 64, or from the distance between P and SEED for one BELOW zero.
             shuffled: bool
             hold: usize
             seed: u64
+            seed_above: u64
+            below: bool
             # Start each pass from rest.
             rested: bool
             # Stop after this many passes without a better one, or never for zero. A pass is better for a higher
@@ -71,12 +76,18 @@ module NetworkFitting:
             # How many passes were taken, and how many it took to reach the best one, or zero for none.
             passes: mutable view[u64]
 
+        struct Examination:
+            inputs: view[f32]
+            hold: usize
+
         # What a fit holds on to besides its record. Whoever keeps both and the network can take the fit up again.
         struct FitMemory:
             # For each pass one score per network in all places, and none for a fit without scores.
             scores: mutable view[f64]
             # The network as it was after the best pass, empty where the plan does not end with it.
             best: DenseNetwork
+            # The frames whose answers the observer scores, each held for so many frames, or none where it needs no answers.
+            examination: Examination
             # Go on after the passes that the record already holds.
             resumed: bool
 
@@ -148,8 +159,18 @@ module NetworkFitting:
         def order_of(plan: FitPlan, pass_number: u64, frames: usize) -> darray[u64] can[Abort.Panic, Memory.Allocate]:
             return [] if not plan.shuffled
             order: mutable darray[u64] = [0 for _ in 0..<(frames / plan.hold)]
-            _ = Grouping::epoch_order_from_seed(plan.seed + pass_number, order[:])
+            _ =
+                seed = seed_of(plan, pass_number)
+                Grouping::epoch_order_from_wide_seed(seed.low, seed.high, order[:])
             order
+
+        # The size of the seed that pass PASS_NUMBER draws its order from.
+        def seed_of(plan: FitPlan, pass_number: u64) -> (low: u64, high: u64):
+            if not plan.below:
+                low = plan.seed + pass_number
+                return (low: low, high: plan.seed_above + (1 if low < pass_number else 0))
+            return (low: pass_number - plan.seed, high: 0) if plan.seed_above == 0 and plan.seed <= pass_number
+            (low: plan.seed - pass_number, high: plan.seed_above - (1 if plan.seed < pass_number else 0))
 
         # Write the steps FIRST up to LAST of the frames, each as often as it lasts.
         def repeated(network: DenseNetwork, copies: usize, lessons: Lessons, first: usize, last: usize, inputs: mutable view[f32], targets: mutable view[f32]) -> bool can[Abort.Panic]:
@@ -218,6 +239,11 @@ module NetworkFitting:
             raise FitError.Shape if not repeated(network, plan.copies, lessons, 0, inputs.count / input_width(network), inputs[:], targets[:])
             try evaluated(network, rule, Lessons{inputs: inputs[:], targets: targets[:]}, losses)
 
+        def settled(network: DenseNetwork, rule: NetworkRule, plan: FitPlan, inputs: view[f32], hold: usize) -> darray[f32] error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            catch HeldOut::settled(network, rule, inputs, plan.copies, hold):
+                rates: rates
+                error reason: raise translated(reason)
+
         # Room for a copy of the network, or none where the plan does not ask for the best one.
         def room(network: DenseNetwork, plan: FitPlan) -> Kept can[Abort.Panic, Memory.Allocate]:
             Kept{counts: [0 for _ in 0..<(network.counts.len if plan.restored else 0)], cells: [0.0 for _ in 0..<(network.cells.len if plan.restored else 0)]}
@@ -264,7 +290,7 @@ module NetworkFitting:
             NetworkRule{..rule, eta: eta[0]}
 
         # Take one pass by its rule and note every network's loss and score, where COUNT networks are here.
-        def noted(network: DenseNetwork, count: usize, rule: NetworkRule, plan: FitPlan, lessons: Lessons, held_out: Lessons, record: FitRecord, scores: mutable view[f64], pass_number: usize) -> void error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Cancellation, Companions, Observation, FitDevice]:
+        def noted(network: DenseNetwork, count: usize, rule: NetworkRule, plan: FitPlan, lessons: Lessons, held_out: Lessons, record: FitRecord, memory: FitMemory, pass_number: usize) -> void error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Cancellation, Companions, Observation, FitDevice]:
             if plan.rested:
                 try rested(network)
             own: mutable darray[f64] = [0.0 for _ in 0..<count]
@@ -275,9 +301,15 @@ module NetworkFitting:
             if record.validation.len > 0:
                 try FitDevice.examined(network, rule, plan, held_out, own[:])
                 try assembled(own[:], pass_of(record.validation, plan.rates.len, pass_number))
-            if scores.len > 0:
-                raise FitError.Refused if not Observation.scored(pass_number, network, own[:])
-                try assembled(own[:], pass_of(scores, plan.rates.len, pass_number))
+            if memory.scores.len > 0:
+                _ =
+                    rates: darray[f32] = try rates_of(network, rule, plan, memory.examination)
+                    raise FitError.Refused if not Observation.scored(pass_number, rates[:], own[:])
+                try assembled(own[:], pass_of(memory.scores, plan.rates.len, pass_number))
+
+        def rates_of(network: DenseNetwork, rule: NetworkRule, plan: FitPlan, examination: Examination) -> darray[f32] error[FitError] can[Abort.Panic, Memory.Allocate, FitDevice]:
+            return [] if examination.inputs.len == 0
+            try FitDevice.answered(network, rule, plan, examination.inputs, examination.hold)
 
         # How good a pass was, higher being better.
         def merit(plan: FitPlan, record: FitRecord, scores: mutable view[f64], pass_number: usize) -> f64 can[Abort.Panic]:
@@ -319,7 +351,7 @@ module NetworkFitting:
                 break if exhausted(plan, record)
                 record.seconds[pass_number] <-
                     started = monotonic_microseconds() can Time.Read
-                    try noted(network, count, try rule_of_pass(network, rule, plan, pass_number), plan, lessons, held_out, record, memory.scores, pass_number)
+                    try noted(network, count, try rule_of_pass(network, rule, plan, pass_number), plan, lessons, held_out, record, memory, pass_number)
                     ((monotonic_microseconds() can Time.Read) - started).f64() / 1000000.0
                 improved = improves(plan, record, memory.scores, pass_number)
                 if improved:
@@ -339,18 +371,16 @@ module NetworkFitting:
             def examined(network: DenseNetwork, rule: NetworkRule, plan: FitPlan, lessons: Lessons, losses: mutable view[f64]) -> void error[FitError]:
                 (try validated(network, rule, plan, lessons, losses)) can Memory.Allocate, Unsafe.PointerCast
 
+            def answered(network: DenseNetwork, rule: NetworkRule, plan: FitPlan, inputs: view[f32], hold: usize) -> darray[f32] error[FitError]:
+                (try settled(network, rule, plan, inputs, hold)) can Memory.Allocate, Unsafe.PointerCast
+
     public:
         # Take the plan's passes and leave the losses in RECORD. HELD_OUT may be empty. A cancelled or
         # diverged fit leaves the network as its last chunk did, and RECORD with the passes it finished.
         def fit(network: DenseNetwork, rule: NetworkRule, plan: FitPlan, lessons: Lessons, held_out: Lessons, record: FitRecord) -> void error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Cancellation, Companions]:
-            can FitDevice with OnProcessor():
-                try fit_there(network, rule, plan, lessons, held_out, record)
-
-        # `fit` wherever the networks learn.
-        def fit_there(network: DenseNetwork, rule: NetworkRule, plan: FitPlan, lessons: Lessons, held_out: Lessons, record: FitRecord) -> void error[FitError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Cancellation, Companions, FitDevice]:
             kept: mutable Kept = room(network, plan)
             can Observation with Unobserved():
-                try observed_there(network, rule, plan, lessons, held_out, record, FitMemory{scores: record.validation[0:0], best: DenseNetwork{counts: kept.counts[:], cells: kept.cells[:]}, resumed: false})
+                try observed(network, rule, plan, lessons, held_out, record, FitMemory{scores: record.validation[0:0], best: DenseNetwork{counts: kept.counts[:], cells: kept.cells[:]}, examination: Examination{inputs: lessons.inputs[0:0], hold: 1}, resumed: false})
 
         # `fit` with an observer between the passes, whose best network and scores the caller holds in MEMORY. A fit
         # that the observer gives up leaves the network as it is.

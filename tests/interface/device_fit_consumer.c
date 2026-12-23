@@ -93,6 +93,64 @@ static void on_a_gpu(uint64_t device, size_t count) {
     free(there.cells);
 }
 
+/* What a caller hears of a fit, and the pass after which it stops one. */
+typedef struct {
+    int begun, finished;
+    uint64_t stop_after;
+} Heard;
+
+static int32_t heard(void *context, uint64_t pass, uint32_t stage, double *values, uint64_t count) {
+    Heard *seen = context;
+    if (stage == 1) {
+        REQUIRE(count == 1);
+        values[0] = 0.01 / (double)(1 + pass / 20);
+        seen->begun++;
+        return 0;
+    }
+    REQUIRE(stage == 4);
+    seen->finished++;
+    return pass + 1 == seen->stop_after ? 1 : 0;
+}
+
+/* A fit that calls back, stops halfway and goes on from its file ends as one that never
+   stopped, also with a seed below zero that takes more than 64 bits. */
+static void observed_on(uint64_t device) {
+    double losses[2][PASSES], validation[PASSES], seconds[PASSES];
+    Fit whole = begun(1, 0), halves = begun(1, 0);
+    float *best = calloc(whole.size, sizeof *best);
+    uint64_t best_counts[LENGTH];
+    const char *kept = "build/library_test/device_fit";
+    REQUIRE(best != NULL);
+    remove(kept);
+    for (int part = 0; part < 3; part++) {
+        Fit *fit = part == 0 ? &whole : &halves;
+        const int index = part > 0;
+        Heard seen = {.stop_after = part == 1 ? PASSES / 2 : 0};
+        ElisaLearnFitObserver observer = {.context = &seen, .watch = heard, .stages = 5, .hold = 1, .resumed = part == 2,
+                                          .fit_path = part > 0 ? (uint8_t *)kept : NULL};
+        ElisaLearnFitPlan asked = plan;
+        asked.patience = 0;
+        asked.below = 1;
+        asked.seed_above = 1;
+        ElisaLearnFitPlace place = {.device = device};
+        uint8_t message[256] = "";
+        const int32_t status = elisa_learn_network_fit_observed_on(
+            fit->counts, LENGTH, fit->cells, fit->size, &rule, &asked, &observer, rates, PASSES, inputs, FRAMES * BATCH * INPUTS,
+            targets, FRAMES * BATCH, inputs, FRAMES * BATCH * INPUTS, targets, FRAMES * BATCH, NULL, 0, NULL, 0, NULL, 0,
+            losses[index], PASSES, validation, PASSES, NULL, 0, seconds, PASSES, fit->passes, 2, best_counts, LENGTH, best,
+            fit->size, &place, NULL, 0, message, sizeof message, NULL);
+        if (message[0] != 0) fprintf(stderr, "%s\n", (const char *)message);
+        REQUIRE(status == 0 && seen.begun == seen.finished && seen.finished == (part == 0 ? PASSES : PASSES / 2));
+    }
+    REQUIRE(memcmp(losses[0], losses[1], sizeof losses[0]) == 0 && memcmp(whole.passes, halves.passes, sizeof whole.passes) == 0);
+    REQUIRE(memcmp(whole.cells, halves.cells, whole.size * sizeof *whole.cells) == 0);
+    REQUIRE(memcmp(whole.counts, halves.counts, sizeof whole.counts) == 0 && whole.passes[0] == PASSES);
+    REQUIRE(losses[0][PASSES - 1] < 0.2 * losses[0][0]);
+    free(whole.cells);
+    free(halves.cells);
+    free(best);
+}
+
 static void refused(uint64_t device) {
     uint32_t cancelled = 1;
     Fit fit = begun(1, 0), learned = begun(1, 4);
@@ -119,6 +177,7 @@ int main(int count, char **words) {
     }
     for (size_t pass = 0; pass < PASSES; pass++) rates[pass] = 0.01;
     on_the_processor();
+    observed_on(0);
     refused(0);
     if (count != 3) return 0;
     uint64_t device = 0;
@@ -129,6 +188,7 @@ int main(int count, char **words) {
     }
     on_a_gpu(device, 1);
     on_a_gpu(device, 2);
+    observed_on(device);
     refused(device);
     elisa_learn_device_close(device);
     return 0;

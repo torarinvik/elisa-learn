@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 from ._layers import (_ACTIVATIONS, _MODEL_PARTS, _borrowed, _cpu_backend, _layer_checkpoint, _model_part, _record,
                       _sequence_buffer)
-from ._network import _PASS_SETTINGS as _NETWORK_PASS_SETTINGS, MultilayerGLE, _adam_count
+from ._network import MultilayerGLE, _adam_count
 from ._arguments import (_alignment, _check_time_constants, _eta_scale, _finite_fp32, _step_parameters,
                          _population_thread_count, _weight_keep)
 from ._gpu_training._blocks import BlockLearner, train_population_blocks
@@ -20,10 +20,6 @@ from ._gpu_training._sequences import train_sequences
 from ._schedules import foreseeable
 from .networks import _native_fit
 from ._workflow import _FITTED_BY, _chunk, _fit_history, _fitting_threads, _repeat, _shuffled_population
-
-
-# What `train` takes and a pass on a GPU can be told.
-_PASS_SETTINGS = _NETWORK_PASS_SETTINGS - {"eta_tau", "vectorized"}
 
 
 def _owned(values):
@@ -201,26 +197,6 @@ class GLEPopulation(PopulationFitting):
             for layer in self._layers:
                 _check_time_constants(layer, integration[0])
         return integration, alignment, descent
-
-    def _fit_pass(self, sources, wanted, steps, length, repeat, settings, order, hold):
-        """Each network's mean loss over a pass, which a GPU takes in one call unless `train` has to take its
-        chunks."""
-        losses = None
-        if self._gpu is not None and self._fits_natively() and settings.keys() <= _PASS_SETTINGS:
-            losses = self._pass_on_gpu(sources, wanted, steps, length, repeat, order, hold, **settings)
-        return super()._fit_pass(sources, wanted, steps, length, repeat, settings, order, hold) if losses is None else losses
-
-    def _pass_on_gpu(self, sources, wanted, steps, length, repeat, order, hold, *, dt, tau_m, tau_r, eta,
-                     eta_backward=0.0, weight_decay=0.0, momentum=0.0, nesterov=False, optimizer="sgd", betas=None,
-                     epsilon=None, pal_noise=0.0, pal_rate=0.0, pal_decay=None, pal_seed=0, threads=None):
-        from ._gpu_training._passes import Course, whole_pass
-        integration, alignment, descent = self._settled(
-            dt, tau_m, tau_r, eta, eta_backward, weight_decay, (optimizer, momentum, nesterov, betas, epsilon),
-            (pal_noise, pal_rate, pal_decay, pal_seed))
-        self._start_moments(_wanted_moments(descent[0], descent[2]))
-        course = Course(list(zip(sources, wanted)), self._shape[0][0], (self._shape[0][1], self._shape[-1][2]), steps,
-                        length, repeat, hold, order)
-        return whole_pass(self, course, integration, alignment, descent)
 
     def _fits_natively(self):
         """Whether the library may take a fit's passes. A population with one of a fit's methods of its own is trained
@@ -406,24 +382,26 @@ class GLEPopulation(PopulationFitting):
 
         `take(companions=...)` takes them together with networks elsewhere.
         """
-        if not self._fits_natively() or self._gpu is not None or "eta_tau" in settings:
+        if not self._fits_natively() or "eta_tau" in settings:
             return None
-        if "between" not in plan and not (schedule is None or foreseeable(schedule)):
-            return None
-        chunk = 4 * self._count * plan["chunk_steps"] * self._shape[0][0] * (self._shape[0][1] + self._shape[-1][2])
-        threads = _fitting_threads(settings, lambda given: _population_thread_count(given, chunk, self._count))
-        native = threads and _native_fit.native_fit(self, lambda: self._members, epochs, schedule, plan["seed"], steps,
-                                                    threads, timing, settings, population=True)
-        if not native:
+        if "between" not in plan and (self._gpu is not None or not (schedule is None or foreseeable(schedule))):
             return None
         if validation is not None:
             *held, count = self._sequences(*validation)
             if count == 0:
                 raise ValueError("targets must contain at least one frame")
             validation = self._joined(validation, held)
-        frames = self._joined(lessons, sequences)
-
-        return partial(native.run, *frames, validation, **plan)
+        if self._gpu is not None:
+            from ._gpu_training._fits import device_fit
+            native = device_fit(self, epochs, schedule, plan["seed"], steps, timing, settings, population=True)
+        else:
+            chunk = 4 * self._count * plan["chunk_steps"] * self._shape[0][0] * (self._shape[0][1] + self._shape[-1][2])
+            threads = _fitting_threads(settings, lambda given: _population_thread_count(given, chunk, self._count))
+            native = threads and _native_fit.native_fit(self, lambda: self._members, epochs, schedule, plan["seed"], steps,
+                                                        threads, timing, settings, population=True)
+        if not native:
+            return None
+        return partial(native.run, *self._joined(lessons, sequences), validation, **plan)
 
     def _joined(self, lessons, sequences):
         """Inputs and targets as two flat buffers, copied only where they are not one buffer each already."""

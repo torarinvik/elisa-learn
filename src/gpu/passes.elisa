@@ -24,6 +24,7 @@ extend Passes:
             stride = Stride{inputs: batch.usize() * layers[0].inputs.usize(), targets: batch.usize() * layers[layer_count - 1].outputs.usize()}
             return Message::fail(message, "every lesson needs as many whole frames as targets") if not fits(course, stride)
             return Message::fail(message, "the room must hold the longest chunk of every network") if not lends(course, course.lessons.len) and (room.inputs.len != rows_of(course, stride) * stride.inputs or room.targets.len != rows_of(course, stride) * stride.targets)
+            return Message::fail(message, "the rates of a pass need a single chunk and room for every step") if room.rates.len > 0 and (longest(course, steps_of(course, stride)) != steps_of(course, stride) or room.rates.len != rows_of(course, stride) * stride.targets)
             can Cancellation with Flagged(cancelled):
                 chunks(Trainer{handle: handle, layer_count: layer_count, batch: batch}, layers, rule, course, stride, room, account, message)
 
@@ -74,7 +75,7 @@ extend Passes:
                 span = span_from(account.steps.usize(), longest(course, steps), steps)
                 return Message::fail(message, "the order must number every group of frames once") if not lends(course, course.lessons.len) and not gathered(course, stride, span, room)
                 advance(layers, trainer.layer_count, rule.adam_steps + span.first.u64())
-                return Failed if not ran(trainer, layers, rule, span, lent(course, stride, span, room), room, account, message)
+                return Failed if not ran(trainer, layers, rule, course, span, lent(course, stride, span, room), room, account, message)
             averaged(account, steps)
 
         # Make the losses added up over STEPS their mean.
@@ -114,13 +115,33 @@ extend Passes:
                 if layers[layer].descent.adam.stepping != 0:
                     layers[layer].descent.adam.first_step <- (taken if taken < AdamStepLimit else AdamStepLimit).u32()
 
-        # Train on one chunk, and add each network's loss times its steps.
-        def ran(trainer: Trainer, layers: Layout::LayerLayout&, rule: Rule&, span: Span, lesson: Lesson, room: Room&, account: mutable Account&, message: mutable view[u8]) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            return false if Session::run(trainer.handle, layers, trainer.layer_count, room.losses.len.u32(), Views::address(lesson.inputs), Views::address(lesson.targets), trainer.batch, (span.last - span.first).u32(), trainer.layer_count, 1, rule.dt, rule.tau_m, rule.tau_r, rule.eta, rule.eta_backward, rule.weight_keep, rule.alignment.deviation, rule.alignment.rate, rule.alignment.decay, rule.alignment.seed, noise_step(rule, span), &room.losses[0], 0, &account.seconds, &account.memory, 0, message) == 0
+        # Whether a pass by RULE leaves all that the layers learn as it is.
+        def still(layers: Layout::LayerLayout&, layer_count: u32, rule: Rule&) -> bool:
+            return false if rule.eta != 0.0 or rule.eta_backward != 0.0 or rule.alignment.deviation != 0.0 or rule.alignment.rate != 0.0
+            not any layer in 0..<layer_count where layers[layer].descent.momentum != 0.0 or layers[layer].descent.adam.stepping != 0 or layers[layer].time.rate != 0.0
+
+        # Take one chunk, and add each network's loss times its steps.
+        def ran(trainer: Trainer, layers: Layout::LayerLayout&, rule: Rule&, course: Course&, span: Span, lesson: Lesson, room: Room&, account: mutable Account&, message: mutable view[u8]) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return false if not (forwarded(trainer, layers, rule, course, span, lesson, room, message) if course.block > 0 and still(layers, trainer.layer_count, rule) else stepped(trainer, layers, rule, course, span, lesson, room, account, message))
             for network, loss in room.losses.enumerate() |account|:
                 account.losses[network] <- account.losses[network] + loss.f64() * (span.last - span.first).f64()
             account.steps <- span.last.u64()
             true
+
+        # The layer whose rates are asked for, or one past the last for none.
+        def recorded(trainer: Trainer, room: Room&) -> u32:
+            trainer.layer_count - 1 if room.rates.len > 0 else trainer.layer_count
+
+        # A chunk of steps that may learn, one after another.
+        def stepped(trainer: Trainer, layers: Layout::LayerLayout&, rule: Rule&, course: Course&, span: Span, lesson: Lesson, room: Room&, account: mutable Account&, message: mutable view[u8]) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            Session::run(trainer.handle, layers, trainer.layer_count, room.losses.len.u32(), Views::address(lesson.inputs), Views::address(lesson.targets), trainer.batch, (span.last - span.first).u32(), recorded(trainer, room), course.supervised.u32(), rule.dt, rule.tau_m, rule.tau_r, rule.eta, rule.eta_backward, rule.weight_keep, rule.alignment.deviation, rule.alignment.rate, rule.alignment.decay, rule.alignment.seed, noise_step(rule, span), &room.losses[0], Views::address(room.rates), &account.seconds, &account.memory, 0, message) != 0
+
+        # A chunk of steps that learn nothing, in blocks.
+        def forwarded(trainer: Trainer, layers: Layout::LayerLayout&, rule: Rule&, course: Course&, span: Span, lesson: Lesson, room: Room&, message: mutable view[u8]) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            steps = (span.last - span.first).u32()
+            plan: mutable BlockHost::Plan = forward(steps, course.block.u32(), course.supervised.u32(), recorded(trainer, room))
+            passes: mutable BlockHost::Passes = BlockHost::Passes.Fastest
+            Session::run_blocks(trainer.handle, layers, trainer.layer_count, room.losses.len.u32(), Views::address(lesson.inputs), Views::address(lesson.targets), trainer.batch, steps, rule.dt, rule.tau_m, rule.tau_r, rule.eta, rule.weight_keep, &plan, &room.losses[0], Views::address(room.rates), &passes, message) != 0
 
         # The step that picks a chunk's noise. It counts in 32 bits.
         def noise_step(rule: Rule&, span: Span) -> u32:
