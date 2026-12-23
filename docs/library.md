@@ -470,6 +470,10 @@ saves, resumes and evaluates one. For networks, include
 `src/networks/network_checkpoint.elisa` and lend `DenseNetwork` its arrays;
 `src/networks/fitting.elisa` holds `NetworkFitting::fit`. Your own handler of
 the effect `Observation` runs between the passes of `NetworkFitting::observed`.
+For an agent's own rewards in any number of contexts, include
+`src/exploration/contextual_curiosity.elisa`, and
+`src/exploration/horizon_choice.elisa` to learn which of several critics should
+teach. [`curiosity.elisa`](../tests/exploration/curiosity.elisa) uses both.
 
 ## From Python
 

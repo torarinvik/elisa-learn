@@ -1,0 +1,113 @@
+"""
+Rewards an agent gives itself wherever it is: what `intrinsic_rewards.elisa` keeps for
+one context, for as many as there turn out to be, and how fast the others improve while
+one is practised. A context is any number of the caller's.
+"""
+include "../prediction/key_tables.elisa"
+include "./intrinsic_rewards.elisa"
+
+struct CuriosityRule:
+    # The rates of the quick and the slow average of errors, 0 < slow < quick <= 1, and how many deviations of noise do not count as progress.
+    quick: f64
+    slow: f64
+    confidence: f64
+    # How much each source counts.
+    weights: Progress::Contributions
+
+error CuriosityError:
+    # A rate, the confidence or a weight is outside its range.
+    Setting
+
+struct ContextualCuriosity:
+    rule: CuriosityRule
+    # The contexts, in the order they were first visited.
+    contexts: mutable KeyTable
+    # `Progress::SIZE` numbers for each: how its errors and its failures have gone.
+    errors: mutable darray[f64]
+    failures: mutable darray[f64]
+    # `ContextCell::Count` numbers for each.
+    visits: mutable darray[f64]
+    # What each source gave last and in all.
+    latest: mutable Progress::Contributions
+    totals: mutable Progress::Contributions
+
+module ContextualCuriosities:
+    private:
+        const Nothing: Progress::Contributions = Progress::Contributions{learning: 0.0, competence: 0.0, information: 0.0, novelty: 0.0, controllability: 0.0, transfer: 0.0}
+
+        def finite(value: f64) -> bool:
+            value - value == 0.0
+
+        def valid(rule: CuriosityRule) -> bool:
+            return false if not (rule.slow > 0.0 and rule.slow < rule.quick and rule.quick <= 1.0 and rule.confidence >= 0.0 and finite(rule.confidence))
+            finite(total(rule.weights))
+
+        def total(parts: Progress::Contributions) -> f64:
+            parts.learning + parts.competence + parts.information + parts.novelty + parts.controllability + parts.transfer
+
+        def together(first: Progress::Contributions, second: Progress::Contributions) -> Progress::Contributions:
+            Progress::Contributions{learning: first.learning + second.learning, competence: first.competence + second.competence, information: first.information + second.information, novelty: first.novelty + second.novelty, controllability: first.controllability + second.controllability, transfer: first.transfer + second.transfer}
+
+        def grown(values: mutable darray[f64], count: usize) -> darray[f64] can[Abort.Panic, Memory.Allocate]:
+            for _ in 0..<count |values| -> values:
+                values <- values.push(0.0)
+
+        def place(curiosity: ContextualCuriosity&, context: u64) -> usize? can[Abort.Panic]:
+            key: u64[1] = [context]
+            KeyTables::find(&curiosity.contexts, key[:])
+
+        # Where a context's numbers are, which start at zero with its first visit.
+        def visited(curiosity: mutable ContextualCuriosity&, context: u64) -> usize can[Abort.Panic, Memory.Allocate]:
+            return found if place(curiosity, context) is found
+            curiosity.errors <- grown(curiosity.errors, Progress::SIZE)
+            curiosity.failures <- grown(curiosity.failures, Progress::SIZE)
+            curiosity.visits <- grown(curiosity.visits, ContextCell::Count)
+            key: u64[1] = [context]
+            KeyTables::add(&curiosity.contexts, key[:])
+
+        def progress_at(curiosity: ContextualCuriosity&, place: usize) -> f64 can[Abort.Panic]:
+            Progress::made(curiosity.errors[place * Progress::SIZE:(place + 1) * Progress::SIZE], curiosity.rule.quick, curiosity.rule.slow, curiosity.rule.confidence)
+
+        # How fast the errors fall in all contexts but the one at OWN.
+        def elsewhere(curiosity: ContextualCuriosity&, own: usize) -> f64 can[Abort.Panic]:
+            for other in 0..<curiosity.contexts.before.count |sum: (high: f64, low: f64) = (high: 0.0, low: 0.0)| -> Linear::settled(sum):
+                continue if other == own
+                sum <- Linear::accumulate(sum, progress_at(curiosity, other))
+
+        def tracker(curiosity: ContextualCuriosity&, tracks: mutable view[f64], place: usize) -> Progress::Tracker can[Abort.Panic]:
+            Progress::Tracker{track: tracks[place * Progress::SIZE:(place + 1) * Progress::SIZE], quick: curiosity.rule.quick, slow: curiosity.rule.slow, confidence: curiosity.rule.confidence}
+
+    public:
+        # Nothing seen anywhere yet.
+        def begin(rule: CuriosityRule) -> ContextualCuriosity error[CuriosityError] can[Abort.Panic, Memory.Allocate]:
+            raise CuriosityError.Setting if not valid(rule)
+            ContextualCuriosity{rule: rule, contexts: KeyTables::empty(1), errors: [], failures: [], visits: [], latest: Nothing, totals: Nothing}
+
+        """
+        The reward for what was just done in a context. FOUND says what was seen there, and
+        what is not a number was not seen; its `transfer` is worked out here instead, from
+        how fast the errors fall in the other contexts.
+        """
+        def reward(curiosity: mutable ContextualCuriosity&, context: u64, found: Discovery) -> f64 can[Abort.Panic, Memory.Allocate]:
+            earned: Progress::Contributions = |curiosity|
+                own = visited(curiosity, context)
+                step = Discovery{..found, transfer: elsewhere(curiosity, own) if curiosity.rule.weights.transfer != 0.0 else 0.0}
+                visits = curiosity.visits[own * ContextCell::Count:(own + 1) * ContextCell::Count]
+                get IntrinsicRewards::once(tracker(curiosity, curiosity.errors[:], own), tracker(curiosity, curiosity.failures[:], own), visits, step, curiosity.rule.weights) else return 0.0
+            curiosity.latest <- earned
+            curiosity.totals <- together(curiosity.totals, earned)
+            total(earned)
+
+        # How many contexts were visited.
+        def contexts(curiosity: ContextualCuriosity&) -> usize:
+            curiosity.contexts.before.count
+
+        # How often a context was visited.
+        def visits(curiosity: ContextualCuriosity&, context: u64) -> u64 can[Abort.Panic]:
+            own: usize = get place(curiosity, context) else return 0
+            curiosity.visits[own * ContextCell::Count + ContextCell::Visits].u64()
+
+        # How far the errors have fallen of late in a context, or zero.
+        def progress(curiosity: ContextualCuriosity&, context: u64) -> f64 can[Abort.Panic]:
+            own: usize = get place(curiosity, context) else return 0.0
+            progress_at(curiosity, own)

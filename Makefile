@@ -45,6 +45,8 @@ test-native-estimation:
 	./build/test_plan_scores
 	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_bandits tests/exploration/bandits.elisa
 	./build/test_bandits
+	"$(ELISAC)" -Wnever-leak=strict -O2 -emit exe -o build/test_curiosity tests/exploration/curiosity.elisa
+	./build/test_curiosity
 
 .PHONY: test-native-matrices
 test-native-matrices:
