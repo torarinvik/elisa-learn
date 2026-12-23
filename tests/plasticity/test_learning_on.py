@@ -43,6 +43,32 @@ class NeuronTests(unittest.TestCase):
         self.assertLess(second, 0.3)
         self.assertEqual(list(trainer.network.layers[0].plasticity)[:6], [first] * 3 + [second] * 3)
 
+    def test_saved_plasticity_goes_on_as_if_it_had_never_stopped(self) -> None:
+        trainers = [RowTrainer(network(3, 4, 2)) for _ in range(2)]
+        own, other = map(NeuronPlasticity, trainers)
+        generator = Random(4)
+        with TemporaryDirectory() as folder:
+            path = Path(folder, "plasticity")
+            for step in range(30):
+                rows = array("f", (generator.gauss(0, 1) for _ in range(24)))
+                signals = array("f", (generator.gauss(0.3, 1) for _ in range(16)))
+                if step == 12:
+                    other.save(path)
+                    other = NeuronPlasticity.load(path, trainers[1])
+                for trainer, plasticity in zip(trainers, (own, other)):
+                    trainer.rows(rows)
+                    trainer.backward(signals)
+                    plasticity.step(0.05)
+            self.assertEqual(trainers[0].network.state_dict(), trainers[1].network.state_dict())
+            self.assertLess(min(own.shares(0)), 1.0)
+            with self.assertRaisesRegex(ValueError, "other layers"):
+                NeuronPlasticity.load(path, RowTrainer(network(3, 5, 2)))
+
+    def test_plasticity_refuses_what_it_cannot_follow(self) -> None:
+        for settings in ({"rate": 1.0}, {"least": 1.5}, {"full": 0.0}, {"rate": float("nan")}):
+            with self.subTest(settings), self.assertRaisesRegex(ValueError, "rate in"):
+                NeuronPlasticity(RowTrainer(network(3, 2)), **settings)
+
     def test_a_step_needs_a_gradient(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "backward"):
             NeuronPlasticity(RowTrainer(network(3, 2))).step(0.1)
