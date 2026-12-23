@@ -1,0 +1,128 @@
+"""Curvature steps on networks kept on a GPU, with every block of a call taken in one call of the C library."""
+
+from __future__ import annotations
+
+from array import array
+from ctypes import (
+    POINTER,
+    Structure,
+    addressof,
+    byref,
+    c_char_p,
+    c_int32,
+    c_size_t,
+    c_uint32,
+    c_uint64,
+    create_string_buffer,
+)
+from functools import lru_cache
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
+
+from .._descent import _QUIET_ADAM
+from .._library_binding import Cancellation, explained, flag, functions, lent
+from ..networks._block_learner import _CURVATURES, BlockPlan
+from ..networks._dense_network import (
+    _CANCELLED,
+    _CELLS,
+    _COUNTS,
+    _DIVERGED,
+    _REALS,
+    Rule,
+    _frames,
+    _reals,
+    described_counts,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Buffer, Callable, Sequence
+
+    from ._curvature import DevicePreconditioner
+    from ._gpu import BlockPlan as DevicePlan
+    from ._gpu import GPUTraining
+
+_UNSOLVED: Final = 20
+# What the library's count after those of `LearnerCounts` and the inverses' says of a learner whose device keeps its boundary and its curvature.
+_APART: Final = 2
+_COUNTER_RANGE: Final = 2**32
+
+
+class _LiveTrainer(Structure):
+    """`ElisaLearnLiveTrainer`."""
+
+    _fields_ = [(name, c_uint64) for name in ("library", "trainer", "layout", "settings", "cells")]
+
+
+class Lessons(NamedTuple):
+    """Every network's inputs and targets, network by network, the batch, and each layer's outputs and inputs."""
+
+    inputs: Buffer
+    targets: Buffer
+    batch: int
+    shapes: Sequence[tuple[int, int]]
+
+
+class LearnerCounts(NamedTuple):
+    """How many blocks a learner has taken, how many gradients its factors, how many steps its trust region kept and
+    how many it took back, and whether the next block follows the last in time, as the library orders them."""
+
+    blocks: int
+    folds: int
+    accepted: int
+    rejected: int
+    continues: bool
+
+
+@lru_cache(maxsize=1)
+def _follow() -> Any:
+    signature = (POINTER(_LiveTrainer), *_COUNTS, *_COUNTS, *_REALS, POINTER(c_uint32), c_size_t, POINTER(Rule),
+                 POINTER(BlockPlan), *_CELLS, *_CELLS, *_REALS, POINTER(c_uint32), c_size_t, c_char_p, c_size_t, POINTER(c_uint32))
+    return functions("blocks_", {"follow": signature}, c_int32)["follow"]
+
+
+def follow(gpu: GPUTraining, lessons: Lessons, integration: Sequence[float], settings: DevicePlan,
+           newton: dict[str, Any], steps: DevicePreconditioner, counts: LearnerCounts,
+           cancelled: Cancellation | None) -> tuple[LearnerCounts, Callable[[], array[float] | None]]:
+    """Take every block of the lessons, and move the curvatures' dampings and probes on.
+
+    `integration` holds dt, tau_m, tau_r and eta, `settings` what the device is told of every block, and `newton`
+    the call's own choices. Returns the learner's counts, and what gives each network's mean loss, None where
+    the call was cancelled before its end, or raises why it ended early.
+    """
+    (outputs, inputs), first = zip(*lessons.shapes), steps.curvatures[0]
+    # The device knows the activations from its layout.
+    described = described_counts(lessons.batch, [inputs[0], *outputs], [0] * len(outputs))
+    rule = Rule(*integration[:4], newton["weight_decay"])
+    plan = BlockPlan(length=settings.length, calibrated=settings.boundary, forgetting=settings.forgetting,
+                     whiten=settings.strength, whiten_cut=settings.cut, whiten_band=settings.band,
+                     halves=int(settings.products != 0), curvature=_CURVATURES[newton["curvature"]],
+                     probe_every=newton["probe_every"], probe_seed=newton["seed"] % _COUNTER_RANGE,
+                     trust=int(newton["trust"]), damping_floor=first.damping_floor, curvature_decay=first.decay,
+                     step_bound=first.step_bound or 0.0, invert_every=first.invert_every, curvature_block=first.block)
+    kept = array("Q", (*counts, not steps.stale, _APART, first.block))
+    dampings, losses = array("d", (each.damping for each in steps.curvatures)), array("d", bytes(8 * gpu.networks))
+    settled, message = (c_uint32 * 1)(), create_string_buffer(1024)
+    with gpu._lock:
+        gpu._check_state()
+        gpu._hold_blocks()
+        gpu._set_descent(0.0, False, _QUIET_ADAM)
+        gpu._set_time_rate(0.0)
+        live = _LiveTrainer(gpu._library._handle, gpu._handle, addressof(gpu._layout), addressof(settings), gpu._count)
+        status = _follow()(byref(live), *lent(described, c_uint64, "Q"), *lent(kept, c_uint64, "Q"), *_reals(dampings),
+                           gpu._dynamic, len(gpu._dynamic), byref(rule), byref(plan), *_frames(lessons.inputs),
+                           *_frames(lessons.targets), *_reals(losses), settled, 1, message, len(message),
+                           flag(cancelled))
+        gpu.settled_passes = settled[0]
+        # Where no inverse was found, the block left the weights as they were, and the trainer may go on.
+        gpu._failed = bool(message.value) or status not in (0, _CANCELLED, _DIVERGED, _UNSOLVED)
+    for curvature, damping in zip(steps.curvatures, dampings):
+        curvature._damped(damping)
+    steps.drawn(kept[1] - counts.folds, kept[5])
+
+    def ended() -> array[float] | None:
+        if gpu._failed:
+            raise RuntimeError(message.value.decode(errors="replace") or explained(status))
+        if status == _UNSOLVED:
+            raise ArithmeticError("Cannot invert the damped curvature of a network")
+        return None if status == _CANCELLED else losses
+
+    return LearnerCounts(*kept[:4], bool(kept[4])), ended

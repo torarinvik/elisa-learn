@@ -78,6 +78,7 @@ include "./network_settings.elisa"
 include "../networks/network_checkpoint.elisa"
 include "./observed_fits.elisa"
 include "./blocks.elisa"
+include "./live_blocks.elisa"
 include "./device_fits.elisa"
 
 module NetworkInterface:

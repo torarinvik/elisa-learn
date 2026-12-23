@@ -163,6 +163,15 @@ def _numbers(values: Sequence[int]) -> tuple[Any, int]:
     return (c_uint64 * len(values))(*values), len(values)
 
 
+def described_counts(batch: int, widths: Sequence[int], kinds: Sequence[int], extras: Sequence[int] | None = None,
+                     moments: int = 0) -> array[int]:
+    """The counts that describe networks of these widths, whose layers have the activations numbered `kinds`."""
+    counts = array("Q", bytes(8 * _sizes()["counts"](len(kinds))))
+    _call("describe", *_library_binding.lent(counts, c_uint64, "Q"), batch, *_numbers(widths), *_numbers(kinds),
+          *_numbers([0] * len(kinds) if extras is None else extras), moments)
+    return counts
+
+
 class NetworkArrays(Generic[Loss]):
     """The counts and cells of networks of one shape, and the library's calls on them."""
 
@@ -185,10 +194,8 @@ class NetworkArrays(Generic[Loss]):
 
     def _describe(self, count: int, batch: int, widths: Sequence[int], activations: Sequence[str],
                   extras: Sequence[Collection[str]], moments: int) -> None:
-        self._counts = array("Q", bytes(8 * _sizes()["counts"](len(activations))))
-        kinds = [_ACTIVATIONS.index(name) for name in activations]
-        sums = [sum(EXTRAS[name] for name in set(names)) for names in extras]
-        _call("describe", *self._lent_counts(), batch, *_numbers(widths), *_numbers(kinds), *_numbers(sums), moments)
+        self._counts = described_counts(batch, widths, [_ACTIVATIONS.index(name) for name in activations],
+                                        [sum(EXTRAS[name] for name in set(names)) for names in extras], moments)
         self._lend(count * _sizes()["cells"](*self._lent_counts()))
 
     @classmethod

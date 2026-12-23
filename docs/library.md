@@ -153,6 +153,11 @@ almost nothing, so keep a `step_bound`.
 A layer may have time constants of its own, but not learned ones, plasticity or
 backward weights.
 
+`elisa_learn_blocks_follow` takes curvature steps on a backend's own trainer, which
+its caller made and keeps, so that the networks and their curvature stay on the
+device between calls. Python's `train_blocks` uses it.
+[`live_blocks.elisa`](../src/interface/live_blocks.elisa) is the contract.
+
 `elisa_learn_network_fit_on` is `elisa_learn_network_fit` on such a device, for a
 network or a population, with the same choices: shuffled and repeated frames,
 held-out frames, patience, the best network, and a flag to cancel it. Every pass

@@ -47,6 +47,8 @@ effect BlockDevice:
     # Copy the cells of every network out or in.
     def copied(cells: mutable view[f32]) -> bool
     def replaced(cells: view[f32]) -> bool
+    # Give CELLS what a trajectory keeps between steps in SOURCE. Both are copies of every network's cells.
+    def carried(source: view[f32], cells: mutable view[f32]) -> bool
 
 module BlockTraining:
     private:
@@ -62,15 +64,6 @@ module BlockTraining:
 
         def did(done: bool) -> void error[BlockError]:
             raise BlockError.Device if not done
-
-        # Copy what a trajectory keeps between steps from the cells SOURCE of a population to CELLS.
-        def with_trajectory(counts: view[u64], source: view[f32], cells: mutable view[f32]) -> void can[Abort.Panic, Memory.Allocate]:
-            places = NetworkLayout::places(counts)
-            size = places[places.count - 1].starts[NetworkPart::Count]
-            for network in 0..<cells.len / size:
-                for place in places:
-                    for index in network * size + place.starts[NetworkPart::Soma]..<network * size + place.starts[NetworkPart::LearningScale] |cells|:
-                        cells[index] <- source[index]
 
         def steps_of(learner: BlockLearner, networks: usize, lessons: BlockLessons) -> usize error[BlockError] can[Abort.Panic]:
             steps =
@@ -157,9 +150,9 @@ module BlockTraining:
         # Replay the block that has just moved the parameters, and take the step back where the loss is no lower.
         def trusted(learner: BlockLearner, rule: CurvatureRule, block: Stretch, copies: Copies, losses: view[f64]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, BlockDevice]:
             try did(BlockDevice.copied(copies.after))
-            with_trajectory(learner.network.counts, copies.start, copies.after)
+            try did(BlockDevice.carried(copies.start, copies.after))
             try did(BlockDevice.replaced(copies.after))
-            with_trajectory(learner.network.counts, copies.before, copies.after)
+            try did(BlockDevice.carried(copies.before, copies.after))
             judged: darray[f32] =
                 replayed: mutable darray[f64] = [0.0 for _ in 0..<losses.len]
                 try did(BlockDevice.replayed(block, replayed[:]))
@@ -180,7 +173,12 @@ module BlockTraining:
                     totals[index] <- totals[index] + loss * steps.f64()
                 taken <- taken + steps
             for index, total in totals.enumerate() |losses|:
-                losses[index] <- total / stretch.steps.f64()
+                losses[index] <- quotient(total, stretch.steps.f64())
+
+        # A quotient rounded as it is. In a loop of divisions by one number the compiler may multiply by its reciprocal instead.
+        @inline(never)
+        def quotient(value: f64, divisor: f64) -> f64:
+            value / divisor
 
         # Take every sequence, or the one trajectory, of a pass.
         def one_pass(learner: BlockLearner, rule: BlockRule, steps: usize, eta: f64, losses: mutable view[f64]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, BlockDevice, Cancellation]:

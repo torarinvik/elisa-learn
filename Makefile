@@ -231,7 +231,7 @@ NETWORK_SOURCES := src/interface/elisa_learn_networks.elisa $(wildcard src/netwo
 	src/interface/flag.elisa src/interface/network_settings.elisa src/interface/observed_fits.elisa src/control/cancellation.elisa src/objectives/grouping.elisa \
 	$(filter-out src/cpu.elisa src/python_buffer.elisa,$(wildcard src/*.elisa)) \
 	src/matrices/system_library.elisa src/matrices/products.elisa src/matrices/matrices.elisa src/matrices/rows.elisa \
-	src/interface/blocks.elisa $(wildcard src/blocks/*.elisa) src/matrices/curvature.elisa src/matrices/double_products.elisa \
+	src/interface/blocks.elisa src/interface/live_blocks.elisa src/interface/device_fits.elisa $(wildcard src/blocks/*.elisa) src/matrices/curvature.elisa src/matrices/double_products.elisa \
 	src/matrices/newton_blocks.elisa src/matrices/pivoted.elisa \
 	$(wildcard src/gpu/*.elisa src/gpu/blocks/*.elisa src/gpu/newton/*.elisa)
 # The policies step networks, and fuse as they do.

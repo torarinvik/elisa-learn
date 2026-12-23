@@ -36,10 +36,13 @@ const module BlockProgress:
     Continues: usize = 4
     # One where the inverses are those of the factors and the damping.
     Inverted: usize = 5
-    # What the learner began with: whether it has a curvature, and the rows of its diagonal blocks.
+    # What the learner began with: whether it has a curvature, or `Apart`, and the rows of its diagonal blocks.
     Curved: usize = 6
     Block: usize = 7
     Count: usize = 8
+
+    # Under `Curved`, of a learner whose device keeps its boundary and its curvature from call to call: the values are the dampings alone.
+    Apart: u64 = 2
 
 struct BlockLearner:
     network: DenseNetwork
@@ -89,7 +92,7 @@ module BlockLearners:
 
         # The values of the network at INDEX.
         def member(learner: BlockLearner, index: usize) -> mutable view[f64] can[Abort.Panic]:
-            width = stride(learner.network.counts, curved(learner))
+            width = 1 if learner.progress[BlockProgress::Curved] == BlockProgress::Apart else stride(learner.network.counts, curved(learner))
             learner.values[index * width:(index + 1) * width]
 
         # Start with nothing learned besides the network.
@@ -110,7 +113,7 @@ module BlockLearners:
         # Whether the arrays fit each other and hold a learner. Answers how many networks it has.
         def shaped(learner: BlockLearner) -> usize error[BlockError] can[Abort.Panic]:
             networks = try networks_of(learner.network)
-            raise BlockError.Shape if learner.progress.len != BlockProgress::Count or not NetworkLayout::learns_weights_alone(learner.network.counts)
+            raise BlockError.Shape if learner.progress.len != BlockProgress::Count or learner.progress[BlockProgress::Curved] > 1 or not NetworkLayout::learns_weights_alone(learner.network.counts)
             raise BlockError.Shape if learner.values.len != networks * stride(learner.network.counts, curved(learner))
             networks
 

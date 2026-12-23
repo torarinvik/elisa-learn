@@ -27,12 +27,15 @@ struct GpuRoom:
     targets: darray[f32]
     # Every network's gradient, where the processor divides it.
     held: darray[f32]
+    settled: darray[u32]
 
 struct GpuWork:
     device: uintptr
     trainer: uintptr
     learner: BlockLearner
     rule: BlockRule
+    # What the device is told of every block, besides its phases.
+    settings: BlockHost::Plan
     network_rule: NetworkRule
     lessons: BlockLessons
     networks: usize
@@ -45,6 +48,8 @@ struct GpuWork:
     inputs: mutable view[f32]
     targets: mutable view[f32]
     held: mutable view[f32]
+    # One number: how the backend took the last blocks, as `BlockHost::Passes` says.
+    settled: mutable view[u32]
     # The seconds in calls to the device, and those the device reports.
     seconds: mutable view[f64]
     message: mutable view[u8]
@@ -99,14 +104,7 @@ module GpuBlocks:
             BlockPhases::TAPES | BlockPhases::REVERSE | BlockPhases::GRADIENT | calibrating | whitening
 
         def plan_of(work: GpuWork, phases: u32, continues: bool) -> BlockHost::Plan can[Abort.Panic]:
-            rule = work.rule
-            BlockHost::Plan{
-                length: rule.length.u32(), phases: phases, boundary: rule.boundary, probing: 0, seed: 0,
-                continues: 1 if continues else 0, feeds_back: 1 if BlockRules::calibrated(rule) else 0, supervised: 1,
-                record_layer: NothingRecorded, passes: BlockHost::Passes.Fastest, forgetting: rule.forgetting, whitening: rule.whitening,
-                products: BlockHost::Products.Half if rule.halves else BlockHost::Products.Single, input_halves: BlockHost::InputHalves.Fastest,
-                first_sample: 0, whole_batch: 0, rates: ScanGroups::Rates.Single
-            }
+            BlockHost::Plan{..work.settings, phases: phases, continues: 1 if continues else 0}
 
         # Give every layer the descent of a call whose first block makes Adam's step number FIRST_STEP, counted from zero.
         def set_descent(work: GpuWork, first_step: u64) -> void can[Abort.Panic]:
@@ -144,8 +142,7 @@ module GpuBlocks:
                 noted(work, started, GpuLibrary::entry(device_of(work), "elisa_gpu_run_blocks").call_as[fn(uintptr, uintptr, u32, u32, uintptr, uintptr, u32, u32, f32, f32, f32, f32, f32, uintptr, uintptr, uintptr, uintptr, uintptr, usize) -> i32](work.trainer, (&work.layout[0]).cast[uintptr], layer_count(work), work.networks.u32(), Views::address(inputs), Views::address(targets), batch(work), stretch.steps.u32(), work.network_rule.dt.f32(), work.network_rule.tau_m.f32(), work.network_rule.tau_r.f32(), eta.f32(), weight_keep(work, eta), (&asked).cast[uintptr], (&work.losses[0]).cast[uintptr], 0, passes.cast[uintptr], GpuLibrary::text_address(work.message), work.message.len))
 
         def ran(work: GpuWork, stretch: Stretch, plan: BlockHost::Plan, eta: f64) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            passes: mutable BlockHost::Passes = BlockHost::Passes.Fastest
-            run(work, stretch, plan, eta, &passes)
+            run(work, stretch, plan, eta, (&work.settled[0]).cast[mutable BlockHost::Passes&]) can Unsafe.PointerCast
 
         # Copy VALUES from or to one of the trainer's buffers, from its value FIRST on, by the entry NAME.
         def copy(work: GpuWork, name: cstr, values: view[f32], first: usize) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
@@ -236,7 +233,7 @@ module GpuBlocks:
             count = HostFactors::count(counts(work))
             values: mutable darray[f32] = [0.0 for _ in 0..<count]
             return false if not copy(work, "elisa_gpu_read_curvature", values[:], index * matrices_apart(work))
-            sizes: darray[u32] = [(layer.outputs if side == 0 else layer.inputs + 1).u32() for layer in work.layers[0:NetworkLayout::layers(counts(work))] for side in 0..<2]
+            sizes: darray[u32] = [(layer.outputs if side == 0 else layer.inputs + 1) for layer in work.layout for side in 0..<2]
             return false if not HostCurvature::invert(values[:], sizes[:], work.rule.curvature.block, damping, correction)
             copy(work, "elisa_gpu_write_curvature", values[:], index * matrices_apart(work) + count)
 
@@ -334,7 +331,8 @@ module GpuBlocks:
                 losses: [0.0 for _ in 0..<networks],
                 inputs: [0.0 for _ in 0..<block * NetworkLayout::width(counts, 0).usize()],
                 targets: [0.0 for _ in 0..<block * NetworkLayout::width(counts, NetworkLayout::layers(counts)).usize()],
-                held: [0.0 for _ in 0..<(networks * HostLayers::parameters(counts) if BlockRules::divides(rule.curvature) else 0)]
+                held: [0.0 for _ in 0..<(networks * HostLayers::parameters(counts) if BlockRules::divides(rule.curvature) else 0)],
+                settled: [0]
             }
 
         # A trainer of the model state CELLS holds, or zero where the device refuses.
@@ -348,7 +346,17 @@ module GpuBlocks:
 
         # SECONDS counts those in calls to the device, and then the device's own.
         def over(room: mutable GpuRoom&, learner: BlockLearner, network_rule: NetworkRule, rule: BlockRule, lessons: BlockLessons, networks: usize, handle: uintptr, trainer: uintptr, seconds: mutable view[f64], message: mutable view[u8]) -> GpuWork can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
-            GpuWork{device: handle, trainer: trainer, learner: learner, rule: rule, network_rule: network_rule, lessons: lessons, networks: networks, curves: keeps_curvature((handle.cast[GpuDevice&] can Unsafe.PointerCast), trainer, rule.curvature), layers: room.layers[:], layout: room.layout[:], ranges: room.ranges[:], losses: room.losses[:], inputs: room.inputs[:], targets: room.targets[:], held: room.held[:], seconds: seconds, message: message}
+            GpuWork{device: handle, trainer: trainer, learner: learner, rule: rule, settings: settings_of(rule), network_rule: network_rule, lessons: lessons, networks: networks, curves: keeps_curvature((handle.cast[GpuDevice&] can Unsafe.PointerCast), trainer, rule.curvature), layers: room.layers[:], layout: room.layout[:], ranges: room.ranges[:], losses: room.losses[:], inputs: room.inputs[:], targets: room.targets[:], held: room.held[:], settled: room.settled[:], seconds: seconds, message: message}
+
+        # What the device is told of every block that follows RULE.
+        def settings_of(rule: BlockRule) -> BlockHost::Plan can[Abort.Panic]:
+            BlockHost::Plan{
+                length: rule.length.u32(), phases: 0, boundary: rule.boundary, probing: 0, seed: 0,
+                continues: 0, feeds_back: 1 if BlockRules::calibrated(rule) else 0, supervised: 1,
+                record_layer: NothingRecorded, passes: BlockHost::Passes.Fastest, forgetting: rule.forgetting, whitening: rule.whitening,
+                products: BlockHost::Products.Half if rule.halves else BlockHost::Products.Single, input_halves: BlockHost::InputHalves.Fastest,
+                first_sample: 0, whole_batch: 0, rates: ScanGroups::Rates.Single
+            }
 
         # Whether DEVICE's TRAINER keeps the curvature of learners that follow RULE.
         def keeps_curvature(device: GpuDevice&, trainer: uintptr, rule: CurvatureRule) -> bool can[Unsafe.PointerCast, Unsafe.IndirectCall]:
@@ -374,6 +382,13 @@ module GpuBlocks:
 
         def write(work: GpuWork, cells: view[f32]) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
             copy(work, "elisa_gpu_write", cells, 0)
+
+        # Give CELLS what a trajectory keeps between steps in SOURCE.
+        def carry(work: GpuWork, source: view[f32], cells: mutable view[f32]) -> void can[Abort.Panic]:
+            for number in 0..<work.ranges.len / 2 |cells|:
+                first = work.ranges[2 * number].usize()
+                last = first + work.ranges[2 * number + 1].usize()
+                Matrices::copy_row(source[first:last], cells[first:last])
 
         def rest(work: GpuWork) -> bool can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
             noted(work, now(), GpuLibrary::entry(device_of(work), "elisa_gpu_zero").call_as[fn(uintptr, uintptr, usize, uintptr, usize) -> i32](work.trainer, (&work.ranges[0]).cast[uintptr], work.ranges.len, GpuLibrary::text_address(work.message), work.message.len))
@@ -487,3 +502,7 @@ handler static OnBackend(work: GpuWork) for BlockDevice:
 
     def replaced(cells: view[f32]) -> bool:
         GpuBlocks::write(work, cells)
+
+    def carried(source: view[f32], cells: mutable view[f32]) -> bool:
+        GpuBlocks::carry(work, source, cells)
+        true

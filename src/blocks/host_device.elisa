@@ -185,6 +185,16 @@ module HostBlocks:
                 Matrices::fill(layer.errors, 0.0)
                 Matrices::fill(layer.feedback, 0.0)
 
+        # Give CELLS what a trajectory keeps between steps in SOURCE. Both are copies of every network's cells.
+        def carry(work: HostWork, source: view[f32], cells: mutable view[f32]) -> void can[Abort.Panic, Memory.Allocate]:
+            places = NetworkLayout::places(work.learner.network.counts)
+            size = places[places.count - 1].starts[NetworkPart::Count]
+            for network in 0..<cells.len / size |cells|:
+                for place in places |cells|:
+                    first = network * size + place.starts[NetworkPart::Soma]
+                    last = network * size + place.starts[NetworkPart::LearningScale]
+                    Matrices::copy_row(source[first:last], cells[first:last])
+
         def descend(work: HostWork, stretch: Stretch, eta: f64, losses: mutable view[f64]) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             for index in 0..<work.networks |losses|:
                 total = for number in 0..<(stretch.steps + work.rule.length - 1) / work.rule.length |total: mutable f64 = 0.0| -> total:
@@ -283,4 +293,8 @@ handler static OnProcessor(work: HostWork) for BlockDevice:
 
     def replaced(cells: view[f32]) -> bool:
         Matrices::copy_row(cells, work.learner.network.cells)
+        true
+
+    def carried(source: view[f32], cells: mutable view[f32]) -> bool:
+        HostBlocks::carry(work, source, cells)
         true

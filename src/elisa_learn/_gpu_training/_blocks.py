@@ -10,11 +10,13 @@ from array import array
 from operator import index
 
 from .._arguments import _finite_fp32, _step_parameters, _weight_keep
-from ._curvature import Curvature, preconditioner_for
 from .._descent import _descent, _wanted_moments
-from ._gpu import BlockPlan
-from ._pause import paused
 from .._layers import _sequence_buffer
+from ._curvature import Curvature, DevicePreconditioner, preconditioner_for
+from ._gpu import BlockPlan
+from ._live_blocks import LearnerCounts, Lessons, follow
+from ._passes import watched
+from ._pause import paused
 
 # The phases a block may run, as the backend numbers them.
 _TAPE, _REVERSE, _CALIBRATE, _WHITEN, _GRADIENT, _STEP = 1, 2, 4, 8, 16, 32
@@ -212,8 +214,12 @@ class BlockLearner:
         `frames` and `targets` hold every network's chunk, network by network. Returns each network's
         mean squared failure before its blocks' steps.
         """
-        gpu, length = self._model._gpu, settings["length"]
-        self.preconditioner(newton)
+        take = self._follow if self._goes_on_in_one_call(newton) else self._newton_one_by_one
+        return take(self._model._gpu, frames, targets, batch, steps, integration, settings, newton)
+
+    def _newton_one_by_one(self, gpu, frames, targets, batch, steps, integration, settings, newton):
+        """`train_gauss_newton` a device call at a time, for blocks that pause or whose steps the host takes."""
+        length = settings["length"]
         totals = [0.0] * gpu.networks
         for number, first in enumerate(range(0, steps, length)):
             count = min(length, steps - first)
@@ -221,6 +227,27 @@ class BlockLearner:
             for network, loss in enumerate(self._gauss_newton_block(gpu, chunk, settings, newton, number)):
                 totals[network] += count * loss
         return _chunk_losses(totals, steps, gpu.networks)
+
+    def _goes_on_in_one_call(self, newton):
+        """Whether the library takes the call's blocks: nothing looks at them on the way, the device keeps the
+        curvature, and no earlier pause cut a probe off before the curvature took it."""
+        steps = self.preconditioner(newton)
+        return (newton.get("before_step") is None and isinstance(steps, DevicePreconditioner)
+                and self.curvatures[0].probes == self._probes)
+
+    def _follow(self, gpu, frames, targets, batch, steps, integration, settings, newton):
+        """`train_gauss_newton` in one call of the library, block after block."""
+        lessons = Lessons(frames, targets, batch, _layer_shapes(self._model))
+
+        def taken(cancelled):
+            counts = LearnerCounts(self._blocks, self._probes, self.accepted, self.rejected, self.continues)
+            found, losses = follow(gpu, lessons, integration, _plan(settings, 0, False), newton, self._preconditioner,
+                                   counts, cancelled)
+            self._blocks, self._probes, self.accepted, self.rejected, self.continues = found
+            return losses()
+
+        losses = watched(gpu, steps, steps <= settings["length"], taken)
+        return tuple(losses) if gpu.networks > 1 else losses[0]
 
     def preconditioner(self, newton):
         """The networks' Gauss-Newton steps, with each network's curvature made at the first Gauss-Newton step."""
@@ -415,8 +442,9 @@ def _train(owner, frames, wanted, batch, steps, *, block, dt, tau_m, tau_r, eta,
     if optimizer in _CURVATURES:
         newton = {"curvature": optimizer, "damping": damping, "curvature_decay": curvature_decay, "trust": trust,
                   "seed": probe_seed, "probe_every": _probe_interval(probe_every), "shapes": _layer_shapes(owner),
-                  "before_step": before_step, "curvature_block": _curvature_block(curvature_block),
-                  "invert_every": _inversion_interval(invert_every), **_bounds(damping_floor, step_bound)}
+                  "before_step": before_step, "weight_decay": weight_decay,
+                  "curvature_block": _curvature_block(curvature_block), "invert_every": _inversion_interval(invert_every),
+                  **_bounds(damping_floor, step_bound)}
         loss = learner.train_gauss_newton(frames, wanted, batch, steps, integration, settings, newton)
     else:
         descent = _descent(optimizer, momentum, nesterov, betas, epsilon, owner._adam_steps)

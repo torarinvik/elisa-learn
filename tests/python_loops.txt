@@ -11,10 +11,11 @@
 2 15 src/elisa_learn/_data/_toy_datasets.py
 6 50 src/elisa_learn/_descent.py
 1 14 src/elisa_learn/_devices.py
-12 78 src/elisa_learn/_gpu_training/_blocks.py
+12 77 src/elisa_learn/_gpu_training/_blocks.py
 38 135 src/elisa_learn/_gpu_training/_curvature.py
 3 97 src/elisa_learn/_gpu_training/_examples.py
 14 122 src/elisa_learn/_gpu_training/_gpu.py
+2 27 src/elisa_learn/_gpu_training/_live_blocks.py
 4 30 src/elisa_learn/_gpu_training/_passes.py
 3 20 src/elisa_learn/_gpu_training/_pause.py
 3 93 src/elisa_learn/_gpu_training/_prediction_replay.py
@@ -66,7 +67,7 @@
 5 50 src/elisa_learn/models/_predictive_encoder.py
 22 117 src/elisa_learn/models/_world_model.py
 3 21 src/elisa_learn/networks/_between_passes.py
-9 28 src/elisa_learn/networks/_dense_network.py
+9 25 src/elisa_learn/networks/_dense_network.py
 4 20 src/elisa_learn/networks/_mixture_learner.py
 38 149 src/elisa_learn/networks/_native_fit.py
 36 176 src/elisa_learn/objectives/_collection.py

@@ -128,7 +128,8 @@ class GPUTraining:
     _HALF_RATES = ("cuda", "rocm")
     # Where passes gather their chunks, from the first pass on.
     room = None
-    # How long each step of the latest pass took. No pass has been timed at first, so the first one may be long.
+    # How long each step of the latest pass or curvature blocks took. None has been timed at first, so the first may be
+    # long.
     step_seconds = inf
 
     def __init__(self, device, layers, states, activations, networks=1):

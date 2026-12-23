@@ -1,0 +1,103 @@
+"""
+Curvature steps on a GPU trainer that its caller made and keeps, as Python's
+networks on a GPU do. The networks, what their boundary keeps and their
+curvature stay on the device between calls, so nothing is copied but the
+lessons, and what the trust region compares.
+
+`counts` describe the networks as `elisa_learn_network_describe` fills them in.
+`progress` holds a block learner's counts, the seventh of them 2, and
+`dampings` one number for each network: both go on from call to call. `ranges`
+are what a trajectory keeps between steps, as pairs of a first number of the
+trainer's state and a count. `settled`, one number, receives how the backend
+took the last blocks, as its `BlockHost::Passes` says.
+
+The status is `elisa_learn_blocks_train`'s. After 12 everything was trained, and
+a loss is not a number. After 20 no inverse was found for the curvature of a
+network, and the block that needed it took no step. After 21 the trainer is not
+to be used, and `message` says why.
+"""
+include "./blocks.elisa"
+
+# A trainer, and how its caller laid out the state it holds. Every field but the last is an address.
+struct ElisaLearnLiveTrainer layout(c):
+    # What `dlopen` answered for the backend, and what its `elisa_gpu_create` answered.
+    library: u64
+    trainer: u64
+    # The layers of the first network, as the backend's `Layout::LayerLayout` says.
+    layout: u64
+    # What every block is told besides its phases, as the backend's `BlockHost::Plan` says.
+    settings: u64
+    # How many numbers the state of all networks has.
+    cells: u64
+
+extend BlockInterface:
+    private:
+        # Room for one block of every network, where there are several, and for what the trust region reads.
+        struct LiveRoom:
+            losses: darray[f32]
+            inputs: darray[f32]
+            targets: darray[f32]
+            cells: darray[f32]
+
+        def room_of(counts: view[u64], networks: usize, length: usize, cells: usize) -> LiveRoom can[Abort.Panic, Memory.Allocate]:
+            rows = networks * length * counts[0].usize() if networks > 1 else 0
+            LiveRoom{
+                losses: [0.0 for _ in 0..<networks],
+                inputs: [0.0 for _ in 0..<rows * NetworkLayout::width(counts, 0).usize()],
+                targets: [0.0 for _ in 0..<rows * NetworkLayout::width(counts, NetworkLayout::layers(counts)).usize()],
+                cells: [0.0 for _ in 0..<cells]
+            }
+
+        # How many steps the lessons have, or none where they do not fit the networks.
+        def steps_of(counts: view[u64], networks: usize, lessons: BlockLessons) -> usize can[Abort.Panic]:
+            input_frame = networks * counts[0].usize() * NetworkLayout::width(counts, 0).usize()
+            target_frame = networks * counts[0].usize() * NetworkLayout::width(counts, NetworkLayout::layers(counts)).usize()
+            return 0 if input_frame == 0 or target_frame == 0
+            steps = lessons.inputs.len / input_frame
+            steps if lessons.inputs.len == steps * input_frame and lessons.targets.len == steps * target_frame else 0
+
+        def described(counts: view[u64]) -> bool can[Abort.Panic]:
+            catch DenseNetworks::cells(counts):
+                _: NetworkLayout::learns_weights_alone(counts)
+                error _: false
+
+        # Whether a learner that follows RULE has its counts, and nothing on this side but its dampings.
+        def fits(learner: BlockLearner, rule: BlockRule) -> bool can[Abort.Panic]:
+            return false if learner.progress.len != BlockProgress::Count or learner.progress[BlockProgress::Curved] != BlockProgress::Apart or learner.values.len == 0
+            return false if not described(learner.network.counts)
+            BlockRules::valid(rule) and BlockRules::divides(rule.curvature) and rule.sequence == 0
+
+        # The caller's layers, which the backend may read but no one else may move.
+        def layers_at(address: u64, count: usize) -> darray[Layout::LayerLayout] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            first: Layout::LayerLayout& = address.uintptr().cast[Layout::LayerLayout&] can Unsafe.PointerCast
+            [first[index] for index in 0..<count]
+
+        def settings_at(address: u64) -> BlockHost::Plan can[Unsafe.PointerCast]:
+            settings: BlockHost::Plan& = address.uintptr().cast[BlockHost::Plan&] can Unsafe.PointerCast
+            settings[0]
+
+        # Take every block of the lessons, which last STEPS steps.
+        def trained(live: ElisaLearnLiveTrainer&, learner: BlockLearner, network_rule: NetworkRule, rule: BlockRule, lessons: BlockLessons, steps: usize, ranges: view[u32], losses: mutable view[f64], settled: mutable view[u32], message: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, Cancellation]:
+            networks = learner.values.len
+            room: mutable LiveRoom = room_of(learner.network.counts, networks, rule.length if rule.length < steps else steps, live.cells.usize() if rule.curvature.trust else 0)
+            layout: mutable darray[Layout::LayerLayout] = layers_at(live.layout, NetworkLayout::layers(learner.network.counts))
+            seconds: mutable f64[2] = []
+            unseen: darray[HostLayers::Layer] = []
+            device: mutable GpuDevice = GpuDevice{library: SharedLibraryHandle{handle: live.library.uintptr().cast[mutable heap void&]}, compiled: 0, training_kernels: 0, block_kernels: 0} can Unsafe.PointerCast
+            stopped(GpuWork{device: (&device).cast[uintptr], trainer: live.trainer.uintptr(), learner: BlockLearner{network: DenseNetwork{counts: learner.network.counts, cells: room.cells[:]}, progress: learner.progress, values: learner.values}, rule: rule, settings: settings_at(live.settings), network_rule: network_rule, lessons: lessons, networks: networks, curves: true, layers: unseen[:], layout: layout[:], ranges: ranges, losses: room.losses[:], inputs: room.inputs[:], targets: room.targets[:], held: room.losses[0:0], settled: settled, seconds: seconds[:], message: message}, steps, losses)
+
+    public:
+        def follow(live: ElisaLearnLiveTrainer&, counts: mutable view[u64], progress: mutable view[u64], dampings: mutable view[f64], ranges: view[u32], rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, inputs: view[f32], targets: view[f32], losses: mutable view[f64], settled: mutable view[u32], message: mutable view[u8], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if live.library == 0 or live.trainer == 0 or live.layout == 0 or live.settings == 0
+            asked = rule_of(plan, rule.dt)
+            unseen: mutable f32[1] = []
+            learner = BlockLearner{network: DenseNetwork{counts: counts, cells: unseen[0:0]}, progress: progress, values: dampings}
+            return Shape if not fits(learner, asked) or losses.len != dampings.len or settled.len != 1 or not Views::ranges_fit(ranges, live.cells.u32())
+            rates: f64[1] = [rule.eta]
+            lessons = BlockLessons{rates: rates[:], inputs: inputs, targets: targets}
+            steps = steps_of(counts, dampings.len, lessons)
+            return Shape if steps == 0
+            can Cancellation with Flagged(cancelled):
+                trained(live, learner, NetworkSettings::rule_of(rule), asked, lessons, steps, ranges, losses, settled, message)
+
+export fn elisa_learn_blocks_follow(live: ElisaLearnLiveTrainer&, counts: mutable view[u64], progress: mutable view[u64], dampings: mutable view[f64], ranges: view[u32], rule: ElisaLearnNetworkRule&, plan: ElisaLearnBlockPlan&, inputs: view[f32], targets: view[f32], losses: mutable view[f64], settled: mutable view[u32], message: mutable view[u8], cancelled: u32&?) -> i32 = BlockInterface::follow

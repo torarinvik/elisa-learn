@@ -92,6 +92,13 @@ int main(int count, char **arguments) {
                                         predicted, STEPS * BATCH) == 0);
     REQUIRE(isfinite(predicted[STEPS * BATCH - 1]));
 
+    /* Steps on a trainer that its caller keeps need one. */
+    ElisaLearnLiveTrainer absent = {0};
+    uint32_t settled = 0;
+    REQUIRE(elisa_learn_blocks_follow(&absent, whole.counts, whole.length, whole.progress, PROGRESS, whole.values, 1, NULL, 0, &rule,
+                                      &plan, inputs, STEPS * BATCH * INPUTS, targets, STEPS * BATCH, losses, 1, &settled, 1, NULL, 0,
+                                      NULL) == 1);
+
     if (count == 4) {
         uint8_t message[256] = "";
         uint64_t device = 0;

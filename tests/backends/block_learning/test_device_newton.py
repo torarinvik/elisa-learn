@@ -92,6 +92,10 @@ def parameters(checkpoint):
     return [value for layer in checkpoint["layers"] for name in ("weights", "bias") for value in layer[name]]
 
 
+# A pause has Python take the blocks one device call at a time, where these tests can watch the calls.
+WATCHED = dict(before_step=lambda pause: None)
+
+
 def trained(on_device, block, widths=WIDTHS, calls=3, **options):
     """A network's losses, parameters and curvature after `calls` calls on the same sequence, its Gauss-Newton
     products taken on the device or by the host. Fails unless the device took them where `on_device` and the damping
@@ -181,7 +185,7 @@ class DeviceNewton(unittest.TestCase):
             return newton(training, move, *arguments)
 
         with mock.patch.object(GPUTraining, "newton", narrowed_anew):
-            losses, weights, _ = trained(True, STEPS // 4, HALVED_WIDTHS, **options)
+            losses, weights, _ = trained(True, STEPS // 4, HALVED_WIDTHS, **options, **WATCHED)
         self.assertEqual(len(written), 4)
         expected_losses, expected_weights, _ = trained(True, STEPS // 4, HALVED_WIDTHS, **options)
         self.assert_close(losses, expected_losses, 6, "losses")
@@ -217,7 +221,7 @@ class DeviceNewton(unittest.TestCase):
             return inversions[-1]
 
         with mock.patch.object(GPUTraining, "invert_curvature", recorded):
-            losses, weights, curvature = trained(True, STEPS, SOLVED_WIDTHS, damping=1.0)
+            losses, weights, curvature = trained(True, STEPS, SOLVED_WIDTHS, damping=1.0, **WATCHED)
         self.assertTrue(inversions and all(inversions), msg=f"the device's inversions returned {inversions}")
         expected_losses, expected_weights, expected = trained(False, STEPS, SOLVED_WIDTHS, damping=1.0)
         self.assert_close(losses, expected_losses, 5, "losses")
@@ -238,7 +242,7 @@ class DeviceNewton(unittest.TestCase):
             return inversions[-1]
 
         with mock.patch.object(GPUTraining, "invert_curvature", recorded):
-            losses, weights, curvature = trained(True, STEPS, SPLIT_WIDTHS, calls=2, damping=1.0)
+            losses, weights, curvature = trained(True, STEPS, SPLIT_WIDTHS, calls=2, damping=1.0, **WATCHED)
         self.assertTrue(inversions and all(inversions), msg=f"the device's inversions returned {inversions}")
         expected_losses, expected_weights, expected = trained(False, STEPS, SPLIT_WIDTHS, calls=2, damping=1.0)
         self.assert_relatively_close(losses, expected_losses, "losses", WIDE_RELATIVE)
@@ -262,7 +266,7 @@ class DeviceNewton(unittest.TestCase):
                 inversions.clear()
                 options = dict(damping=1.0, curvature_block=block)
                 with mock.patch.object(GPUTraining, "invert_curvature", recorded):
-                    losses, weights, curvature = trained(True, STEPS, widths, **options)
+                    losses, weights, curvature = trained(True, STEPS, widths, **options, **WATCHED)
                 self.assertTrue(inversions and all(inversions), msg=f"the device's inversions returned {inversions}")
                 expected_losses, expected_weights, expected = trained(False, STEPS, widths, **options)
                 self.assert_close(losses, expected_losses, 5, "losses")
@@ -273,7 +277,7 @@ class DeviceNewton(unittest.TestCase):
 
     def test_the_host_inverts_what_the_device_refuses(self):
         with mock.patch.object(GPUTraining, "invert_curvature", return_value=False) as refused:
-            losses, weights, _ = trained(True, STEPS)
+            losses, weights, _ = trained(True, STEPS, **WATCHED)
         self.assertTrue(refused.called)
         expected_losses, expected_weights, _ = trained(False, STEPS)
         self.assert_close(losses, expected_losses, 5, "losses")

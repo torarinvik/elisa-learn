@@ -16,7 +16,7 @@ from ctypes import (
     create_string_buffer,
 )
 from time import perf_counter
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 
 from .._credit._buffers import Workspace
 from .._library_binding import Cancellation, flag
@@ -25,7 +25,7 @@ from ._gpu import _UINT_MAX
 from ._native import _View, _view
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from .._network import MultilayerGLE
     from .._population import GLEPopulation
@@ -34,6 +34,7 @@ if TYPE_CHECKING:
 _FAILED, _TAKEN = 0, 1
 # The seconds that a pass may keep Ctrl-C waiting.
 _BRIEF = 0.1
+Losses = TypeVar("Losses")
 
 
 class Course(NamedTuple):
@@ -100,10 +101,17 @@ def whole_pass(model: MultilayerGLE | GLEPopulation, course: Course, parameters:
         model._adam_steps += steps if descent[2]["stepping"] else 0
         return losses
 
-    # Ctrl-C ends a long pass between its chunks. Python acts on it soon enough after a brief one.
-    started, brief = perf_counter(), course.length >= course.steps or course.steps * gpu.step_seconds < _BRIEF
+    return watched(gpu, course.steps, course.length >= course.steps, taken)
+
+
+def watched(gpu: GPUTraining, steps: int, whole: bool, taken: Callable[[Cancellation | None], Losses]) -> Losses:
+    """What `taken` returns, which trains for `steps` steps, all in one piece where `whole`.
+
+    Ctrl-C ends a long call between its pieces. Python acts on it soon enough after a brief one.
+    """
+    started, brief = perf_counter(), whole or steps * gpu.step_seconds < _BRIEF
     losses = taken(None) if brief else _interruptible(taken, None)
-    gpu.step_seconds = (perf_counter() - started) / course.steps
+    gpu.step_seconds = (perf_counter() - started) / steps
     return losses
 
 
