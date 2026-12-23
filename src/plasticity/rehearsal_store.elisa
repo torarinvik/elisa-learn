@@ -14,12 +14,14 @@ error RehearsalError:
     # Nothing was kept yet.
     Empty
 
+# Its memory goes with it, so it can be moved but not copied.
 struct RehearsalStore:
+    memory: owned region
     # How many examples are kept at most, and how many numbers each part of one has.
     capacity: usize
-    widths: darray[usize]
+    widths: darray[usize] @memory
     # Every example's row of the first part, then those of the second, and so on.
-    rows: mutable darray[f32]
+    rows: mutable darray[f32] @memory
     seed: usize
     # How many examples were ever taken in, and how often some were drawn.
     seen: mutable usize
@@ -46,7 +48,10 @@ module RehearsalStores:
         # A store without examples. SEED picks which ones will stay and which are drawn.
         def begin(capacity: usize, widths: view[usize], seed: u32) -> RehearsalStore error[RehearsalError] can[Abort.Panic, Memory.Allocate]:
             raise RehearsalError.Setting if capacity == 0 or widths.len == 0 or (any width in widths where width == 0)
-            RehearsalStore{capacity: capacity, widths: widths.clone(), rows: [0.0.f32() for _ in 0..<capacity * total(widths)], seed: seed.usize(), seen: 0, drawn: 0}
+            region memory(4096)
+            own: darray[usize] @memory = widths.clone()
+            rows: mutable darray[f32] @memory = [0.0.f32() for _ in 0..<capacity * total(widths)]
+            RehearsalStore{memory: move memory, capacity: capacity, widths: move own, rows: move rows, seed: seed.usize(), seen: 0, drawn: 0}
 
         # How many examples are kept.
         def count(store: RehearsalStore&) -> usize:

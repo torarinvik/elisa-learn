@@ -1,0 +1,109 @@
+"""
+How errors go in each of any number of contexts, as `estimation/progress.elisa` follows
+them in one. Curiosity and plasticity both learn from this, and may share one record. A
+context is any number of the caller's.
+"""
+include "../estimation/progress.elisa"
+include "../prediction/key_tables.elisa"
+include "std:elisacore_math.elisa"
+
+struct ProgressRule:
+    # The rates of the quick and the slow average of errors, 0 < slow < quick <= 1, and how many deviations of noise do not count as progress.
+    quick: f64
+    slow: f64
+    confidence: f64
+
+error ProgressError:
+    # A rate or the confidence is outside its range.
+    Setting
+
+# Its memory goes with it, so it can be moved but not copied.
+struct ContextualProgress:
+    memory: owned region
+    rule: ProgressRule
+    # The contexts, in the order they were first seen, and `Progress::SIZE` numbers for each.
+    contexts: mutable KeyTable @memory
+    tracks: mutable darray[f64] @memory
+
+module ContextProgress:
+    private:
+        def valid(rule: ProgressRule) -> bool:
+            rule.slow > 0.0 and rule.slow < rule.quick and rule.quick <= 1.0 and rule.confidence >= 0.0 and rule.confidence < 1.0 / 0.0
+
+        def course(progress: ContextualProgress&, place: usize) -> view[f64] can[Abort.Panic]:
+            progress.tracks[place * Progress::SIZE:(place + 1) * Progress::SIZE]
+
+        def made_at(progress: ContextualProgress&, place: usize) -> f64 can[Abort.Panic]:
+            Progress::made(course(progress, place), progress.rule.quick, progress.rule.slow, progress.rule.confidence)
+
+    public:
+        def begin(rule: ProgressRule) -> ContextualProgress error[ProgressError] can[Abort.Panic, Memory.Allocate]:
+            raise ProgressError.Setting if not valid(rule)
+            region memory(4096)
+            contexts: mutable KeyTable = KeyTables::empty(1)
+            tracks: mutable darray[f64] @memory = []
+            ContextualProgress{memory: move memory, rule: rule, contexts: move contexts, tracks: move tracks}
+
+        # How many contexts were seen.
+        def count(progress: ContextualProgress&) -> usize:
+            progress.contexts.before.count
+
+        # The number of a context that was seen before.
+        def place(progress: ContextualProgress&, context: u64) -> usize? can[Abort.Panic]:
+            key: u64[1] = [context]
+            KeyTables::find(&progress.contexts, key[:])
+
+        # The number of a context, which gets one with its first visit.
+        def visited(progress: mutable ContextualProgress&, context: u64) -> usize can[Abort.Panic, Memory.Allocate]:
+            return found if place(progress, context) is found
+            for _ in 0..<Progress::SIZE |progress|:
+                progress.tracks <- progress.tracks.push(0.0)
+            key: u64[1] = [context]
+            KeyTables::add(&progress.contexts, key[:])
+
+        # How the errors of the context with this number have gone, to be read and extended.
+        def tracker(progress: mutable ContextualProgress&, place: usize) -> Progress::Tracker can[Abort.Panic]:
+            Progress::Tracker{track: progress.tracks[place * Progress::SIZE:(place + 1) * Progress::SIZE], quick: progress.rule.quick, slow: progress.rule.slow, confidence: progress.rule.confidence}
+
+        # The same for a context whose errors may never have been seen: then FRESH stands in, `Progress::SIZE` zeros.
+        def tracker_or(progress: mutable ContextualProgress&, context: u64, fresh: mutable view[f64]) -> Progress::Tracker can[Abort.Panic]:
+            if place(progress, context) is own:
+                tracker(progress, own)
+            else:
+                Progress::Tracker{track: fresh, quick: progress.rule.quick, slow: progress.rule.slow, confidence: progress.rule.confidence}
+
+        # Take in errors of a context in the order they came. What is not a number was not seen.
+        def observe(progress: mutable ContextualProgress&, context: u64, errors: view[f32]) -> void can[Abort.Panic, Memory.Allocate]:
+            own = visited(progress, context)
+            _ = Progress::follow(tracker(progress, own).track, errors, progress.rule.quick, progress.rule.slow)
+
+        # How far the errors have fallen of late in a context, or zero.
+        def made(progress: ContextualProgress&, context: u64) -> f64 can[Abort.Panic]:
+            own: usize = get place(progress, context) else return 0.0
+            made_at(progress, own)
+
+        # How far they have fallen in all other contexts together.
+        def made_elsewhere(progress: ContextualProgress&, context: u64) -> f64 can[Abort.Panic]:
+            for other in 0..<count(progress) |sum: (high: f64, low: f64) = (high: 0.0, low: 0.0)| -> Linear::settled(sum):
+                continue if progress.contexts.keys[other] == context
+                sum <- Linear::accumulate(sum, made_at(progress, other))
+
+        # The error now, or null before the first.
+        def error_now(progress: ContextualProgress&, context: u64) -> f64? can[Abort.Panic]:
+            own: usize = get place(progress, context) else return null
+            course(progress, own)[0]
+
+        # The standard deviation of the errors around their course.
+        def noise(progress: ContextualProgress&, context: u64) -> f64 can[Abort.Panic]:
+            own: usize = get place(progress, context) else return 0.0
+            sqrt(course(progress, own)[2])
+
+        # How many errors were seen in a context.
+        def errors(progress: ContextualProgress&, context: u64) -> u64 can[Abort.Panic]:
+            own: usize = get place(progress, context) else return 0
+            course(progress, own)[3].u64()
+
+        # What the errors call for, as `Progress::verdict` says: to go on learning in a context that was never seen.
+        def verdict(progress: ContextualProgress&, context: u64, low: f64, settle: usize) -> u32 can[Abort.Panic]:
+            own: usize = get place(progress, context) else return 0
+            Progress::verdict(course(progress, own), progress.rule.quick, progress.rule.slow, progress.rule.confidence, low, settle.f64())

@@ -479,7 +479,9 @@ To teach a network from signals of your own, include
 at its output into gradients and takes the steps, as
 [`signal_trainer.elisa`](../tests/credit/signal_trainer.elisa) shows.
 For an agent's own rewards in any number of contexts, include
-`src/exploration/contextual_curiosity.elisa`, and
+`src/exploration/contextual_curiosity.elisa`. It learns from a record of how
+errors go in each context, `src/exploration/contextual_progress.elisa`, which
+other learners can share. Include
 `src/exploration/horizon_choice.elisa` to learn which of several critics should
 teach. [`curiosity.elisa`](../tests/exploration/curiosity.elisa) uses both.
 To go on learning without losing what is known, include

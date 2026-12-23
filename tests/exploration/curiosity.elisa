@@ -8,43 +8,82 @@ module CuriosityTests:
         def weights(transfer: f64) -> Progress::Contributions:
             Progress::Contributions{learning: 1.0, competence: 0.5, information: 2.0, novelty: 0.25, controllability: 3.0, transfer: transfer}
 
-        def rule(transfer: f64) -> CuriosityRule:
-            CuriosityRule{quick: 0.3, slow: 0.05, confidence: 0.5, weights: weights(transfer)}
+        def followed() -> ContextualProgress error[ProgressError] can[Abort.Panic, Memory.Allocate]:
+            try ContextProgress::begin(ProgressRule{quick: 0.3, slow: 0.05, confidence: 0.5})
+
+        def curious(transfer: f64) -> ContextualCuriosity error[CuriosityError, ProgressError] can[Abort.Panic, Memory.Allocate]:
+            try ContextualCuriosities::begin(weights(transfer), try followed())
 
         def wrong(error_seen: f64) -> Discovery:
             Discovery{error_seen: error_seen, success: Unseen, before: Unseen, after: Unseen, blind_error: Unseen, transfer: 100.0}
+
+        def tried(error_seen: f64, success: f64) -> Discovery:
+            missed = wrong(error_seen)
+            Discovery{..missed, success: success}
 
         def near(first: f64, second: f64) -> bool:
             fabs(first - second) < 1e-12
 
         # One context in turn with others earns what it earns alone, but for the transfer, which is the others' progress.
-        def apart_and_together() -> bool error[CuriosityError] can[Abort.Panic, Memory.Allocate]:
-            mixed: mutable ContextualCuriosity = try ContextualCuriosities::begin(rule(1.0))
-            alone: mutable ContextualCuriosity = try ContextualCuriosities::begin(rule(0.0))
-            for step in 0..<200 |mixed, alone| -> true:
+        def apart_and_together() -> bool error[CuriosityError, ProgressError] can[Abort.Panic, Memory.Allocate]:
+            mixed: mutable ContextualCuriosity = try curious(1.0)
+            alone: mutable ContextualCuriosity = try curious(0.0)
+            progress: mutable ContextualProgress = try followed()
+            own: mutable ContextualProgress = try followed()
+            for step in 0..<200 |mixed, alone, progress, own| -> true:
                 context = (step % 3).u64() * 0xffffffffff
                 falling = 4.0 / (1 + step).f64() + 0.01 * (step % 5).f64()
-                others = (sum + ContextualCuriosities::progress(&mixed, other * 0xffffffffff) for other in 0.u64()..<3 if other * 0xffffffffff != context with sum: f64 = 0.0)
-                earned = ContextualCuriosities::reward(&mixed, context, wrong(falling))
+                others = (sum + ContextProgress::made(&progress, other * 0xffffffffff) for other in 0.u64()..<3 if other * 0xffffffffff != context with sum: f64 = 0.0)
+                earned = ContextualCuriosities::reward(&mixed, &progress, context, wrong(falling))
                 return false if not near(mixed.latest.transfer, others)
-                return false if context == 0 and not near(earned - others, ContextualCuriosities::reward(&alone, 0, wrong(falling)))
+                return false if context == 0 and not near(earned - others, ContextualCuriosities::reward(&alone, &own, 0, wrong(falling)))
 
         # Every source by hand: novelty is one over the root of the visits.
-        def sources() -> bool error[CuriosityError] can[Abort.Panic, Memory.Allocate]:
-            curiosity: mutable ContextualCuriosity = try ContextualCuriosities::begin(rule(1.0))
-            for wanted in [2.0 * 0.5 + 0.25, 2.0 * 0.5 + 0.25 / sqrt(2.0) + 3.0 * 1.0] |curiosity, step: Discovery = Discovery{error_seen: 1.0, success: 1.0, before: 0.75, after: 0.25, blind_error: 2.0, transfer: 0.0}|:
-                return false if not near(ContextualCuriosities::reward(&curiosity, 7, step), wanted)
+        def sources() -> bool error[CuriosityError, ProgressError] can[Abort.Panic, Memory.Allocate]:
+            curiosity: mutable ContextualCuriosity = try curious(1.0)
+            progress: mutable ContextualProgress = try followed()
+            for wanted in [2.0 * 0.5 + 0.25, 2.0 * 0.5 + 0.25 / sqrt(2.0) + 3.0 * 1.0] |curiosity, progress, step: Discovery = Discovery{error_seen: 1.0, success: 1.0, before: 0.75, after: 0.25, blind_error: 2.0, transfer: 0.0}|:
+                return false if not near(ContextualCuriosities::reward(&curiosity, &progress, 7, step), wanted)
             return false if not near(curiosity.totals.information, 2.0) or not near(curiosity.totals.controllability, 3.0)
             ContextualCuriosities::visits(&curiosity, 7) == 2 and ContextualCuriosities::visits(&curiosity, 8) == 0 and ContextualCuriosities::contexts(&curiosity) == 1
 
-        def refuses(rule: CuriosityRule) -> bool can[Abort.Panic, Memory.Allocate]:
-            catch ContextualCuriosities::begin(rule):
+        # Steps in one call earn what they earn one by one, and a visit without an error leaves the record of errors as it was.
+        def many_at_once() -> bool error[CuriosityError, ProgressError] can[Abort.Panic, Memory.Allocate]:
+            errors: f64[40] = [1.0 / (1 + step).f64() for step in 0..<40]
+            successes: f64[40] = [(step % 3).f64() / 2.0 for step in 0..<40]
+            whole: mutable f64[40] = []
+            _ =
+                curiosity: mutable ContextualCuriosity = try curious(1.0)
+                progress: mutable ContextualProgress = try followed()
+                try ContextualCuriosities::run(&curiosity, &progress, 5, Progress::Observations{errors: errors[:], successes: successes[:], before: errors[0:0], after: errors[0:0], blind: errors[0:0]}, whole[:])
+                ContextualCuriosities::reward(&curiosity, &progress, 6, wrong(Unseen))
+                return false if ContextProgress::count(&progress) != 1 or ContextProgress::errors(&progress, 5) != 40 or ContextualCuriosities::contexts(&curiosity) != 2
+                return false if not refuses_streams(&curiosity, &progress, errors[:], successes[0:39], whole[:])
+            single: mutable ContextualCuriosity = try curious(1.0)
+            record: mutable ContextualProgress = try followed()
+            for step, earned in whole.enumerate() |single, record| -> true:
+                return false if ContextualCuriosities::reward(&single, &record, 5, tried(errors[step], successes[step])) != earned
+
+        def refuses_streams(curiosity: mutable ContextualCuriosity&, progress: mutable ContextualProgress&, errors: view[f64], successes: view[f64], rewards: mutable view[f64]) -> bool can[Abort.Panic, Memory.Allocate]:
+            catch ContextualCuriosities::run(curiosity, progress, 5, Progress::Observations{errors: errors, successes: successes, before: errors[0:0], after: errors[0:0], blind: errors[0:0]}, rewards):
+                _: false
+                error reason: reason == CuriosityError.Shape and ContextualCuriosities::visits(curiosity, 5) == 40
+
+        def refuses_weights() -> bool error[ProgressError] can[Abort.Panic, Memory.Allocate]:
+            catch ContextualCuriosities::begin(weights(Unseen), try followed()):
+                _: false
+                error reason: reason == CuriosityError.Setting
+
+        def refuses_rates(rule: ProgressRule) -> bool can[Abort.Panic, Memory.Allocate]:
+            catch ContextProgress::begin(rule):
                 _: false
                 error _: true
 
         def refuses_settings() -> bool can[Abort.Panic, Memory.Allocate]:
-            sound = rule(1.0)
-            refuses(CuriosityRule{..sound, slow: 0.3}) and refuses(CuriosityRule{..sound, confidence: 1.0 / 0.0}) and refuses(rule(Unseen))
+            return false if not refuses_rates(ProgressRule{quick: 0.3, slow: 0.3, confidence: 0.5}) or not refuses_rates(ProgressRule{quick: 0.3, slow: 0.05, confidence: 1.0 / 0.0})
+            catch refuses_weights():
+                good: good
+                error _: false
 
         # The second critic's episodes earn most, so in the end it teaches most of them.
         def horizons() -> bool error[HorizonError] can[Abort.Panic, Memory.Allocate]:
@@ -83,6 +122,11 @@ module CuriosityTests:
                 good: good
                 error _: false
 
+        def runs_hold() -> bool can[Abort.Panic, Memory.Allocate]:
+            catch many_at_once():
+                good: good
+                error _: false
+
         def sources_hold() -> bool can[Abort.Panic, Memory.Allocate]:
             catch sources():
                 good: good
@@ -101,7 +145,7 @@ module CuriosityTests:
     public:
         # The number of the first test that fails, or 0.
         def run() -> i32 can[Abort.Panic, Memory.Allocate]:
-            for place, good in outcomes[:].enumerate() |outcomes: bool[5] = [contexts_hold(), sources_hold(), refuses_settings(), horizons_hold(), turns_hold()]| -> 0:
+            for place, good in outcomes[:].enumerate() |outcomes: bool[6] = [contexts_hold(), sources_hold(), runs_hold(), refuses_settings(), horizons_hold(), turns_hold()]| -> 0:
                 return place.i32() + 1 if not good
 
 def main() -> i32 can[Abort.Panic, Memory.Allocate]:
