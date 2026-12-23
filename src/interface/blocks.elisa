@@ -29,6 +29,7 @@ training the learner is not to be used.
 """
 include "./flag.elisa"
 include "./network_settings.elisa"
+include "./pass_numbers.elisa"
 include "../blocks/block_checkpoint.elisa"
 include "../blocks/host_device.elisa"
 include "../blocks/gpu_device.elisa"
@@ -130,31 +131,12 @@ module BlockInterface:
                 2: CurvatureSource.EmpiricalFisher
                 _: CurvatureSource.Plain
 
-        def passes_of(number: u32) -> BlockHost::Passes:
-            match number:
-                1: BlockHost::Passes.Layers
-                2: BlockHost::Passes.Spans
-                3: BlockHost::Passes.Wavefronts
-                _: BlockHost::Passes.Fastest
-
-        def products_of(number: u32) -> BlockHost::Products:
-            match number:
-                1: BlockHost::Products.Half
-                2: BlockHost::Products.PlainHalf
-                _: BlockHost::Products.Single
-
-        def input_halves_of(number: u32) -> BlockHost::InputHalves:
-            match number:
-                1: BlockHost::InputHalves.Kept
-                2: BlockHost::InputHalves.Shared
-                _: BlockHost::InputHalves.Fastest
-
     public:
         def device_of(plan: ElisaLearnPassPlan&) -> PassRule:
-            PassRule{passes: passes_of(plan.passes), products: products_of(plan.products), input_halves: input_halves_of(plan.input_halves), rates: ScanGroups::Rates.Half if plan.half_rates != 0 else ScanGroups::Rates.Single}
+            PassNumbers::rule(plan.passes, plan.products, plan.input_halves, plan.half_rates)
 
         def device_known(plan: ElisaLearnPassPlan&) -> bool:
-            plan.passes <= 3 and plan.products <= 2 and plan.input_halves <= 2
+            PassNumbers::known(plan.passes, plan.products, plan.input_halves)
 
         # Whether every choice in a plan is one of those there are.
         def known(plan: ElisaLearnBlockPlan&) -> bool:

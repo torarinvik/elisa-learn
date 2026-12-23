@@ -1,0 +1,101 @@
+"""
+Learning what each action leads to from a history that a GPU keeps, as part of
+`elisa_learn_predictions.elisa`. `successors.elisa` has the rules for actions, features,
+events and descriptors.
+
+`keep` copies a history of examples to a device that `elisa_learn_device_open` opened,
+and REPLAY receives a number for it, which lasts until `release`. Only the plan's
+`features`, `actions` and `block`, the steps of every example, count. OBSERVATIONS,
+ACTIONS and what followed have one example after another, and an action is 0 where
+nobody saw what it led to. Of every step the device keeps the observation, the action
+and what it led to.
+
+`train` learns on a copy that `elisa_learn_device_network_open` made on the same device.
+BATCHES has the number of each row's example, counted from 0, one batch after another.
+Every batch starts from rest and takes one step of the weights. LOSSES receives each
+batch's mean squared error of the features that somebody saw.
+
+The statuses are those of the other functions here: 1 for arrays that do not fit each
+other or the network, 2 for features that are not finite, 5 for a training given up, 11
+for a setting out of range, 12 where a loss is infinite or not a number, 24 where there is
+no such action, event or example, 25 where a batch or the history has no step that anybody
+saw, 21 where the device refused or failed, which MESSAGE explains, and 52 where there is
+no memory.
+"""
+include "./flag.elisa"
+include "./pass_numbers.elisa"
+include "../handles/handles.elisa"
+include "../prediction/device_replay.elisa"
+
+# How the device takes the batches. Zeros are the fastest way.
+struct ElisaLearnReplayPlan layout(c):
+    # The most batches in a call to the device, or 0 for as many as suit it.
+    most: u64
+    # Numbered as in `ElisaLearnPassPlan`.
+    passes: u32
+    products: u32
+    input_halves: u32
+    half_rates: u32
+
+extend SuccessorInterface:
+    private:
+        const Diverged: i32 = 12
+        const Device: i32 = 21
+        const Memory: i32 = 52
+
+        def unreplayed(reason: ReplayError) -> i32:
+            match reason:
+                ReplayError.Shape: Shape
+                ReplayError.Setting: Setting
+                ReplayError.Action: Action
+                ReplayError.Example: Action
+                ReplayError.Event: Action
+                ReplayError.Feature: Nonfinite
+                ReplayError.Empty: Empty
+                ReplayError.Cancelled: Cancelled
+                ReplayError.Diverged: Diverged
+                ReplayError.Device: Device
+
+        def outcomes(features: view[f32], events: view[u32], offsets: view[u64], allowed: view[u32]) -> Outcomes:
+            return Outcomes.Dense(features) if events.len == 0
+            return Outcomes.Events(events) if offsets.len == 0 and allowed.len == 0
+            Outcomes.Listed(events, offsets, allowed)
+
+        # Give the caller a number for a history, which leaves the device again where there is no memory for the number.
+        def entrusted(made: DeviceReplay, replay: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            inputs: mutable DeviceFrames = made.inputs
+            targets: mutable DeviceFrames = made.targets
+            catch Handles::keep[DeviceReplay](move made):
+                number:
+                    replay[0] <- number
+                    Success
+                error _:
+                    FramesOnDevice::released(&inputs)
+                    FramesOnDevice::released(&targets)
+                    Memory
+
+    public:
+        def keep(device: u64, plan: ElisaLearnSuccessorPlan&, observations: view[f32], actions: view[u32], features: view[f32], events: view[u32], offsets: view[u64], allowed: view[u32], catalog: view[f32], replay: mutable view[u64], message: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if device == 0 or replay.len != 1 or (events.len != 0 and features.len != 0)
+            replay[0] <- 0
+            form = SuccessorForm{features: plan.features.usize(), actions: plan.actions.usize(), catalog: catalog}
+            catch DeviceReplays::kept(device.uintptr(), form, SuccessorHistory{steps: plan.block.usize(), inputs: observations, actions: actions, outcomes: outcomes(features, events, offsets, allowed)}, message):
+                made: entrusted(move made, replay)
+                error reason: unreplayed(reason)
+
+        def release(replay: u64) -> void can[Memory.Release, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            if replay != 0:
+                DeviceReplays::released(Handles::at[DeviceReplay](replay))
+                Handles::release[DeviceReplay](replay)
+
+        def train(copy: u64, rule: ElisaLearnSuccessorRule&, plan: ElisaLearnReplayPlan&, replay: u64, batches: view[u32], losses: mutable view[f64], message: mutable view[u8], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if copy == 0 or replay == 0
+            return Setting if not PassNumbers::known(plan.passes, plan.products, plan.input_halves)
+            can Cancellation with Flagged(cancelled):
+                catch DeviceReplays::trained(DeviceNetworks::lying_at(copy), ruled(rule), PassNumbers::rule(plan.passes, plan.products, plan.input_halves, plan.half_rates), Handles::at[DeviceReplay](replay), batches, plan.most.usize(), losses, message):
+                    _: Success
+                    error reason: unreplayed(reason)
+
+export fn elisa_learn_device_replay_keep(device: u64, plan: ElisaLearnSuccessorPlan&, observations: view[f32], actions: view[u32], features: view[f32], events: view[u32], offsets: view[u64], allowed: view[u32], catalog: view[f32], replay: mutable view[u64], message: mutable view[u8]) -> i32 = SuccessorInterface::keep
+export fn elisa_learn_device_replay_release(replay: u64) -> void = SuccessorInterface::release
+export fn elisa_learn_device_replay_train(copy: u64, rule: ElisaLearnSuccessorRule&, plan: ElisaLearnReplayPlan&, replay: u64, batches: view[u32], losses: mutable view[f64], message: mutable view[u8], cancelled: u32&?) -> i32 = SuccessorInterface::train

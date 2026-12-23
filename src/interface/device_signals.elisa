@@ -11,11 +11,15 @@ however the call ends, back. `message` receives what a device that fails says.
 networks on a GPU do, and copies nothing but the lessons. `live` and `ranges` describe it
 as `live_trainer.elisa` says, and `counts` its network, whose steps they go on counting.
 
+`elisa_learn_device_network_practise` does it on a COPY that `elisa_learn_device_network_open` made,
+which goes on from there and copies nothing but the lessons.
+
 The status is 5 once `cancelled` was set, which is looked at before every block, 12 after a
 loss that is no number, before the step that it would have led to, and 21 where the device
 refused.
 """
 include "../blocks/signal_practice.elisa"
+include "../blocks/device_practice.elisa"
 include "../blocks/live_trainer.elisa"
 
 extend CreditInterface:
@@ -63,6 +67,18 @@ extend CreditInterface:
                         stopped_by(reason)
 
     public:
+        def practise_copy(copy: u64, rule: ElisaLearnCreditRule&, block: ElisaLearnCreditBlock&, practice: ElisaLearnPractice&, precision: view[f32], inputs: view[f32], targets: view[f32], losses: mutable view[f64], completed: mutable view[u64], message: mutable view[u8], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
+            return Shape if copy == 0 or completed.len != 1 or losses.len == 0
+            held = DeviceNetworks::lying_at(copy)
+            aim = get device_goal(DeviceNetworks::counts(held), rule, block, practice, precision) else return Setting
+            can Cancellation with Flagged(cancelled):
+                catch DeviceNetworks::practised(held, timed_rule(rule, block), block.steps.usize(), aim, inputs, targets, DenseLayer::DevicePatience{rounds: practice.patience.usize(), margin: practice.margin}, losses, message):
+                    rounds:
+                        completed[0] <- rounds.u64()
+                        Success
+                    error reason:
+                        stopped_by(reason)
+
         def practise_device(counts: mutable view[u64], cells: mutable view[f32], rule: ElisaLearnCreditRule&, block: ElisaLearnCreditBlock&, practice: ElisaLearnPractice&, precision: view[f32], inputs: view[f32], targets: view[f32], losses: mutable view[f64], completed: mutable view[u64], device: u64, message: mutable view[u8], cancelled: u32&?) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall]:
             rates: f64[1] = [rule.eta]
             lessons = BlockLessons{rates: rates[:], inputs: inputs, targets: targets}

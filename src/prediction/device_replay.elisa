@@ -85,16 +85,19 @@ module DeviceReplays:
                 BlockError.Diverged: ReplayError.Diverged
                 _: ReplayError.Device
 
-        # How many numbers the compact targets take.
+        # How many numbers the compact targets take for each step of an example.
+        def stored_width(form: SuccessorForm) -> usize can[Abort.Panic]:
+            form.features + (1 if form.catalog.len == 0 else form.catalog.len / form.actions)
+
+        # How many they take in all.
         def stored(form: SuccessorForm, rows: usize) -> usize can[Abort.Panic]:
-            return 1 + rows * (form.features + 1) if form.catalog.len == 0
-            rows * (form.features + form.catalog.len / form.actions)
+            rows * stored_width(form) + (1 if form.catalog.len == 0 else 0)
 
         def fitting(form: SuccessorForm, history: SuccessorHistory) -> void error[ReplayError] can[Abort.Panic]:
             raise ReplayError.Shape if form.features == 0 or form.actions == 0 or form.catalog.len % form.actions != 0
             raise ReplayError.Shape if history.steps == 0 or history.actions.len == 0 or history.actions.len % history.steps != 0
             raise ReplayError.Shape if history.inputs.len == 0 or history.inputs.len % history.actions.len != 0
-            raise ReplayError.Setting if history.inputs.len.u64() > Largest or stored(form, history.actions.len).u64() > Largest
+            raise ReplayError.Setting if history.inputs.len.u64() > Largest or form.features.u64() > Largest or stored_width(form) >= Largest.usize() / history.actions.len
 
         # The targets as the device reads them. OBSERVED receives how many steps of each example count.
         def compact(form: SuccessorForm, history: SuccessorHistory, observed: mutable view[u32]) -> darray[f32] error[ReplayError] can[Abort.Panic, Memory.Allocate]:

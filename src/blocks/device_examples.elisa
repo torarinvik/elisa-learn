@@ -82,9 +82,6 @@ extend DeviceNetworks:
             kept: Sequences::Kept = get gathered_there(held, rule, lessons, try examples_of(network_of(held), rule, lessons, losses.len)) else return try handed_over(held, network_rule, rule, lessons, losses, message)
             try learned(held, network_rule, rule, BlockLessons{rates: lessons.rates, inputs: lessons.inputs[0:0], targets: lessons.targets[0:0]}, LessonOrder.Picked(PickedExamples{kept: kept, targets: KeptTargets.Rows}), losses, message)
 
-        def counts(held: DeviceNetwork&) -> view[u64] can[Abort.Panic, Unsafe.PointerCast]:
-            network_of(held).counts
-
         # Take batches of EXAMPLES that the device has, whose targets are laid out as TARGETS says, each from rest and with one step
         # at the rule's rate. LOSSES receives the mean over all outputs, whatever each step taught.
         def trained_picked(held: mutable DeviceNetwork&, network_rule: NetworkRule, rule: BlockRule, inputs: DeviceFrames, targets: DeviceFrames, examples: usize, layout: KeptTargets, batches: view[u32], losses: mutable view[f64], message: mutable view[u8]) -> void error[BlockError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.IndirectCall, Cancellation]:

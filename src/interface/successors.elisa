@@ -71,6 +71,7 @@ module SuccessorInterface:
         const Success: i32 = 0
         const Shape: i32 = 1
         const Nonfinite: i32 = 2
+        const Cancelled: i32 = 5
         const Setting: i32 = 11
         const Action: i32 = 24
         const Empty: i32 = 25
