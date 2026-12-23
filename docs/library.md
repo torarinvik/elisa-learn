@@ -373,6 +373,12 @@ round by round, as `BeliefPlanner` does. Score the plans yourself, or let
 functions propose actions toward a goal, measure how far codes are from it, and
 turn a way that worked into examples.
 
+`elisa_learn_contingent_plan` plans while it is not known which of several
+hypotheses holds, as
+[`ContingentSuccessorPlanner`](successor_planning.md#plan-an-inspection-under-uncertainty)
+does: the plan goes on differently after each thing that may be seen. It asks
+functions of yours what each hypothesis foresees.
+
 A [`PredictiveHierarchy`](world_models.md#explain-what-is-seen) is an array of
 counts and one of floats here. `elisa_learn_hierarchy_see` finds what lies behind
 the rows it is given, `_learn` makes its predictions miss less, and `_complete`
@@ -384,14 +390,16 @@ fills in what was not seen.
 [`contexts.elisa`](../src/interface/contexts.elisa),
 [`worlds.elisa`](../src/interface/worlds.elisa),
 [`plans.elisa`](../src/interface/plans.elisa),
-[`goals.elisa`](../src/interface/goals.elisa) and
-[`hierarchies.elisa`](../src/interface/hierarchies.elisa) are the contracts,
+[`goals.elisa`](../src/interface/goals.elisa),
+[`hierarchies.elisa`](../src/interface/hierarchies.elisa) and
+[`contingencies.elisa`](../src/interface/contingencies.elisa) are the contracts,
 and [`prediction_consumer.c`](../tests/interface/prediction_consumer.c),
 [`search_consumer.c`](../tests/interface/search_consumer.c),
 [`correction_consumer.c`](../tests/interface/correction_consumer.c),
 [`context_consumer.c`](../tests/interface/context_consumer.c),
-[`world_consumer.c`](../tests/interface/world_consumer.c) and
-[`hierarchy_consumer.c`](../tests/interface/hierarchy_consumer.c) complete
+[`world_consumer.c`](../tests/interface/world_consumer.c),
+[`hierarchy_consumer.c`](../tests/interface/hierarchy_consumer.c) and
+[`contingency_consumer.c`](../tests/interface/contingency_consumer.c) complete
 programs. Python calls the same code through its CPU module, where a call
 costs less than one through the shared library.
 

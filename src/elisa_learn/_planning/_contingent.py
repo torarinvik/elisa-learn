@@ -2,13 +2,32 @@
 
 from __future__ import annotations
 
+from array import array
+from ctypes import (
+    CFUNCTYPE,
+    POINTER,
+    Structure,
+    byref,
+    c_double,
+    c_int32,
+    c_int64,
+    c_uint64,
+    c_void_p,
+    memmove,
+    sizeof,
+)
+from functools import lru_cache
 from itertools import islice
-from math import fsum, isfinite
+from math import isfinite
 from operator import index
 from threading import Lock
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
+from .._library_binding import explained, functions, lent
 from ._rollout import _RolloutBatch
+
+# A plan branch without a decision, and more steps or forecasts than any search takes.
+_NOTHING, _MOST = 2 ** 64 - 1, 2 ** 62
 
 
 class ObservationOutcome(NamedTuple):
@@ -54,30 +73,139 @@ class ContingentPlan(NamedTuple):
     distinct_forecasts: int
 
 
-class _Hypothesis(NamedTuple):
-    state: bytes
-    rates: tuple
-    identity: tuple
+class _Outcome(Structure):
+    """`ElisaLearnOutcome`."""
+
+    _fields_ = [("observation", c_uint64), ("probability", c_double), ("reward", c_double), ("terminal", c_uint64)]
 
 
-class _BudgetReached(Exception):
-    """The next complete set of hypothesis predictions would exceed the budget."""
+class _Decision(Structure):
+    """`ElisaLearnDecision`."""
+
+    _fields_ = [("action", c_uint64), ("expected", c_double), ("first", c_uint64), ("count", c_uint64)]
 
 
-class _Work:
-    def __init__(self, cap):
-        self.cap = cap
-        self.evaluations = self.imagined = 0
-        self.forecasts = {}
-        self.groups = {}
-        self.transitions = {}
-        self.decisions = {}
-        self.menus = {}
+class _Branch(Structure):
+    """`ElisaLearnBranch`."""
 
-    def spend(self, forecasts):
-        if self.evaluations + forecasts > self.cap:
-            raise _BudgetReached
-        self.evaluations += forecasts
+    _fields_ = [("observation", c_uint64), ("probability", c_double), ("terminal", c_uint64), ("decision", c_uint64)]
+
+
+class _Planned(Structure):
+    """`ElisaLearnContingentPlan`."""
+
+    _fields_ = [("decisions", POINTER(_Decision)), ("branches", POINTER(_Branch)), ("posteriors", POINTER(c_double)),
+                ("root", c_uint64), ("depth", c_uint64), ("evaluations", c_uint64)]
+
+
+_NUMBERS = POINTER(c_uint64)
+
+
+class _Callbacks(Structure):
+    """`ElisaLearnForesight`."""
+
+    _fields_ = [("context", c_void_p),
+                ("menu", CFUNCTYPE(c_int64, c_void_p, c_uint64, _NUMBERS)),
+                ("outcomes", CFUNCTYPE(c_int64, c_void_p, c_uint64, c_uint64, c_uint64, POINTER(_Outcome))),
+                ("advance", CFUNCTYPE(c_int64, c_void_p, c_uint64, c_uint64, _NUMBERS, c_uint64, _NUMBERS)),
+                ("planned", CFUNCTYPE(None, c_void_p, POINTER(_Planned)))]
+
+
+class _Rule(Structure):
+    """`ElisaLearnContingentRule`."""
+
+    _fields_ = [(name, c_uint64) for name in ("actions", "outcomes", "horizon", "budget")] + [("discount", c_double)]
+
+
+class _Numbered(dict):
+    """Numbers things from zero in the order they are first asked for, equal ones alike."""
+
+    def __init__(self) -> None:
+        self.things: list[Any] = []
+
+    def __missing__(self, thing: Any) -> int:
+        self.things.append(thing)
+        self[thing] = number = len(self.things) - 1
+        return number
+
+
+class _Foresight:
+    """Answers what the library's search asks: what predictors foresee, which stay as they are, and what a caller's own
+    functions make of it. What one of those raises ends the search."""
+
+    def __init__(self, planner, menu, outcomes) -> None:
+        self._planner, self._menu, self._decode = planner, menu, outcomes
+        self.observations, self.states = _Numbered(), _Numbered()
+        self._forecasts, self._transitions = {}, {}
+        self._imagined, self.error, self.plan = 0, None, None
+        self.callbacks = _Callbacks(None, *(kind(self._careful(work)) for (_, kind), work in zip(
+            _Callbacks._fields_[1:], (self._possible, self._outcomes, self._advance, self._planned))))
+
+    def _careful(self, work):
+        def called(_, *arguments):
+            try:
+                return work(*arguments)
+            except BaseException as error:  # noqa: BLE001 - raised again once the search has ended
+                self.error = error
+                return -1
+
+        return called
+
+    def _possible(self, observation, actions):
+        menu = self._menu
+        if callable(menu):
+            menu = self._planner._menu(menu(self.observations.things[observation]))
+        memmove(actions, array("Q", menu).tobytes(), 8 * len(menu))
+        return len(menu)
+
+    def _outcomes(self, slot, state, action, found):
+        planner, rates = self._planner, self.states.things[state].activity
+        # Two states can give the same forecast.
+        key = slot, rates, action
+        if key not in self._forecasts:
+            forecast, = planner._predictors[slot]._effects_from_rates(rates, (action,))
+            if not all(map(isfinite, forecast)):
+                raise FloatingPointError("predictor produced nonfinite features during planning")
+            distribution = tuple(islice(self._decode(slot, action, forecast), planner._limit + 1))
+            if not 1 <= len(distribution) <= planner._limit:
+                raise ValueError("the outcome decoder exceeded max_outcomes or supplied no outcome")
+            self._forecasts[key] = (_Outcome * len(distribution))(*(
+                _Outcome(self.observations[_finite_vector(outcome.observation)], float(outcome.probability),
+                         float(outcome.reward), bool(outcome.terminal)) for outcome in distribution))
+        outcomes = self._forecasts[key]
+        memmove(found, outcomes, sizeof(outcomes))
+        return len(outcomes)
+
+    def _advance(self, slot, state, observations, count, states):
+        encode, parent = self._planner._observation, self.states.things[state].state
+        visible = [self.observations.things[number] for number in observations[:count]]
+        # Two observations can look the same to a predictor.
+        requested = visible if encode is None else [_finite_vector(encode(slot, seen)) for seen in visible]
+        missing = [inputs for inputs in dict.fromkeys(requested) if (slot, state, inputs) not in self._transitions]
+        if missing:
+            reached = self._planner._rollouts[slot].advance(missing, [parent] * len(missing))
+            self._imagined += len(reached)
+            self._transitions.update(((slot, state, inputs), self.states[to]) for inputs, to in zip(missing, reached))
+        memmove(states, array("Q", [self._transitions[slot, state, inputs] for inputs in requested]).tobytes(), 8 * count)
+        return 0
+
+    def _planned(self, plan):
+        plan, slots, decisions = plan.contents, len(self._planner._predictors), {}
+
+        def branch(place):
+            found = plan.branches[place]
+            posterior = tuple(plan.posteriors[place * slots:(place + 1) * slots])
+            return ObservationBranch(self.observations.things[found.observation], found.probability, posterior,
+                                     bool(found.terminal), decision(found.decision))
+
+        def decision(number):
+            if number != _NOTHING and number not in decisions:
+                found = plan.decisions[number]
+                decisions[number] = ContingentDecision(
+                    found.action, found.expected, tuple(map(branch, range(found.first, found.first + found.count))))
+            return decisions.get(number)
+
+        self.plan = ContingentPlan(decision(plan.root), plan.depth, plan.evaluations, self._imagined, len(self._forecasts))
 
 
 class ContingentSuccessorPlanner:
@@ -129,112 +257,23 @@ class ContingentSuccessorPlanner:
         if (len(prior) != len(self._predictors) or not all(isfinite(weight) and weight >= 0 for weight in prior)
                 or not any(prior)):
             raise ValueError("probabilities must provide a nonnegative prior over all hypotheses")
-        scale = max(prior)
-        scaled = tuple(weight / scale for weight in prior)
-        mass = fsum(scaled)
-        prior = tuple(weight / mass for weight in scaled)
         if not self._lock.acquire(blocking=False):
             raise RuntimeError("this planner already has an active search")
         try:
-            hypotheses = tuple(_hypothesis(*rollout.start()) if weight else None
-                               for rollout, weight in zip(self._rollouts, prior))
-            menu = actions if callable(actions) else self._menu(actions)
-            work = _Work(budget)
-            result = None
-            observed = _finite_vector(observation)
-            for level in range(1, depth + 1):
-                try:
-                    decision = self._decision(observed, hypotheses, prior, menu, outcomes, level, discount, work)
-                except _BudgetReached:
-                    break
-                if decision is None:
-                    break
-                result = (decision, level)
-            return None if result is None else ContingentPlan(*result, work.evaluations, work.imagined, len(work.forecasts))
+            started = [rollout.start() if weight else None for rollout, weight in zip(self._rollouts, prior)]
+            foresight = _Foresight(self, actions if callable(actions) else self._menu(actions), outcomes)
+            states = array("Q", [0 if state is None else foresight.states[state] for state in started])
+            rule = _Rule(self._actions, self._limit, min(depth, _MOST), min(budget, _MOST), discount)
+            first = foresight.observations[_finite_vector(observation)]
+            status = _library()["plan"](byref(rule), byref(foresight.callbacks), first, *lent(states, c_uint64, "Q"),
+                                        *lent(array("d", prior), c_double, "d"))
+            if foresight.error is not None:
+                raise foresight.error
+            if status:
+                raise ValueError(_REFUSALS.get(status) or explained(status))
+            return foresight.plan
         finally:
             self._lock.release()
-
-    def _decision(self, observation, hypotheses, prior, menu, outcomes, depth, discount, work):
-        identities = tuple(hypothesis.identity if weight else None for hypothesis, weight in zip(hypotheses, prior))
-        key = observation, identities, prior, depth
-        if key in work.decisions:
-            return work.decisions[key]
-        actions = self._available(observation, menu, work)
-        best = None
-        active = sum(weight > 0 for weight in prior)
-        for action in actions:
-            work.spend(active)
-            group_key = identities, prior, action
-            if group_key not in work.groups:
-                distributions = self._predict(hypotheses, prior, action, outcomes, work)
-                work.groups[group_key] = _group_outcomes(distributions, prior)
-            groups = work.groups[group_key]
-            continuations = self._continue(hypotheses, groups, menu, work) if depth > 1 and discount else {}
-            branches, contributions = [], []
-            for (observed, terminal), (weights, reward) in groups.items():
-                mass = fsum(weights)
-                posterior = tuple(weight / mass for weight in weights)
-                child = None
-                if not terminal and observed in continuations:
-                    child = self._decision(observed, continuations[observed], posterior, menu, outcomes,
-                                           depth - 1, discount, work)
-                branches.append(ObservationBranch(observed, mass, posterior, terminal, child))
-                contributions.append(reward + (mass * discount * child.expected_reward if child else 0.0))
-            expected = fsum(contributions)
-            if best is None or expected > best.expected_reward:
-                best = ContingentDecision(action, expected, tuple(branches))
-        work.decisions[key] = best
-        return best
-
-    def _predict(self, hypotheses, prior, action, outcomes, work):
-        for slot, (predictor, hypothesis, weight) in enumerate(zip(self._predictors, hypotheses, prior)):
-            if not weight:
-                yield ()
-                continue
-            key = slot, hypothesis.rates, action
-            if key in work.forecasts:
-                yield work.forecasts[key]
-                continue
-            forecast, = predictor._effects_from_rates(hypothesis.rates, (action,))
-            if not all(map(isfinite, forecast)):
-                raise FloatingPointError("predictor produced nonfinite features during planning")
-            distribution = tuple(islice(outcomes(slot, action, forecast), self._limit + 1))
-            if not 1 <= len(distribution) <= self._limit:
-                raise ValueError("the outcome decoder exceeded max_outcomes or supplied no outcome")
-            checked = tuple(_checked_outcome(item) for item in distribution)
-            mass = fsum(outcome.probability for outcome in checked)
-            if abs(mass - 1.0) > 1e-6:
-                raise ValueError("outcome probabilities must sum to one for each hypothesis")
-            work.forecasts[key] = tuple(outcome._replace(probability=outcome.probability / mass) for outcome in checked)
-            yield work.forecasts[key]
-
-    def _continue(self, hypotheses, groups, menu, work):
-        count = len(hypotheses)
-        states = {observation: [None] * count for observation, done in groups
-                  if not done and self._available(observation, menu, work)}
-        for slot, (rollout, hypothesis) in enumerate(zip(self._rollouts, hypotheses)):
-            visible = [observation for observation in states if groups[observation, False][0][slot] > 0.0]
-            if not visible:
-                continue
-            requested = [(observation, observation if self._observation is None
-                          else _finite_vector(self._observation(slot, observation))) for observation in visible]
-            missing = {inputs: None for _, inputs in requested
-                       if (slot, hypothesis.identity, inputs) not in work.transitions}
-            if missing:
-                speculative = rollout.advance(tuple(missing), [hypothesis.state] * len(missing))
-                work.imagined += len(speculative)
-                for inputs, (state, rates) in zip(missing, speculative):
-                    work.transitions[slot, hypothesis.identity, inputs] = _hypothesis(state, rates)
-            for observed, inputs in requested:
-                states[observed][slot] = work.transitions[slot, hypothesis.identity, inputs]
-        return states
-
-    def _available(self, observation, menu, work):
-        if not callable(menu):
-            return menu
-        if observation not in work.menus:
-            work.menus[observation] = self._menu(menu(observation))
-        return work.menus[observation]
 
     def _menu(self, actions):
         options = tuple(map(index, islice(actions, self._actions + 1)))
@@ -243,8 +282,14 @@ class ContingentSuccessorPlanner:
         return options
 
 
-def _hypothesis(state, rates):
-    return _Hypothesis(state, rates, (state, rates))
+_REFUSALS = {2: "outcomes require finite rewards and probabilities in [0, 1]",
+             11: "outcome probabilities must sum to one for each hypothesis"}
+
+
+@lru_cache(maxsize=1)
+def _library():
+    views = POINTER(c_uint64), c_uint64, POINTER(c_double), c_uint64
+    return functions("contingent_", {"plan": (POINTER(_Rule), POINTER(_Callbacks), c_uint64, *views)}, c_int32)
 
 
 def _finite_vector(observation):
@@ -252,24 +297,3 @@ def _finite_vector(observation):
     if not all(map(isfinite, values)):
         raise ValueError("observations must contain finite values")
     return values
-
-
-def _checked_outcome(outcome):
-    observed = _finite_vector(outcome.observation)
-    probability, reward = float(outcome.probability), float(outcome.reward)
-    if not 0.0 <= probability <= 1.0 or not isfinite(reward):
-        raise ValueError("outcomes require finite rewards and probabilities in [0, 1]")
-    return ObservationOutcome(observed, probability, reward, bool(outcome.terminal))
-
-
-def _group_outcomes(distributions, prior):
-    weights, rewards = {}, {}
-    for slot, (distribution, belief) in enumerate(zip(distributions, prior)):
-        for item in distribution:
-            mass = belief * item.probability
-            if not mass:
-                continue
-            key = item.observation, item.terminal
-            weights.setdefault(key, [0.0] * len(prior))[slot] += mass
-            rewards.setdefault(key, []).append(mass * item.reward)
-    return {key: (hypotheses, fsum(rewards[key])) for key, hypotheses in weights.items()}

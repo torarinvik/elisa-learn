@@ -1,0 +1,64 @@
+"""
+Numbers for whatever a few whole numbers name: every key of a table is as wide
+as the others, and they are numbered from zero in the order they come in.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+
+struct KeyTable:
+    width: usize
+    keys: mutable darray[u64]
+    # For each bucket one more than the last key in it, and for each key one more than the one before it in its bucket.
+    # Zero ends the chain. There are at least as many buckets, a power of two, as there are keys.
+    buckets: mutable darray[u64]
+    before: mutable darray[u64]
+
+module KeyTables:
+    private:
+        const Fewest: usize = 16
+
+        def folded(value: u64, bits: u64) -> u64:
+            value ^ (value >> bits)
+
+        # A number that depends on every bit of VALUE.
+        def stirred(value: u64) -> u64:
+            folded(folded(value * 0xbf58476d1ce4e5b9, 27) * 0x94d049bb133111eb, 31)
+
+        def bucket(key: view[u64], buckets: usize) -> usize can[Abort.Panic]:
+            requires buckets > 0
+            ((mixed ^ part).stirred() for part in key with mixed: u64 = 0x9e3779b97f4a7c15).usize() & (buckets - 1)
+
+        def same(keys: view[u64], key: view[u64], number: usize) -> bool can[Abort.Panic]:
+            all place in 0..<key.len where keys[number * key.len + place] == key[place]
+
+        # Give every key its place among twice as many buckets.
+        def spread(table: mutable KeyTable&) -> void can[Abort.Panic, Memory.Allocate]:
+            buckets: mutable darray[u64] = [0 for _ in 0..<2 * table.buckets.count]
+            for number in 0..<table.before.count |buckets|:
+                place = bucket(table.keys[number * table.width:(number + 1) * table.width], buckets.count)
+                table.before[number] <- buckets[place]
+                buckets[place] <- number.u64() + 1
+            table.buckets <- buckets
+
+    public:
+        def empty(width: usize) -> KeyTable can[Abort.Panic, Memory.Allocate]:
+            requires width > 0
+            KeyTable{width: width, keys: [], buckets: [0 for _ in 0..<Fewest], before: []}
+
+        def find(table: KeyTable&, key: view[u64]) -> usize? can[Abort.Panic]:
+            requires key.len == table.width
+            next = while next != 0 and not same(table.keys[:], key, next.usize() - 1) |next: u64 = table.buckets[bucket(key, table.buckets.count)]| -> next:
+                next <- table.before[next.usize() - 1]
+            return null if next == 0
+            next.usize() - 1
+
+        # Number a key that the table does not have yet.
+        def add(table: mutable KeyTable&, key: view[u64]) -> usize can[Abort.Panic, Memory.Allocate]:
+            requires key.len == table.width
+            spread(table) if table.before.count == table.buckets.count
+            for part in key:
+                table.keys <- table.keys.push(part)
+            _ = |table|
+                place = bucket(key, table.buckets.count)
+                table.before <- table.before.push(table.buckets[place])
+                table.buckets[place] <- table.before.count.u64()
+            table.before.count - 1

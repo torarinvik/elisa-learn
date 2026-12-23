@@ -1,0 +1,404 @@
+"""
+Planning over several hypotheses of which one holds. An action may turn out in
+several visible ways, and what each hypothesis makes of the way it turned out
+says how likely that hypothesis is from then on, so a plan has a continuation of
+its own for every outcome.
+
+What a hypothesis is, the states it can be in and what an observation shows are
+the caller's, who numbers them: the search performs `Foresight` to learn what may
+follow, and asks for everything once. It looks one step ahead, then two, and
+so on, for as long as its budget lets it finish.
+"""
+include "../estimation/exact_sum.elisa"
+include "../estimation/linear.elisa"
+include "./key_tables.elisa"
+
+@intrinsic("elisa.f64_to_bits")
+extern belief_bits(value: f64) -> u64
+
+# A visible way for an action to turn out under one hypothesis, and what it is worth.
+struct ForeseenOutcome:
+    observation: u64
+    probability: f64
+    reward: f64
+    # Nonzero where nothing comes after it.
+    terminal: u64
+
+# Performed by a search. Each answers how many numbers it filled in, or a negative number to give the search up.
+effect Foresight:
+    # What can be done where OBSERVATION is seen.
+    def menu(observation: u64, actions: mutable view[u64]) -> i64
+    # How ACTION may turn out if HYPOTHESIS holds and is in STATE.
+    def outcomes(hypothesis: usize, state: u64, action: u64, found: mutable view[ForeseenOutcome]) -> i64
+    # Where STATE of HYPOTHESIS gets to by each of some observations.
+    def advance(hypothesis: usize, state: u64, observations: view[u64], states: mutable view[u64]) -> i64
+
+struct ContingentRule:
+    # How many actions there are, and how many outcomes one may have under a hypothesis.
+    actions: usize
+    outcomes: usize
+    horizon: usize
+    # How many forecasts the search may weigh.
+    budget: usize
+    discount: f64
+
+# The best action where something was seen and believed, and which branches hold what may follow.
+struct ContingentDecision:
+    action: u64
+    expected: f64
+    first: usize
+    count: usize
+
+struct ContingentBranch:
+    observation: u64
+    probability: f64
+    terminal: bool
+    # The decision to go on with, or `ContingentSearches::Nothing`.
+    decision: u64
+
+struct ContingentTree:
+    decisions: mutable darray[ContingentDecision]
+    branches: mutable darray[ContingentBranch]
+    # How likely each hypothesis is after each branch, a row for a branch.
+    posteriors: mutable darray[f64]
+
+# Where the search ended: the first decision of the plan, how many steps it looks ahead, and what it cost.
+struct ContingentEnd:
+    decision: u64
+    depth: usize
+    evaluations: usize
+
+error ContingentError:
+    Shape
+    Setting
+    Nonfinite
+    GivenUp
+    # Never leaves the search: a deeper plan would cost more than the budget.
+    Exhausted
+
+module ContingentSearches:
+    private:
+        # A stretch of a longer list.
+        struct Stretch:
+            first: usize
+            count: usize
+
+        # The ways an action may turn out, over all hypotheses. `weights` has a number for each hypothesis and way.
+        struct Way:
+            observation: u64
+            terminal: bool
+            probability: f64
+            reward: f64
+
+        # What one outcome adds to the worth of a way.
+        struct Reward:
+            way: usize
+            value: f64
+
+        # What the search has learned and decided so far.
+        struct Knowledge:
+            hypotheses: usize
+            evaluations: mutable usize
+            # By observation.
+            menus: mutable KeyTable
+            menu_places: mutable darray[Stretch]
+            options: mutable darray[u64]
+            # By hypothesis, state and action.
+            forecasts: mutable KeyTable
+            forecast_places: mutable darray[Stretch]
+            outcomes: mutable darray[ForeseenOutcome]
+            # By hypothesis, state and observation.
+            transitions: mutable KeyTable
+            successors: mutable darray[u64]
+            # A state for every hypothesis, and then how likely each is.
+            beliefs: mutable KeyTable
+            weights: mutable darray[f64]
+            # By belief and action.
+            grouped: mutable KeyTable
+            group_places: mutable darray[Stretch]
+            ways: mutable darray[Way]
+            posteriors: mutable darray[f64]
+            rewards: mutable darray[Reward]
+            # By observation, belief and depth.
+            settled: mutable KeyTable
+            settlements: mutable darray[u64]
+
+        # The best action so far, and the decisions that would follow its ways.
+        struct Candidate:
+            action: u64
+            expected: f64
+            ways: Stretch
+            following: darray[u64]
+
+        def finite(value: f64) -> bool:
+            value - value == 0.0
+
+        @inline(never)
+        def product(left: f64, right: f64) -> f64:
+            left * right
+
+        def knowledge_of(hypotheses: usize) -> Knowledge can[Abort.Panic, Memory.Allocate]:
+            requires hypotheses > 0
+            Knowledge{
+                hypotheses: hypotheses,
+                evaluations: 0,
+                menus: KeyTables::empty(1),
+                menu_places: [],
+                options: [],
+                forecasts: KeyTables::empty(3),
+                forecast_places: [],
+                outcomes: [],
+                transitions: KeyTables::empty(3),
+                successors: [],
+                beliefs: KeyTables::empty(2 * hypotheses),
+                weights: [],
+                grouped: KeyTables::empty(2),
+                group_places: [],
+                ways: [],
+                posteriors: [],
+                rewards: [],
+                settled: KeyTables::empty(3),
+                settlements: []
+            }
+
+        # How likely a hypothesis is by a belief, and the state it is in then.
+        def weight(known: Knowledge&, belief: usize, hypothesis: usize) -> f64 can[Abort.Panic]:
+            known.weights[belief * known.hypotheses + hypothesis]
+
+        def state(known: Knowledge&, belief: usize, hypothesis: usize) -> u64 can[Abort.Panic]:
+            known.beliefs.keys[2 * belief * known.hypotheses + hypothesis]
+
+        # The number of a belief. The state of a hypothesis that is ruled out does not matter.
+        def believed(known: mutable Knowledge&, states: view[u64], weights: view[f64]) -> usize can[Abort.Panic, Memory.Allocate]:
+            requires states.len == weights.len
+            key: darray[u64] = [(states[place] if weights[place] != 0.0 else Nothing) if place < states.len else belief_bits(weights[place - states.len] + 0.0) for place in 0..<2 * states.len]
+            return found if KeyTables::find(&known.beliefs, key[:]) is found
+            for likelihood in weights |known|:
+                known.weights <- known.weights.push(likelihood)
+            KeyTables::add(&known.beliefs, key[:])
+
+        # What the caller says can be done, once it is known to make sense.
+        def asked_menu(rule: ContingentRule, observation: u64) -> darray[u64] error[ContingentError] can[Abort.Panic, Memory.Allocate, Foresight]:
+            actions: mutable darray[u64] = [0 for _ in 0..<rule.actions]
+            answer = Foresight.menu(observation, actions[:])
+            raise ContingentError.GivenUp if answer < 0
+            raise ContingentError.Setting if answer > rule.actions.i64()
+            raise ContingentError.Setting if any place in 0..<answer.usize() where actions[place] >= rule.actions.u64() or (any other in 0..<place where actions[other] == actions[place])
+            [action for action in actions[0:answer.usize()]]
+
+        # What the caller foresees, with probabilities that sum to one.
+        def asked_outcomes(rule: ContingentRule, hypothesis: usize, state: u64, action: u64) -> darray[ForeseenOutcome] error[ContingentError] can[Abort.Panic, Memory.Allocate, Foresight]:
+            outcomes: mutable darray[ForeseenOutcome] = [ForeseenOutcome{observation: 0, probability: 0.0, reward: 0.0, terminal: 0} for _ in 0..<rule.outcomes]
+            found = |outcomes|
+                answer = Foresight.outcomes(hypothesis, state, action, outcomes[:])
+                raise ContingentError.GivenUp if answer < 0
+                raise ContingentError.Shape if answer == 0 or answer > rule.outcomes.i64()
+                outcomes[0:answer.usize()]
+            raise ContingentError.Nonfinite if any outcome in found where not (outcome.probability >= 0.0 and outcome.probability <= 1.0) or not finite(outcome.reward)
+            mass =
+                probabilities: darray[f64] = [outcome.probability for outcome in found]
+                total(probabilities)
+            raise ContingentError.Setting if fabs(mass - 1.0) > 0.000001
+            [ForeseenOutcome{..outcome, probability: Linear::quotient(outcome.probability, mass)} for outcome in found]
+
+        def total(values: darray[f64]) -> f64 can[Abort.Panic]:
+            ExactSum::of(values[:])
+
+        def menu_of(known: mutable Knowledge&, rule: ContingentRule, observation: u64) -> Stretch error[ContingentError] can[Abort.Panic, Memory.Allocate, Foresight]:
+            key: u64[1] = [observation]
+            return known.menu_places[found] if KeyTables::find(&known.menus, key[:]) is found
+            known.menu_places <- |known|
+                first = known.options.count
+                for action in try asked_menu(rule, observation) |known|:
+                    known.options <- known.options.push(action)
+                known.menu_places.push(Stretch{first: first, count: known.options.count - first})
+            known.menu_places[KeyTables::add(&known.menus, key[:])]
+
+        def forecast_of(known: mutable Knowledge&, rule: ContingentRule, hypothesis: usize, state: u64, action: u64) -> Stretch error[ContingentError] can[Abort.Panic, Memory.Allocate, Foresight]:
+            key: u64[3] = [hypothesis.u64(), state, action]
+            return known.forecast_places[found] if KeyTables::find(&known.forecasts, key[:]) is found
+            known.forecast_places <- |known|
+                first = known.outcomes.count
+                for outcome in try asked_outcomes(rule, hypothesis, state, action) |known|:
+                    known.outcomes <- known.outcomes.push(outcome)
+                known.forecast_places.push(Stretch{first: first, count: known.outcomes.count - first})
+            known.forecast_places[KeyTables::add(&known.forecasts, key[:])]
+
+        # Which of the WAYS from FIRST on an outcome is, or a new one.
+        def way_of(known: mutable Knowledge&, first: usize, outcome: ForeseenOutcome) -> usize can[Abort.Panic, Memory.Allocate]:
+            for way in first..<known.ways.count:
+                return way if known.ways[way].observation == outcome.observation and known.ways[way].terminal == (outcome.terminal != 0)
+            known.ways <- known.ways.push(Way{observation: outcome.observation, terminal: outcome.terminal != 0, probability: 0.0, reward: 0.0})
+            for _ in 0..<known.hypotheses |known|:
+                known.posteriors <- known.posteriors.push(0.0)
+            known.ways.count - 1
+
+        # Turn what the hypotheses give a way into how likely it is and they are after it.
+        def weighed(known: mutable Knowledge&, way: usize, first_reward: usize) -> void can[Abort.Panic, Memory.Allocate]:
+            mass = ExactSum::of(known.posteriors[way * known.hypotheses:(way + 1) * known.hypotheses])
+            for place in way * known.hypotheses..<(way + 1) * known.hypotheses |known|:
+                known.posteriors[place] <- Linear::quotient(known.posteriors[place], mass)
+            known.ways[way] <- |known|
+                found = known.ways[way]
+                rewards: darray[f64] = [reward.value for reward in known.rewards[first_reward:] if reward.way == way]
+                Way{..found, probability: mass, reward: total(rewards)}
+
+        # Add the ways that a hypothesis sees to those from FIRST on.
+        def foreseen(known: mutable Knowledge&, rule: ContingentRule, belief: usize, hypothesis: usize, action: u64, first: usize) -> void error[ContingentError] can[Abort.Panic, Memory.Allocate, Foresight]:
+            likelihood = weight(known, belief, hypothesis)
+            return if likelihood == 0.0
+            place = try forecast_of(known, rule, hypothesis, state(known, belief, hypothesis), action)
+            for number in place.first..<place.first + place.count |known|:
+                outcome = known.outcomes[number]
+                mass = likelihood * outcome.probability
+                continue if mass == 0.0
+                way = way_of(known, first, outcome)
+                known.posteriors[way * known.hypotheses + hypothesis] <- known.posteriors[way * known.hypotheses + hypothesis] + mass
+                known.rewards <- known.rewards.push(Reward{way: way, value: mass * outcome.reward})
+
+        def ways_of(known: mutable Knowledge&, rule: ContingentRule, belief: usize, action: u64) -> Stretch error[ContingentError] can[Abort.Panic, Memory.Allocate, Foresight]:
+            key: u64[2] = [belief.u64(), action]
+            return known.group_places[found] if KeyTables::find(&known.grouped, key[:]) is found
+            known.group_places <- |known|
+                first = known.ways.count
+                _ = |known|
+                    first_reward = known.rewards.count
+                    for hypothesis in 0..<known.hypotheses |known|:
+                        try foreseen(known, rule, belief, hypothesis, action, first)
+                    for way in first..<known.ways.count |known|:
+                        weighed(known, way, first_reward)
+                known.group_places.push(Stretch{first: first, count: known.ways.count - first})
+            known.group_places[KeyTables::add(&known.grouped, key[:])]
+
+        # Work out where a hypothesis gets to by each of some observations, all in one go.
+        def moved(known: mutable Knowledge&, hypothesis: usize, state: u64, observations: view[u64]) -> void error[ContingentError] can[Abort.Panic, Memory.Allocate, Foresight]:
+            missing: darray[u64] = [observation for observation in observations if successor(known, hypothesis, state, observation) == Nothing]
+            return if missing.count == 0
+            states: mutable darray[u64] = [Nothing for _ in missing]
+            _ =
+                answer = Foresight.advance(hypothesis, state, missing[:], states[:])
+                raise ContingentError.GivenUp if answer < 0
+                raise ContingentError.Shape if answer != missing.count.i64() or any reached in states where reached == Nothing
+            for place, observation in missing.enumerate() |known|:
+                _ = |known|
+                    key: u64[3] = [hypothesis.u64(), state, observation]
+                    KeyTables::add(&known.transitions, key[:])
+                known.successors <- known.successors.push(states[place])
+
+        def successor(known: Knowledge&, hypothesis: usize, state: u64, observation: u64) -> u64 can[Abort.Panic]:
+            key: u64[3] = [hypothesis.u64(), state, observation]
+            known.successors[found] if KeyTables::find(&known.transitions, key[:]) is found else Nothing
+
+        # Fill in what to believe after each way of an action, or nothing where there is nothing to do any more.
+        def continued(known: mutable Knowledge&, rule: ContingentRule, belief: usize, ways: Stretch, beliefs: mutable view[u64]) -> void error[ContingentError] can[Abort.Panic, Memory.Allocate, Foresight]:
+            open: mutable darray[bool] = [false for _ in beliefs]
+            for place in 0..<ways.count |known, open|:
+                open[place] <- not known.ways[ways.first + place].terminal and (try menu_of(known, rule, known.ways[ways.first + place].observation)).count != 0
+            for hypothesis in 0..<known.hypotheses |known|:
+                visible: darray[u64] = [known.ways[ways.first + place].observation for place, goes_on in open.enumerate() if goes_on and known.posteriors[(ways.first + place) * known.hypotheses + hypothesis] > 0.0]
+                if visible.count != 0:
+                    try moved(known, hypothesis, state(known, belief, hypothesis), visible[:])
+            for place, goes_on in open.enumerate() |known, beliefs|:
+                beliefs[place] <- after(known, belief, ways.first + place) if goes_on else Nothing
+
+        def after(known: mutable Knowledge&, belief: usize, way: usize) -> u64 can[Abort.Panic, Memory.Allocate]:
+            weights: darray[f64] = [known.posteriors[way * known.hypotheses + hypothesis] for hypothesis in 0..<known.hypotheses]
+            states: darray[u64] = [successor(known, hypothesis, state(known, belief, hypothesis), known.ways[way].observation) if weights[hypothesis] != 0.0 else Nothing for hypothesis in 0..<known.hypotheses]
+            believed(known, states[:], weights[:]).u64()
+
+        # How many forecasts will have been weighed after one for every hypothesis that is not ruled out.
+        def spent(known: Knowledge&, belief: usize) -> usize can[Abort.Panic]:
+            (count + (1 if weight(known, belief, hypothesis) != 0.0 else 0) for hypothesis in 0..<known.hypotheses with count: usize = known.evaluations)
+
+        # Pay for the forecasts of an action, and find its ways.
+        def afforded(known: mutable Knowledge&, rule: ContingentRule, belief: usize, action: u64) -> Stretch error[ContingentError] can[Abort.Panic, Memory.Allocate, Foresight]:
+            raise ContingentError.Exhausted if spent(known, belief) > rule.budget
+            known.evaluations <- spent(known, belief)
+            try ways_of(known, rule, belief, action)
+
+        # Fill in the best decision after each way of an action.
+        def followed(known: mutable Knowledge&, tree: mutable ContingentTree&, rule: ContingentRule, belief: usize, ways: Stretch, depth: usize, following: mutable view[u64]) -> void error[ContingentError] can[Abort.Panic, Memory.Allocate, Foresight]:
+            return if depth <= 1 or rule.discount == 0.0
+            try continued(known, rule, belief, ways, following)
+            for place in 0..<ways.count |known, tree, following|:
+                if following[place] != Nothing:
+                    following[place] <- try decide(known, tree, rule, known.ways[ways.first + place].observation, following[place].usize(), depth - 1)
+
+        # What an action is worth with these decisions after its ways.
+        def worth(known: Knowledge&, tree: ContingentTree&, rule: ContingentRule, ways: Stretch, following: view[u64]) -> f64 can[Abort.Panic, Memory.Allocate]:
+            contributions: darray[f64] = [known.ways[ways.first + place].reward + (product(known.ways[ways.first + place].probability * rule.discount, tree.decisions[next.usize()].expected) if next != Nothing else 0.0) for place, next in following.enumerate()]
+            total(contributions)
+
+        # Add the best action to the tree.
+        def recorded(known: Knowledge&, tree: mutable ContingentTree&, best: Candidate) -> u64 can[Abort.Panic, Memory.Allocate]:
+            tree.decisions <- tree.decisions.push(ContingentDecision{action: best.action, expected: best.expected, first: tree.branches.count, count: best.ways.count})
+            for place, next in best.following.enumerate() |tree|:
+                way = known.ways[best.ways.first + place]
+                tree.branches <- tree.branches.push(ContingentBranch{observation: way.observation, probability: way.probability, terminal: way.terminal, decision: next})
+            for place in best.ways.first * known.hypotheses..<(best.ways.first + best.ways.count) * known.hypotheses |tree|:
+                tree.posteriors <- tree.posteriors.push(known.posteriors[place])
+            tree.decisions.count.u64() - 1
+
+        # Add the best of a menu's actions to the tree.
+        def chosen(known: mutable Knowledge&, tree: mutable ContingentTree&, rule: ContingentRule, belief: usize, menu: Stretch, depth: usize) -> u64 error[ContingentError] can[Abort.Panic, Memory.Allocate, Foresight]:
+            best: mutable Candidate = Candidate{action: Nothing, expected: 0.0, ways: Stretch{first: 0, count: 0}, following: []}
+            for place in menu.first..<menu.first + menu.count |known, tree, best|:
+                ways = try afforded(known, rule, belief, known.options[place])
+                following: mutable darray[u64] = [Nothing for _ in 0..<ways.count]
+                try followed(known, tree, rule, belief, ways, depth, following[:])
+                expected = worth(known, tree, rule, ways, following[:])
+                if best.action == Nothing or expected > best.expected:
+                    best <- Candidate{action: known.options[place], expected: expected, ways: ways, following: following}
+            recorded(known, tree, best)
+
+        # The number of the best decision that looks DEPTH steps ahead, or nothing where nothing can be done.
+        def decide(known: mutable Knowledge&, tree: mutable ContingentTree&, rule: ContingentRule, observation: u64, belief: usize, depth: usize) -> u64 error[ContingentError] can[Abort.Panic, Memory.Allocate, Foresight]:
+            key: u64[3] = [observation, belief.u64(), depth.u64()]
+            return known.settlements[found] if KeyTables::find(&known.settled, key[:]) is found
+            known.settlements <- |known, tree|
+                number = |known, tree|
+                    menu = try menu_of(known, rule, observation)
+                    return Nothing if menu.count == 0
+                    try chosen(known, tree, rule, belief, menu, depth)
+                known.settlements.push(number)
+            known.settlements[KeyTables::add(&known.settled, key[:])]
+
+        # The same, or nothing where the budget does not allow it.
+        def affordable(known: mutable Knowledge&, tree: mutable ContingentTree&, rule: ContingentRule, observation: u64, belief: usize, depth: usize) -> u64 error[ContingentError] can[Abort.Panic, Memory.Allocate, Foresight]:
+            catch decide(known, tree, rule, observation, belief, depth):
+                number: number
+                error reason:
+                    raise reason if reason != ContingentError.Exhausted
+                    Nothing
+
+    public:
+        const Nothing: u64 = 0xffffffffffffffff
+
+        def empty_tree() -> ContingentTree can[Abort.Panic, Memory.Allocate]:
+            ContingentTree{decisions: [], branches: [], posteriors: []}
+
+        # Fill an empty tree with the deepest plan that the budget allows. STATES numbers the state that each hypothesis is
+        # in, and PRIOR says how likely each is, up to a factor. The decision is `Nothing` where there is no plan.
+        def plan(tree: mutable ContingentTree&, rule: ContingentRule, observation: u64, states: view[u64], prior: view[f64]) -> ContingentEnd error[ContingentError] can[Abort.Panic, Memory.Allocate, Foresight]:
+            raise ContingentError.Shape if states.len == 0 or states.len != prior.len
+            raise ContingentError.Setting if rule.actions == 0 or rule.outcomes == 0 or rule.horizon == 0 or rule.budget == 0 or not (rule.discount >= 0.0 and rule.discount <= 1.0)
+            raise ContingentError.Setting if not (all likelihood in prior where finite(likelihood) and likelihood >= 0.0) or not (any likelihood in prior where likelihood > 0.0)
+            known: mutable Knowledge = knowledge_of(states.len)
+            decision, depth = |known, tree|
+                belief = |known|
+                    weights = normalized(prior)
+                    believed(&known, states, weights[:])
+                for level in 1..<rule.horizon + 1 |known, tree, decision: u64 = Nothing, depth: usize = 0| -> (decision, depth):
+                    next = try affordable(&known, tree, rule, observation, belief, level)
+                    break if next == Nothing
+                    decision, depth <- (next, level)
+            ContingentEnd{decision: decision, depth: depth, evaluations: known.evaluations}
+
+    private:
+        # Likelihoods that sum to one. Dividing by the largest first keeps the sum finite.
+        def normalized(prior: view[f64]) -> darray[f64] can[Abort.Panic, Memory.Allocate]:
+            scaled: darray[f64] =
+                largest = (likelihood if likelihood > most else most for likelihood in prior with most: f64 = 0.0)
+                [Linear::quotient(likelihood, largest) for likelihood in prior]
+            mass = total(scaled)
+            [Linear::quotient(likelihood, mass) for likelihood in scaled]

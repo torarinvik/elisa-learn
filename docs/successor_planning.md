@@ -144,7 +144,9 @@ search, and live weights and states must stay fixed until it returns.
 `distinct_forecasts` counts actual head calls, and `imagined_steps`
 counts speculative EVLE rows advanced. The hypothesis set stays fixed
 during planning. The caller decides how to construct, calibrate, and
-refresh it.
+refresh it. The search itself is native, and
+[programs without Python](library.md#predictions-from-c) can run it with
+hypotheses of their own.
 
 When the likelihoods should come from logged transitions, train an
 [outcome successor](outcome_successors.md) and pass its distribution to

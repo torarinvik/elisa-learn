@@ -1,0 +1,123 @@
+"""
+The part of the C interface that plans while it is not known which of several
+hypotheses holds: what is seen after an action says more about that, and the plan
+has a continuation for everything that may be seen.
+`elisa_learn_predictions.elisa` includes it and has the rules for all of it.
+
+The caller numbers the states of its hypotheses and the observations, and equal
+ones have to have the same number. A search calls back to learn what may follow,
+never twice for the same, and hands over the plan in a last call. A callback that
+answers less than zero gives the search up, which is status 5.
+"""
+include "../prediction/contingent_search.elisa"
+
+# A visible way for an action to turn out under one hypothesis.
+struct ElisaLearnOutcome layout(c):
+    observation: u64
+    # Those of all outcomes of an action sum to one.
+    probability: f64
+    reward: f64
+    # Nonzero where nothing comes after it.
+    terminal: u64
+
+struct ElisaLearnDecision layout(c):
+    action: u64
+    # The rewards to expect from there on.
+    expected: f64
+    # Which branches hold what may follow.
+    first: u64
+    count: u64
+
+struct ElisaLearnBranch layout(c):
+    observation: u64
+    probability: f64
+    terminal: u64
+    # The decision to go on with, or UINT64_MAX.
+    decision: u64
+
+# A plan, which lasts for the call that hands it over.
+struct ElisaLearnContingentPlan layout(c):
+    decisions: ElisaLearnDecision&?
+    branches: ElisaLearnBranch&?
+    # How likely each hypothesis is after each branch, a row for a branch.
+    posteriors: f64&?
+    # The decision to start with.
+    root: u64
+    # How many steps the plan looks ahead, and how many forecasts it took.
+    depth: u64
+    evaluations: u64
+
+struct ElisaLearnForesight layout(c):
+    # Handed to every callback as it is.
+    context: mutable void&?
+    # Fill in the actions that are possible where something is seen, and answer how many. There is room for all.
+    menu: fn(mutable void&?, u64, mutable u64&?) -> i64
+    # Fill in how an action may turn out for a hypothesis in a state, and answer how many ways there are. There is room
+    # for as many as `outcomes` of the rule.
+    outcomes: fn(mutable void&?, u64, u64, u64, mutable ElisaLearnOutcome&?) -> i64
+    # Fill in the states that a hypothesis gets to from one state by each of so many observations, and answer 0.
+    advance: fn(mutable void&?, u64, u64, u64&?, u64, mutable u64&?) -> i64
+    # Take the plan. It is not called where there is none, as nothing can be done or the budget is too small.
+    planned: fn(mutable void&?, ElisaLearnContingentPlan&?) -> void
+
+struct ElisaLearnContingentRule layout(c):
+    # How many actions there are, and how many ways one may turn out for a hypothesis at most.
+    actions: u64
+    outcomes: u64
+    # How many steps to look ahead, and how many forecasts to weigh for it.
+    horizon: u64
+    budget: u64
+    # What a reward one step later is worth, from 0 to 1.
+    discount: f64
+
+module ContingencyInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 1
+        const Nonfinite: i32 = 2
+        const Cancelled: i32 = 5
+        const Setting: i32 = 11
+        const Largest: u64 = 0xffffff
+
+        def refused(reason: ContingentError) -> i32:
+            match reason:
+                ContingentError.Shape: Shape
+                ContingentError.Setting: Setting
+                ContingentError.Nonfinite: Nonfinite
+                ContingentError.GivenUp: Cancelled
+                ContingentError.Exhausted: Setting
+
+        def advanced(foresight: ElisaLearnForesight&, hypothesis: u64, state: u64, observations: view[u64], states: mutable view[u64]) -> i64 can[Abort.Panic]:
+            return -1 if foresight.advance(foresight.context, hypothesis, state, &observations[0], observations.len.u64(), &states[0]) != 0
+            states.len.i64()
+
+        handler static Calling(foresight: ElisaLearnForesight&) for Foresight:
+            def menu(observation: u64, actions: mutable view[u64]) -> i64:
+                foresight.menu(foresight.context, observation, &actions[0])
+
+            def outcomes(hypothesis: usize, state: u64, action: u64, found: mutable view[ForeseenOutcome]) -> i64:
+                foresight.outcomes(foresight.context, hypothesis.u64(), state, action, (&found[0]).cast[mutable ElisaLearnOutcome&]) can Unsafe.PointerCast
+
+            def advance(hypothesis: usize, state: u64, observations: view[u64], states: mutable view[u64]) -> i64:
+                advanced(foresight, hypothesis.u64(), state, observations, states)
+
+        def handed_over(foresight: ElisaLearnForesight&, tree: ContingentTree&, end: ContingentEnd) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return if end.decision == ContingentSearches::Nothing
+            decisions: darray[ElisaLearnDecision] = [ElisaLearnDecision{action: decision.action, expected: decision.expected, first: decision.first.u64(), count: decision.count.u64()} for decision in tree.decisions]
+            branches: darray[ElisaLearnBranch] = [ElisaLearnBranch{observation: branch.observation, probability: branch.probability, terminal: 1 if branch.terminal else 0, decision: branch.decision} for branch in tree.branches]
+            plan: ElisaLearnContingentPlan = ElisaLearnContingentPlan{decisions: &decisions[0], branches: &branches[0], posteriors: &tree.posteriors[0], root: end.decision, depth: end.depth.u64(), evaluations: end.evaluations.u64()}
+            foresight.planned(foresight.context, &plan)
+
+    public:
+        def plan(rule: ElisaLearnContingentRule&, foresight: ElisaLearnForesight&, observation: u64, states: view[u64], prior: view[f64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Setting if rule.actions > Largest or rule.outcomes > Largest
+            tree: mutable ContingentTree = ContingentSearches::empty_tree()
+            can Foresight with Calling(foresight):
+                catch ContingentSearches::plan(&tree, ContingentRule{actions: rule.actions.usize(), outcomes: rule.outcomes.usize(), horizon: rule.horizon.usize(), budget: rule.budget.usize(), discount: rule.discount}, observation, states, prior):
+                    end:
+                        handed_over(foresight, &tree, end)
+                        return Success
+                    error reason:
+                        return refused(reason)
+
+export fn elisa_learn_contingent_plan(rule: ElisaLearnContingentRule&, foresight: ElisaLearnForesight&, observation: u64, states: view[u64], prior: view[f64]) -> i32 = ContingencyInterface::plan
